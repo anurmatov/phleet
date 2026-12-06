@@ -26,3 +26,15 @@ also completes an offline, signed-out ACP handshake with no model prompt; this d
 owner sign-in, credential isolation or billing. No settings can enable a real
 launch in this version. The intended native runtime owns its sign-in and credentials outside Fleet;
 Fleet does not import auth state, pass API keys or ADC, or fall back to metered access.
+
+### Credential attachment and renewal are unqualified
+
+The pinned `agy acp` runtime has no demonstrated supported contract for attaching the operator's
+sign-in read-only while keeping raw tokens inaccessible to the agent and its tools. Nor has it
+demonstrated a supported expiry check and app-owned renewal after expiry that
+`AuthTokenRefreshWorkflow` could coordinate. A signed-out handshake, a cached session opening,
+or a reply before expiry is not proof of either contract.
+
+Fleet has not added or extended a refresh workflow for Antigravity. Keep launch blocked until
+[#635](https://github.com/anurmatov/phleet/issues/635) independently qualifies both contracts.
+Do not copy tokens, mount the retired Gemini CLI credentials, or call private OAuth endpoints.

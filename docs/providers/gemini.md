@@ -22,12 +22,14 @@ Read this first:
 ## The key
 
 The CLI reads the key from `GEMINI_API_KEY`. Put it in the deployment's `.env` and give the agent
-an Env Ref named `GEMINI_API_KEY`, like any other value.
+an Env Ref named `GEMINI_API_KEY`, like any other value. `setup.sh` asks for the key when gemini is
+selected and writes it to `.env`; it needs no Google sign-in, npm package or refresh schedule.
 
 - Provisioning refuses a gemini agent without it (`gemini_api_key_missing`), on provision,
   reprovision and preview, before the old container or any file is touched: no Env Ref of that
-  name, an Env Ref with no non-blank value in `.env`, or a bound secret that is not exposed under
-  that name.
+  name, no usable value for it in `.env` (missing, blank or the `<secret>` placeholder; this holds
+  for a bound secret too, whose value the forwarder sends), or a bound secret that is not exposed
+  under that name.
 - `entrypoint.sh` exits 1 when the variable is unset or blank, and so does the agent's startup
   check. Neither prints the value.
 - The CLI sends the key to `https://generativelanguage.googleapis.com` in the header
@@ -153,7 +155,9 @@ in the work directory and in every directory above it, other `*.md` files in the
 and in plugins' `rules/`, and `*.md` under `.agents/rules` (also `.agent`, `_agents`, `_agent`) in
 the work directory and above. **The CLI adds those to the prompt too**: a `GEMINI.md` or `AGENTS.md`
 at the top of the work directory becomes part of the agent's instructions, and a large one can
-refuse every turn. The error names the files.
+refuse every turn. The error names the files. Only in `/root/.gemini/config/rules/` is a
+`fleet-instructions-*` file the agent's own; a file with that name anywhere else counts like any
+other.
 
 A refused turn ends with an error that states the limit and the sizes; no process is started and
 nothing is sent. The limit is well below what the other providers take, so a long role prompt plus
@@ -258,7 +262,12 @@ the material in a file and name the path.
 
 **No MCP tools.** `docker exec <container> cat /root/.gemini/config/mcp_config.json` should list the
 servers of `/workspace/.mcp.json`. A `WARN:` line from `prepare config` in `docker logs` says why a
-server was left out. A server that answers 401 to the agent's own header is dropped by the CLI
+server was left out.
+
+**The container exits at start with "mcp_config.json could not be replaced".** `prepare config`
+could not write the file. `/root/.gemini` persists across starts, so the old file would keep MCP
+servers and headers that were removed; the agent does not start with it. Fix the file's
+permissions or ownership on the host directory, then reprovision. A server that answers 401 to the agent's own header is dropped by the CLI
 without an error; the model then has no `call_mcp_tool`.
 
 **Every turn fails after a model change.** `docker logs` shows the CLI's "invalid model selection"

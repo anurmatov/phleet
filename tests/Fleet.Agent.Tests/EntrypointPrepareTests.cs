@@ -363,6 +363,26 @@ public sealed class EntrypointPrepareTests : IDisposable
         Assert.Equal("{\n  \"mcpServers\": {}\n}\n", Read(AntigravityMcpFile));
     }
 
+    /// <summary>
+    /// The CLI home persists across starts, so a file that cannot be replaced would keep the MCP
+    /// servers and headers of an earlier start: the verb fails, and the script stops the agent.
+    /// A directory where the file goes stands in for any write failure.
+    /// </summary>
+    [Fact]
+    public void Config_Gemini_WhenTheFileCannotBeReplaced_FailsInsteadOfKeepingTheOldOne()
+    {
+        Appsettings("""{"Agent":{"Provider":"gemini","McpHeaderSupport":true}}""");
+        Write("workspace/.mcp.json", """{"mcpServers":{"alpha":{"url":"http://alpha:3100"}}}""");
+        Directory.CreateDirectory(Path.Combine(_root, AntigravityMcpFile));
+
+        var run = Prepare("config");
+
+        Assert.Equal(1, run.ExitCode);
+        Assert.StartsWith($"ERROR: Failed to write {Path.Combine(_root, AntigravityMcpFile)} (", run.Error);
+        Assert.Contains("the gemini agent does not start", run.Error);
+        Assert.DoesNotContain("wrote", run.Output);
+    }
+
     [Fact]
     public void Config_Claude_WritesNothing()
     {

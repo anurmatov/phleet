@@ -24,7 +24,9 @@ namespace Fleet.Agent.Prepare;
 /// usable key name; the script then exits 1 as well, where it used to fall back to <c>claude</c>.
 /// <see cref="ConfigVerb"/> writes the provider CLI's own configuration file: the Codex
 /// <c>config.toml</c> or the Antigravity CLI's <c>mcp_config.json</c> (gemini). A file it cannot build is a warning and
-/// exit 0, as it always was: the agent starts without those MCP tools.
+/// exit 0, as it always was: the agent starts without those MCP tools. A gemini file it cannot
+/// write is exit 1: the CLI's home persists across starts, so the old file would keep removed MCP
+/// servers and their headers active.
 /// </para>
 /// <para>
 /// Neither verb may see a hosted-provider key. The script removes the reserved names from its
@@ -177,8 +179,7 @@ public static partial class EntrypointPrepare
                 WriteCodexConfig(agent, paths, stderr);
                 return 0;
             case AgentProviders.Gemini:
-                WriteAntigravityMcpConfig(agent, paths, stdout, stderr);
-                return 0;
+                return WriteAntigravityMcpConfig(agent, paths, stdout, stderr) ? 0 : 1;
             default:
                 stderr.WriteLine($"ERROR: {AgentProviders.UnknownProviderText(agent.Provider)}");
                 return 1;
@@ -239,10 +240,12 @@ public static partial class EntrypointPrepare
     /// <summary>
     /// The Antigravity CLI's MCP file, for its owner only (it can carry header values). Written on
     /// every start, with no servers when <c>.mcp.json</c> is missing or cannot be read, so a file
-    /// from an earlier start never survives. The CLI's settings are not a file: the executor passes
-    /// them for each process (<c>--settings</c>).
+    /// from an earlier start never survives. False when it cannot be written: that earlier file
+    /// would survive in the persistent CLI home with servers and headers since removed, so the
+    /// agent must not start. The CLI's settings are not a file: the executor passes them for each
+    /// process (<c>--settings</c>).
     /// </summary>
-    private static void WriteAntigravityMcpConfig(AgentOptions agent, PreparePaths paths, TextWriter stdout, TextWriter stderr)
+    private static bool WriteAntigravityMcpConfig(AgentOptions agent, PreparePaths paths, TextWriter stdout, TextWriter stderr)
     {
         AntigravityMcpConfig.Result result;
         try
@@ -263,10 +266,13 @@ public static partial class EntrypointPrepare
             Directory.CreateDirectory(Path.GetDirectoryName(paths.AntigravityMcpConfig)!);
             WriteOwnerOnly(paths.AntigravityMcpConfig, result.Text);
             stdout.WriteLine($"Gemini MCP: wrote {result.ServerCount} server(s) to {paths.AntigravityMcpConfig}");
+            return true;
         }
         catch (Exception ex)
         {
-            stderr.WriteLine($"WARN: Failed to write {paths.AntigravityMcpConfig} — gemini agent will start without MCP tools ({ex.GetType().Name})");
+            stderr.WriteLine($"ERROR: Failed to write {paths.AntigravityMcpConfig} ({ex.GetType().Name}). A file from an earlier "
+                           + "start could keep MCP servers and headers that were removed, so the gemini agent does not start.");
+            return false;
         }
     }
 

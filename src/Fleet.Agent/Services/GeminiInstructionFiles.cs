@@ -140,17 +140,19 @@ internal static class GeminiInstructionFiles
     /// limit: the global files under <c>~/.gemini</c>, other files in the rules directories, and
     /// the directory rule files of the work directory and every directory above it. Counting a
     /// file the CLI would not load only refuses sooner; missing one could let the CLI drop ours.
+    /// Only in the managed rules directory is a file with our prefix ours (and not counted): one of
+    /// that name anywhere else is someone else's and counts like any other.
     /// </summary>
     internal static IReadOnlyList<(string Path, long CountedBytes)> OtherRuleFiles(string geminiHome, string workDir)
     {
         var found = new List<(string, long)>();
 
-        void Add(string path)
+        void Add(string path, bool managedDirectory = false)
         {
             try
             {
                 var file = new FileInfo(path);
-                if (file.Exists && !file.Name.StartsWith(FilePrefix, StringComparison.Ordinal))
+                if (file.Exists && !(managedDirectory && file.Name.StartsWith(FilePrefix, StringComparison.Ordinal)))
                     found.Add((path, Math.Min(file.Length, CliFileCapBytes)));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -160,14 +162,14 @@ internal static class GeminiInstructionFiles
             }
         }
 
-        void AddMarkdownIn(string directory)
+        void AddMarkdownIn(string directory, bool managedDirectory = false)
         {
             try
             {
                 if (!Directory.Exists(directory))
                     return;
                 foreach (var path in Directory.EnumerateFiles(directory, "*.md").Order(StringComparer.Ordinal))
-                    Add(path);
+                    Add(path, managedDirectory);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -181,7 +183,7 @@ internal static class GeminiInstructionFiles
                 Add(Path.Combine(directory, name));
         }
 
-        AddMarkdownIn(RulesDirectory(geminiHome));
+        AddMarkdownIn(RulesDirectory(geminiHome), managedDirectory: true);
         try
         {
             var plugins = Path.Combine(geminiHome, "config", "plugins");

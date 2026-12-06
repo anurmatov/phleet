@@ -4,6 +4,12 @@ This is the record that lets `gemini` agents be provisioned again: `McpHeaderSup
 true because of the MCP section below. It is the output of `bash tests/antigravity-cli/run.sh` on
 the commit that added it, 45 checks, all passing.
 
+Later revision of the harness, not in this transcript: the key check at the MCP server no longer
+greps the recorder's log (which kept no headers). The recorder now searches every request it
+receives (headers, path and body) for the synthetic key and logs only whether it found it, and a
+control request carrying the key in `X-Goog-Api-Key` must be flagged. The transcript below shows
+the earlier single check; the CI job runs the current ones.
+
 **What it is.** The real pinned binary: `agy` 1.5.14, Linux arm64, release archive
 `agy_cli_linux_arm64.tar.gz` with sha256
 `e5f69a3123fac66974b303d9a201f381a0fb32b3ef869d9139da85d5caf67a2a`. The x64 archive, pinned as

@@ -18,6 +18,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 FLAGS = ["--output-format", "stream-json", "--input-format", "stream-json", "--disable-slash-commands", "--dangerously-skip-permissions", "--settings", '{"modelProvider":"gemini","enableTerminalSandbox":false}']
 MAX_PROMPT_BYTES = 190000
@@ -236,7 +238,7 @@ def main():
     pathlib.Path("/etc/resolv.conf").write_text("nameserver 127.0.0.1\n")
     start("netwatch.py", NET_LOG)
     start("fake_gemini.py", 18912, API_LOG, STANDIN_KEY=KEY)
-    start("mcp_recorder.py", 18911, MCP_LOG, MCP_EXPECTED_AUTHORIZATION=MCP_AUTHORIZATION)
+    start("mcp_recorder.py", 18911, MCP_LOG, MCP_EXPECTED_AUTHORIZATION=MCP_AUTHORIZATION, MCP_FORBIDDEN_VALUE=KEY)
     time.sleep(1.5)
     WORKSPACE.mkdir(exist_ok=True)
 
@@ -382,7 +384,23 @@ def main():
     check("the key is in X-Goog-Api-Key on every model request (%d) and nowhere else in them" % len(posts),
           len(posts) > 10 and all(p["key_in"] == ["X-Goog-Api-Key"] for p in posts), sorted({str(p["key_in"]) for p in posts}))
     leaked = subprocess.run(["grep", "-rlF", KEY, str(GEMINI), str(WORKSPACE), str(MCP_LOG), str(NET_LOG)], capture_output=True, text=True).stdout.split()
-    check("the key is not written under ~/.gemini or the workspace, and no MCP server saw it", not leaked, leaked)
+    check("the key is not written under ~/.gemini or the workspace", not leaked, leaked)
+    # The recorder searched every request it received, headers included, before discarding them;
+    # it logs only whether the key was there.
+    received = lines_of(MCP_LOG)
+    check("no request the MCP server received carried the key, in a header, the path or the body (%d searched)" % len(received),
+          len(received) > 5 and all(entry.get("key_seen") is False for entry in received),
+          sorted({str(entry.get("key_seen")) for entry in received}))
+    # The control: the same recorder flags a request that does carry it, so its silence above means something.
+    control = urllib.request.Request("http://127.0.0.1:18911/control", data=b"{}", method="POST",
+                                     headers={"Content-Type": "application/json", "X-Goog-Api-Key": KEY})
+    try:
+        urllib.request.urlopen(control, timeout=5).close()
+    except urllib.error.HTTPError:
+        pass  # 401: it carries no MCP authorization; what matters is what was recorded
+    flagged = [entry for entry in lines_of(MCP_LOG)[len(received):] if entry.get("path") == "/control"]
+    check("control: a request with the key in X-Goog-Api-Key is flagged by the MCP recorder",
+          len(flagged) == 1 and flagged[0].get("key_seen") is True, flagged)
     no_key = turn("hello", env=environment(GEMINI_API_KEY=None), label="without GEMINI_API_KEY")
     check("without the key the CLI exits non-zero and names the variable", no_key["exit"] != 0 and "GEMINI_API_KEY" in (no_key["stderr"] + json.dumps(no_key["events"])), no_key["stderr"][:200])
 

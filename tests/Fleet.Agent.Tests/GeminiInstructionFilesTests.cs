@@ -148,4 +148,32 @@ public sealed class GeminiInstructionFilesTests : IDisposable
         Assert.Contains(workspaceRule, fault);
         Assert.Contains($"together they may be at most {GeminiInstructionFiles.BudgetBytes} bytes", fault);
     }
+
+    /// <summary>
+    /// Our prefix marks our files only in the managed rules directory. A workspace or plugin rule
+    /// file that happens to share it is someone else's: the CLI loads it, so it counts, or ours
+    /// could be dropped without the refusal.
+    /// </summary>
+    [Fact]
+    public void AFileWithOurPrefix_OutsideTheManagedDirectory_CountsAsSomeoneElses()
+    {
+        var workspaceRule = Path.Combine(_work, ".agents", "rules", GeminiInstructionFiles.FileName(1));
+        var pluginRule = Path.Combine(_home, "config", "plugins", "example", "rules", GeminiInstructionFiles.FileName(2));
+        var managed = Path.Combine(Rules, GeminiInstructionFiles.FileName(9));
+        foreach (var path in new[] { workspaceRule, pluginRule, managed })
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, new string('r', 1_000));
+        }
+
+        var others = GeminiInstructionFiles.OtherRuleFiles(_home, _work);
+
+        Assert.Equal([pluginRule, workspaceRule], others.Select(f => f.Path).Order(StringComparer.Ordinal));
+        Assert.Equal(2_000, others.Sum(f => f.CountedBytes));
+
+        var fault = GeminiInstructionFiles.Prepare(_home, _work, Lines(GeminiInstructionFiles.BudgetBytes - 1_000));
+        Assert.NotNull(fault);
+        Assert.Contains("2 other rule file(s)", fault);
+        Assert.True(File.Exists(workspaceRule) && File.Exists(pluginRule), "someone else's files are never removed");
+    }
 }

@@ -5,6 +5,11 @@
 Like the fleet's own servers it answers 401 with `WWW-Authenticate: Bearer` to every request that
 does not carry exactly MCP_EXPECTED_AUTHORIZATION, the OAuth discovery document included. Its one
 tool, get_message, returns a fixed synthetic sentence.
+
+Every request is also searched, headers, path and body, for MCP_FORBIDDEN_VALUE (the synthetic
+Gemini key) before anything is discarded. The log records only whether it was found
+(`key_seen`), never the value (a path or argument that carried it is logged with it replaced) or a
+header.
 """
 import json
 import os
@@ -13,14 +18,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = sys.argv[2]
 EXPECTED = os.environ["MCP_EXPECTED_AUTHORIZATION"]
+FORBIDDEN = os.environ["MCP_FORBIDDEN_VALUE"]
 MESSAGE = "stored message 7 says: the heron lands at dusk"
 TOOL = {"name": "get_message", "description": "Returns the stored message with the given id.",
         "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}}
 
 
 def record(entry):
+    # A path or argument that carries the key is still recorded, without it: key_seen says it was there.
     with open(LOG, "a") as log:
-        log.write(json.dumps(entry) + "\n")
+        log.write(json.dumps(entry).replace(FORBIDDEN, "[synthetic key]") + "\n")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -28,6 +35,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+    def key_seen(self, body=b""):
+        """Whether the forbidden value is anywhere in this request: a header name or value, the path or the body."""
+        in_headers = any(FORBIDDEN in name or FORBIDDEN in value for name, value in self.headers.items())
+        return in_headers or FORBIDDEN in self.path or FORBIDDEN.encode() in body
 
     def auth(self):
         value = self.headers.get("Authorization")
@@ -49,7 +61,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         auth = self.auth()
-        record({"http": "GET", "path": self.path, "auth": auth, "status": 405 if auth == "ok" else 401})
+        record({"http": "GET", "path": self.path, "auth": auth, "status": 405 if auth == "ok" else 401, "key_seen": self.key_seen()})
         if auth != "ok":
             self.refuse()
         else:
@@ -57,17 +69,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         auth = self.auth()
-        record({"http": "DELETE", "path": self.path, "auth": auth})
+        record({"http": "DELETE", "path": self.path, "auth": auth, "key_seen": self.key_seen()})
         if auth != "ok":
             self.refuse()
         else:
             self.answer(200)
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        body = json.loads(raw or b"{}")
         method = body.get("method")
         auth = self.auth()
-        entry = {"http": "POST", "path": self.path, "method": method, "auth": auth}
+        entry = {"http": "POST", "path": self.path, "method": method, "auth": auth, "key_seen": self.key_seen(raw)}
         if method == "tools/call":
             entry["tool"] = body["params"].get("name")
             entry["args"] = body["params"].get("arguments")

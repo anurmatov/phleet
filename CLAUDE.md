@@ -63,7 +63,9 @@ same `AgentOptions` as the host: `prepare facts` prints the `NAME=value` lines t
 configuration, an unknown provider or a hosted provider without a usable key name; `prepare config`
 writes the Codex `~/.codex/config.toml` or, for gemini, the Antigravity CLI's
 `~/.gemini/config/mcp_config.json` (0600), where a file it cannot
-build is a WARN and the agent starts without those MCP tools. The script takes the reserved key names
+build is a WARN and the agent starts without those MCP tools; a gemini file it cannot write is
+exit 1 and the container does not start, because the persistent `~/.gemini` would keep the old
+file's servers and headers. The script takes the reserved key names
 out of its environment before the first call, so neither call can see a hosted key. The Codex file
 is byte-identical to what the script's former inline Node wrote (`ScriptCompat`), and
 `bash tests/entrypoint-prepare/run.sh` runs the original script (`entrypoint.legacy.sh`, kept there

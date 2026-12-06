@@ -227,6 +227,7 @@ public sealed class GeminiProvisioningTests
     [InlineData("GEMINI_API_KEY=   ")]
     [InlineData("GEMINI_API_KEY=\"\"")]
     [InlineData("#GEMINI_API_KEY=synthetic-commented-out")]
+    [InlineData("GEMINI_API_KEY=<secret>")]
     public async Task AnEnvRefWithNoValueInEnv_IsRefusedTheSameWay_OnEveryPath(string? envLine)
     {
         await using var harness = await StartAsync(NewAgent(), envLine);
@@ -310,6 +311,38 @@ public sealed class GeminiProvisioningTests
         Assert.StartsWith(Fault + ": ", result.Message);
         Assert.Empty(harness.CreateBodies);
         Assert.False(Directory.Exists(harness.GeneratedDir(Container)));
+    }
+
+    /// <summary>
+    /// A bound key is sent by the forwarder from the orchestrator's .env. Without a usable value
+    /// there it would answer every model request 503 secret_unavailable, so the binding name alone
+    /// is not enough: refused like an unbound key, before anything is written or replaced.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("GEMINI_API_KEY=")]
+    [InlineData("GEMINI_API_KEY=   ")]
+    [InlineData("GEMINI_API_KEY=<secret>")]
+    public async Task ABoundKey_WithNoUsableValueInEnv_IsRefused_AndTheOldContainerIsLeftAlone(string? envLine)
+    {
+        await using var harness = await StartAsync(NewAgent(), envLine, config: ForwarderOn, binding: Binding());
+
+        var preview = await harness.Service.PreviewAsync("agent1");
+        var provision = await harness.Service.ProvisionAsync("agent1");
+
+        Assert.Single(preview.Diffs, d => d.StartsWith(Fault, StringComparison.Ordinal));
+        Assert.False(provision.Success);
+        Assert.StartsWith(Fault + ": ", provision.Message);
+        Assert.Contains("secret_unavailable", provision.Message);
+        Assert.Empty(harness.CreateBodies);
+        Assert.False(Directory.Exists(harness.GeneratedDir(Container)));
+
+        var sentinel = LeaveARunningContainer(harness);
+        var reprovision = await harness.Service.ReprovisionAsync("agent1");
+
+        Assert.False(reprovision.Success);
+        Assert.StartsWith(Fault + ": ", reprovision.Message);
+        AssertTheOldContainerWasLeftAlone(harness, sentinel);
     }
 
     /// <summary>A bound key with the forwarder off is the secret rule's refusal, as for any bound key.</summary>

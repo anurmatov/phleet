@@ -137,9 +137,13 @@ if [ "$PROVIDER" = "gemini" ]; then
     # ~/.gemini/config/mcp_config.json: /workspace/.mcp.json in the shape the CLI reads, headers
     # included, for its owner only. The CLI reads MCP servers only from there and does not discover
     # .mcp.json, so without this step a gemini agent has no MCP tools. Without .mcp.json the file is
-    # written with no servers. A file that cannot be written is a warning; the agent starts without
-    # MCP tools. The CLI's settings are not a file: the agent passes them to every process.
-    fleet_prepare config || echo "WARN: gemini mcp_config.json not written: prepare exited non-zero" >&2
+    # written with no servers. A file that cannot be written stops the container: ~/.gemini persists,
+    # so the file from an earlier start would keep servers and headers since removed. The CLI's
+    # settings are not a file: the agent passes them to every process.
+    if ! fleet_prepare config; then
+        echo "ERROR: gemini mcp_config.json could not be replaced; the agent does not start with a stale MCP file." >&2
+        exit 1
+    fi
 
 elif [ "$PROVIDER" = "codex" ]; then
     if [ "$HOSTED_PROVIDER" = "true" ]; then

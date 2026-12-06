@@ -365,6 +365,20 @@ for blank in unset "" "   "; do
 done
 echo "PASS gemini without a key (unset, empty, blank): exit 1, named, nothing written"
 
+# An MCP file that cannot be replaced stops the container: ~/.gemini persists, and the old file
+# would keep servers and headers since removed. A directory where the file goes stands in for any
+# write failure.
+tree="$WORK/gemini-mcp-unwritable"
+seed_tree "$tree" gemini-headers.json basic.json missing
+mkdir -p "$tree/root/$GEMINI_MCP"
+write_current_script "$tree"
+run_tree "$tree" GEMINI_API_KEY="$GEMINI_KEY"
+[ "$RC" -eq 1 ] || { cat "$tree/err" >&2; fail_assert "gemini with an unwritable MCP file: expected exit 1, got $RC"; }
+grep -qF 'ERROR: gemini mcp_config.json could not be replaced' "$tree/err" || { cat "$tree/err" >&2; fail_assert "gemini with an unwritable MCP file: no named error"; }
+! grep -qx CHAIN-COMPLETED "$tree/out" || fail_assert "gemini with an unwritable MCP file: the branch completed"
+! grep -rqF -e "$GEMINI_KEY" "$tree/out" "$tree/err" || fail_assert "gemini with an unwritable MCP file: the key was printed"
+echo "PASS gemini with an MCP file that cannot be replaced: exit 1, named, the agent does not start"
+
 # The original accepted only a Google sign-in and refused an API key; the current branch must not
 # carry either rule over.
 ! grep -qE 'oauth_creds|GOOGLE_API_KEY|GEMINI_CLI_TRUST_WORKSPACE' "$WORK/current.chain" \

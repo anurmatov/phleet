@@ -38,3 +38,22 @@ or a reply before expiry is not proof of either contract.
 Fleet has not added or extended a refresh workflow for Antigravity. Keep launch blocked until
 [#635](https://github.com/anurmatov/phleet/issues/635) independently qualifies both contracts.
 Do not copy tokens, mount the retired Gemini CLI credentials, or call private OAuth endpoints.
+
+### What the offline integration proves
+
+The pinned Linux binary advertises Antigravity instruction append and, with
+`--process-per-session`, HTTP MCP in its signed-out ACP handshake. The handshake sends no model
+prompt. The synthetic console test selects advertised model and thinking options and verifies
+their effective values on the same session. It sends assembled instructions separately from user
+text and refuses missing, stale or truncated fixture readback. The pinned runtime does not have
+a demonstrated supported readback of the complete effective instructions before prompting.
+
+The MCP fixture sends only configured, trusted HTTPS endpoints and a synthetic per-agent
+Authorization bearer to a simulated ACP peer. An isolated MCP server with the real Fleet identity
+and grant filters accepts one granted tool and refuses an ungranted one. This does not prove native
+ACP header delivery, redirect handling or tool isolation. Real launch remains unavailable.
+
+The read-only attachment and native renewal gaps above remain open. No supported interface was
+found on this pin for the existing refresh workflow to read authoritative expiry, trigger native
+renewal and prove the next session consumes the renewed credential without handling raw tokens.
+No refresh adapter was added or simulated as if it were a native contract.

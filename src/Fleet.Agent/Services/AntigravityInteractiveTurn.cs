@@ -13,7 +13,7 @@ internal static class AntigravityInteractiveTurn
     // An internal seam for the synthetic console/ACP test. The real command cannot supply one.
     internal sealed record OfflineSession(TextReader FromAgent, TextWriter ToAgent,
         AntigravitySubscriptionRunner.OfflineEvidence? Evidence, Func<string?> CurrentAccountGeneration,
-        string WorkingDirectory, TimeProvider Clock);
+        string WorkingDirectory, TimeProvider Clock, AntigravitySubscriptionRunner.OfflineSettings Settings);
 
     internal static async Task<int> RunConsoleAsync(string[] args)
     {
@@ -70,6 +70,6 @@ internal static class AntigravityInteractiveTurn
             throw new InvalidOperationException("antigravity_interactive_input_required");
         return await AntigravitySubscriptionRunner.RunOfflineAsync(session.FromAgent, session.ToAgent,
             session.Evidence, session.CurrentAccountGeneration, session.Clock,
-            session.WorkingDirectory, prompt, onText, cancellationToken);
+            session.Settings, session.WorkingDirectory, prompt, onText, cancellationToken);
     }
 }

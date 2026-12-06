@@ -19,7 +19,7 @@ def main():
         version = subprocess.check_output([binary, "--version"], env=env, cwd=home, text=True, timeout=10).strip()
         if version != os.environ["AGY_EXPECTED_VERSION"]:
             raise AssertionError("unexpected agy version")
-        with subprocess.Popen([binary, "acp"], env=env, cwd=home, stdin=subprocess.PIPE,
+        with subprocess.Popen([binary, "acp", "--process-per-session"], env=env, cwd=home, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
             try:
                 request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -48,6 +48,10 @@ def main():
                                     or not any(method.get("id") == "oauth-personal"
                                                for method in result.get("authMethods", []))):
                                 raise AssertionError("unexpected signed-out ACP handshake response")
+                            caps = result.get("agentCapabilities", {})
+                            if (caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append") is not True
+                                    or caps.get("mcpCapabilities", {}).get("http") is not True):
+                                raise AssertionError("pinned ACP did not advertise instruction append and HTTP MCP")
                             print(f"PASS pinned agy {version}: private stdio ACP 1 handshake; zero prompts")
                             return
                         if time.monotonic() >= deadline:

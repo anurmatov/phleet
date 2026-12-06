@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Fleet.Shared;
 
 namespace Fleet.Agent.Services;
 
@@ -13,13 +14,26 @@ internal static class AntigravitySubscriptionRunner
         bool TrustedInstructions, bool ProSubscription, bool CreditsOff, int? IncludedQuota,
         string AccountGeneration, DateTimeOffset ValidFrom, DateTimeOffset ValidUntil);
 
+    // Inputs and observations from the offline driver only. In particular, the observation of
+    // effective instructions is not an ACP response field and is not available to the real command.
+    internal sealed record OfflineSettings(string Model, string Effort, string Instructions,
+        Func<string, string?> ObserveEffectiveInstructions, string AgentName,
+        IReadOnlyList<Uri> TrustedMcpOrigins, IReadOnlyList<OfflineMcpServer> McpServers);
+
+    internal sealed record OfflineMcpServer(string Name, Uri Endpoint, string AgentToken);
+
     internal static async Task<string> RunOfflineAsync(TextReader fromAgent, TextWriter toAgent,
         OfflineEvidence? evidence, Func<string?> currentAccountGeneration, TimeProvider clock,
-        string cwd, string syntheticPrompt, Action<string> onText,
+        OfflineSettings settings, string cwd, string syntheticPrompt, Action<string> onText,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         CheckAdmission();
+        if (string.IsNullOrWhiteSpace(settings.Instructions) ||
+            !settings.Model.StartsWith("gemini-", StringComparison.Ordinal) ||
+            settings.Effort is not ("low" or "medium" or "high" or "extra" or "max"))
+            throw Refuse("configuration");
+        var mcpServers = EncodeServers(settings);
 
         string? sessionId = null;
         var promptAttempted = false;
@@ -39,30 +53,72 @@ internal static class AntigravitySubscriptionRunner
                 version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var number) || number != 1)
                 throw Refuse("protocol");
 
+            if (!Advertises(init, "agentCapabilities", "_meta", "antigravity", "systemPrompt", "append"))
+                throw Refuse("instructions_unsupported");
+            if (mcpServers.Length != 0 && !Advertises(init, "agentCapabilities", "mcpCapabilities", "http"))
+                throw Refuse("mcp_unsupported");
+
             await SendAsync(new
             {
                 jsonrpc = "2.0", id = 2, method = "session/new",
-                @params = new { cwd, mcpServers = Array.Empty<object>() }
+                @params = new
+                {
+                    cwd, mcpServers,
+                    _meta = new { antigravity = new { systemPrompt = new { append = settings.Instructions } } }
+                }
             }, cancellationToken);
             var session = await ReadResultAsync(2);
             sessionId = ReadString(session, "sessionId");
-            if (string.IsNullOrWhiteSpace(sessionId) || !IsNeonHigh(session))
+            if (string.IsNullOrWhiteSpace(sessionId))
                 throw Refuse("session_selection");
 
+            var nextId = 3;
+            var options = session;
+            await SelectAsync("model", settings.Model);
+            await SelectAsync("thought_level", settings.Effort);
+            if (ReadString(FindOption(options, "model"), "currentValue") != settings.Model ||
+                ReadString(FindOption(options, "thought_level"), "currentValue") != settings.Effort)
+                throw Refuse("session_selection");
+
+            if (!string.Equals(settings.ObserveEffectiveInstructions(sessionId), settings.Instructions, StringComparison.Ordinal))
+                throw Refuse("instructions_unverified");
             cancellationToken.ThrowIfCancellationRequested();
             CheckAdmission();
             // A partial or failed write is ambiguous; never send this prompt again.
             promptAttempted = true;
             await SendAsync(new
             {
-                jsonrpc = "2.0", id = 3, method = "session/prompt",
+                jsonrpc = "2.0", id = nextId, method = "session/prompt",
                 @params = new { sessionId, prompt = new[] { new { type = "text", text = syntheticPrompt } } }
             }, cancellationToken);
-            var terminal = await ReadResultAsync(3);
+            var terminal = await ReadResultAsync(nextId);
             cancellationToken.ThrowIfCancellationRequested();
             if (ReadString(terminal, "stopReason") != "end_turn")
                 throw Refuse("terminal");
             return "end_turn";
+
+            async Task SelectAsync(string category, string value)
+            {
+                var option = FindOption(options, category);
+                if (ReadString(option, "currentValue") == value)
+                    return;
+                var configId = ReadString(option, "id");
+                if (string.IsNullOrWhiteSpace(configId) || !option.TryGetProperty("options", out var choices) ||
+                    choices.ValueKind != JsonValueKind.Array ||
+                    !choices.EnumerateArray().Any(choice => ReadString(choice, "value") == value))
+                    throw Refuse("session_selection");
+
+                var id = nextId++;
+                await SendAsync(new
+                {
+                    jsonrpc = "2.0", id, method = "session/set_config_option",
+                    @params = new { sessionId, configId, value }
+                }, cancellationToken);
+                options = await ReadResultAsync(id);
+                if ((ReadString(options, "sessionId") is { } reported && reported != sessionId) ||
+                    ReadString(FindOption(options, category), "currentValue") != value)
+                    throw Refuse("session_selection");
+            }
         }
         catch when (promptAttempted)
         {
@@ -151,28 +207,55 @@ internal static class AntigravitySubscriptionRunner
         }
     }
 
-    private static bool IsNeonHigh(JsonElement session)
+    private static bool Advertises(JsonElement node, params string[] path)
+    {
+        foreach (var key in path)
+            if (node.ValueKind != JsonValueKind.Object || !node.TryGetProperty(key, out node))
+                return false;
+        return node.ValueKind == JsonValueKind.True;
+    }
+
+    private static JsonElement FindOption(JsonElement session, string category)
     {
         if (!session.TryGetProperty("configOptions", out var options) || options.ValueKind != JsonValueKind.Array)
-            return false;
-        var model = 0;
-        var thought = 0;
+            throw Refuse("session_selection");
+        JsonElement match = default;
         foreach (var option in options.EnumerateArray())
         {
-            var category = ReadString(option, "category");
-            if (category is not ("model" or "thought_level"))
+            if (ReadString(option, "category") != category)
                 continue;
-            if (ReadString(option, "type") != "select")
-                return false;
-            if (category == "model")
-            {
-                if (++model != 1 || ReadString(option, "currentValue") != "gemini-4-neon")
-                    return false;
-            }
-            else if (++thought != 1 || ReadString(option, "currentValue") != "high")
-                return false;
+            if (match.ValueKind != JsonValueKind.Undefined || ReadString(option, "type") != "select")
+                throw Refuse("session_selection");
+            match = option;
         }
-        return model == 1 && thought == 1;
+        return match.ValueKind == JsonValueKind.Undefined ? throw Refuse("session_selection") : match;
+    }
+
+    private static object[] EncodeServers(OfflineSettings settings)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        return settings.McpServers.Select(server =>
+        {
+            var endpoint = server.Endpoint;
+            var token = server.AgentToken.Split('.');
+            if (string.IsNullOrWhiteSpace(server.Name) || !names.Add(server.Name) ||
+                !endpoint.IsAbsoluteUri || endpoint.Scheme != Uri.UriSchemeHttps ||
+                endpoint.UserInfo.Length != 0 || endpoint.Fragment.Length != 0 ||
+                !settings.TrustedMcpOrigins.Any(origin => origin.IsAbsoluteUri &&
+                    origin.Scheme == endpoint.Scheme && origin.Port == endpoint.Port &&
+                    origin.IdnHost.Equals(endpoint.IdnHost, StringComparison.OrdinalIgnoreCase)) ||
+                token.Length != 4 || token[0] != AgentIdentityTokens.Version ||
+                token[1] != AgentIdentityTokens.PurposeAgent || token[2] != settings.AgentName ||
+                !AgentIdentityTokens.IsValidSubject(token[2]) || token[3].Length == 0 ||
+                token[3].Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_')))
+                throw Refuse("mcp_configuration");
+
+            return (object)new
+            {
+                type = "http", name = server.Name, url = endpoint.AbsoluteUri,
+                headers = new[] { new { name = "Authorization", value = $"Bearer {server.AgentToken}" } }
+            };
+        }).ToArray();
     }
 
     private static string? ReadString(JsonElement obj, string name) =>

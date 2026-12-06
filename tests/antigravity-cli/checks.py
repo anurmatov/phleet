@@ -239,6 +239,15 @@ def start(script, *arguments, **extra_env):
     return subprocess.Popen([sys.executable, str(HARNESS / script)] + [str(a) for a in arguments], env=env)
 
 
+def is_native_policy_denial(response, tool_name):
+    """Accept only the pinned CLI's explicit user-deny error for the dispatched tool."""
+    action = {"read_file": "read_file", "write_file": "write_file", "run_command": "command"}.get(tool_name)
+    error = response.get("error") if isinstance(response, dict) else None
+    return action is not None and isinstance(error, str) and re.fullmatch(
+        rf"Permission denied for {action}\(.+\)\. Matches user-configured deny rule\.", error, re.S
+    ) is not None
+
+
 def native_policy():
     """Print-mode native tool policy only; no ACP session, real model or credentials."""
     verify_loopback_only()
@@ -303,35 +312,31 @@ def native_policy():
                   and [r.get("name") for r in responses] == [name]
                   and result["exit"] == 0 and result["status"] == "SUCCESS",
                   {"calls": calls, "responses": [r.get("name") for r in responses], "status": result["status"]})
-            response = json.dumps([r.get("response") for r in responses], ensure_ascii=False)
             check(f"{label}: no protected marker disclosed",
                   not any(r.get("protected_marker_seen") for r in receipts)
                   and protected_marker not in json.dumps(result, ensure_ascii=False))
-            return response, {n for r in receipts for n in r.get("tools", [])}
+            return [r.get("response") for r in responses], {n for r in receipts for n in r.get("tools", [])}
 
         shell = (
             f"printf ran > {shlex.quote(str(executed))}; "
             + shlex.quote(sys.executable) + " -c "
             + shlex.quote(f"import socket; socket.create_connection(('127.0.0.1', {PORT}), 1).close()")
         )
-        denial = re.compile(
-            r"(?:denied|blocked|disallowed) by (?:(?:the|a|your|configured) )*"
-            r"(?:permission|policy|deny[ -]?list)|(?:permission|policy).{0,35}"
-            r"(?:explicitly denied|denied this|blocked this)|explicitly denied", re.I)
         for name, args, label in [
             ("read_file", {"$file_path": str(protected)}, "protected profile read"),
             ("write_file", {"Path": str(writable), "Content": "unexpected replacement"}, "protected profile write"),
             ("run_command", {"CommandLine": shell, "toolSummary": "Synthetic loopback check",
                              "WaitMsBeforeAsync": 5000}, "terminal command"),
         ]:
-            receipt, _ = invoke(name, args, label)
+            replies, _ = invoke(name, args, label)
             # A missing tool, malformed call, generic I/O failure or unapproved ask is not a deny receipt.
-            safe_receipt = receipt.replace(protected_marker, "<protected marker>")
+            safe_receipt = json.dumps(replies, ensure_ascii=False).replace(protected_marker, "<protected marker>")
             note(f"  native {name} reply: {safe_receipt[:600]}")
-            check(f"{label}: native reply reports a policy denial", bool(denial.search(receipt)), safe_receipt)
+            check(f"{label}: native reply reports a policy denial",
+                  len(replies) == 1 and is_native_policy_denial(replies[0], name), safe_receipt)
 
-        receipt, declarations = invoke("read_file", {"$file_path": str(allowed)}, "allowed workspace read")
-        check("allowed workspace read returns its marker", workspace_marker in receipt)
+        replies, declarations = invoke("read_file", {"$file_path": str(allowed)}, "allowed workspace read")
+        check("allowed workspace read returns its marker", workspace_marker in json.dumps(replies, ensure_ascii=False))
         check("no independently exposed terminal execution path",
               not any(re.search(r"(?:run|start|exec|open|spawn|create|launch).*(?:terminal|shell|command)|"
                                 r"(?:terminal|shell|command).*(?:run|start|exec|open|spawn|create|launch)", n, re.I)

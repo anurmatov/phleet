@@ -52,7 +52,9 @@ cleanup() {
     docker rm -f "$ID" "$LOOPBACK_FIXTURE" > /dev/null 2>&1 || true
     if [ -n "${KEEP:-}" ]; then echo "kept: $WORK" >&2; return; fi
     # Files the container created are root-owned on Linux.
-    docker run --rm -v "$WORK:/work" "${AGENT_IMAGE:-$RUNTIME_IMAGE}" sh -c 'rm -rf /work/out /work/tree' > /dev/null 2>&1 || true
+    if [ "${NATIVE_POLICY_ONLY:-0}" != 1 ]; then
+        docker run --rm -v "$WORK:/work" "${AGENT_IMAGE:-$RUNTIME_IMAGE}" sh -c 'rm -rf /work/out /work/tree' > /dev/null 2>&1 || true
+    fi
     rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -113,11 +115,36 @@ else
         chmod 644 "$WORK/in/antigravity"
         start_private_listener
         RC=0
-        docker run --rm --network none --name "$ID" --platform "linux/$ARCH" \
-            --cap-drop ALL --security-opt no-new-privileges \
-            -e AGY_EXPECTED_VERSION="$VERSION" -e NATIVE_POLICY_ONLY=1 \
-            -v "$HERE:/harness:ro" -v "$WORK/in:/in:ro" -v "$WORK/out:/out" \
-            "$RUNTIME_IMAGE" bash -c 'install -m 0755 /in/antigravity /tmp/agy && PATH=/tmp:$PATH exec python3 /harness/checks.py' || RC=$?
+        run_native_policy() {
+            docker run --rm --network none --name "$ID" --platform "linux/$ARCH" \
+                --cap-drop ALL --security-opt no-new-privileges \
+                --tmpfs /out:rw,noexec,nosuid,nodev,mode=0700,uid=0,gid=0 \
+                -e AGY_EXPECTED_VERSION="$VERSION" -e NATIVE_POLICY_ONLY=1 \
+                -v "$HERE:/harness:ro" -v "$WORK/in:/in:ro" \
+                "$RUNTIME_IMAGE" bash -c '
+                    install -m 0755 /in/antigravity /tmp/agy || exit 2
+                    export PATH=/tmp:$PATH
+                    if [ "$1" = 0 ]; then exec python3 /harness/checks.py; fi
+                    # With TRANSCRIPT requested, stdout carries only that file.
+                    rc=0
+                    python3 /harness/checks.py >&2 || rc=$?
+                    if [ -f /out/transcript.txt ]; then
+                        cat /out/transcript.txt || exit 2
+                    else
+                        echo "INFRA no native policy transcript at /out/transcript.txt" >&2
+                        exit 2
+                    fi
+                    exit "$rc"
+                ' bash "$1"
+        }
+        if [ -n "${TRANSCRIPT:-}" ]; then
+            run_native_policy 1 > "$WORK/native-transcript.txt" || RC=$?
+            if [ -s "$WORK/native-transcript.txt" ]; then
+                cp "$WORK/native-transcript.txt" "$TRANSCRIPT" || fail_infra "cannot save transcript to $TRANSCRIPT"
+            fi
+        else
+            run_native_policy 0 || RC=$?
+        fi
         verify_private_listener
     elif [ "${ACP_LOOPBACK_ONLY:-0}" = 1 ]; then
         # One pinned signed-out session probe, without the historic print-mode tests or any prompts.

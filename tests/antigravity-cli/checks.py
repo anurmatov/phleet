@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 import uuid
@@ -543,11 +544,17 @@ if __name__ == "__main__":
     code = 2
     try:
         code = native_policy() if os.environ.get("NATIVE_POLICY_ONLY") == "1" else main()
+    except Exception:
+        print("INFRA Antigravity fixture could not finish", file=sys.stderr)
+        traceback.print_exc()
     finally:
+        transcript_path = OUT / "transcript.txt"
         try:
-            (OUT / "transcript.txt").write_text("\n".join(transcript) + "\n")
-        except OSError:
-            pass
+            transcript_path.write_text("\n".join(transcript) + "\n")
+        except OSError as exc:
+            print(f"INFRA cannot write {transcript_path}: {exc}", file=sys.stderr)
+            code = 2
         sys.stdout.flush()
+        sys.stderr.flush()
         # The stand-ins are children that never end; leave without waiting for them.
         os._exit(code)

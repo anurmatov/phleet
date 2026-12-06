@@ -44,8 +44,19 @@ grep -qx CONTINUED "$DIR/output"
 grep -qx 'SYNTHETIC_FIELD=fixture-default' "$DIR/env"
 echo 'PASS optional empty input still writes an explicit default'
 
-# These are credential choices, not supported mandatory-MCP agent providers.
-grep -q 'gemini (credential preparation only; mandatory native MCP headers unsupported)' "$ROOT/setup.sh"
-grep -q 'claude + gemini (Gemini credentials only)' "$ROOT/setup.sh"
+printf 'SYNTHETIC_FIELD=<secret>\n' > "$DIR/env"
+printf 'fixture-real-value\n' | bash "$DIR/run.sh" "$DIR/helpers.sh" "$DIR/env" y y > "$DIR/output"
+grep -qx CONTINUED "$DIR/output"
+grep -qx 'SYNTHETIC_FIELD=fixture-real-value' "$DIR/env"
+echo 'PASS a stored <secret> placeholder is asked for again, not kept'
+
+# Gemini runs the Antigravity CLI with a Gemini API key: setup asks for the key and keeps no step
+# of the retired Google sign-in (no oauth_creds.json, no npm package, no refresh schedule).
+grep -q 'gemini (Antigravity CLI with a paid Gemini API key)' "$ROOT/setup.sh"
 grep -q 'docs/providers/gemini.md' "$ROOT/setup.sh"
-echo 'PASS Gemini choices warn about mandatory MCP header support'
+grep -q 'prompt_field "$ENV_FILE" "GEMINI_API_KEY"' "$ROOT/setup.sh"
+if grep -qE 'oauth_creds|@google/gemini-cli|auth-token-refresh-gemini|create_refresh_schedule "gemini"' "$ROOT/setup.sh"; then
+  echo 'FAIL setup.sh still carries a step of the retired Gemini sign-in' >&2
+  exit 1
+fi
+echo 'PASS Gemini choice asks for GEMINI_API_KEY and keeps no Google sign-in step'

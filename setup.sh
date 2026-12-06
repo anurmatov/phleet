@@ -161,6 +161,8 @@ is_placeholder() {
   [[ "$val" == "123456" ]] && return 0
   [[ "$val" == "123456:"* ]] && return 0
   [[ "$val" == "654321:"* ]] && return 0
+  # What a container gets for a key .env does not hold: never a real value.
+  [[ "$val" == "<secret>" ]] && return 0
   return 1
 }
 
@@ -508,10 +510,10 @@ section "[2/7] AI Provider Auth..."
 echo "  Which AI provider(s) do you want to use?"
 echo "    1) claude"
 echo "    2) codex"
-echo "    3) gemini (credential preparation only; mandatory native MCP headers unsupported)"
+echo "    3) gemini (Antigravity CLI with a paid Gemini API key)"
 echo "       See docs/providers/gemini.md before selecting Gemini."
 echo "    4) claude + codex"
-echo "    5) claude + gemini (Gemini credentials only)"
+echo "    5) claude + gemini"
 echo "  Local models (Claude local, Codex local) are set per agent in the dashboard — see docs/providers/local-models.md."
 read -rp "  Choice [1]: " provider_choice
 provider_choice="${provider_choice:-1}"
@@ -583,59 +585,6 @@ check_creds_claude() {
   ok "claude credentials valid (expires $human)"
 }
 
-check_creds_gemini() {
-  local creds="$HOME/.gemini/oauth_creds.json"
-  if [[ ! -f "$creds" ]]; then
-    fail "gemini credentials not found at $creds"
-    echo "  Run 'gemini auth' at least once to complete OAuth, then re-run ./setup.sh"
-    exit 1
-  fi
-  # Basic structure check — file must be valid JSON with an access_token or refresh_token
-  local has_token
-  has_token=$(jq -r '(.access_token // .refresh_token) // empty' "$creds" 2>/dev/null)
-  if [[ -z "$has_token" ]]; then
-    fail "gemini credentials at $creds appear invalid (no access_token or refresh_token) — re-run 'gemini auth'"
-    exit 1
-  fi
-  ok "gemini OAuth credentials found at $creds"
-}
-
-# Extract gemini-cli's hardcoded OAUTH_CLIENT_ID / OAUTH_CLIENT_SECRET from the
-# installed @google/gemini-cli npm bundle and write them to .env. Called from the
-# step [3/7] credential-copy block, where ENV_FILE is guaranteed to exist (the
-# check_creds_* functions run earlier and only validate, not write — same as
-# claude/codex). These are public installed-app OAuth constants — same pattern
-# as gcloud / GitHub CLI ship — not stored in oauth_creds.json. Re-running setup.sh
-# re-extracts current values, so a future CLI version that rotates them gets
-# picked up automatically.
-extract_gemini_oauth_constants() {
-  local gemini_modules
-  gemini_modules=$(npm root -g 2>/dev/null)/@google/gemini-cli/bundle
-  if [[ ! -d "$gemini_modules" ]]; then
-    fail "Could not locate @google/gemini-cli install dir at $gemini_modules"
-    echo "  Install it with:  npm install -g @google/gemini-cli"
-    exit 1
-  fi
-  # Anchor on the canonical assignment lines so we don't accidentally pick up other
-  # Google client IDs that appear elsewhere in the bundle (e.g. the Cloud Code Assist
-  # client ID for a different flow). The bundle minifier uses `var OAUTH_CLIENT_ID = "..."`
-  # / `var OAUTH_CLIENT_SECRET = "..."` for the OAuth installed-app constants.
-  local gemini_oauth_client_id gemini_oauth_client_secret
-  gemini_oauth_client_id=$(grep -hE 'OAUTH_CLIENT_ID[[:space:]]*=[[:space:]]*"' "$gemini_modules"/*.js 2>/dev/null \
-    | grep -oE '"[0-9]{10,}-[a-z0-9]+\.apps\.googleusercontent\.com"' | head -1 | tr -d '"')
-  gemini_oauth_client_secret=$(grep -hE 'OAUTH_CLIENT_SECRET[[:space:]]*=[[:space:]]*"' "$gemini_modules"/*.js 2>/dev/null \
-    | grep -oE '"GOCSPX-[A-Za-z0-9_-]+"' | head -1 | tr -d '"')
-  if [[ -z "$gemini_oauth_client_id" || -z "$gemini_oauth_client_secret" ]]; then
-    fail "Could not extract OAuth client_id / client_secret from @google/gemini-cli bundle"
-    echo "  Bundle path: $gemini_modules"
-    echo "  Try: npm install -g @google/gemini-cli@latest && ./setup.sh"
-    exit 1
-  fi
-  write_env_var "$ENV_FILE" "AUTHTOKENREFRESH__GEMINICLIENTID" "$gemini_oauth_client_id"
-  write_env_var "$ENV_FILE" "AUTHTOKENREFRESH__GEMINICLIENTSECRET" "$gemini_oauth_client_secret"
-  ok "Gemini OAuth client constants → $ENV_FILE"
-}
-
 check_creds_codex() {
   local creds="$HOME/.codex/auth.json"
   if [[ ! -f "$creds" ]]; then
@@ -675,7 +624,8 @@ check_creds_codex() {
 
 if $USE_CLAUDE;  then check_creds_claude;  fi
 if $USE_CODEX;   then check_creds_codex;   fi
-if $USE_GEMINI;  then check_creds_gemini;  fi
+# Gemini needs no sign-in: a gemini agent runs the Antigravity CLI with a Gemini API key, asked
+# for in [3/7] and written to .env.
 
 # ─────────────────────────────────────────────────────────────────────────────
 section "[3/7] Configuration..."
@@ -750,6 +700,14 @@ echo
 if $USE_CODEX; then
   prompt_field "$ENV_FILE" "ZAI_CODING_PLAN_API_KEY" "Z.ai GLM Coding Plan API key" \
     "Only for codex agents with a zai/ model. Plan terms: personal use only, never on an agent that serves other people. Press Enter to skip." n y
+fi
+
+# Gemini (Antigravity CLI): a paid Gemini API key and nothing else. Each gemini agent needs an Env
+# Ref named GEMINI_API_KEY (provisioning refuses one without it). An existing value is kept. See
+# docs/providers/gemini.md.
+if $USE_GEMINI; then
+  prompt_field "$ENV_FILE" "GEMINI_API_KEY" "Gemini API key" \
+    "A paid Gemini API key (https://aistudio.google.com/apikey). Give each gemini agent an Env Ref named GEMINI_API_KEY in the dashboard; see docs/providers/gemini.md." y y
 fi
 
 # CTO agent name — used by docker-compose to wire FleetWorkflows__CtoAgent
@@ -958,22 +916,11 @@ else
     chmod 600 "$FLEET_BASE_DIR/.codex-credentials.json"
   fi
 fi
-if $USE_GEMINI; then
-  if ! $DRY_RUN; then
-    cp "$HOME/.gemini/oauth_creds.json" "$FLEET_BASE_DIR/.gemini-credentials.json"
-    chmod 600 "$FLEET_BASE_DIR/.gemini-credentials.json"
-    ok "Gemini credentials → $FLEET_BASE_DIR/.gemini-credentials.json"
-    extract_gemini_oauth_constants
-  else
-    echo -e "  ${YELLOW}[dry-run]${NC} Would copy ~/.gemini/oauth_creds.json → $FLEET_BASE_DIR/.gemini-credentials.json"
-    echo -e "  ${YELLOW}[dry-run]${NC} Would extract OAUTH_CLIENT_ID/SECRET from @google/gemini-cli bundle → $ENV_FILE"
-  fi
-else
-  # Placeholder so the compose bind-mount doesn't fail
-  if ! $DRY_RUN && [[ ! -f "$FLEET_BASE_DIR/.gemini-credentials.json" ]]; then
-    printf '{}' > "$FLEET_BASE_DIR/.gemini-credentials.json"
-    chmod 600 "$FLEET_BASE_DIR/.gemini-credentials.json"
-  fi
+# Gemini has no credential file any more (an API key in .env instead). The compose file still
+# mounts this path, so a placeholder keeps the bind mount from failing.
+if ! $DRY_RUN && [[ ! -f "$FLEET_BASE_DIR/.gemini-credentials.json" ]]; then
+  printf '{}' > "$FLEET_BASE_DIR/.gemini-credentials.json"
+  chmod 600 "$FLEET_BASE_DIR/.gemini-credentials.json"
 fi
 
 # Copy seed.example.json → $FLEET_BASE_DIR/seed.json if missing
@@ -1190,15 +1137,12 @@ elif $DRY_RUN; then
   if $USE_CODEX; then
     echo -e "  ${YELLOW}[dry-run]${NC} Would POST http://localhost:3600/api/schedules (auth-token-refresh-codex-30m)"
   fi
-  if $USE_GEMINI; then
-    echo -e "  ${YELLOW}[dry-run]${NC} Would POST http://localhost:3600/api/schedules (auth-token-refresh-gemini-30m)"
-  fi
 else
   ORCH_URL="http://localhost:3600"
   ORCH_TOKEN=$(read_env_var "$ENV_FILE" "ORCHESTRATOR_AUTH_TOKEN")
 
   create_refresh_schedule() {
-    local provider="$1"     # "claude" | "codex" | "gemini"
+    local provider="$1"     # "claude" | "codex" (gemini uses an API key: nothing to refresh)
     local schedule_id="auth-token-refresh-${provider}-30m"
     local payload
     payload=$(cat <<EOF
@@ -1233,7 +1177,6 @@ EOF
 
   if $USE_CLAUDE; then create_refresh_schedule "claude"; fi
   if $USE_CODEX;  then create_refresh_schedule "codex";  fi
-  if $USE_GEMINI; then create_refresh_schedule "gemini"; fi
 fi
 
 echo

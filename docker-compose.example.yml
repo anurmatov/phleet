@@ -18,7 +18,7 @@
 # setup.sh, make sure the following files exist under ${FLEET_BASE_DIR}:
 #   .claude-credentials.json  — copy of ~/.claude/.credentials.json
 #   .codex-credentials.json   — copy of ~/.codex/auth.json (if using codex)
-#   .gemini-credentials.json  — copy of ~/.gemini/oauth_creds.json (if using gemini)
+#   .gemini-credentials.json  — an empty placeholder; gemini agents use GEMINI_API_KEY instead
 
 services:
 
@@ -369,9 +369,8 @@ services:
       # If you're not using codex, create an empty placeholder file:
       #   touch ${FLEET_BASE_DIR}/.codex-credentials.json
       - ${FLEET_BASE_DIR}/.codex-credentials.json:/root/.codex/auth.json
-      # Gemini credentials — copied by setup.sh from ~/.gemini/oauth_creds.json.
-      # Mounted read-write so AuthTokenRefreshWorkflow can write refreshed access tokens.
-      # If you're not using gemini, create an empty placeholder file:
+      # The retired Gemini CLI sign-in. Gemini agents now use GEMINI_API_KEY, and setup.sh only
+      # creates this as an empty placeholder so the mount does not fail:
       #   touch ${FLEET_BASE_DIR}/.gemini-credentials.json
       - ${FLEET_BASE_DIR}/.gemini-credentials.json:/root/.gemini/oauth_creds.json
       # The bridge's state directory: #488's record of workflow failures not yet delivered (notifier
@@ -408,13 +407,9 @@ services:
       # Set only if you want the fleet to auto-refresh Claude/Codex/Gemini tokens.
       - AuthTokenRefresh__ClaudeClientId=${AUTHTOKENREFRESH__CLAUDECLIENTID:-}
       - AuthTokenRefresh__CodexClientId=${AUTHTOKENREFRESH__CODEXCLIENTID:-}
-      # Gemini OAuth installed-app constants — extracted by setup.sh from the host's
-      # @google/gemini-cli npm bundle (the CLI ships these in plaintext; they're public
-      # OAuth identifiers, not cryptographic secrets). RefreshGeminiAsync reads them to
-      # call https://oauth2.googleapis.com/token; without them the workflow throws a
-      # non-retryable failure on every gemini refresh. Empty when gemini provider is
-      # not selected — RefreshGeminiAsync is only invoked from auth-token-refresh-gemini-30m
-      # which itself only exists if setup.sh saw USE_GEMINI=true.
+      # Gemini OAuth installed-app constants for the retired Gemini CLI sign-in. setup.sh no
+      # longer extracts them or creates the auth-token-refresh-gemini-30m schedule (gemini agents
+      # use GEMINI_API_KEY), so these stay empty unless an older install set them.
       - AuthTokenRefresh__GeminiClientId=${AUTHTOKENREFRESH__GEMINICLIENTID:-}
       - AuthTokenRefresh__GeminiClientSecret=${AUTHTOKENREFRESH__GEMINICLIENTSECRET:-}
     mem_limit: 256m

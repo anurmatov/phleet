@@ -2,6 +2,16 @@
 
 Read the note that applies before upgrading an existing installation. Day-to-day upgrading is `./upgrade.sh`, described in the [setup guide](../setup.md#upgrade-after-pulling-new-code).
 
+## Antigravity API-key launch removed
+
+Start and restart now verify that the inspected container has the expected read-only
+`/app/appsettings.json` bind, backed by the same `Provisioning:BaseDir` path on the Docker host
+and visible to the orchestrator. If an older Claude or Codex container lacks this layout,
+reprovision it with the current layout before starting it. Reprovisioning a saved Antigravity
+(`gemini`) record still refuses until subscription qualification passes; changing the saved
+provider alone does not let you start the old container. See the
+[Antigravity migration notes](../providers/gemini.md).
+
 ## Mandatory signed MCP identity
 
 Before strict binaries, migrate on `2a338668893527017fbaf77781906e9a9bb141ab` (PR610) or a later

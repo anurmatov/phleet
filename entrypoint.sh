@@ -123,6 +123,7 @@ if [ -d "$FLEET_SECRETS_SSH" ]; then
     echo "Secret placeholders: SSH keys are used through $FLEET_SECRETS_SSH/agent.sock."
 fi
 
+# phleet:provider-credentials
 if [ "$PROVIDER" = "codex" ]; then
     if [ "$HOSTED_PROVIDER" = "true" ]; then
         # A hosted-provider agent holds no OpenAI credential (#335 D6). /root/.codex persists in the

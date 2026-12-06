@@ -1,6 +1,7 @@
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Services;
 using Fleet.Orchestrator.Services.Push;
+using Fleet.Shared;
 using Microsoft.EntityFrameworkCore;
 
 namespace Fleet.Orchestrator.Application;
@@ -61,6 +62,9 @@ public sealed class AgentLifecycle(
         if (agent is null)
             return WriteFaults.NotFound("agent_not_registered", $"Agent '{agentName}' not found in registry");
 
+        if ((await ReadStoredAgentAsync(agentName))?.Provider == AgentProviders.Gemini)
+            return AntigravityBlocked();
+
         var containerName = agent.ContainerName ?? agentName;
         if (!await docker.StartContainerAsync(containerName))
             return WriteFaults.Failed("docker_failed", $"Failed to start container '{containerName}' — check orchestrator logs");
@@ -75,14 +79,11 @@ public sealed class AgentLifecycle(
     /// </summary>
     public async Task<WriteOutcome<ContainerAction>> RestartAsync(string agentName)
     {
-        var containerName = registry.Get(agentName)?.ContainerName;
-        if (containerName is null)
-        {
-            using var scope = scopes.CreateScope();
-            var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
-            var stored = db is null ? null : await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Name == agentName);
-            containerName = stored?.ContainerName;
-        }
+        var stored = await ReadStoredAgentAsync(agentName);
+        if (stored?.Provider == AgentProviders.Gemini)
+            return AntigravityBlocked();
+
+        var containerName = registry.Get(agentName)?.ContainerName ?? stored?.ContainerName;
 
         if (containerName is null)
             return WriteFaults.NotFound("agent_not_found", $"Agent '{agentName}' not found in registry or DB");
@@ -93,6 +94,16 @@ public sealed class AgentLifecycle(
         registry.InvalidateReply(agentName);
         return WriteOutcome<ContainerAction>.Ok(new ContainerAction(containerName));
     }
+
+    private async Task<Agent?> ReadStoredAgentAsync(string agentName)
+    {
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
+        return db is null ? null : await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Name == agentName);
+    }
+
+    private static WriteFault AntigravityBlocked() =>
+        WriteFaults.Invalid("antigravity_subscription_unqualified", AgentProviders.AntigravityUnavailable);
 
     /// <summary>What Docker says about a container now. Read-only; null when it cannot say.</summary>
     public Task<string?> DescribeContainerAsync(string containerName) => docker.GetContainerStatusAsync(containerName);
@@ -112,8 +123,11 @@ public sealed class AgentLifecycle(
         if (string.IsNullOrWhiteSpace(instructionName))
             return WriteFaults.Invalid("instruction_name_required", "instructionName is required");
 
-        if (!await db.Agents.AsNoTracking().AnyAsync(a => a.Name == agentName))
+        var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Name == agentName);
+        if (agent is null)
             return WriteFaults.AgentNotFound(agentName);
+        if (agent.Provider == AgentProviders.Gemini)
+            return AntigravityBlocked();
 
         var instruction = await db.Instructions.Include(i => i.Versions).FirstOrDefaultAsync(i => i.Name == instructionName);
         if (instruction is null)

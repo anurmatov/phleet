@@ -218,7 +218,6 @@ public class ContainerProvisioningServiceTests
 
     [Theory]
     [InlineData("claude")]
-    [InlineData("gemini")]
     public void GenerateAppsettingsJson_NonCodexAgent_NoAutoGrantsInAllowedTools(string provider)
     {
         // claude/gemini get their baseline grants via settings.json (GenerateSettingsJson).
@@ -257,7 +256,6 @@ public class ContainerProvisioningServiceTests
     [InlineData("codex", "gpt-5.4", false, null)]
     [InlineData("codex", "ollama/gpt-oss:20b", false, null)]
     [InlineData("claude", "zai/glm-5.3", false, null)]
-    [InlineData("gemini", "zai/glm-5.3", false, null)]
     public void GenerateAppsettingsJson_EmitsHostedProviderFlags(
         string provider, string model, bool expectedHosted, string? expectedKeyEnv)
     {
@@ -395,18 +393,11 @@ public class ContainerProvisioningServiceTests
         Assert.DoesNotContain(binds, b => b.Contains("/root/.gemini", StringComparison.Ordinal));
     }
 
-    /// <summary>
-    /// A gemini agent runs the Antigravity CLI with an API key from its environment: its binds are
-    /// the common ones plus its CLI home as a host directory, and no credential file, whatever the
-    /// host holds.
-    /// </summary>
     [Fact]
-    public void BuildBinds_GeminiAgent_GetsItsCliHomeAsAHostDirectory_AndNoCredentialFile_EvenWhenTheHostFileExists()
+    public void BlockedGeminiHasNoProviderProfileOrCredentialBind()
     {
         var binds = BindsWithAllHostCredentialFiles(MinimalAgent("agolden", "gemini"));
-
-        Assert.Equal(MainBinds("./workspaces/fleet-agolden/gemini:/root/.gemini"), binds);
-        Assert.Equal("./workspaces/fleet-agolden/gemini:/root/.gemini", ContainerSpecBuilder.GeminiHomeBind("fleet-agolden"));
+        Assert.DoesNotContain(binds, b => b.Contains("/root/.gemini", StringComparison.Ordinal));
         Assert.DoesNotContain(binds, b => b.Contains("credentials", StringComparison.Ordinal));
         Assert.DoesNotContain(binds, b => b.Contains("oauth_creds", StringComparison.Ordinal));
     }
@@ -455,7 +446,6 @@ public class ContainerProvisioningServiceTests
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]
-    [InlineData("gemini")]
     public void GenerateAppsettingsJson_AgentsWithoutTheField_DifferFromMainOnlyByOneNullLine(string provider)
     {
         const string addedLine = "    \"AnthropicBaseUrl\": null,\n";
@@ -492,7 +482,6 @@ public class ContainerProvisioningServiceTests
     [Theory]
     // V1 — a hand-edited row: the field left behind on a provider change.
     [InlineData("codex", "qwen3.8:27b-agent", LocalUrl, null, "must be ollama/<tag> or lmstudio/<tag>")]
-    [InlineData("gemini", "qwen3.8:27b-agent", LocalUrl, null, "Local model runs on claude or codex")]
     // V2, V3
     [InlineData("claude", "qwen3.8:27b-agent", "http://inference-host:11434/v1", null, "has a path")]
     [InlineData("claude", "qwen3.8:27b-agent", "  ", null, "has surrounding whitespace")]
@@ -614,7 +603,6 @@ public class ContainerProvisioningServiceTests
     [InlineData("claude", "qwen3.8-flash-next", "http://inference-host:8000", "xhigh")]
     [InlineData("codex", "ollama/qwen3.8-flash-next", "http://inference-host:8000", "none")]
     [InlineData("codex", "zai/glm-5.3", null, "high")]
-    [InlineData("gemini", "gemini-2.5-pro", null, null)]
     [InlineData("", "claude-opus-5-5", null, null)]
     public void DescribeProviderPreflightFault_IgnoresEveryOtherProvider_EvenWithACredentialMount(
         string provider, string model, string? url, string? effort)

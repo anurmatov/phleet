@@ -23,7 +23,7 @@ public class McpHeaderEnvTests
     private const string KeyValue = "synthetic-key-value-3f9e1a";
     private const string SecretValue = "synthetic-secret-value-c07d52";
     private const string PlainValue = "synthetic-plain-value-8b44e0";
-    private const string GeminiKeyRef = ProvisioningFaults.GeminiApiKeyEnvRef;
+    private const string GeminiKeyRef = "GEMINI_API_KEY";
     private const string GeminiKeyValue = "synthetic-gemini-key-51ce07";
 
     /// <summary>The variable the native acceptance script sets to receive the fixture (A7).</summary>
@@ -224,10 +224,10 @@ public class McpHeaderEnvTests
     /// references as that provision's placeholders, the unbound one as its captured value.
     /// </summary>
     [Fact]
-    public async Task A_gemini_agent_with_mapped_headers_provisions_and_gets_what_claude_and_codex_get()
+    public async Task Claude_and_codex_receive_the_same_mapped_headers()
     {
         var rendered = new Dictionary<string, string>();
-        foreach (var provider in new[] { "claude", "codex", "gemini" })
+        foreach (var provider in new[] { "claude", "codex" })
         {
             await using var harness = await StartAsync(db =>
             {
@@ -255,10 +255,9 @@ public class McpHeaderEnvTests
                 .Replace(EnvOf(body, KeyAlias), "<key-placeholder>").Replace(EnvOf(body, SecretRef), "<secret-placeholder>");
         }
 
-        Assert.Equal(rendered["claude"], rendered["gemini"]);
-        Assert.Equal(rendered["codex"], rendered["gemini"]);
-        Assert.Contains("\"X-Plain-Token\": \"" + PlainValue + "\"", rendered["gemini"]);
-        Assert.Contains("fa1.agent.agent1.", rendered["gemini"]);
+        Assert.Equal(rendered["codex"], rendered["claude"]);
+        Assert.Contains("\"X-Plain-Token\": \"" + PlainValue + "\"", rendered["claude"]);
+        Assert.Contains("fa1.agent.agent1.", rendered["claude"]);
     }
 
     [Theory]
@@ -286,8 +285,8 @@ public class McpHeaderEnvTests
         { "dangling", McpHeaderMappings.RefMissing },
         { "missing-value", McpHeaderMappings.ValueMissing },
         { "nul-value", McpHeaderMappings.ValueMissing },
-        // A switch to gemini no longer loses the headers: what it lacks is the agent's API key.
-        { "gemini-without-its-key", ProvisioningFaults.GeminiApiKeyMissing },
+        // A switch to gemini is refused before applying header mappings.
+        { "gemini-without-its-key", "antigravity_subscription_unqualified" },
         { "sse", McpHeaderMappings.Unsupported },
         { "other-host", McpHeaderMappings.BindingMismatch },
         { "other-header", McpHeaderMappings.BindingMismatch },

@@ -81,7 +81,7 @@ ENV FLEET_BUILD_COMMIT=$GIT_COMMIT
 
 COPY --from=build /app .
 
-# Antigravity CLI (agy): what a gemini agent runs, with a Gemini API key. A closed binary from the
+# Pinned Antigravity CLI (agy) for offline compatibility checks. A closed binary from the
 # pinned GitHub release. The sha256 values of the two release archives live here, never fetched
 # from the same release at build time; a new AGY_CLI_VERSION needs both values replaced with it,
 # and `bash tests/antigravity-cli/run.sh` (which reads the version and the two values from here)
@@ -99,8 +99,7 @@ RUN ARCH="$(dpkg --print-architecture)" && \
     install -m 0755 /tmp/antigravity /usr/local/bin/agy && \
     rm -f /tmp/agy.tar.gz /tmp/antigravity
 # The CLI replaces itself in the background when a newer release is out, and root can always write
-# /usr/local/bin. This is its own switch (only the value "true" works); GeminiExecutor sets it on
-# every process too. Without it the pin above holds only until the first start.
+# /usr/local/bin. This is its own switch (only the value "true" works).
 ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 RUN ACTUAL_AGY_VERSION="$(agy --version)" && \
     echo "Installed agy ${ACTUAL_AGY_VERSION}" && \

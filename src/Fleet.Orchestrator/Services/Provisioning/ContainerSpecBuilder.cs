@@ -59,6 +59,9 @@ internal static class ContainerSpecBuilder
         Agent agent, Dictionary<string, string> envValues, string whisperServiceUrl, string kokoroServiceUrl,
         IReadOnlyCollection<SecretBinding> bindings, SecretPlan secrets, bool usageEnabled = false)
     {
+        if (agent.Provider == AgentProviders.Gemini)
+            return []; // A blocked provider has no environment, including legacy secret refs.
+
         var env = new List<string>();
 
         // Secret refs from DB — resolve values from .env if available
@@ -160,14 +163,7 @@ internal static class ContainerSpecBuilder
         {
             case AgentProviders.Gemini:
             {
-                // The Antigravity CLI's home: its conversations, and what the agent writes there at
-                // start (the MCP configuration and the instruction rules). A host directory beside
-                // the claude and codex homes above, so it survives a reprovision. Gemini agents
-                // only: every other agent keeps the binds it had.
-                //
-                // No credential file is mounted, whatever is on the host: the CLI authenticates
-                // with the GEMINI_API_KEY Env Ref (ProvisioningFaults.DescribeGeminiApiKeyFault).
-                binds.Add(GeminiHomeBind(containerName));
+                // The subscription runtime owns its profile; Fleet does not mount it.
                 break;
             }
             case AgentProviders.Codex:
@@ -209,15 +205,11 @@ internal static class ContainerSpecBuilder
         return AppendCredentialMounts(agent, binds);
     }
 
-    /// <summary>Where the Antigravity CLI keeps its state in a gemini agent's container.</summary>
+    /// <summary>The legacy container path used to locate existing Antigravity session files.</summary>
     internal const string GeminiHome = "/root/.gemini";
 
-    /// <summary>The directory below <c>workspaces/{container}</c> mounted as <see cref="GeminiHome"/>.</summary>
+    /// <summary>The legacy host directory below <c>workspaces/{container}</c>.</summary>
     internal const string GeminiHomeHostDirectory = "gemini";
-
-    /// <summary>The writable bind of a gemini agent's CLI home, gemini agents only.</summary>
-    internal static string GeminiHomeBind(string containerName) =>
-        $"./workspaces/{containerName}/{GeminiHomeHostDirectory}:{GeminiHome}";
 
     /// <summary>The read-only bind of <c>.generated/codex-root.toml</c> (#460), codex agents only.</summary>
     internal static string CodexRootTomlBind(string containerName) =>

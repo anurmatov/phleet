@@ -40,15 +40,10 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/
 
 The MCP tool takes the same word: `reprovision_agent agent_name=<agent> session=fresh`. The orchestrator removes `workspaces/<container>/.fleet/session.json` after the old container is gone and before the new one starts. If it answers `session_file_not_removed`, the old container was removed and no new one was started: remove that file under the fleet base directory and reprovision again. Changed instructions start a new session without any of this. Creating an agent removes that file as well, so a new agent never resumes the conversation of a deleted agent that had the same name; `provision_agent` after `deprovision_agent` keeps it.
 
-## A gemini agent does not start, or refuses its turns
+## Antigravity startup refuses
 
-A gemini agent runs Google's Antigravity CLI with a Gemini API key; there is no Google sign-in and no credential file to refresh.
-
-- **`gemini_api_key_missing` at provision, or `GEMINI_API_KEY is not set` in the container log:** put the key in `./fleet/.env` as `GEMINI_API_KEY`, give the agent an Env Ref of that name, reprovision.
-- **A turn ends with "The turn was not started: the agent's instructions are … bytes":** the CLI would cut instructions that long, so the agent refuses. The limit is 56,000 bytes including any `GEMINI.md` / `AGENTS.md` in the work directory.
-- **A turn ends with "The message is … bytes":** one message may be at most 190,000 bytes.
-
-See `docs/providers/gemini.md` for full details.
+`antigravity_subscription_unqualified` means Fleet no longer starts the old API-key path and
+subscription ACP is not yet available. A key will not fix this; see [migration limits](providers/gemini.md).
 
 ## Telegram returns 409 Conflict at startup
 

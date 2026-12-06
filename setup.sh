@@ -510,22 +510,19 @@ section "[2/7] AI Provider Auth..."
 echo "  Which AI provider(s) do you want to use?"
 echo "    1) claude"
 echo "    2) codex"
-echo "    3) gemini (Antigravity CLI with a paid Gemini API key)"
-echo "       See docs/providers/gemini.md before selecting Gemini."
+echo "    3) unavailable (Antigravity subscription qualification pending)"
 echo "    4) claude + codex"
-echo "    5) claude + gemini"
 echo "  Local models (Claude local, Codex local) are set per agent in the dashboard — see docs/providers/local-models.md."
 read -rp "  Choice [1]: " provider_choice
 provider_choice="${provider_choice:-1}"
 
-USE_CLAUDE=false; USE_CODEX=false; USE_GEMINI=false
+USE_CLAUDE=false; USE_CODEX=false
 case "$provider_choice" in
   1) USE_CLAUDE=true ;;
   2) USE_CODEX=true ;;
-  3) USE_GEMINI=true ;;
   4) USE_CLAUDE=true; USE_CODEX=true ;;
-  5) USE_CLAUDE=true; USE_GEMINI=true ;;
-  *) fail "Invalid choice — enter 1–5"; exit 1 ;;
+  3|5) fail "Antigravity API-key mode was removed; subscription ACP is not available."; exit 1 ;;
+  *) fail "Invalid choice — enter 1, 2 or 4"; exit 1 ;;
 esac
 
 # Set by check_creds_claude — path to a readable credentials JSON file
@@ -624,8 +621,6 @@ check_creds_codex() {
 
 if $USE_CLAUDE;  then check_creds_claude;  fi
 if $USE_CODEX;   then check_creds_codex;   fi
-# Gemini needs no sign-in: a gemini agent runs the Antigravity CLI with a Gemini API key, asked
-# for in [3/7] and written to .env.
 
 # ─────────────────────────────────────────────────────────────────────────────
 section "[3/7] Configuration..."
@@ -700,14 +695,6 @@ echo
 if $USE_CODEX; then
   prompt_field "$ENV_FILE" "ZAI_CODING_PLAN_API_KEY" "Z.ai GLM Coding Plan API key" \
     "Only for codex agents with a zai/ model. Plan terms: personal use only, never on an agent that serves other people. Press Enter to skip." n y
-fi
-
-# Gemini (Antigravity CLI): a paid Gemini API key and nothing else. Each gemini agent needs an Env
-# Ref named GEMINI_API_KEY (provisioning refuses one without it). An existing value is kept. See
-# docs/providers/gemini.md.
-if $USE_GEMINI; then
-  prompt_field "$ENV_FILE" "GEMINI_API_KEY" "Gemini API key" \
-    "A paid Gemini API key (https://aistudio.google.com/apikey). Give each gemini agent an Env Ref named GEMINI_API_KEY in the dashboard; see docs/providers/gemini.md." y y
 fi
 
 # CTO agent name — used by docker-compose to wire FleetWorkflows__CtoAgent
@@ -1142,7 +1129,7 @@ else
   ORCH_TOKEN=$(read_env_var "$ENV_FILE" "ORCHESTRATOR_AUTH_TOKEN")
 
   create_refresh_schedule() {
-    local provider="$1"     # "claude" | "codex" (gemini uses an API key: nothing to refresh)
+    local provider="$1"     # "claude" | "codex"
     local schedule_id="auth-token-refresh-${provider}-30m"
     local payload
     payload=$(cat <<EOF

@@ -183,14 +183,13 @@ public sealed class JournalProvisioningTests
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]
-    [InlineData("gemini")]
     public async Task Every_known_provider_gets_the_journal_endpoint_with_its_read_token(string provider)
     {
         await using var harness = ProvisioningHarness.Create(new Dictionary<string, string?>
         {
             ["Journal:TokenKey"] = Key,
         });
-        File.AppendAllText(harness.EnvFile, $"{ProvisioningFaults.GeminiApiKeyEnvRef}=synthetic-gemini-api-key\n");
+        File.AppendAllText(harness.EnvFile, $"{"GEMINI_API_KEY"}=synthetic-gemini-api-key\n");
         await harness.SeedAsync(db =>
         {
             var agent = Agent(provider);
@@ -201,7 +200,7 @@ public sealed class JournalProvisioningTests
                 Url = "http://fleet-comms:8082/mcp",
             });
             if (provider == "gemini")
-                agent.EnvRefs.Add(new AgentEnvRef { EnvKeyName = ProvisioningFaults.GeminiApiKeyEnvRef });
+                agent.EnvRefs.Add(new AgentEnvRef { EnvKeyName = "GEMINI_API_KEY" });
             db.Agents.Add(agent);
         });
 

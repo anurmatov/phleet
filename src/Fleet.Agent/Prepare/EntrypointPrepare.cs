@@ -142,6 +142,12 @@ public static partial class EntrypointPrepare
 
         // PV1 (#386): an unknown provider fails closed. It used to fall through to the Claude branch
         // and receive Claude credentials in a container where the model drives a shell.
+        if (agent.Provider == AgentProviders.Gemini)
+        {
+            stderr.WriteLine($"ERROR: {AgentProviders.AntigravityUnavailable}");
+            return 1;
+        }
+
         if (AgentProviders.DescribeFault(agent.Provider) is { } fault)
         {
             stderr.WriteLine($"ERROR: {fault}");

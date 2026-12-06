@@ -64,7 +64,6 @@ public static class AgentHostRegistration
         services.AddSingleton<UsageReporter>();
         services.AddSingleton<ClaudeExecutor>();
         services.AddSingleton<CodexExecutor>();
-        services.AddSingleton<GeminiExecutor>();
 
         // Hosted provider (#335 D4/D5). Keyed off the orchestrator-emitted flag, the same value
         // entrypoint.sh read to decide whether to hand a key over. Absent, nothing is constructed
@@ -86,7 +85,7 @@ public static class AgentHostRegistration
             {
                 null or "" or AgentProviders.Claude => sp.GetRequiredService<ClaudeExecutor>(),
                 AgentProviders.Codex => sp.GetRequiredService<CodexExecutor>(),
-                AgentProviders.Gemini => sp.GetRequiredService<GeminiExecutor>(),
+                AgentProviders.Gemini => throw new InvalidOperationException(AgentProviders.AntigravityUnavailable),
                 _ => throw new InvalidOperationException(AgentProviders.UnknownProviderText(provider)),
             };
         });
@@ -98,18 +97,6 @@ public static class AgentHostRegistration
 
         return services;
     }
-
-    /// <summary>
-    /// A gemini agent runs the Antigravity CLI with a Gemini API key the CLI reads from
-    /// <c>GEMINI_API_KEY</c>. Without one no turn can make a request, so the agent does not start
-    /// (<c>entrypoint.sh</c> stops earlier with the same message). The value is never part of the text.
-    /// </summary>
-    internal static string? DescribeGeminiKeyFault(AgentOptions agent, Func<string, string?> environmentReader) =>
-        AgentProviders.Normalize(agent.Provider) == AgentProviders.Gemini
-        && string.IsNullOrWhiteSpace(environmentReader(GeminiExecutor.ApiKeyVariable))
-            ? $"{GeminiExecutor.ApiKeyVariable} is not set: a gemini agent needs a Gemini API key in its environment "
-                + $"(an Env Ref named {GeminiExecutor.ApiKeyVariable})"
-            : null;
 
     /// <summary>
     /// Startup configuration gate, run by <c>Program.cs</c> against the built host before
@@ -164,6 +151,8 @@ public static class AgentHostRegistration
         // PV1 first: an unknown provider must not reach any check written for a known one.
         if (AgentProviders.DescribeFault(agent.Provider) is { } providerFault)
             Fail(providerFault);
+        if (agent.Provider == AgentProviders.Gemini)
+            Fail(AgentProviders.AntigravityUnavailable);
 
         if (DescribeHostedProviderFault(services, agent) is { } hostedFault)
             Fail(hostedFault);
@@ -179,9 +168,6 @@ public static class AgentHostRegistration
         if ((services.GetService<IConfiguration>()?.GetSection(JournalOptions.Section).Get<JournalOptions>()
             ?? services.GetService<IOptions<JournalOptions>>()?.Value)?.DescribeFault() is { } journalFault)
             Fail(journalFault);
-
-        if (DescribeGeminiKeyFault(agent, environmentReader ?? Environment.GetEnvironmentVariable) is { } keyFault)
-            Fail(keyFault);
 
         if (agent.Provider != "codex")
             return;

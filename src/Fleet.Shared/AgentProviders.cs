@@ -29,6 +29,9 @@ public static class AgentProviders
     public static string? DescribeFault(string? provider) =>
         IsKnown(provider) ? null : UnknownProviderText(provider!);
 
+    public const string AntigravityUnavailable =
+        "antigravity_subscription_unqualified: Antigravity API-key mode was removed; subscription ACP is unavailable pending #635.";
+
     public static string UnknownProviderText(string provider) =>
         $"Unknown provider '{provider}'; use claude, codex or gemini.";
 }

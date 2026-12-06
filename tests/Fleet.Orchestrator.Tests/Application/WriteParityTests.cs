@@ -636,6 +636,18 @@ public sealed class WriteParityTests : IAsyncLifetime
         return await read(scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>());
     }
 
+    [Theory]
+    [InlineData("start", true)]
+    [InlineData("restart", true)]
+    [InlineData("restart", false)]
+    public async Task LegacyGeminiCannotStartOrRestartAnExistingContainer(string action, bool register)
+    {
+        await SeedAgentAsync("gemini-old", a => a.Provider = "gemini", register);
+        var result = await _client.PostAsync($"/api/agents/gemini-old/{action}", null);
+        Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+        Assert.Contains("antigravity_subscription_unqualified", await result.Content.ReadAsStringAsync());
+    }
+
     private async Task SeedAgentAsync(string name, Action<Agent>? configure = null, bool register = false)
     {
         var agent = new Agent

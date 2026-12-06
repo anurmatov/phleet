@@ -48,7 +48,6 @@ public sealed class HarnessProvisioningTests
 
     [Theory]
     [InlineData("claude", "claude-opus-5-5")]
-    [InlineData("gemini", "gemini-2.5-pro")]
     public async Task OtherProviders_GetNoCodexRootToml(string provider, string model)
     {
         await using var h = await ProvisionAsync(provider, model, null);

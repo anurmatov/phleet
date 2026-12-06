@@ -611,36 +611,6 @@ public sealed class GeminiExecutorTests : IDisposable
         Assert.False(rows[0].TryGetProperty("cache_creation_tokens", out _));
     }
 
-    // ── the key gate ─────────────────────────────────────────────────────────
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("   ")]
-    public void AGeminiAgentWithoutAKey_DoesNotStart_AndTheFaultNamesTheVariable(string? value)
-    {
-        var agent = new AgentOptions { Name = "test", Role = "test", WorkDir = _workDir, Provider = "gemini" };
-
-        var fault = AgentHostRegistration.DescribeGeminiKeyFault(agent, name => name == "GEMINI_API_KEY" ? value : "other-value");
-
-        Assert.NotNull(fault);
-        Assert.StartsWith("GEMINI_API_KEY is not set", fault);
-    }
-
-    [Theory]
-    [InlineData("gemini", "synthetic-key-value", null)]
-    [InlineData("gemini", "fleet_placeholder_abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ", null)]
-    [InlineData("claude", null, null)]
-    [InlineData("codex", "", null)]
-    public void TheKeyGate_PassesAGeminiAgentWithAKey_AndEveryOtherProvider(string provider, string? value, string? expected)
-    {
-        var agent = new AgentOptions { Name = "test", Role = "test", WorkDir = _workDir, Provider = provider };
-
-        var fault = AgentHostRegistration.DescribeGeminiKeyFault(agent, _ => value);
-
-        Assert.Equal(expected, fault);
-    }
-
     // ── helpers ──────────────────────────────────────────────────────────────
 
     /// <summary>A stand-in script for one start: init, read the input, the result, exit 0.</summary>

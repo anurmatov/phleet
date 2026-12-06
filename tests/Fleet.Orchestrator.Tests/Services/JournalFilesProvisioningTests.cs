@@ -35,7 +35,6 @@ public sealed class JournalFilesProvisioningTests
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]
-    [InlineData("gemini")]
     [InlineData("codex", true)]
     public async Task ExplicitGrantAndCaptureEmitHeaderlessServerAndRuntimeReadToken(string provider, bool uppercaseGrant = false)
     {
@@ -56,7 +55,6 @@ public sealed class JournalFilesProvisioningTests
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]
-    [InlineData("gemini")]
     public async Task DisabledGrantEmitsNeitherListenerNorReadToken(string provider)
     {
         await using var harness = ProvisioningHarness.Create(Config);
@@ -70,10 +68,8 @@ public sealed class JournalFilesProvisioningTests
     [Theory]
     [InlineData("claude", true)]
     [InlineData("codex", true)]
-    [InlineData("gemini", true)]
     [InlineData("claude", false)]
     [InlineData("codex", false)]
-    [InlineData("gemini", false)]
     public async Task DisabledGrantKeepsEveryGeneratedFileByteIdentical(string provider, bool bot)
     {
         await using var harness = ProvisioningHarness.Create(Config);
@@ -105,8 +101,6 @@ public sealed class JournalFilesProvisioningTests
     [InlineData("claude", true)]
     [InlineData("codex", false)]
     [InlineData("codex", true)]
-    [InlineData("gemini", false)]
-    [InlineData("gemini", true)]
     public async Task SendGrantAndSwitch_EmitOnlyEffectiveKeys(string provider, bool cross)
     {
         await using var harness = ProvisioningHarness.Create(Config);

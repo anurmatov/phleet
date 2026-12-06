@@ -44,13 +44,13 @@ public sealed class AgentIdentityProvisioningTests
             new() { McpName = "example", Url = "https://mcp.example.test/mcp", TransportType = "http" },
         ],
         // A gemini agent signs in with its API key, an Env Ref like any other.
-        EnvRefs = provider == "gemini" ? [new() { EnvKeyName = ProvisioningFaults.GeminiApiKeyEnvRef }] : [],
+        EnvRefs = provider == "gemini" ? [new() { EnvKeyName = "GEMINI_API_KEY" }] : [],
     };
 
     private static async Task<ProvisioningHarness> StartAsync(Agent agent, bool withKey = true)
     {
         var harness = ProvisioningHarness.Create(withKey ? WithKey : new Dictionary<string,string?> { ["AgentIdentity:Key"] = "" });
-        File.AppendAllText(harness.EnvFile, $"{ProvisioningFaults.GeminiApiKeyEnvRef}=synthetic-gemini-api-key\n");
+        File.AppendAllText(harness.EnvFile, $"{"GEMINI_API_KEY"}=synthetic-gemini-api-key\n");
         await harness.SeedAsync(db => db.Agents.Add(agent));
         return harness;
     }
@@ -66,7 +66,6 @@ public sealed class AgentIdentityProvisioningTests
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]
-    [InlineData("gemini")]
     public async Task AnAgent_IsGivenItsToken_OnEachOfTheFleetsOwnServers(string provider)
     {
         await using var harness = await StartAsync(NewAgent(provider));
@@ -97,7 +96,6 @@ public sealed class AgentIdentityProvisioningTests
 
     [Theory]
     [InlineData("codex")]
-    [InlineData("gemini")]
     public async Task AnAgentThatSendsHeaders_IsToldSo_OrItWouldSkipTheServers(string provider)
     {
         // The agent leaves out a server that has headers unless Agent.McpHeaderSupport is set.
@@ -270,7 +268,6 @@ public sealed class AgentIdentityProvisioningTests
     }
 
     [Theory]
-    [InlineData("gemini", "agent.with.dots", "agent_identity_subject_invalid")]
     [InlineData("claude", "agent.with.dots", "agent_identity_subject_invalid")]
     public async Task MandatoryIdentity_UnsignableCallerKeepsOldContainer(string provider, string name, string fault)
     {

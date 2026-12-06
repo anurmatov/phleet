@@ -7,7 +7,7 @@ namespace Fleet.Orchestrator.Tests.Services;
 /// <summary>
 /// Provider removal leaves the remaining agents' generated output byte for byte as
 /// it was. Claude cloud (also with an empty provider), claude local, codex cloud, codex local,
-/// hosted codex and gemini each go through <see cref="Fleet.Orchestrator.Services.ContainerProvisioningService.ProvisionAsync"/>,
+/// and hosted codex each go through <see cref="Fleet.Orchestrator.Services.ContainerProvisioningService.ProvisionAsync"/>,
 /// and the generated <c>appsettings.json</c>, <c>settings.json</c>, <c>.mcp.json</c> (as
 /// <c>mcp.json</c>), the container environment and the binds must equal the fixtures.
 /// </summary>
@@ -41,7 +41,7 @@ public class ProviderGoldenTests
     internal const string ContainerName = "fleet-agent-golden";
 
     public static TheoryData<string> Configs =>
-        ["claude-cloud", "claude-empty", "claude-local", "codex-cloud", "codex-local", "codex-hosted", "gemini"];
+        ["claude-cloud", "claude-empty", "claude-local", "codex-cloud", "codex-local", "codex-hosted"];
 
     internal static readonly string[] Files = ["appsettings.json", "settings.json", "mcp.json", "env.txt", "binds.txt"];
 

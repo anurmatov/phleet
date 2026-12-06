@@ -21,6 +21,13 @@ if (args.Length > 0 && args[0] == Fleet.Agent.Prepare.EntrypointPrepare.Command)
     return;
 }
 
+// A local one-shot alternative to the automated agent host; real launch is still unqualified.
+if (args.Length > 0 && args[0] == AntigravityInteractiveTurn.Command)
+{
+    Environment.ExitCode = await AntigravityInteractiveTurn.RunConsoleAsync(args);
+    return;
+}
+
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddAgentCoreServices(builder.Configuration);

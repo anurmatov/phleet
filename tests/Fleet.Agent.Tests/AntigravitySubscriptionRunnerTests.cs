@@ -13,14 +13,23 @@ public sealed class AntigravitySubscriptionRunnerTests
 
     private const string End = """{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}""";
 
+    private static readonly DateTimeOffset Now = new(2030, 1, 1, 0, 0, 0, TimeSpan.Zero);
+    private static readonly TimeProvider Clock = new FixedClock();
     private static readonly AntigravitySubscriptionRunner.OfflineEvidence Eligible = new(
-        TrustedInstructions: true, ProSubscription: true, CreditsOff: true, IncludedQuota: 1);
+        TrustedInstructions: true, ProSubscription: true, CreditsOff: true, IncludedQuota: 1,
+        AccountGeneration: "fixture-account", ValidFrom: Now.AddMinutes(-1), ValidUntil: Now.AddMinutes(1));
+
+    private sealed class FixedClock(Func<DateTimeOffset>? utcNow = null) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow?.Invoke() ?? Now;
+    }
 
     [Fact]
-    public void RealLaunchIsUnconditionallyRefused()
+    public async Task RealLaunchIsUnconditionallyRefusedBeforeReadingTheTerminal()
     {
-        var error = Assert.Throws<InvalidOperationException>(AntigravitySubscriptionRunner.StartReal);
-        Assert.Equal("antigravity_subscription_unqualified", error.Message);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => AntigravityInteractiveTurn.RunAsync(
+            isTerminal: true, TextReader.Null, _ => throw new Exception("unexpected output")));
+        Assert.StartsWith("antigravity_subscription_unqualified", error.Message);
     }
 
     [Fact]
@@ -50,8 +59,52 @@ public sealed class AntigravitySubscriptionRunnerTests
     {
         using var requests = new StringWriter();
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            Run(Ready, requests, new(instructions, pro, creditsOff, quota)));
+            Run(Ready, requests, Eligible with
+            { TrustedInstructions = instructions, ProSubscription = pro, CreditsOff = creditsOff, IncludedQuota = quota }));
         Assert.Empty(Methods(requests));
+    }
+
+    [Theory]
+    [InlineData("different-account", false)]
+    [InlineData("fixture-account", true)]
+    [InlineData(null, false)]
+    public async Task ChangedUnknownOrExpiredAccountProofSendsNoPrompt(string? account, bool expired)
+    {
+        using var requests = new StringWriter();
+        var evidence = expired ? Eligible with { ValidUntil = Now } : Eligible;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(Ready, requests, evidence,
+            currentAccount: () => account));
+        Assert.Empty(Methods(requests));
+    }
+
+    [Fact]
+    public async Task AccountChangeDuringSessionSetupSendsNoPrompt()
+    {
+        using var requests = new StringWriter();
+        var checks = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Run(Ready, requests, Eligible,
+            currentAccount: () => ++checks == 1 ? "fixture-account" : "different-account"));
+        Assert.Equal(new[] { "initialize", "session/new" }, Methods(requests));
+    }
+
+    [Fact]
+    public async Task ProofExpiringDuringSessionSetupSendsNoPrompt()
+    {
+        using var requests = new StringWriter();
+        using var fromAgent = new StringReader(Ready);
+        var checks = 0;
+        var clock = new FixedClock(() => ++checks == 1 ? Now : Eligible.ValidUntil);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => RunEntry(fromAgent, requests, Eligible,
+            _ => { }, default, clock: clock));
+        Assert.Equal(new[] { "initialize", "session/new" }, Methods(requests));
+    }
+
+    [Fact]
+    public async Task NonInteractiveCallerDoesNotOpenTransport()
+    {
+        using var terminal = new StringReader("synthetic");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => AntigravityInteractiveTurn.RunAsync(
+            isTerminal: false, terminal, _ => { }, () => throw new Exception("unexpected transport")));
     }
 
     [Theory]
@@ -133,9 +186,8 @@ public sealed class AntigravitySubscriptionRunnerTests
         try
         {
             List<string> chunks = [];
-            Assert.Equal("end_turn", await AntigravitySubscriptionRunner.RunOfflineAsync(
-                child.StandardOutput, child.StandardInput, Eligible, "/synthetic", "synthetic",
-                chunks.Add, deadline.Token));
+            Assert.Equal("end_turn", await RunEntry(child.StandardOutput, child.StandardInput,
+                Eligible, chunks.Add, deadline.Token));
             Assert.Equal(new[] { "child" }, chunks);
             child.StandardInput.Close();
             await child.WaitForExitAsync(deadline.Token);
@@ -160,9 +212,15 @@ public sealed class AntigravitySubscriptionRunnerTests
 
     private static Task<string> Run(string input, StringWriter requests,
         AntigravitySubscriptionRunner.OfflineEvidence evidence, Action<string>? onText = null,
-        CancellationToken cancellation = default) =>
-        AntigravitySubscriptionRunner.RunOfflineAsync(new StringReader(input), requests, evidence,
-            "/synthetic", "synthetic", onText ?? (_ => { }), cancellation);
+        CancellationToken cancellation = default, Func<string?>? currentAccount = null) =>
+        RunEntry(new StringReader(input), requests, evidence, onText ?? (_ => { }), cancellation, currentAccount);
+
+    private static Task<string> RunEntry(TextReader fromAgent, TextWriter toAgent,
+        AntigravitySubscriptionRunner.OfflineEvidence evidence, Action<string> onText,
+        CancellationToken cancellation, Func<string?>? currentAccount = null, TimeProvider? clock = null) =>
+        AntigravityInteractiveTurn.RunAsync(isTerminal: true, new StringReader("synthetic\nnot a second turn"),
+            onText, () => new(fromAgent, toAgent, evidence, currentAccount ?? (() => "fixture-account"),
+                "/synthetic", clock ?? Clock), cancellation);
 
     private static string[] Methods(StringWriter requests) => requests.ToString()
         .Split('\n', StringSplitOptions.RemoveEmptyEntries)

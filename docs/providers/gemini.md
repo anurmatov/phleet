@@ -14,8 +14,14 @@ migration or service stop separately.
 
 ## Subscription ACP
 
+The local `gemini-interactive` command is separate from the agent host. It accepts no prompt
+argument or redirected input. In this release, even at a terminal it refuses before reading
+a prompt, launching the CLI or touching credentials. There is no automated, Telegram or
+configuration-driven route to the interactive runner.
+
 The offline runner exercises a fresh, single Neon High turn over the official ACP wire format.
-Synthetic tests cover streaming, cancellation and refusal without replay. The pinned binary
+Synthetic tests drive the same console entry and cover streaming, cancellation and refusal without
+replay, including changed accounts and expired proof. The pinned binary
 also completes an offline, signed-out ACP handshake with no model prompt; this does not qualify
 owner sign-in, credential isolation or billing. No settings can enable a real
 launch in this version. The intended native runtime owns its sign-in and credentials outside Fleet;

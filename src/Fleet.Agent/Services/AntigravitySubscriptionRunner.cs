@@ -3,26 +3,23 @@ using System.Text.Json;
 namespace Fleet.Agent.Services;
 
 /// <summary>
-/// Offline ACP turn driver. Not registered as an executor and has no process launcher.
+/// Offline ACP turn driver for the interactive console entry. No process launcher.
 /// A future qualified launcher would run the official <c>agy acp</c> on private stdio.
 /// </summary>
 internal static class AntigravitySubscriptionRunner
 {
-    // No setting, delegate or proof supplied by a caller can enable a real launch.
-    internal static void StartReal() =>
-        throw new InvalidOperationException("antigravity_subscription_unqualified");
-
     // Fixture inputs only: these booleans are not provider attestations.
     internal sealed record OfflineEvidence(
-        bool TrustedInstructions, bool ProSubscription, bool CreditsOff, int? IncludedQuota);
+        bool TrustedInstructions, bool ProSubscription, bool CreditsOff, int? IncludedQuota,
+        string AccountGeneration, DateTimeOffset ValidFrom, DateTimeOffset ValidUntil);
 
     internal static async Task<string> RunOfflineAsync(TextReader fromAgent, TextWriter toAgent,
-        OfflineEvidence? evidence, string cwd, string syntheticPrompt, Action<string> onText,
+        OfflineEvidence? evidence, Func<string?> currentAccountGeneration, TimeProvider clock,
+        string cwd, string syntheticPrompt, Action<string> onText,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (evidence is not { TrustedInstructions: true, ProSubscription: true, CreditsOff: true, IncludedQuota: > 0 })
-            throw Refuse("admission");
+        CheckAdmission();
 
         string? sessionId = null;
         var promptAttempted = false;
@@ -53,6 +50,7 @@ internal static class AntigravitySubscriptionRunner
                 throw Refuse("session_selection");
 
             cancellationToken.ThrowIfCancellationRequested();
+            CheckAdmission();
             // A partial or failed write is ambiguous; never send this prompt again.
             promptAttempted = true;
             await SendAsync(new
@@ -79,6 +77,18 @@ internal static class AntigravitySubscriptionRunner
                 // Fixture transport may already have closed; preserve the original failure.
             }
             throw;
+        }
+
+        void CheckAdmission()
+        {
+            if (evidence is not { TrustedInstructions: true, ProSubscription: true, CreditsOff: true, IncludedQuota: > 0 })
+                throw Refuse("admission");
+
+            var now = clock.GetUtcNow();
+            if (now < evidence.ValidFrom || now >= evidence.ValidUntil ||
+                string.IsNullOrWhiteSpace(evidence.AccountGeneration) ||
+                !string.Equals(evidence.AccountGeneration, currentAccountGeneration(), StringComparison.Ordinal))
+                throw Refuse("account_proof");
         }
 
         async Task SendAsync<T>(T frame, CancellationToken token)

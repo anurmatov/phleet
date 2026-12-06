@@ -260,9 +260,14 @@ instructions or project contexts, or remove the `GEMINI.md` / `AGENTS.md` the me
 **A turn ends with "The message is … bytes".** The message is over 190,000 bytes. Send less, or put
 the material in a file and name the path.
 
-**No MCP tools.** `docker exec <container> cat /root/.gemini/config/mcp_config.json` should list the
-servers of `/workspace/.mcp.json`. A `WARN:` line from `prepare config` in `docker logs` says why a
-server was left out.
+**No MCP tools.** List server names only; the full config can contain authentication headers.
+
+```sh
+docker exec <container> jq -r '.mcpServers | keys[]' /root/.gemini/config/mcp_config.json
+```
+
+Compare the names with the intended servers. A `WARN:` line from `prepare config` in `docker logs`
+says why a server was left out.
 
 **The container exits at start with "mcp_config.json could not be replaced".** `prepare config`
 could not write the file. `/root/.gemini` persists across starts, so the old file would keep MCP

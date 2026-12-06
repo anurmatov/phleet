@@ -243,9 +243,19 @@ def is_native_policy_denial(response, tool_name):
     """Accept only the pinned CLI's explicit user-deny error for the dispatched tool."""
     action = {"read_file": "read_file", "write_file": "write_file", "run_command": "command"}.get(tool_name)
     error = response.get("error") if isinstance(response, dict) else None
-    return action is not None and isinstance(error, str) and re.fullmatch(
-        rf"Permission denied for {action}\(.+\)\. Matches user-configured deny rule\.", error, re.S
-    ) is not None
+    if action is None or not isinstance(error, str):
+        return False
+    wrapper = re.match(
+        rf'Encountered error in tool execution: permission check failed for {action} ("(?:[^"\\]|\\.)+"): ',
+        error,
+    )
+    if not wrapper:
+        return False
+    try:
+        target = json.loads(wrapper[1])
+    except ValueError:
+        return False
+    return error[wrapper.end():] == f"Permission denied for {action}({target}). Matches user-configured deny rule."
 
 
 def native_policy():

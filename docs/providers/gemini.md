@@ -47,17 +47,25 @@ Authorization bearer to a simulated ACP peer. An isolated MCP server with the re
 and grant filters accepts one granted tool and refuses an ungranted one. This does not prove native
 ACP header delivery, redirect handling or tool isolation. Real launch remains unavailable.
 
-### Native session prerequisite
+### Private loopback and native tool isolation
 
 On the exact Linux x64 `agy` 1.5.14 pin, a disposable empty profile with socket creation
 denied negotiated ACP on stdio, but `session/new` returned `-32603`: the native language
-server tried to listen on `127.0.0.1:0`. This was observed with and without
-`--process-per-session`. The test sent no authentication or prompt. This is a native
-startup failure under the socketless boundary, not an authentication or renewal result.
+server tried to listen on `127.0.0.1:0`. This is the negative control and does not show an
+authentication result. Run `acp_handshake.py` with `AGY_ASSERT_SOCKETLESS_REFUSAL=1` in a
+socket-denying sandbox to repeat it.
 
-The standard network-none harness still checks only `initialize`. To repeat the negative
-probe, run `tests/antigravity-cli/acp_handshake.py` on the pinned binary with
-`AGY_ASSERT_SOCKETLESS_REFUSAL=1` and an external sandbox that denies the `socket` syscall.
-A network namespace without outside routes does not deny loopback listening. Do not
-work around the failure by silently allowing the listener. A supported listener-free
-session contract is needed before provisioning can proceed. Keep real launch off pending #635.
+The separate `ACP_LOOPBACK_ONLY=1 bash tests/antigravity-cli/run.sh` check verifies the
+release digest and uses Docker `--network none`, with no port published. It expects the
+pinned CLI to reach signed-out `session/new` refusal `-32000`, without authenticating or
+sending a prompt. Synthetic controls run in separate namespaces: the runtime fixture reads
+its marker and reaches its listener, while the sibling may read the workspace marker but
+not reach that listener or read or change the profile marker. These controls do not exercise
+native Antigravity tools.
+
+Private loopback is not a tool access boundary. The [official CLI permission policy](https://antigravity.google/docs/agent-permissions/)
+describes deny rules, but the pinned signed-out ACP path provides no demonstrated supported
+pre-prompt check that those rules block native file, shell and terminal tools from the
+protected profile or listener. Only configured signed HTTP MCP outside the runtime is
+eligible; do not attach stdio MCP children. A synthetic namespace check cannot replace
+native tool-policy evidence. Do not provision or enable real launch pending #635.

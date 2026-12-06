@@ -41,18 +41,23 @@ VERSION="$(sed -n 's/^ARG AGY_CLI_VERSION=//p' "$REPO_ROOT/Dockerfile")"
 pinned() { sed -n "s/^ *$1) AGY_ASSET=\([^;]*\); AGY_SHA256=\([0-9a-f]\{64\}\) ;;.*/\\$2/p" "$REPO_ROOT/Dockerfile"; }
 
 ID="fleet-agy-$$"
+LOOPBACK_FIXTURE="${ID}-loopback"
 WORK="$(mktemp -d)"
 chmod 755 "$WORK"
 mkdir -p "$WORK/in" "$WORK/out"
 RUNTIME_IMAGE="${RUNTIME_IMAGE:-python:3.12-slim}"
 cleanup() {
-    docker rm -f "$ID" > /dev/null 2>&1 || true
+    docker rm -f "$ID" "$LOOPBACK_FIXTURE" > /dev/null 2>&1 || true
     if [ -n "${KEEP:-}" ]; then echo "kept: $WORK" >&2; return; fi
     # Files the container created are root-owned on Linux.
     docker run --rm -v "$WORK:/work" "${AGENT_IMAGE:-$RUNTIME_IMAGE}" sh -c 'rm -rf /work/out /work/tree' > /dev/null 2>&1 || true
     rm -rf "$WORK"
 }
 trap cleanup EXIT
+
+if [ "${ACP_LOOPBACK_ONLY:-0}" = 1 ] && [ -n "${AGENT_IMAGE:-}" ]; then
+    fail_infra "ACP_LOOPBACK_ONLY uses the verified release archive, not AGENT_IMAGE"
+fi
 
 if [ -n "${AGENT_IMAGE:-}" ]; then
     echo "Checks run in: $AGENT_IMAGE (its own agy and its own prepare)"
@@ -82,6 +87,37 @@ else
     [ "$actual" = "$SHA256" ] || fail_assert "$ASSET is not the pinned release (sha256 $actual, the Dockerfile says $SHA256)"
     tar xzf "$TARBALL" -C "$WORK/in" antigravity || fail_infra "the archive holds no file named antigravity"
     echo "Checks run in: $RUNTIME_IMAGE with agy $VERSION ($ASSET, sha256 verified)"
+
+    if [ "${ACP_LOOPBACK_ONLY:-0}" = 1 ]; then
+        # One pinned signed-out session probe, without the historic print-mode tests or any prompts.
+        chmod 644 "$WORK/in/antigravity"
+        docker run --rm --network none --name "$ID" --platform "linux/$ARCH" \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -e AGY_EXPECTED_VERSION="$VERSION" -e AGY_ASSERT_SIGNED_OUT=1 \
+            -v "$HERE:/harness:ro" -v "$WORK/in:/in:ro" "$RUNTIME_IMAGE" \
+            bash -c 'install -m 0755 /in/antigravity /tmp/agy && PATH=/tmp:$PATH exec python3 /harness/acp_handshake.py' \
+            || fail_assert "pinned loopback-only signed-out session check failed"
+
+        # Separate synthetic namespace/mount controls. Do not assert native tool execution here.
+        mkdir -p "$WORK/workspace"
+        printf %s synthetic-workspace-marker > "$WORK/workspace/marker"
+        docker run -d --network none --name "$LOOPBACK_FIXTURE" --platform "linux/$ARCH" \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -v "$HERE:/harness:ro" "$RUNTIME_IMAGE" python3 /harness/loopback_fixture.py runtime >/dev/null
+        for _ in $(seq 1 12); do
+            if docker logs "$LOOPBACK_FIXTURE" 2>&1 | grep -q '^PASS synthetic runtime'; then break; fi
+            sleep 1
+        done
+        docker logs "$LOOPBACK_FIXTURE" 2>&1 | grep '^PASS synthetic runtime' \
+            || fail_assert "synthetic listener/profile positive control did not start"
+        docker run --rm --network none --platform "linux/$ARCH" \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -v "$HERE:/harness:ro" -v "$WORK/workspace:/shared-workspace:ro" \
+            "$RUNTIME_IMAGE" python3 /harness/loopback_fixture.py sibling
+        [ "$(docker inspect -f '{{.State.Running}}' "$LOOPBACK_FIXTURE")" = true ] \
+            || fail_assert "synthetic listener stopped before sibling verification"
+        exit 0
+    fi
 
     # The MCP file is written by the agent's own `prepare config`, not by a copy of it here.
     AGENT_DLL="${AGENT_DLL:-$REPO_ROOT/src/Fleet.Agent/bin/Release/net10.0/Fleet.Agent.dll}"

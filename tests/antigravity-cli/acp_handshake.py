@@ -60,16 +60,25 @@ def main():
                             or caps.get("mcpCapabilities", {}).get("http") is not True):
                         raise AssertionError("pinned ACP did not advertise instruction append and HTTP MCP")
 
-                    if os.environ.get("AGY_ASSERT_SOCKETLESS_REFUSAL") == "1":
+                    socketless = os.environ.get("AGY_ASSERT_SOCKETLESS_REFUSAL") == "1"
+                    loopback = os.environ.get("AGY_ASSERT_SIGNED_OUT") == "1"
+                    if socketless and loopback:
+                        raise AssertionError("choose one isolated session setup check")
+                    if socketless or loopback:
                         # This mode requires an external socket-denying sandbox. No authentication
                         # or prompt frames are sent, even if the native response changes.
                         refused = request(proc, selector, 2, "session/new", {"cwd": home, "mcpServers": []})
                         error = refused.get("error", {})
-                        if ("result" in refused or error.get("code") != -32603
-                                or "listen tcp 127.0.0.1:0: socket: operation not permitted"
-                                not in error.get("message", "")):
-                            raise AssertionError("expected native loopback listener refusal (-32603)")
-                        print(f"PASS pinned agy {version}: session/new needs a loopback listener (-32603); zero prompts")
+                        if socketless:
+                            if ("result" in refused or error.get("code") != -32603
+                                    or "listen tcp 127.0.0.1:0: socket: operation not permitted"
+                                    not in error.get("message", "")):
+                                raise AssertionError("expected native loopback listener refusal (-32603)")
+                            print(f"PASS pinned agy {version}: session/new needs a loopback listener (-32603); zero prompts")
+                        else:
+                            if "result" in refused or error.get("code") != -32000:
+                                raise AssertionError(f"expected signed-out refusal (-32000), got {error.get('code')!r}")
+                            print(f"PASS pinned agy {version}: session/new refuses signed-out runtime (-32000); zero prompts")
                     else:
                         print(f"PASS pinned agy {version}: private stdio ACP 1 handshake; zero prompts")
             finally:

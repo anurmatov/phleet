@@ -19,6 +19,27 @@ Read this first:
   rules. There is no way to send only ours.
 - **No Google sign-in.** Signing in to a Google account from an agent is not supported here.
 
+## Why subscription sign-in is unavailable
+
+Google documents [personal sign-in](https://antigravity.google/docs/install/?tab=cli#remote-ssh-oauth-flow)
+and [ACP](https://antigravity.google/docs/ide/extensions/acp/). On Linux `agy` 1.5.14, an
+[isolated ACP turn](https://github.com/anurmatov/phleet/issues/634#issuecomment-7459252783)
+and a [second turn after a cold restart](https://github.com/anurmatov/phleet/issues/634#issuecomment-7459289944)
+used subscription sign-in. Neither ran through the Fleet executor or proves native token renewal
+after expiry. The [offline legacy credential probe](https://github.com/anurmatov/phleet/issues/634#issuecomment-7458756986)
+also did not establish a supported way to attach the retired Gemini CLI credential file.
+
+The Fleet launcher skips permission checks and disables the terminal sandbox. A shell sandbox
+alone would not prove that the CLI's own file tools cannot read credentials or change credit
+settings. Before enabling subscription use, a separate reviewed design must show a supported
+one-operator sign-in and native renewal lifecycle without moving tokens. It must also verify on the
+exact image that native tools and child processes cannot reach protected state, that signed MCP
+grants and session isolation hold, and that missing or stale plan, quota or credit evidence blocks
+input. [Quota readback](https://antigravity.google/docs/cli/commands/usage/) is not proof that
+overages are off. Subscription mode remains unavailable, with no paid fallback or automatic
+overages. Follow [#634](https://github.com/anurmatov/phleet/issues/634) and the
+[ACP qualification design](https://github.com/anurmatov/phleet/issues/635) for future work.
+
 ## The key
 
 The CLI reads the key from `GEMINI_API_KEY`. Put it in the deployment's `.env` and give the agent

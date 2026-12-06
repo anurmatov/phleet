@@ -161,6 +161,8 @@ is_placeholder() {
   [[ "$val" == "123456" ]] && return 0
   [[ "$val" == "123456:"* ]] && return 0
   [[ "$val" == "654321:"* ]] && return 0
+  # What a container gets for a key .env does not hold: never a real value.
+  [[ "$val" == "<secret>" ]] && return 0
   return 1
 }
 

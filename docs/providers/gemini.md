@@ -27,17 +27,11 @@ owner sign-in, credential isolation or billing. No settings can enable a real
 launch in this version. The intended native runtime owns its sign-in and credentials outside Fleet;
 Fleet does not import auth state, pass API keys or ADC, or fall back to metered access.
 
-### Credential attachment and renewal are unqualified
+### One native sign-in owner
 
-The pinned `agy acp` runtime has no demonstrated supported contract for attaching the operator's
-sign-in read-only while keeping raw tokens inaccessible to the agent and its tools. Nor has it
-demonstrated a supported expiry check and app-owned renewal after expiry that
-`AuthTokenRefreshWorkflow` could coordinate. A signed-out handshake, a cached session opening,
-or a reply before expiry is not proof of either contract.
-
-Fleet has not added or extended a refresh workflow for Antigravity. Keep launch blocked until
-[#635](https://github.com/anurmatov/phleet/issues/635) independently qualifies both contracts.
-Do not copy tokens, mount the retired Gemini CLI credentials, or call private OAuth endpoints.
+The intended local runtime owns its profile and renewal. Fleet would bind to a session, not
+mount or copy raw Google credentials. It does not extend `AuthTokenRefreshWorkflow`, call OAuth
+endpoints, or force refresh. The signed MCP identity is separate from Google sign-in.
 
 ### What the offline integration proves
 
@@ -53,7 +47,17 @@ Authorization bearer to a simulated ACP peer. An isolated MCP server with the re
 and grant filters accepts one granted tool and refuses an ungranted one. This does not prove native
 ACP header delivery, redirect handling or tool isolation. Real launch remains unavailable.
 
-The read-only attachment and native renewal gaps above remain open. No supported interface was
-found on this pin for the existing refresh workflow to read authoritative expiry, trigger native
-renewal and prove the next session consumes the renewed credential without handling raw tokens.
-No refresh adapter was added or simulated as if it were a native contract.
+### Native session prerequisite
+
+On the exact Linux x64 `agy` 1.5.14 pin, a disposable empty profile with socket creation
+denied negotiated ACP on stdio, but `session/new` returned `-32603`: the native language
+server tried to listen on `127.0.0.1:0`. This was observed with and without
+`--process-per-session`. The test sent no authentication or prompt. This is a native
+startup failure under the socketless boundary, not an authentication or renewal result.
+
+The standard network-none harness still checks only `initialize`. To repeat the negative
+probe, run `tests/antigravity-cli/acp_handshake.py` on the pinned binary with
+`AGY_ASSERT_SOCKETLESS_REFUSAL=1` and an external sandbox that denies the `socket` syscall.
+A network namespace without outside routes does not deny loopback listening. Do not
+work around the failure by silently allowing the listener. A supported listener-free
+session contract is needed before provisioning can proceed. Keep real launch off pending #635.

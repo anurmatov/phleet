@@ -1,4 +1,4 @@
-"""Signed-out handshake only, run by run.sh in its network-none container."""
+"""Signed-out native ACP checks, run by run.sh in its network-none container."""
 import json
 import os
 import selectors
@@ -6,6 +6,29 @@ import shutil
 import subprocess
 import tempfile
 import time
+
+
+def request(proc, selector, request_id, method, params):
+    frame = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
+    proc.stdin.write(json.dumps(frame).encode() + b"\n")
+    proc.stdin.flush()
+    deadline = time.monotonic() + 10
+    data = b""
+    while len(data) < 65536 and selector.select(max(0, deadline - time.monotonic())):
+        chunk = os.read(proc.stdout.fileno(), 4096)
+        if not chunk:
+            break
+        data += chunk
+        while b"\n" in data:
+            line, data = data.split(b"\n", 1)
+            response = json.loads(line)
+            if response.get("id") == request_id:
+                if response.get("jsonrpc") != "2.0":
+                    raise AssertionError("pinned ACP returned an invalid response")
+                return response
+        if time.monotonic() >= deadline:
+            break
+    raise AssertionError(f"pinned ACP {method} did not return a response")
 
 
 def main():
@@ -22,41 +45,33 @@ def main():
         with subprocess.Popen([binary, "acp", "--process-per-session"], env=env, cwd=home, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
             try:
-                request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                    "protocolVersion": 1, "clientCapabilities": {},
-                    "clientInfo": {"name": "fleet-offline-acp-check", "version": "1"}}}
-                # Initialize is the only frame written. No authenticate, session or prompt.
-                proc.stdin.write(json.dumps(request).encode() + b"\n")
-                proc.stdin.flush()
                 with selectors.DefaultSelector() as selector:
                     selector.register(proc.stdout, selectors.EVENT_READ)
-                    deadline = time.monotonic() + 10
-                    data = b""
-                    while len(data) < 65536 and selector.select(max(0, deadline - time.monotonic())):
-                        chunk = os.read(proc.stdout.fileno(), 4096)
-                        if not chunk:
-                            break
-                        data += chunk
-                        while b"\n" in data:
-                            line, data = data.split(b"\n", 1)
-                            frame = json.loads(line)
-                            if frame.get("id") != 1:
-                                continue
-                            result = frame.get("result", {})
-                            if (frame.get("jsonrpc") != "2.0" or "error" in frame
-                                    or result.get("protocolVersion") != 1
-                                    or not any(method.get("id") == "oauth-personal"
-                                               for method in result.get("authMethods", []))):
-                                raise AssertionError("unexpected signed-out ACP handshake response")
-                            caps = result.get("agentCapabilities", {})
-                            if (caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append") is not True
-                                    or caps.get("mcpCapabilities", {}).get("http") is not True):
-                                raise AssertionError("pinned ACP did not advertise instruction append and HTTP MCP")
-                            print(f"PASS pinned agy {version}: private stdio ACP 1 handshake; zero prompts")
-                            return
-                        if time.monotonic() >= deadline:
-                            break
-                raise AssertionError("pinned ACP initialize did not return a response")
+                    initialized = request(proc, selector, 1, "initialize", {
+                        "protocolVersion": 1, "clientCapabilities": {},
+                        "clientInfo": {"name": "fleet-offline-acp-check", "version": "1"}})
+                    result = initialized.get("result", {})
+                    if ("error" in initialized or result.get("protocolVersion") != 1
+                            or not any(method.get("id") == "oauth-personal"
+                                       for method in result.get("authMethods", []))):
+                        raise AssertionError("unexpected signed-out ACP handshake response")
+                    caps = result.get("agentCapabilities", {})
+                    if (caps.get("_meta", {}).get("antigravity", {}).get("systemPrompt", {}).get("append") is not True
+                            or caps.get("mcpCapabilities", {}).get("http") is not True):
+                        raise AssertionError("pinned ACP did not advertise instruction append and HTTP MCP")
+
+                    if os.environ.get("AGY_ASSERT_SOCKETLESS_REFUSAL") == "1":
+                        # This mode requires an external socket-denying sandbox. No authentication
+                        # or prompt frames are sent, even if the native response changes.
+                        refused = request(proc, selector, 2, "session/new", {"cwd": home, "mcpServers": []})
+                        error = refused.get("error", {})
+                        if ("result" in refused or error.get("code") != -32603
+                                or "listen tcp 127.0.0.1:0: socket: operation not permitted"
+                                not in error.get("message", "")):
+                            raise AssertionError("expected native loopback listener refusal (-32603)")
+                        print(f"PASS pinned agy {version}: session/new needs a loopback listener (-32603); zero prompts")
+                    else:
+                        print(f"PASS pinned agy {version}: private stdio ACP 1 handshake; zero prompts")
             finally:
                 if proc.poll() is None:
                     proc.kill()

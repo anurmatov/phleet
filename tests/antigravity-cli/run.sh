@@ -60,11 +60,11 @@ if [ -n "${AGENT_IMAGE:-}" ]; then
     [ "$(docker run --rm --network none --entrypoint sh "$AGENT_IMAGE" -c 'printf %s "${AGY_CLI_DISABLE_AUTO_UPDATE:-}"')" = true ] \
         || fail_assert "the image does not set AGY_CLI_DISABLE_AUTO_UPDATE=true"
     RC=0
-    docker run --rm --network none --name "$ID" --entrypoint python3 \
+    docker run --rm --network none --name "$ID" --entrypoint sh \
         -e HOME=/root -e HARNESS_PREPARE=image -e AGY_EXPECTED_VERSION="$VERSION" \
         -v "$HERE:/harness:ro" -v "$WORK/out:/out" \
         -v "$HERE/fixtures/appsettings.json:/app/appsettings.json:ro" -v "$HERE/fixtures/mcp.json:/workspace/.mcp.json:ro" \
-        "$AGENT_IMAGE" /harness/checks.py || RC=$?
+        "$AGENT_IMAGE" -c 'python3 /harness/acp_handshake.py && exec python3 /harness/checks.py' || RC=$?
 else
     case "${PLATFORM:-$(docker version --format '{{.Server.Arch}}')}" in
         amd64 | x86_64 | linux/amd64) ARCH=amd64 ;;
@@ -98,7 +98,7 @@ else
     RC=0
     docker run --rm --network none --name "$ID" --platform "linux/$ARCH" -e HOME=/root -e AGY_EXPECTED_VERSION="$VERSION" \
         -v "$HERE:/harness:ro" -v "$WORK/in:/in:ro" -v "$WORK/out:/out" \
-        "$RUNTIME_IMAGE" bash -c 'install -m 0755 /in/antigravity /usr/local/bin/agy && exec python3 /harness/checks.py' || RC=$?
+        "$RUNTIME_IMAGE" bash -c 'install -m 0755 /in/antigravity /usr/local/bin/agy && python3 /harness/acp_handshake.py && exec python3 /harness/checks.py' || RC=$?
 fi
 
 if [ -n "${TRANSCRIPT:-}" ] && [ -f "$WORK/out/transcript.txt" ]; then

@@ -629,9 +629,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
-    # A gemini agent runs Google's Antigravity CLI, a closed binary, and the unit tests only know
-    # its output from recordings. This is where the pinned release itself runs: in a container
-    # with no network, against a scripted stand-in for the Gemini API and a recording MCP server.
+    # The pinned release runs with no network. First check a signed-out ACP initialize over stdio
+    # with zero prompts, then exercise historical print-mode fixtures against local stand-ins.
     # It fails when the release is not the one the Dockerfile pins, when the CLI stops sending the
     # key or an MCP header where the fleet expects it, when a message or instructions at the
     # fleet's limits no longer arrive whole, or when the binary reaches its updater. No Google

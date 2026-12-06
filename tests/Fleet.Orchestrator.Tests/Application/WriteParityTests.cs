@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Fleet.Orchestrator.Application;
+using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Endpoints;
@@ -45,6 +46,7 @@ public sealed class WriteParityTests : IAsyncLifetime
     private readonly List<string> _allowlistBroadcasts = [];
     private readonly List<string> _dockerCalls = [];
     private int _aclBroadcasts;
+    private string? _containerInspect;
 
     public async Task InitializeAsync()
     {
@@ -82,7 +84,7 @@ public sealed class WriteParityTests : IAsyncLifetime
         });
         services.AddSingleton(new DockerService(
             NullLogger<DockerService>.Instance,
-            new HttpClient(new AcceptingDockerApi(_dockerCalls)) { BaseAddress = new Uri("http://localhost") }));
+            new HttpClient(new AcceptingDockerApi(_dockerCalls, () => _containerInspect)) { BaseAddress = new Uri("http://localhost") }));
         services.AddSingleton(new JournalTokenService(config));
         services.AddSingleton<ContainerProvisioningService>();
         services.AddSingleton(new AgentRegistry(null!, NullLogger<AgentRegistry>.Instance));
@@ -90,11 +92,14 @@ public sealed class WriteParityTests : IAsyncLifetime
             Options.Create(new TemporalOptions()), NullLogger<TemporalClientRegistry>.Instance));
         services.AddSingleton(new PromptSizePolicy(10_000, 10_000, NullLogger.Instance));
         services.AddAgentWrites();
+        services.AddFleetSignIn(durable: false);
+        services.AddSingleton<SetupService>();
 
         _app = builder.Build();
         _app.MapAgentConfigEndpoints();
         _app.MapAgentCreateEndpoints();
         _app.MapAgentLifecycleEndpoints();
+        _app.MapCredentialEndpoints();
         _app.MapAgentAccessEndpoints();
         _app.MapInstructionEndpoints();
         _app.MapWorkflowDefinitionEndpoints();
@@ -648,6 +653,58 @@ public sealed class WriteParityTests : IAsyncLifetime
         Assert.Contains("antigravity_subscription_unqualified", await result.Content.ReadAsStringAsync());
     }
 
+    [Theory]
+    [InlineData("start", "gemini", true, false)]
+    [InlineData("restart", "gemini", true, false)]
+    [InlineData("restart", "claude", true, false)]
+    [InlineData("start", "codex", false, false)]
+    [InlineData("restart", "claude", false, true)]
+    public async Task LifecycleUsesTheAppliedProviderAndInspectedId(
+        string action, string appliedProvider, bool legacyBind, bool allowed)
+    {
+        await SeedAgentAsync("agent-a", register: true);
+        const string container = "fleet-agent-a";
+        var id = new string('a', 64);
+        var path = Path.Combine(_app.Configuration["Provisioning:BaseDir"]!, "workspaces", container, ".generated", "appsettings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new { Agent = new { Provider = appliedProvider } }));
+        try
+        {
+            List<object> mounts = [new { Type = "bind", Source = path, Destination = "/app/appsettings.json", RW = false }];
+            if (legacyBind)
+                mounts.Add(new { Type = "bind", Source = "/legacy", Destination = "/root/.gemini", RW = true });
+            _containerInspect = JsonSerializer.Serialize(new
+            {
+                Id = id, Mounts = mounts, Config = new { Env = Array.Empty<string>() }, State = new { Running = false }
+            });
+            var response = await _client.PostAsync($"/api/agents/agent-a/{action}", null);
+            Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.Contains(_dockerCalls, call => call.EndsWith($"/containers/{container}/json", StringComparison.Ordinal));
+            if (allowed)
+                Assert.Contains(_dockerCalls, call => call.StartsWith("POST ", StringComparison.Ordinal)
+                    && call.Contains($"/containers/{id}/{action}", StringComparison.Ordinal));
+            else
+                Assert.DoesNotContain(_dockerCalls, call => call.StartsWith("POST ", StringComparison.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(_app.Configuration["Provisioning:BaseDir"]!, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CredentialRestartNeverTouchesAnAgentOrArbitraryContainer()
+    {
+        var response = await _client.PostAsJsonAsync("/api/services/restart",
+            new { services = new[] { "fleet-agent-a", "qdrant", "fleet-telegram" } });
+
+        Assert.Equal(HttpStatusCode.MultiStatus, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(result.GetProperty("errors").TryGetProperty("fleet-agent-a", out _));
+        Assert.True(result.GetProperty("errors").TryGetProperty("qdrant", out _));
+        Assert.EndsWith("/containers/fleet-telegram/restart?t=10", Assert.Single(_dockerCalls));
+    }
+
     private async Task SeedAgentAsync(string name, Action<Agent>? configure = null, bool register = false)
     {
         var agent = new Agent
@@ -733,12 +790,15 @@ public sealed class WriteParityTests : IAsyncLifetime
     }
 
     /// <summary>Accepts a stop, start or restart of any container, and has no container to inspect or remove.</summary>
-    private sealed class AcceptingDockerApi(List<string> calls) : HttpMessageHandler
+    private sealed class AcceptingDockerApi(List<string> calls, Func<string?> inspect) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.PathAndQuery;
             lock (calls) calls.Add($"{request.Method} {path}");
+            if (request.Method == HttpMethod.Get && path.EndsWith("/json", StringComparison.Ordinal) &&
+                inspect() is { } json)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
             var accepted = request.Method == HttpMethod.Post
                 && (path.Contains("/stop", StringComparison.Ordinal) || path.Contains("/start", StringComparison.Ordinal) || path.Contains("/restart", StringComparison.Ordinal));
             return Task.FromResult(new HttpResponseMessage(accepted ? HttpStatusCode.NoContent : HttpStatusCode.NotFound));

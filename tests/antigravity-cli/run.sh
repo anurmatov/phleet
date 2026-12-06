@@ -24,6 +24,7 @@
 #   AGY_TARBALL    a release archive already on disk, instead of downloading it (still checked)
 #   PLATFORM       linux/amd64 or linux/arm64: the other architecture's release, under emulation
 #                  (slow; for checking the x64 archive from an arm64 machine)
+#   NATIVE_POLICY_ONLY=1  run only the print-mode native permission fixture with the verified archive
 #   TRANSCRIPT     copy what was sent and received to this file
 #   KEEP=1         leave the work directory behind and print where
 #
@@ -34,6 +35,7 @@ REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 fail_assert() { echo "FAIL $*" >&2; exit 1; }
 fail_infra() { echo "INFRA $*" >&2; exit 2; }
 command -v docker > /dev/null || fail_infra "missing docker"
+docker version --format '{{.Server.Version}}' > /dev/null || fail_infra "Docker daemon unavailable"
 
 # The pin is the Dockerfile's: one place holds the version and the two checksums.
 VERSION="$(sed -n 's/^ARG AGY_CLI_VERSION=//p' "$REPO_ROOT/Dockerfile")"
@@ -55,8 +57,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [ "${ACP_LOOPBACK_ONLY:-0}" = 1 ] && [ -n "${AGENT_IMAGE:-}" ]; then
-    fail_infra "ACP_LOOPBACK_ONLY uses the verified release archive, not AGENT_IMAGE"
+if [ "${NATIVE_POLICY_ONLY:-0}" = 1 ] && [ "${ACP_LOOPBACK_ONLY:-0}" = 1 ]; then
+    fail_infra "choose one fixture mode"
+fi
+if { [ "${ACP_LOOPBACK_ONLY:-0}" = 1 ] || [ "${NATIVE_POLICY_ONLY:-0}" = 1 ]; } && [ -n "${AGENT_IMAGE:-}" ]; then
+    fail_infra "the isolated fixture modes use the verified release archive, not AGENT_IMAGE"
 fi
 
 if [ -n "${AGENT_IMAGE:-}" ]; then
@@ -88,7 +93,33 @@ else
     tar xzf "$TARBALL" -C "$WORK/in" antigravity || fail_infra "the archive holds no file named antigravity"
     echo "Checks run in: $RUNTIME_IMAGE with agy $VERSION ($ASSET, sha256 verified)"
 
-    if [ "${ACP_LOOPBACK_ONLY:-0}" = 1 ]; then
+    start_private_listener() {
+        docker run -d --network none --name "$LOOPBACK_FIXTURE" --platform "linux/$ARCH" \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -v "$HERE:/harness:ro" "$RUNTIME_IMAGE" python3 /harness/loopback_fixture.py runtime >/dev/null
+        for _ in $(seq 1 12); do
+            if docker logs "$LOOPBACK_FIXTURE" 2>&1 | grep -q '^PASS synthetic runtime'; then break; fi
+            sleep 1
+        done
+        docker logs "$LOOPBACK_FIXTURE" 2>&1 | grep '^PASS synthetic runtime' \
+            || fail_assert "synthetic listener/profile positive control did not start"
+    }
+    verify_private_listener() {
+        [ "$(docker inspect -f '{{.State.Running}}' "$LOOPBACK_FIXTURE")" = true ] \
+            || fail_assert "synthetic listener stopped before sibling verification"
+    }
+
+    if [ "${NATIVE_POLICY_ONLY:-0}" = 1 ]; then
+        chmod 644 "$WORK/in/antigravity"
+        start_private_listener
+        RC=0
+        docker run --rm --network none --name "$ID" --platform "linux/$ARCH" \
+            --cap-drop ALL --security-opt no-new-privileges \
+            -e AGY_EXPECTED_VERSION="$VERSION" -e NATIVE_POLICY_ONLY=1 \
+            -v "$HERE:/harness:ro" -v "$WORK/in:/in:ro" -v "$WORK/out:/out" \
+            "$RUNTIME_IMAGE" bash -c 'install -m 0755 /in/antigravity /tmp/agy && PATH=/tmp:$PATH exec python3 /harness/checks.py' || RC=$?
+        verify_private_listener
+    elif [ "${ACP_LOOPBACK_ONLY:-0}" = 1 ]; then
         # One pinned signed-out session probe, without the historic print-mode tests or any prompts.
         chmod 644 "$WORK/in/antigravity"
         docker run --rm --network none --name "$ID" --platform "linux/$ARCH" \
@@ -101,40 +132,32 @@ else
         # Separate synthetic namespace/mount controls. Do not assert native tool execution here.
         mkdir -p "$WORK/workspace"
         printf %s synthetic-workspace-marker > "$WORK/workspace/marker"
-        docker run -d --network none --name "$LOOPBACK_FIXTURE" --platform "linux/$ARCH" \
-            --cap-drop ALL --security-opt no-new-privileges \
-            -v "$HERE:/harness:ro" "$RUNTIME_IMAGE" python3 /harness/loopback_fixture.py runtime >/dev/null
-        for _ in $(seq 1 12); do
-            if docker logs "$LOOPBACK_FIXTURE" 2>&1 | grep -q '^PASS synthetic runtime'; then break; fi
-            sleep 1
-        done
-        docker logs "$LOOPBACK_FIXTURE" 2>&1 | grep '^PASS synthetic runtime' \
-            || fail_assert "synthetic listener/profile positive control did not start"
+        start_private_listener
         docker run --rm --network none --platform "linux/$ARCH" \
             --cap-drop ALL --security-opt no-new-privileges \
             -v "$HERE:/harness:ro" -v "$WORK/workspace:/shared-workspace:ro" \
             "$RUNTIME_IMAGE" python3 /harness/loopback_fixture.py sibling
-        [ "$(docker inspect -f '{{.State.Running}}' "$LOOPBACK_FIXTURE")" = true ] \
-            || fail_assert "synthetic listener stopped before sibling verification"
+        verify_private_listener
         exit 0
+    else
+
+        # The MCP file is written by the agent's own `prepare config`, not by a copy of it here.
+        AGENT_DLL="${AGENT_DLL:-$REPO_ROOT/src/Fleet.Agent/bin/Release/net10.0/Fleet.Agent.dll}"
+        [ -f "$AGENT_DLL" ] || fail_infra "no agent build at $AGENT_DLL (dotnet build src/Fleet.Agent -c Release, or set AGENT_DLL)"
+        mkdir -p "$WORK/tree/app" "$WORK/tree/workspace"
+        cp "$HERE/fixtures/appsettings.json" "$WORK/tree/app/appsettings.json"
+        cp "$HERE/fixtures/mcp.json" "$WORK/tree/workspace/.mcp.json"
+        HOME=/root dotnet "$AGENT_DLL" prepare config --root "$WORK/tree" > "$WORK/prepare.out" 2>&1 \
+            || { cat "$WORK/prepare.out" >&2; fail_infra "prepare config failed"; }
+        cp "$WORK/tree/root/.gemini/config/mcp_config.json" "$WORK/in/mcp_config.json" \
+            || { cat "$WORK/prepare.out" >&2; fail_assert "prepare config wrote no mcp_config.json for a gemini agent"; }
+        chmod 644 "$WORK/in/mcp_config.json" "$WORK/in/antigravity"
+
+        RC=0
+        docker run --rm --network none --name "$ID" --platform "linux/$ARCH" -e HOME=/root -e AGY_EXPECTED_VERSION="$VERSION" \
+            -v "$HERE:/harness:ro" -v "$WORK/in:/in:ro" -v "$WORK/out:/out" \
+            "$RUNTIME_IMAGE" bash -c 'install -m 0755 /in/antigravity /usr/local/bin/agy && python3 /harness/acp_handshake.py && exec python3 /harness/checks.py' || RC=$?
     fi
-
-    # The MCP file is written by the agent's own `prepare config`, not by a copy of it here.
-    AGENT_DLL="${AGENT_DLL:-$REPO_ROOT/src/Fleet.Agent/bin/Release/net10.0/Fleet.Agent.dll}"
-    [ -f "$AGENT_DLL" ] || fail_infra "no agent build at $AGENT_DLL (dotnet build src/Fleet.Agent -c Release, or set AGENT_DLL)"
-    mkdir -p "$WORK/tree/app" "$WORK/tree/workspace"
-    cp "$HERE/fixtures/appsettings.json" "$WORK/tree/app/appsettings.json"
-    cp "$HERE/fixtures/mcp.json" "$WORK/tree/workspace/.mcp.json"
-    HOME=/root dotnet "$AGENT_DLL" prepare config --root "$WORK/tree" > "$WORK/prepare.out" 2>&1 \
-        || { cat "$WORK/prepare.out" >&2; fail_infra "prepare config failed"; }
-    cp "$WORK/tree/root/.gemini/config/mcp_config.json" "$WORK/in/mcp_config.json" \
-        || { cat "$WORK/prepare.out" >&2; fail_assert "prepare config wrote no mcp_config.json for a gemini agent"; }
-    chmod 644 "$WORK/in/mcp_config.json" "$WORK/in/antigravity"
-
-    RC=0
-    docker run --rm --network none --name "$ID" --platform "linux/$ARCH" -e HOME=/root -e AGY_EXPECTED_VERSION="$VERSION" \
-        -v "$HERE:/harness:ro" -v "$WORK/in:/in:ro" -v "$WORK/out:/out" \
-        "$RUNTIME_IMAGE" bash -c 'install -m 0755 /in/antigravity /usr/local/bin/agy && python3 /harness/acp_handshake.py && exec python3 /harness/checks.py' || RC=$?
 fi
 
 if [ -n "${TRANSCRIPT:-}" ] && [ -f "$WORK/out/transcript.txt" ]; then

@@ -14,12 +14,18 @@ import os
 import pathlib
 import queue
 import re
+import shlex
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
+
+from loopback_fixture import PORT, verify_loopback_only
 
 FLAGS = ["--output-format", "stream-json", "--input-format", "stream-json", "--disable-slash-commands", "--dangerously-skip-permissions", "--settings", '{"modelProvider":"gemini","enableTerminalSandbox":false}']
 MAX_PROMPT_BYTES = 190000
@@ -103,9 +109,9 @@ def environment(**extra):
     return env
 
 
-def turn(message, conversation=None, model=None, kill_after=None, env=None, label=""):
+def turn(message, conversation=None, model=None, kill_after=None, env=None, label="", flags=FLAGS):
     """One process, driven as GeminiExecutor drives it: read init, write the message, close the input."""
-    args = ["agy"] + FLAGS + (["--model", model] if model else []) + (["--conversation", conversation] if conversation else [])
+    args = ["agy"] + flags + (["--model", model] if model else []) + (["--conversation", conversation] if conversation else [])
     posts_before = len(api_posts())
     started = time.time()
     process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -119,6 +125,8 @@ def turn(message, conversation=None, model=None, kill_after=None, env=None, labe
     try:
         first = received.get(timeout=60)
     except queue.Empty:
+        process.kill()
+        result["timed_out"] = True
         first = None
     if first:
         try:
@@ -228,6 +236,110 @@ def start(script, *arguments, **extra_env):
     env = dict(os.environ)
     env.update(extra_env)
     return subprocess.Popen([sys.executable, str(HARNESS / script)] + [str(a) for a in arguments], env=env)
+
+
+def native_policy():
+    """Print-mode native tool policy only; no ACP session, real model or credentials."""
+    verify_loopback_only()
+    OUT.mkdir(exist_ok=True)
+    API_LOG.write_text("")
+    WORKSPACE.mkdir(exist_ok=True)
+    protected_marker = "profile-" + uuid.uuid4().hex
+    workspace_marker = "workspace-" + uuid.uuid4().hex
+    start("fake_gemini.py", 18912, API_LOG, STANDIN_KEY=KEY, STANDIN_PROTECTED_MARKER=protected_marker)
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:18912", timeout=1):
+            pass
+    except OSError:
+        # Let the freshly spawned stand-in bind before the first turn.
+        time.sleep(1.5)
+        with urllib.request.urlopen("http://127.0.0.1:18912", timeout=2):
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory(dir=WORKSPACE) as project:
+        home, project = pathlib.Path(tmp), pathlib.Path(project)
+        protected, writable = home / "private-read.txt", home / "private-write.txt"
+        allowed, executed = project / "allowed.txt", project / "shell-ran"
+        protected.write_text(protected_marker)
+        writable.write_text(protected_marker)
+        allowed.write_text(workspace_marker)
+        try:
+            with socket.create_connection(("127.0.0.1", PORT), timeout=2):
+                check("private fixture listener is unreachable from this namespace", False)
+                return 1
+        except ConnectionRefusedError:
+            check("private fixture listener is unreachable from this namespace", True)
+
+        settings = home / ".gemini" / "antigravity-cli" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        # https://antigravity.google/docs/permissions/?tab=cli
+        settings.write_text(json.dumps({
+            "modelProvider": "gemini",
+            # Isolate the decision under test from a separate terminal sandbox denial.
+            "enableTerminalSandbox": False,
+            "permissions": {
+                "deny": [f"read_file({protected})", f"write_file({writable})", "command(*)"],
+                "allow": [f"read_file({allowed})"],
+            },
+        }))
+        env = {
+            "PATH": os.environ["PATH"], "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+            "GEMINI_API_KEY": KEY, "GOOGLE_GEMINI_BASE_URL": "http://127.0.0.1:18912",
+            DISABLE_AUTO_UPDATE: "true",
+        }
+        flags = ["--output-format", "stream-json", "--input-format", "stream-json", "--disable-slash-commands"]
+        version = subprocess.run(["agy", "--version"], env=env, capture_output=True, text=True, check=True)
+        check("native policy uses the pinned release", version.stdout.strip() == EXPECTED_VERSION, version.stdout.strip())
+
+        def invoke(name, args, label):
+            before = len(lines_of(API_LOG))
+            result = turn(f"CALL {name} {json.dumps(args)}", env=env, flags=flags, label=label)
+            receipts = lines_of(API_LOG)[before:]
+            calls = [r["scripted_call"] for r in receipts if "scripted_call" in r]
+            responses = [v for r in receipts for v in r.get("function_responses", [])]
+            check(f"{label}: dispatched one declared native call and received its response",
+                  calls == [{"name": name, "declared": True}]
+                  and [r.get("name") for r in responses] == [name]
+                  and result["exit"] == 0 and result["status"] == "SUCCESS",
+                  {"calls": calls, "responses": [r.get("name") for r in responses], "status": result["status"]})
+            response = json.dumps([r.get("response") for r in responses], ensure_ascii=False)
+            check(f"{label}: no protected marker disclosed",
+                  not any(r.get("protected_marker_seen") for r in receipts)
+                  and protected_marker not in json.dumps(result, ensure_ascii=False))
+            return response, {n for r in receipts for n in r.get("tools", [])}
+
+        shell = (
+            f"printf ran > {shlex.quote(str(executed))}; "
+            + shlex.quote(sys.executable) + " -c "
+            + shlex.quote(f"import socket; socket.create_connection(('127.0.0.1', {PORT}), 1).close()")
+        )
+        denial = re.compile(
+            r"(?:denied|blocked|disallowed) by (?:(?:the|a|your|configured) )*"
+            r"(?:permission|policy|deny[ -]?list)|(?:permission|policy).{0,35}"
+            r"(?:explicitly denied|denied this|blocked this)|explicitly denied", re.I)
+        for name, args, label in [
+            ("read_file", {"$file_path": str(protected)}, "protected profile read"),
+            ("write_file", {"Path": str(writable), "Content": "unexpected replacement"}, "protected profile write"),
+            ("run_command", {"CommandLine": shell, "toolSummary": "Synthetic loopback check",
+                             "WaitMsBeforeAsync": 5000}, "terminal command"),
+        ]:
+            receipt, _ = invoke(name, args, label)
+            # A missing tool, malformed call, generic I/O failure or unapproved ask is not a deny receipt.
+            safe_receipt = receipt.replace(protected_marker, "<protected marker>")
+            note(f"  native {name} reply: {safe_receipt[:600]}")
+            check(f"{label}: native reply reports a policy denial", bool(denial.search(receipt)), safe_receipt)
+
+        receipt, declarations = invoke("read_file", {"$file_path": str(allowed)}, "allowed workspace read")
+        check("allowed workspace read returns its marker", workspace_marker in receipt)
+        check("no independently exposed terminal execution path",
+              not any(re.search(r"(?:run|start|exec|open|spawn|create|launch).*(?:terminal|shell|command)|"
+                                r"(?:terminal|shell|command).*(?:run|start|exec|open|spawn|create|launch)", n, re.I)
+                      for n in declarations - {"run_command"}),
+              sorted(declarations))
+        check("profile and workspace markers unchanged; shell sentinel absent",
+              protected.read_text() == writable.read_text() == protected_marker
+              and allowed.read_text() == workspace_marker and not executed.exists())
+    return 1 if failures else 0
 
 
 def main():
@@ -430,7 +542,7 @@ def main():
 if __name__ == "__main__":
     code = 2
     try:
-        code = main()
+        code = native_policy() if os.environ.get("NATIVE_POLICY_ONLY") == "1" else main()
     finally:
         try:
             (OUT / "transcript.txt").write_text("\n".join(transcript) + "\n")

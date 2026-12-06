@@ -69,3 +69,13 @@ pre-prompt check that those rules block native file, shell and terminal tools fr
 protected profile or listener. Only configured signed HTTP MCP outside the runtime is
 eligible; do not attach stdio MCP children. A synthetic namespace check cannot replace
 native tool-policy evidence. Do not provision or enable real launch pending #635.
+
+
+Run `NATIVE_POLICY_ONLY=1 bash tests/antigravity-cli/run.sh` on a Docker-enabled host to
+check the verified pin in print mode against the local scripted provider. The fixture requires
+native policy-denial replies for protected reads and writes and a terminal command, unchanged
+markers, no protected marker in CLI output or provider requests, and a successful workspace read.
+The terminal command would leave a marker before trying the unreachable sibling loopback listener.
+A skipped tool or an I/O failure is not a denial. A passing receipt applies to print mode only:
+it does not establish signed-in ACP policy enforcement, effective instruction readback, billing,
+or sign-in and renewal behavior.

@@ -116,6 +116,9 @@ public static class McpToolPlan
         if (string.Equals(name, AgentConfigFiles.JournalFilesServerName, StringComparison.OrdinalIgnoreCase))
             return NotAsked(McpServerTools.Misconfigured, "This name is reserved for the agent's own file server.");
 
+        if (AgentConfigFiles.IsLocalMediaEndpoint(name))
+            return NotAsked(McpServerTools.Misconfigured, "This name is reserved for the agent's own media server.");
+
         bool sse;
         switch (endpoint.TransportType)
         {

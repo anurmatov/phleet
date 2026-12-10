@@ -1,3 +1,4 @@
+using Fleet.Agent.Services.LocalMedia;
 using Fleet.Agent.Services.JournalFiles;
 using Fleet.Agent.Abstractions;
 using Fleet.Agent.Configuration;
@@ -394,6 +395,7 @@ public static class AgentHostRegistration
         services.AddSingleton<InjectionOutcomeCounter>();
         services.AddSingleton<QueueLaneCounter>();
 
+        services.AddHostedService<LocalMediaListener>();
         services.AddHostedService<WarmupService>();
         services.AddHostedService<OrchestratorHeartbeatService>();
 

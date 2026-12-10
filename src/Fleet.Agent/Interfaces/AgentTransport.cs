@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Net.Http.Headers;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Fleet.Agent.Abstractions;
 using Fleet.Agent.Configuration;
@@ -51,6 +54,101 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     internal bool JournalEnabled => _journal is not null;
 
     /// <summary>This agent's own bot id, or null without a bot. The tool-send receipt check (#394).</summary>
+    /// <summary>A separate request policy for outbox uploads, using this agent's own bot credential.</summary>
+    internal sealed class LocalMediaBot : IDisposable
+    {
+        private readonly Uri _baseAddress;
+        private readonly HttpClient _http;
+
+        private LocalMediaBot(string token, HttpMessageHandler handler)
+        {
+            _baseAddress = new Uri($"https://api.telegram.org/bot{token}/");
+            _http = new HttpClient(handler) { MaxResponseContentBufferSize = 64 * 1024 };
+        }
+
+        internal static LocalMediaBot? Create(string token, HttpMessageHandler? testHandler = null)
+        {
+            // Reject path delimiters, escaping and malformed tokens before constructing a request.
+            if (!Regex.IsMatch(token, @"\A[1-9][0-9]{0,18}:[A-Za-z0-9_-]{20,128}\z",
+                    RegexOptions.CultureInvariant | RegexOptions.NonBacktracking) ||
+                !long.TryParse(token.AsSpan(0, token.IndexOf(':')), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                return null;
+            return new LocalMediaBot(token, testHandler ?? new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                UseCookies = false,
+                PooledConnectionLifetime = TimeSpan.Zero,
+            });
+        }
+
+        internal async Task<(string Outcome, long? Id)> SendAsync(long chat, string kind, string name, byte[] bytes,
+            string contentType, CancellationToken ct)
+        {
+            var method = kind switch
+            {
+                "photo" => "sendPhoto",
+                "video" => "sendVideo",
+                "audio" => "sendAudio",
+                "document" => "sendDocument",
+                _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+            };
+
+            try
+            {
+                using var form = new MultipartFormDataContent();
+                form.Add(new StringContent(chat.ToString(CultureInfo.InvariantCulture)), "chat_id");
+                var file = new ByteArrayContent(bytes);
+                file.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+                form.Add(file, kind, name);
+                using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseAddress, method))
+                {
+                    Content = form,
+                    Version = System.Net.HttpVersion.Version11,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                };
+                request.Headers.ConnectionClose = true;
+                if (ct.IsCancellationRequested) return ("cancelled", null);
+
+                // No retry, redirect, fallback, receipt or raw response logging.
+                using var response = await _http.SendAsync(request, ct);
+                using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct),
+                    new JsonDocumentOptions { AllowDuplicateProperties = false });
+                var root = json.RootElement;
+                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("ok", out var ok))
+                    return ("delivery_unknown", null);
+                if (ok.ValueKind == JsonValueKind.False && !root.TryGetProperty("result", out _) &&
+                    root.TryGetProperty("error_code", out var code) && code.ValueKind == JsonValueKind.Number &&
+                    code.TryGetInt32(out var error) && error is >= 400 and <= 599 &&
+                    (response.IsSuccessStatusCode || (int)response.StatusCode == error))
+                    return ("telegram_rejected", null);
+                if (response.IsSuccessStatusCode && ok.ValueKind == JsonValueKind.True && !root.TryGetProperty("error_code", out _) &&
+                    root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object &&
+                    result.TryGetProperty("message_id", out var id) && id.ValueKind == JsonValueKind.Number &&
+                    id.TryGetInt64(out var messageId) && messageId > 0 &&
+                    result.TryGetProperty("chat", out var sentChat) && sentChat.ValueKind == JsonValueKind.Object &&
+                    sentChat.TryGetProperty("id", out var chatId) && chatId.ValueKind == JsonValueKind.Number &&
+                    chatId.TryGetInt64(out var actualChat) && actualChat == chat &&
+                    result.TryGetProperty(kind, out var media) &&
+                    (kind == "photo"
+                        ? media.ValueKind == JsonValueKind.Array && media.GetArrayLength() > 0 && media.EnumerateArray().All(HasFile)
+                        : HasFile(media)))
+                    return ("sent", messageId);
+            }
+            catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or JsonException)
+            {
+                // A request may have reached Telegram even without a usable response.
+            }
+            return ("delivery_unknown", null);
+        }
+
+        private static bool HasFile(JsonElement item) => item.ValueKind == JsonValueKind.Object &&
+            item.TryGetProperty("file_id", out var id) && id.ValueKind == JsonValueKind.String &&
+            !string.IsNullOrEmpty(id.GetString());
+
+        public void Dispose() => _http.Dispose();
+    }
+
     internal long? BotId => _bot?.BotId;
     long? ITelegramMediaSender.BotId => BotId;
 

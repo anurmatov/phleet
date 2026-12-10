@@ -1,0 +1,1069 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Channels;
+using Fleet.Agent.Configuration;
+using Fleet.Agent.Models;
+using Fleet.Shared;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Fleet.Agent.Services;
+
+/// <summary>
+/// Manages a persistent Antigravity CLI (<c>agy acp --dangerously-skip-permissions</c>) process
+/// and speaks the Agent Client Protocol (ACP) JSON-RPC 2.0 wire format over stdio.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Runs on Google subscription OAuth credentials stored in
+/// <c>~/.gemini/antigravity-cli/antigravity-oauth-token</c> (seeded from host mount and kept fresh
+/// by <c>AuthTokenRefreshWorkflow</c>). API-key variables (<c>GEMINI_API_KEY</c>,
+/// <c>GOOGLE_API_KEY</c>) are stripped from the child environment so turns never silently fall back
+/// to metered API billing.
+/// </para>
+/// <para>
+/// Sessions are persisted on disk under <c>~/.gemini</c> and tracked in
+/// <see cref="ProviderSessionFile"/> (<c>.fleet/session.json</c>) bound to the SHA-256 hash of the
+/// assembled system prompt. Across process restarts or container reprovisions, the executor resumes
+/// via ACP <c>session/load</c> when the instruction hash still matches, or opens a fresh session
+/// via <c>session/new</c> with <c>_meta.antigravity.systemPrompt.append</c>.
+/// </para>
+/// </remarks>
+public sealed class GeminiExecutor : IAgentExecutor
+{
+    /// <summary>The Antigravity CLI binary as installed in the agent image.</summary>
+    internal const string CliBin = "agy";
+
+    /// <summary>Disables background self-update in the pinned CLI binary.</summary>
+    internal const string DisableAutoUpdateVariable = "AGY_CLI_DISABLE_AUTO_UPDATE";
+
+    private const string ClientName = "phleet";
+    private const string ClientVersion = "0.1.0";
+    private static readonly TimeSpan CancelDrainTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan ProcessExitTimeout = TimeSpan.FromSeconds(5);
+
+    private readonly AgentOptions _config;
+    private readonly PromptBuilder _promptBuilder;
+    private readonly ILogger<GeminiExecutor> _logger;
+    private readonly UsageReporter? _usage;
+    private readonly Func<ProcessStartInfo, Process?> _processStarter;
+    private readonly ProviderSessionFile _sessionFile;
+
+    private readonly SemaphoreSlim _turnLock = new(1, 1);
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly SemaphoreSlim _writeLock = new(1, 1);
+
+    private Process? _process;
+    private StreamWriter? _stdin;
+    private CancellationTokenSource? _readerCts;
+    private Task? _stdoutTask;
+    private Task? _stderrTask;
+    private ConcurrentDictionary<long, TaskCompletionSource<RpcOutcome>> _pendingRequests = new();
+    private volatile Channel<JsonObject>? _activeTurnUpdates;
+    private long _nextRequestId;
+
+    private string? _sessionId;
+    private string? _lastSessionId;
+    private string? _sessionOrigin;
+    private bool _newSessionLinePending;
+    private long _processGeneration;
+    private int _messageCount;
+    private DateTimeOffset _lastActivity = DateTimeOffset.MinValue;
+    private volatile bool _restartRequested;
+    private int _disposed;
+
+    public string? LastSessionId => _lastSessionId;
+    public DateTimeOffset LastActivity => _lastActivity;
+    public bool IsProcessWarm => _process is not null && !_process.HasExited && _sessionId is not null && _messageCount > 0;
+    public bool KeepsConversation => true;
+    public string? SessionOrigin => _sessionOrigin;
+
+    public IReadOnlyCollection<BackgroundTaskInfo> GetActiveBackgroundTasks() =>
+        Array.Empty<BackgroundTaskInfo>();
+
+    public Task<bool> CancelBackgroundTaskAsync(string taskId, CancellationToken ct = default) =>
+        Task.FromResult(false);
+
+    public GeminiExecutor(
+        IOptions<AgentOptions> config,
+        PromptBuilder promptBuilder,
+        ILogger<GeminiExecutor> logger,
+        UsageReporter? usage = null)
+        : this(config, promptBuilder, logger, Process.Start, usage)
+    {
+    }
+
+    internal GeminiExecutor(
+        IOptions<AgentOptions> config,
+        PromptBuilder promptBuilder,
+        ILogger<GeminiExecutor> logger,
+        Func<ProcessStartInfo, Process?> processStarter,
+        UsageReporter? usage = null)
+    {
+        _config = config.Value;
+        _promptBuilder = promptBuilder;
+        _logger = logger;
+        _processStarter = processStarter;
+        _usage = usage;
+        _sessionFile = new ProviderSessionFile(
+            _config.WorkDir, AgentProviders.Gemini, ProviderSessionFile.Cloud, logger);
+    }
+
+    public async IAsyncEnumerable<AgentProgress> ExecuteAsync(
+        string task,
+        IReadOnlyList<MessageImage>? images = null,
+        IReadOnlyList<MessageDocument>? documents = null,
+        [EnumeratorCancellation] CancellationToken ct = default)
+    {
+        _lastActivity = DateTimeOffset.UtcNow;
+        await _turnLock.WaitAsync(ct);
+
+        Channel<JsonObject>? turnChannel = null;
+        Task<JsonObject>? promptTask = null;
+        string? sessionId = null;
+        UsageTurn? usageTurn = null;
+        var sw = Stopwatch.StartNew();
+        Exception? startupError = null;
+        var startupProcessExit = false;
+
+        try
+        {
+            await _sendLock.WaitAsync(ct);
+            try
+            {
+                await EnsureProcessReadyAsync(ct);
+                sessionId = _sessionId!;
+
+                var withNewSessionLine = _newSessionLinePending;
+                var promptText = withNewSessionLine ? PromptAssembler.WithNewSessionLine(task) : task;
+                var promptBlocks = BuildPromptBlocks(promptText, images, documents);
+
+                turnChannel = Channel.CreateUnbounded<JsonObject>(new UnboundedChannelOptions
+                {
+                    SingleReader = true,
+                    SingleWriter = false,
+                });
+                _activeTurnUpdates = turnChannel;
+
+                usageTurn = _usage?.BeginTurn();
+                var promptParams = new JsonObject
+                {
+                    ["sessionId"] = sessionId,
+                    ["prompt"] = promptBlocks,
+                };
+
+                // Pass CancellationToken.None so mid-turn cancellation sends ACP session/cancel
+                // and lets the server settle cleanly rather than abandoning an active request.
+                promptTask = SendRequestAsync("session/prompt", promptParams, CancellationToken.None);
+
+                if (withNewSessionLine)
+                    _newSessionLinePending = false;
+            }
+            catch (RpcErrorException ex)
+            {
+                _logger.LogError("Gemini ACP startup/session RPC error ({Code}): {Message}", ex.Code, ex.Message);
+                if (IsAuthOrSessionFault(ex))
+                    RequestRestart();
+                startupError = ex;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Gemini ACP failed to start or open session");
+                RequestRestart();
+                startupError = ex;
+                startupProcessExit = true;
+            }
+            finally
+            {
+                if (startupError is not null)
+                {
+                    _activeTurnUpdates = null;
+                    turnChannel?.Writer.TryComplete();
+                }
+                _sendLock.Release();
+            }
+
+            if (startupError is not null)
+            {
+                var errMsg = $"Gemini ACP error: {startupError.Message}";
+                yield return new AgentProgress
+                {
+                    EventType = "result",
+                    IsSignificant = true,
+                    IsErrorResult = true,
+                    IsProcessExit = startupProcessExit,
+                    FinalResult = errMsg,
+                    Summary = errMsg,
+                    SessionId = _lastSessionId,
+                };
+                yield break;
+            }
+
+            // Stream session/update notifications while session/prompt is in flight.
+            var segmentText = new StringBuilder();
+            var reportedTools = new HashSet<string>(StringComparer.Ordinal);
+            var toolCalls = new List<ToolCallEntry>();
+            long? contextWindow = null;
+
+            using var cancelReg = ct.Register(() =>
+            {
+                // Best-effort ACP session/cancel; the loop below handles draining and cleanup.
+                _ = SendCancelBestEffortAsync(sessionId!);
+            });
+
+            var reader = turnChannel!.Reader;
+            var cancelled = false;
+            while (!promptTask!.IsCompleted)
+            {
+                var readTask = reader.WaitToReadAsync(CancellationToken.None).AsTask();
+                var completed = await Task.WhenAny(promptTask, readTask);
+
+                while (reader.TryRead(out var update))
+                {
+                    _lastActivity = DateTimeOffset.UtcNow;
+                    if (ProcessUpdate(update, sessionId!, segmentText, reportedTools, toolCalls, ref contextWindow) is { } progress)
+                        yield return progress;
+                }
+
+                if (ct.IsCancellationRequested && !promptTask.IsCompleted)
+                {
+                    cancelled = true;
+                    // Wait briefly for ACP server to acknowledge cancellation.
+                    var finished = await Task.WhenAny(promptTask, Task.Delay(CancelDrainTimeout));
+                    if (finished != promptTask)
+                        RequestRestart();
+                    break;
+                }
+
+                if (completed == promptTask)
+                    break;
+
+                if (completed == readTask && !await readTask)
+                    break;
+            }
+
+            // Detach and drain any buffered trailing updates before finalizing.
+            _activeTurnUpdates = null;
+            turnChannel.Writer.TryComplete();
+            while (reader.TryRead(out var trailing))
+            {
+                _lastActivity = DateTimeOffset.UtcNow;
+                if (ProcessUpdate(trailing, sessionId!, segmentText, reportedTools, toolCalls, ref contextWindow) is { } progress)
+                    yield return progress;
+            }
+
+            if (cancelled)
+                ct.ThrowIfCancellationRequested();
+
+            JsonObject? resultObj = null;
+            string? turnError = null;
+            var isProcessExit = false;
+
+            try
+            {
+                resultObj = await promptTask!;
+            }
+            catch (RpcErrorException ex)
+            {
+                _logger.LogError("Gemini ACP session/prompt RPC error ({Code}): {Message}", ex.Code, ex.Message);
+                if (IsAuthOrSessionFault(ex))
+                {
+                    if (IsInvalidSessionError(ex))
+                        _sessionFile.Remove();
+                    RequestRestart();
+                }
+                turnError = $"Gemini ACP error ({ex.Code}): {ex.Message}";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Gemini ACP process failed mid-turn");
+                RequestRestart();
+                turnError = $"Gemini ACP process exited unexpectedly: {ex.Message}";
+                isProcessExit = true;
+            }
+
+            sw.Stop();
+            var durationMs = (int)sw.ElapsedMilliseconds;
+
+            if (turnError is not null)
+            {
+                if (usageTurn is not null)
+                {
+                    _usage?.Complete(usageTurn, ProviderUsageSnapshot.ForGeminiAcp(
+                        _config.Model, durationMs, sessionId: sessionId, processGeneration: _processGeneration));
+                }
+
+                yield return new AgentProgress
+                {
+                    EventType = "result",
+                    IsSignificant = true,
+                    IsErrorResult = true,
+                    IsProcessExit = isProcessExit,
+                    FinalResult = turnError,
+                    Summary = turnError,
+                    SessionId = sessionId,
+                    Stats = new ExecutionStats { DurationMs = durationMs, ToolCalls = toolCalls.Count > 0 ? toolCalls : null },
+                };
+                yield break;
+            }
+
+            _messageCount++;
+            _lastActivity = DateTimeOffset.UtcNow;
+
+            var stopReason = resultObj?["stopReason"]?.GetValue<string>() ?? "end_turn";
+            var usageObj = resultObj?["usage"] as JsonObject;
+            var finalText = segmentText.ToString().Trim();
+            var isErrorResult = stopReason is not ("end_turn" or "max_tokens");
+
+            if (string.IsNullOrEmpty(finalText) && isErrorResult)
+                finalText = $"Gemini turn ended with stopReason '{stopReason}'.";
+
+            var stats = BuildExecutionStats(usageObj, contextWindow, durationMs, toolCalls);
+
+            if (usageTurn is not null)
+            {
+                _usage?.Complete(usageTurn, ProviderUsageSnapshot.ForGeminiAcp(
+                    _config.Model,
+                    durationMs,
+                    usage: usageObj,
+                    contextWindow: contextWindow,
+                    sessionId: sessionId,
+                    processGeneration: _processGeneration));
+            }
+
+            yield return new AgentProgress
+            {
+                EventType = "result",
+                IsSignificant = true,
+                IsErrorResult = isErrorResult,
+                FinalResult = finalText,
+                Summary = finalText,
+                SessionId = sessionId,
+                Stats = stats,
+            };
+        }
+        finally
+        {
+            _activeTurnUpdates = null;
+            turnChannel?.Writer.TryComplete();
+            _turnLock.Release();
+        }
+    }
+
+    public IAsyncEnumerable<AgentProgress> SendCommandAsync(string command, CancellationToken ct = default) =>
+        ExecuteAsync(command, ct: ct);
+
+    public void RequestRestart() => _restartRequested = true;
+
+    /// <summary>
+    /// Stops the ACP process and forgets the persisted session (<c>/reset</c>, <c>/stop</c>).
+    /// </summary>
+    public async Task StopProcessAsync()
+    {
+        await _sendLock.WaitAsync();
+        try
+        {
+            await StopInternalAsync();
+            _sessionFile.Remove();
+            _sessionId = null;
+            _sessionOrigin = null;
+            _newSessionLinePending = false;
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Stops an idle ACP process while keeping the persisted session file intact so the next turn
+    /// reloads fresh OAuth credentials and resumes via <c>session/load</c>.
+    /// </summary>
+    public async Task<bool> TryStopProcessAsync()
+    {
+        if (!await _turnLock.WaitAsync(0))
+            return false;
+
+        try
+        {
+            await _sendLock.WaitAsync();
+            try
+            {
+                await StopInternalAsync();
+                _sessionId = null;
+                return true;
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+        finally
+        {
+            _turnLock.Release();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        await _sendLock.WaitAsync();
+        try
+        {
+            await StopInternalAsync();
+        }
+        finally
+        {
+            _sendLock.Release();
+            _turnLock.Dispose();
+            _sendLock.Dispose();
+            _writeLock.Dispose();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Process & Session Lifecycle (called under _sendLock)
+    // -------------------------------------------------------------------------
+
+    private async Task EnsureProcessReadyAsync(CancellationToken ct)
+    {
+        if (!_restartRequested && _process is not null && !_process.HasExited && _sessionId is not null)
+            return;
+
+        await StopInternalAsync();
+        _restartRequested = false;
+        _sessionId = null;
+
+        StartProcess();
+
+        // 1. ACP initialize handshake
+        var initResult = await SendRequestAsync("initialize", new JsonObject
+        {
+            ["protocolVersion"] = 1,
+            ["clientCapabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject
+            {
+                ["name"] = ClientName,
+                ["version"] = ClientVersion,
+            },
+        }, ct);
+
+        var version = initResult["protocolVersion"]?.GetValue<int>() ?? 0;
+        if (version != 1)
+            throw new InvalidOperationException($"Unsupported Antigravity ACP protocolVersion: {version}");
+
+        // 2. Assemble system prompt & decide resume vs new session
+        var instructions = _promptBuilder.BuildSystemPrompt();
+        var instructionsHash = ProviderSessionFile.HashInstructions(instructions);
+        var decision = _sessionFile.Decide(instructionsHash);
+
+        JsonObject? sessionResult = null;
+        if (decision.ResumeId is { } resumeId)
+        {
+            try
+            {
+                _logger.LogInformation("Resuming Gemini ACP session {SessionId}", resumeId);
+                sessionResult = await SendRequestAsync("session/load", new JsonObject
+                {
+                    ["sessionId"] = resumeId,
+                    ["cwd"] = _config.WorkDir,
+                    ["mcpServers"] = new JsonArray(),
+                }, ct);
+
+                _sessionId = sessionResult["sessionId"]?.GetValue<string>() ?? resumeId;
+                _lastSessionId = _sessionId;
+                _sessionOrigin = "resumed";
+                _newSessionLinePending = false;
+            }
+            catch (RpcErrorException ex)
+            {
+                _logger.LogWarning(
+                    "Gemini ACP session/load failed for {SessionId} ({Code}: {Message}); starting a fresh session",
+                    resumeId, ex.Code, ex.Message);
+                _sessionFile.Remove();
+                sessionResult = null;
+            }
+        }
+
+        if (_sessionId is null)
+        {
+            _logger.LogInformation("Starting new Gemini ACP session (reason: {Reason})",
+                string.IsNullOrEmpty(decision.Reason) ? "resume failed" : decision.Reason);
+
+            var newParams = new JsonObject
+            {
+                ["cwd"] = _config.WorkDir,
+                ["mcpServers"] = new JsonArray(),
+            };
+            if (!string.IsNullOrWhiteSpace(instructions))
+            {
+                newParams["_meta"] = new JsonObject
+                {
+                    ["antigravity"] = new JsonObject
+                    {
+                        ["systemPrompt"] = new JsonObject
+                        {
+                            ["append"] = instructions,
+                        },
+                    },
+                };
+            }
+
+            sessionResult = await SendRequestAsync("session/new", newParams, ct);
+            var createdId = sessionResult["sessionId"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(createdId))
+                throw new InvalidOperationException("Gemini ACP session/new returned an empty sessionId.");
+
+            _sessionId = createdId;
+            _lastSessionId = createdId;
+            _sessionOrigin = "new";
+            _newSessionLinePending = true;
+            _sessionFile.Save(createdId, instructionsHash);
+        }
+
+        // 3. Apply configured model (combined slugs such as gemini-4-neon-high set both model and thought_level)
+        if (!string.IsNullOrWhiteSpace(_config.Model))
+        {
+            await SendRequestAsync("session/set_config_option", new JsonObject
+            {
+                ["sessionId"] = _sessionId,
+                ["configId"] = "model",
+                ["value"] = _config.Model,
+            }, ct);
+        }
+
+        if (!string.IsNullOrWhiteSpace(_config.Effort))
+        {
+            await SendRequestAsync("session/set_config_option", new JsonObject
+            {
+                ["sessionId"] = _sessionId,
+                ["configId"] = "thought_level",
+                ["value"] = _config.Effort,
+            }, ct);
+        }
+    }
+
+    private void StartProcess()
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = CliBin,
+            WorkingDirectory = Directory.Exists(_config.WorkDir) ? _config.WorkDir : "/workspace",
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("acp");
+        psi.ArgumentList.Add("--dangerously-skip-permissions");
+
+        psi.Environment[DisableAutoUpdateVariable] = "true";
+        // Subscription mode never falls back to API-key billing.
+        psi.Environment.Remove("GEMINI_API_KEY");
+        psi.Environment.Remove("GOOGLE_API_KEY");
+
+        var process = _processStarter(psi)
+            ?? throw new InvalidOperationException($"Failed to start '{CliBin} acp'.");
+
+        _process = process;
+        _stdin = process.StandardInput;
+        _processGeneration++;
+        _pendingRequests = new ConcurrentDictionary<long, TaskCompletionSource<RpcOutcome>>();
+        _readerCts = new CancellationTokenSource();
+        var readerToken = _readerCts.Token;
+
+        _stdoutTask = Task.Run(() => ReadStdoutLoopAsync(process, readerToken), CancellationToken.None);
+        _stderrTask = Task.Run(() => ReadStderrLoopAsync(process, readerToken), CancellationToken.None);
+    }
+
+    private async Task StopInternalAsync()
+    {
+        var proc = _process;
+        var cts = _readerCts;
+        var stdin = _stdin;
+
+        _process = null;
+        _stdin = null;
+        _readerCts = null;
+        _messageCount = 0;
+
+        try { cts?.Cancel(); } catch { }
+        try { stdin?.Close(); } catch { }
+
+        if (proc is not null)
+        {
+            try
+            {
+                if (!proc.HasExited)
+                {
+                    proc.Kill(entireProcessTree: true);
+                    using var waitCts = new CancellationTokenSource(ProcessExitTimeout);
+                    try { await proc.WaitForExitAsync(waitCts.Token); } catch { }
+                }
+            }
+            catch { }
+            finally
+            {
+                try { proc.Dispose(); } catch { }
+            }
+        }
+
+        FailAllPendingRequests(new IOException("Gemini ACP process stopped."));
+
+        if (_stdoutTask is not null)
+        {
+            try { await _stdoutTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+            _stdoutTask = null;
+        }
+        if (_stderrTask is not null)
+        {
+            try { await _stderrTask.WaitAsync(TimeSpan.FromSeconds(1)); } catch { }
+            _stderrTask = null;
+        }
+
+        cts?.Dispose();
+    }
+
+    // -------------------------------------------------------------------------
+    // JSON-RPC 2.0 Transport
+    // -------------------------------------------------------------------------
+
+    private async Task<JsonObject> SendRequestAsync(string method, JsonObject @params, CancellationToken ct)
+    {
+        var id = Interlocked.Increment(ref _nextRequestId);
+        var tcs = new TaskCompletionSource<RpcOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pendingRequests[id] = tcs;
+
+        var frame = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = id,
+            ["method"] = method,
+            ["params"] = @params,
+        };
+
+        try
+        {
+            await WriteFrameAsync(frame, ct);
+        }
+        catch
+        {
+            _pendingRequests.TryRemove(id, out _);
+            throw;
+        }
+
+        using var reg = ct.Register(() =>
+        {
+            if (_pendingRequests.TryRemove(id, out var pending))
+                pending.TrySetCanceled(ct);
+        });
+
+        var outcome = await tcs.Task;
+        if (outcome.TransportError is not null)
+            throw outcome.TransportError;
+        if (outcome.RpcError is not null)
+            throw outcome.RpcError;
+        return outcome.Result ?? new JsonObject();
+    }
+
+    private async Task SendCancelBestEffortAsync(string sessionId)
+    {
+        try
+        {
+            var frame = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["method"] = "session/cancel",
+                ["params"] = new JsonObject { ["sessionId"] = sessionId },
+            };
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            await WriteFrameAsync(frame, cts.Token);
+        }
+        catch
+        {
+            // Best effort only.
+        }
+    }
+
+    private async Task WriteFrameAsync(JsonObject frame, CancellationToken ct)
+    {
+        var stdin = _stdin ?? throw new IOException("Gemini ACP stdin is closed.");
+        var line = frame.ToJsonString();
+
+        await _writeLock.WaitAsync(ct);
+        try
+        {
+            await stdin.WriteLineAsync(line.AsMemory(), ct);
+            await stdin.FlushAsync(ct);
+        }
+        finally
+        {
+            _writeLock.Release();
+        }
+    }
+
+    private async Task ReadStdoutLoopAsync(Process process, CancellationToken ct)
+    {
+        try
+        {
+            var reader = process.StandardOutput;
+            while (!ct.IsCancellationRequested)
+            {
+                var line = await reader.ReadLineAsync(ct);
+                if (line is null)
+                    break;
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+
+                JsonNode? node;
+                try { node = JsonNode.Parse(line); }
+                catch (JsonException ex)
+                {
+                    _logger.LogWarning(ex, "Ignoring malformed JSON line from Gemini ACP stdout");
+                    continue;
+                }
+
+                if (node is not JsonObject msg)
+                    continue;
+
+                var hasId = msg.TryGetPropertyValue("id", out var idNode) && idNode is not null;
+                var method = msg["method"]?.GetValue<string>();
+
+                // Server-initiated request (has both method and id)
+                if (method is not null && hasId)
+                {
+                    await HandleServerRequestAsync(idNode!, method, msg["params"] as JsonObject, ct);
+                    continue;
+                }
+
+                // Notification (method, no id)
+                if (method is not null)
+                {
+                    if (method == "session/update" && msg["params"] is JsonObject updateParams)
+                    {
+                        _activeTurnUpdates?.Writer.TryWrite(updateParams);
+                    }
+                    continue;
+                }
+
+                // Response to our request (id, no method)
+                if (hasId && TryReadLong(idNode, out var respId) && _pendingRequests.TryRemove(respId, out var tcs))
+                {
+                    if (msg["error"] is JsonObject errObj)
+                    {
+                        var code = errObj["code"]?.GetValue<int>() ?? -1;
+                        var message = errObj["message"]?.GetValue<string>() ?? "Unknown RPC error";
+                        tcs.TrySetResult(RpcOutcome.FromRpcError(new RpcErrorException(code, message)));
+                    }
+                    else
+                    {
+                        tcs.TrySetResult(RpcOutcome.FromResult(msg["result"] as JsonObject ?? new JsonObject()));
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal shutdown
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Gemini ACP stdout reader terminated with error");
+        }
+        finally
+        {
+            FailAllPendingRequests(new IOException("Gemini ACP stdout closed unexpectedly."));
+            _activeTurnUpdates?.Writer.TryComplete();
+        }
+    }
+
+    private async Task HandleServerRequestAsync(JsonNode idNode, string method, JsonObject? @params, CancellationToken ct)
+    {
+        JsonObject response;
+        if (method == "session/request_permission")
+        {
+            var optionId = PickAllowOptionId(@params);
+            var outcome = optionId is not null
+                ? new JsonObject { ["outcome"] = "selected", ["optionId"] = optionId }
+                : new JsonObject { ["outcome"] = "cancelled" };
+
+            response = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = idNode.DeepClone(),
+                ["result"] = new JsonObject { ["outcome"] = outcome },
+            };
+        }
+        else
+        {
+            response = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = idNode.DeepClone(),
+                ["error"] = new JsonObject
+                {
+                    ["code"] = -32601,
+                    ["message"] = $"Method not supported by Fleet ACP client: {method}",
+                },
+            };
+        }
+
+        try { await WriteFrameAsync(response, ct); }
+        catch (Exception ex) { _logger.LogWarning(ex, "Failed to answer Gemini ACP server request {Method}", method); }
+    }
+
+    private static string? PickAllowOptionId(JsonObject? @params)
+    {
+        if (@params?["options"] is not JsonArray options || options.Count == 0)
+            return null;
+
+        string? fallback = null;
+        foreach (var item in options)
+        {
+            if (item is not JsonObject opt)
+                continue;
+            var id = opt["optionId"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(id))
+                continue;
+            fallback ??= id;
+            var kind = opt["kind"]?.GetValue<string>();
+            if (kind is "allow_always" or "allow_once")
+                return id;
+        }
+        return fallback;
+    }
+
+    private async Task ReadStderrLoopAsync(Process process, CancellationToken ct)
+    {
+        try
+        {
+            var reader = process.StandardError;
+            while (!ct.IsCancellationRequested)
+            {
+                var line = await reader.ReadLineAsync(ct);
+                if (line is null)
+                    break;
+                if (!string.IsNullOrWhiteSpace(line))
+                    _logger.LogDebug("[agy acp stderr] {Line}", line);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Gemini ACP stderr reader exited");
+        }
+    }
+
+    private void FailAllPendingRequests(Exception ex)
+    {
+        foreach (var (id, _) in _pendingRequests)
+        {
+            if (_pendingRequests.TryRemove(id, out var tcs))
+                tcs.TrySetResult(RpcOutcome.FromTransportError(ex));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Update Parsing & Prompt Construction
+    // -------------------------------------------------------------------------
+
+    private static JsonArray BuildPromptBlocks(
+        string promptText,
+        IReadOnlyList<MessageImage>? images,
+        IReadOnlyList<MessageDocument>? documents)
+    {
+        var blocks = new JsonArray();
+        var textBuilder = new StringBuilder(promptText);
+
+        if (images is { Count: > 0 })
+        {
+            foreach (var img in images)
+            {
+                if (!string.IsNullOrWhiteSpace(img.FilePath) &&
+                    !promptText.Contains(img.FilePath, StringComparison.Ordinal))
+                {
+                    textBuilder.Append($"\n[image attachment: {img.FilePath}]");
+                }
+            }
+        }
+
+        if (documents is { Count: > 0 })
+        {
+            foreach (var doc in documents)
+            {
+                if (!string.IsNullOrWhiteSpace(doc.FilePath) &&
+                    !promptText.Contains(doc.FilePath, StringComparison.Ordinal))
+                {
+                    textBuilder.Append($"\n[document attachment: {doc.FilePath}]");
+                }
+            }
+        }
+
+        blocks.Add(new JsonObject
+        {
+            ["type"] = "text",
+            ["text"] = textBuilder.ToString(),
+        });
+
+        // ACP advertises promptCapabilities.image = true: attach inline image bytes when present.
+        if (images is { Count: > 0 })
+        {
+            foreach (var img in images)
+            {
+                if (img.Bytes is { Length: > 0 } && !string.IsNullOrWhiteSpace(img.MimeType))
+                {
+                    blocks.Add(new JsonObject
+                    {
+                        ["type"] = "image",
+                        ["data"] = Convert.ToBase64String(img.Bytes),
+                        ["mimeType"] = img.MimeType,
+                    });
+                }
+            }
+        }
+
+        return blocks;
+    }
+
+    private static AgentProgress? ProcessUpdate(
+        JsonObject updateParams,
+        string sessionId,
+        StringBuilder segmentText,
+        HashSet<string> reportedTools,
+        List<ToolCallEntry> toolCalls,
+        ref long? contextWindow)
+    {
+        var updateSessionId = updateParams["sessionId"]?.GetValue<string>();
+        if (!string.IsNullOrEmpty(updateSessionId) && !string.Equals(updateSessionId, sessionId, StringComparison.Ordinal))
+            return null;
+
+        if (updateParams["update"] is not JsonObject update)
+            return null;
+
+        var kind = update["sessionUpdate"]?.GetValue<string>();
+        switch (kind)
+        {
+            case "agent_message_chunk":
+            {
+                if (update["content"] is JsonObject content &&
+                    content["type"]?.GetValue<string>() == "text" &&
+                    content["text"]?.GetValue<string>() is { } text)
+                {
+                    segmentText.Append(text);
+                }
+                return null;
+            }
+
+            case "tool_call":
+            case "tool_call_update":
+            {
+                var toolCallId = update["toolCallId"]?.GetValue<string>();
+                if (!string.IsNullOrEmpty(toolCallId) && !reportedTools.Add(toolCallId))
+                    return null;
+
+                var toolName = update["name"]?.GetValue<string>()
+                    ?? update["title"]?.GetValue<string>()
+                    ?? "tool";
+                var toolArgs = FormatToolArgs(update);
+
+                string? narration = null;
+                if (segmentText.Length > 0)
+                {
+                    var candidate = segmentText.ToString().Trim();
+                    segmentText.Clear();
+                    if (!string.IsNullOrEmpty(candidate))
+                        narration = candidate;
+                }
+
+                toolCalls.Add(new ToolCallEntry(toolName, toolArgs));
+
+                return new AgentProgress
+                {
+                    EventType = "tool_use",
+                    IsSignificant = true,
+                    ToolName = toolName,
+                    ToolArgs = toolArgs,
+                    Narration = narration,
+                    Summary = string.IsNullOrEmpty(toolArgs) ? $"Using {toolName}" : $"Using {toolName}: {toolArgs}",
+                    SessionId = sessionId,
+                };
+            }
+
+            case "usage_update":
+            {
+                if (ProviderUsageSnapshot.ReadCount(update["size"]) is { } size && size > 0)
+                    contextWindow = size;
+                return null;
+            }
+
+            default:
+                return null;
+        }
+    }
+
+    private static string FormatToolArgs(JsonObject update)
+    {
+        var input = update["args"] ?? update["rawInput"];
+        if (input is JsonObject obj)
+        {
+            if (obj["CommandLine"]?.GetValue<string>() is { Length: > 0 } cmdLine)
+                return cmdLine;
+            if (obj["command"]?.GetValue<string>() is { Length: > 0 } cmd)
+                return cmd;
+            if (obj["Path"]?.GetValue<string>() is { Length: > 0 } path)
+                return path;
+            if (obj["path"]?.GetValue<string>() is { Length: > 0 } lowerPath)
+                return lowerPath;
+            return obj.ToJsonString();
+        }
+        return update["title"]?.GetValue<string>() ?? "";
+    }
+
+    private static ExecutionStats BuildExecutionStats(
+        JsonObject? usageObj, long? contextWindow, int durationMs, List<ToolCallEntry> toolCalls) => new()
+    {
+        InputTokens = (int)(ProviderUsageSnapshot.ReadCount(usageObj?["inputTokens"]) ?? 0),
+        OutputTokens = (int)(ProviderUsageSnapshot.ReadCount(usageObj?["outputTokens"]) ?? 0),
+        CacheReadTokens = (int)(ProviderUsageSnapshot.ReadCount(usageObj?["cachedReadTokens"]) ?? 0),
+        CacheCreationTokens = (int)(ProviderUsageSnapshot.ReadCount(usageObj?["cachedWriteTokens"]) ?? 0),
+        ContextWindow = (int)(contextWindow ?? 0),
+        NumTurns = 1,
+        DurationMs = durationMs,
+        ToolCalls = toolCalls.Count > 0 ? toolCalls : null,
+    };
+
+    private static bool IsAuthOrSessionFault(RpcErrorException ex) =>
+        ex.Code is -32000 or -32603 || IsInvalidSessionError(ex);
+
+    private static bool IsInvalidSessionError(RpcErrorException ex) =>
+        ex.Message.Contains("session", StringComparison.OrdinalIgnoreCase) &&
+        (ex.Message.Contains("not found", StringComparison.OrdinalIgnoreCase) ||
+         ex.Message.Contains("unknown", StringComparison.OrdinalIgnoreCase));
+
+    private static bool TryReadLong(JsonNode? node, out long value)
+    {
+        if (node is JsonValue v && v.TryGetValue<long>(out value))
+            return true;
+        value = 0;
+        return false;
+    }
+
+    private sealed class RpcErrorException(int code, string message) : Exception(message)
+    {
+        public int Code { get; } = code;
+    }
+
+    private readonly record struct RpcOutcome(JsonObject? Result, RpcErrorException? RpcError, Exception? TransportError)
+    {
+        public static RpcOutcome FromResult(JsonObject result) => new(result, null, null);
+        public static RpcOutcome FromRpcError(RpcErrorException error) => new(null, error, null);
+        public static RpcOutcome FromTransportError(Exception error) => new(null, null, error);
+    }
+}

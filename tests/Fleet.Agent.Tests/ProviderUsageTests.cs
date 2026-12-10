@@ -260,8 +260,8 @@ public class ProviderUsageTests
             {
                 Name = "test", Role = "test", WorkDir = root, Provider = "gemini", Model = "model-g",
             });
-            await using var gemini = new GeminiExecutor(
-                options, new PromptBuilder(options, NullLogger<PromptBuilder>.Instance), NullLogger<GeminiExecutor>.Instance,
+            await using var gemini = new LegacyPrintGeminiExecutor(
+                options, new PromptBuilder(options, NullLogger<PromptBuilder>.Instance), NullLogger<LegacyPrintGeminiExecutor>.Instance,
                 psi => StandInShell(psi, $"echo '{{\"event\":\"init\",\"conversation_id\":\"c-1\",\"init\":{{}}}}'; cat >/dev/null; exit {exitCode}"),
                 usage: reporter, geminiHome: Path.Combine(root, ".gemini"));
 

@@ -48,7 +48,7 @@ After setup one agent is running: the co-CTO. It is the only agent with the full
 You need:
 
 - **Docker 24+ with Compose**, about 8 GB RAM and 20 GB free disk.
-- **A provider CLI signed in on the host**: `claude` or `codex`. Setup copies its credentials for the agents. Antigravity is unavailable pending [subscription qualification](docs/providers/gemini.md).
+- **A provider CLI signed in on the host**: `claude`, `codex`, or `agy` (Antigravity CLI). Setup copies its credentials for the agents. See [docs/providers/gemini.md](docs/providers/gemini.md) for Antigravity subscription setup.
 - **Two Telegram bots** from [@BotFather](https://t.me/BotFather): one for the co-CTO, one shared by every other agent.
 - **A GitHub App** with access to your repos: its App ID and private key file.
 
@@ -77,7 +77,7 @@ The full walk-through, including the optional Telegram group and how to fully re
 </p>
 
 1. The orchestrator bootstraps agents from `seed.json` into MySQL on first start.
-2. Each agent container starts, authenticates via a GitHub App JWT, and launches a persistent AI process (`claude -p`, `codex app-server`).
+2. Each agent container starts, authenticates via a GitHub App JWT, and launches a persistent AI process (`claude -p`, `codex app-server`, or `agy acp`).
 3. Agents receive tasks via Telegram DM or RabbitMQ and stream responses back.
 4. Temporal workflows orchestrate multi-step, multi-agent tasks.
 5. Fleet Memory provides shared semantic memory across all agents (search, store, retrieve).
@@ -90,7 +90,7 @@ The services, how a task flows, consensus review and the visual workflow editor 
 |---|---|---|
 | Claude | Most used | |
 | Codex | Supported, less run time than Claude | |
-| Antigravity (`gemini`) | Unavailable | [docs/providers/gemini.md](docs/providers/gemini.md) |
+| Antigravity (`gemini`) | Supported (Google AI subscription via ACP) | [docs/providers/gemini.md](docs/providers/gemini.md) |
 | A local model through Claude or Codex (for example Ollama) | Supported | [docs/providers/local-models.md](docs/providers/local-models.md) |
 | GLM on a Z.ai GLM Coding Plan, through Codex | Supported, subscriber-only | [docs/providers/codex-hosted-models.md](docs/providers/codex-hosted-models.md) |
 

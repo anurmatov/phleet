@@ -304,17 +304,24 @@ for blank in "" "   " "<secret>"; do
 done
 echo "PASS hosted agent with an unset, blank or placeholder key: exit 1, named, no key file"
 
-# Gemini is recognized but never starts, even with the old key still present.
-for key in unset synthetic-legacy-key; do
-    tree="$WORK/gemini-$key"
+# Gemini uses Antigravity subscription OAuth, copies the host token when present, writes
+# owner-only MCP config, and enforces AI credits off regardless of legacy GEMINI_API_KEY.
+for mode in unset legacy-key; do
+    tree="$WORK/gemini-$mode"
     seed_tree "$tree" gemini-headers.json basic.json missing
+    mkdir -p "$tree/root/.gemini-host"
+    printf '{"token":{"access_token":"tok","refresh_token":"rt"},"auth_method":"consumer"}' > "$tree/root/.gemini-host/antigravity-oauth-token"
     write_current_script "$tree"
-    if [ "$key" = unset ]; then run_tree "$tree"; else run_tree "$tree" GEMINI_API_KEY="$key"; fi
-    [ "$RC" -eq 1 ] || fail_assert "gemini startup did not refuse"
-    grep -qF 'antigravity_subscription_unqualified' "$tree/err" || fail_assert "gemini refusal missing"
-    ! grep -qx CHAIN-COMPLETED "$tree/out" || fail_assert "gemini branch completed"
-    [ ! -e "$tree/root/.gemini/config/mcp_config.json" ] || fail_assert "gemini wrote an MCP file"
+    if [ "$mode" = unset ]; then run_tree "$tree"; else run_tree "$tree" GEMINI_API_KEY=synthetic-legacy-key; fi
+    [ "$RC" -eq 0 ] || { cat "$tree/err" >&2; fail_assert "gemini startup exited $RC"; }
+    grep -qx CHAIN-COMPLETED "$tree/out" || fail_assert "gemini branch did not complete"
+    [ -f "$tree/root/.gemini/antigravity-cli/antigravity-oauth-token" ] || fail_assert "gemini did not copy host oauth token"
+    [ "$(file_mode "$tree/root/.gemini/antigravity-cli/antigravity-oauth-token")" = 600 ] || fail_assert "gemini oauth token is not 0600"
+    [ -f "$tree/root/.gemini/config/mcp_config.json" ] || fail_assert "gemini did not write MCP file"
+    [ "$(file_mode "$tree/root/.gemini/config/mcp_config.json")" = 600 ] || fail_assert "gemini MCP file is not 0600"
+    grep -qF '"useAiCredits": false' "$tree/root/.gemini/config/config.json" || fail_assert "gemini config.json missing useAiCredits: false"
+    grep -qF '"useG1Credits": false' "$tree/root/.gemini/antigravity-cli/settings.json" || fail_assert "gemini settings.json missing useG1Credits: false"
     ! grep -qF 'synthetic-legacy-key' "$tree/out" "$tree/err" || fail_assert "gemini printed the key"
 done
 
-echo "PASS entrypoint prepare: golden $GOLDEN, fail closed, key isolation, Gemini retired"
+echo "PASS entrypoint prepare: golden $GOLDEN, fail closed, key isolation, Gemini subscription"

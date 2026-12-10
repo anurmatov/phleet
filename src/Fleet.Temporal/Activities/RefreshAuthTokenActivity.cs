@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -27,11 +29,21 @@ public sealed class RefreshAuthTokenActivity
     private const string CodexTokenEndpoint = "https://auth.openai.com/oauth/token";
     private static readonly TimeSpan CodexRefreshThreshold = TimeSpan.FromDays(1);
 
-    // --- Gemini constants ---
-    private const string GeminiCredentialsPath = "/root/.gemini/oauth_creds.json";
-    private const string GeminiTokenEndpoint = "https://oauth2.googleapis.com/token";
+    // --- Gemini (Antigravity CLI) constants ---
+    private const string DefaultGeminiCredentialsPath = "/root/.gemini-host/antigravity-oauth-token";
+    private const string LegacyGeminiCredentialsPath = "/root/.gemini/oauth_creds.json";
+    private const string AgyCliBin = "agy";
     // Google access tokens are valid for 1 hour; refresh 15 minutes before expiry.
     private static readonly TimeSpan GeminiRefreshThreshold = TimeSpan.FromMinutes(15);
+
+    /// <summary>Primary host-mounted Antigravity OAuth token path. Settable for tests.</summary>
+    internal string GeminiCredentialsPath { get; set; } = DefaultGeminiCredentialsPath;
+
+    /// <summary>Fallback mount path used by older compose files. Settable for tests.</summary>
+    internal string GeminiFallbackCredentialsPath { get; set; } = LegacyGeminiCredentialsPath;
+
+    /// <summary>Runs <c>agy usage --json</c> against an isolated working HOME to trigger native OAuth refresh.</summary>
+    internal Func<string, CancellationToken, Task<(int ExitCode, string Stdout, string Stderr)>> AgyRefreshRunner { get; set; } = RunAgyUsageAsync;
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<RefreshAuthTokenActivity> _logger;
@@ -48,13 +60,16 @@ public sealed class RefreshAuthTokenActivity
     }
 
     [Activity]
-    public async Task<AgentTokenResult> CheckAndRefreshAsync(string provider = "claude", bool forceRefresh = false)
+    public Task<AgentTokenResult> CheckAndRefreshAsync(string provider = "claude", bool forceRefresh = false) =>
+        CheckAndRefreshAsync(provider, forceRefresh, ActivityExecutionContext.Current.CancellationToken);
+
+    internal async Task<AgentTokenResult> CheckAndRefreshAsync(string provider, bool forceRefresh, CancellationToken ct)
     {
         return provider.ToLowerInvariant() switch
         {
-            "codex" => await RefreshCodexAsync(ActivityExecutionContext.Current.CancellationToken, forceRefresh),
-            "gemini" => await RefreshGeminiAsync(ActivityExecutionContext.Current.CancellationToken, forceRefresh),
-            _ => await RefreshClaudeAsync(ActivityExecutionContext.Current.CancellationToken, forceRefresh),
+            "codex" => await RefreshCodexAsync(ct, forceRefresh),
+            "gemini" => await RefreshGeminiAsync(ct, forceRefresh),
+            _ => await RefreshClaudeAsync(ct, forceRefresh),
         };
     }
 
@@ -281,126 +296,207 @@ public sealed class RefreshAuthTokenActivity
     }
 
     // -------------------------------------------------------------------------
-    // Gemini
+    // Gemini (Antigravity CLI)
     // -------------------------------------------------------------------------
 
     private async Task<AgentTokenResult> RefreshGeminiAsync(CancellationToken ct, bool forceRefresh = false)
     {
-        if (!File.Exists(GeminiCredentialsPath))
-            throw new InvalidOperationException($"Gemini credentials file not found at {GeminiCredentialsPath}");
+        var sourcePath = File.Exists(GeminiCredentialsPath)
+            ? GeminiCredentialsPath
+            : File.Exists(GeminiFallbackCredentialsPath)
+                ? GeminiFallbackCredentialsPath
+                : throw new InvalidOperationException(
+                    $"Antigravity credentials file not found at {GeminiCredentialsPath}");
 
-        var json = await File.ReadAllTextAsync(GeminiCredentialsPath, ct);
-        var creds = JsonNode.Parse(json)
-            ?? throw new InvalidOperationException("Failed to parse Gemini oauth_creds.json");
+        var json = await File.ReadAllTextAsync(sourcePath, ct);
+        var creds = JsonNode.Parse(json) as JsonObject
+            ?? throw new InvalidOperationException("Failed to parse Antigravity OAuth token JSON");
 
-        // Gemini oauth_creds.json stores expiry as epoch-milliseconds in expiry_date.
-        var expiryDateMs = creds["expiry_date"]?.GetValue<long>()
-            ?? throw new InvalidOperationException("Missing expiry_date in Gemini oauth_creds.json");
+        var token = creds["token"] as JsonObject
+            ?? throw new InvalidOperationException("Missing token object in Antigravity OAuth token file");
 
-        var refreshToken = creds["refresh_token"]?.GetValue<string>()
-            ?? throw new InvalidOperationException("Missing refresh_token in Gemini oauth_creds.json");
+        var existingRefreshToken = token["refresh_token"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(existingRefreshToken))
+            throw new InvalidOperationException("Missing token.refresh_token in Antigravity OAuth token file");
 
-        // The gemini-cli's oauth_creds.json does NOT store client_id / client_secret —
-        // those are hardcoded in the published npm bundle (chunk-B6PIKVSF.js exports
-        // OAUTH_CLIENT_ID and OAUTH_CLIENT_SECRET). They're public installed-app OAuth
-        // identifiers, same pattern as gcloud / GitHub CLI ship — not cryptographic
-        // secrets — but GitHub's secret scanner rejects the GOCSPX- prefix if hardcoded
-        // in the repo. setup.sh extracts them from the host's @google/gemini-cli bundle
-        // and writes them to the cluster .env (AUTHTOKENREFRESH__GEMINICLIENT{ID,SECRET}).
-        // Live-updated via PEER_CONFIG_KEYS, same pattern as ClaudeClientId / CodexClientId.
-        var clientId = string.IsNullOrEmpty(_opts.GeminiClientId)
-            ? throw new ApplicationFailureException(
-                "AuthTokenRefresh:GeminiClientId is not configured. Run setup.sh to extract " +
-                "the OAuth constants from the host's @google/gemini-cli bundle, then restart " +
-                "fleet-temporal-bridge.",
-                nonRetryable: true)
-            : _opts.GeminiClientId;
-        var clientSecret = string.IsNullOrEmpty(_opts.GeminiClientSecret)
-            ? throw new ApplicationFailureException(
-                "AuthTokenRefresh:GeminiClientSecret is not configured. Run setup.sh to extract " +
-                "the OAuth constants from the host's @google/gemini-cli bundle, then restart " +
-                "fleet-temporal-bridge.",
-                nonRetryable: true)
-            : _opts.GeminiClientSecret;
+        var email = creds["id_token_email"]?.GetValue<string>();
+        var expiryRaw = token["expiry"]?.GetValue<string>();
+        var remaining = TimeSpan.Zero;
+        if (!string.IsNullOrWhiteSpace(expiryRaw) &&
+            DateTimeOffset.TryParse(expiryRaw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expiryDto))
+        {
+            remaining = expiryDto - DateTimeOffset.UtcNow;
+        }
 
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var remainingMs = expiryDateMs - nowMs;
-
-        if (!forceRefresh && remainingMs > GeminiRefreshThreshold.TotalMilliseconds)
+        if (!forceRefresh && remaining > GeminiRefreshThreshold)
         {
             _logger.LogInformation(
-                "Gemini token still valid for {Minutes:F0} minutes, no refresh needed",
-                remainingMs / 60_000.0);
+                "Gemini (Antigravity) token still valid for {Minutes:F0} minutes, no refresh needed",
+                remaining.TotalMinutes);
             return new AgentTokenResult(Refreshed: false, Provider: "gemini");
         }
 
         if (forceRefresh)
-            _logger.LogInformation("Force-refreshing Gemini token (remaining: {Minutes:F0} minutes)", remainingMs / 60_000.0);
+            _logger.LogInformation("Force-refreshing Gemini (Antigravity) token (remaining: {Minutes:F0} minutes)", remaining.TotalMinutes);
+        else
+            _logger.LogInformation(
+                "Gemini (Antigravity) token expires in {Minutes:F0} minutes (threshold: {Threshold}m), refreshing via agy",
+                remaining.TotalMinutes, GeminiRefreshThreshold.TotalMinutes);
 
-        _logger.LogInformation(
-            "Gemini token expires in {Minutes:F0} minutes (threshold: {Threshold}m), refreshing",
-            remainingMs / 60_000.0, GeminiRefreshThreshold.TotalMinutes);
+        // Work inside an isolated temp HOME so agy's atomic rename never hits EBUSY on a Docker
+        // single-file bind mount, and force expiry into the past so agy always refreshes now.
+        var workHome = Path.Combine(Path.GetTempPath(), $"agy-refresh-{Guid.NewGuid():N}");
+        var cliDir = Path.Combine(workHome, ".gemini", "antigravity-cli");
+        var cfgDir = Path.Combine(workHome, ".gemini", "config");
+        var workTokenPath = Path.Combine(cliDir, "antigravity-oauth-token");
 
-        File.Copy(GeminiCredentialsPath, GeminiCredentialsPath + ".backup.json", overwrite: true);
-
-        using var client = _httpClientFactory.CreateClient();
-        var requestContent = new FormUrlEncodedContent(new Dictionary<string, string>
+        try
         {
-            ["grant_type"] = "refresh_token",
-            ["client_id"] = clientId,
-            ["client_secret"] = clientSecret,
-            ["refresh_token"] = refreshToken,
-        });
+            Directory.CreateDirectory(cliDir);
+            Directory.CreateDirectory(cfgDir);
 
-        var response = await client.PostAsync(GeminiTokenEndpoint, requestContent, ct);
-        if (!response.IsSuccessStatusCode)
+            await File.WriteAllTextAsync(
+                Path.Combine(cfgDir, "config.json"),
+                """{"userSettings":{"useAiCredits":false}}""" + "\n", ct);
+            await File.WriteAllTextAsync(
+                Path.Combine(cliDir, "settings.json"),
+                """{"useG1Credits":false}""" + "\n", ct);
+
+            var workingCreds = creds.DeepClone().AsObject();
+            workingCreds["token"]!.AsObject()["expiry"] = "1970-01-01T00:00:00Z";
+            await File.WriteAllTextAsync(
+                workTokenPath,
+                workingCreds.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
+            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+                File.SetUnixFileMode(workTokenPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+            var (exitCode, stdout, stderr) = await AgyRefreshRunner(workHome, ct);
+            if (exitCode != 0)
+            {
+                var detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+                if (IsRevokedAuthOutput(detail))
+                {
+                    throw new ApplicationFailureException(
+                        $"Antigravity refresh token rejected or signed out (exit {exitCode}). " +
+                        $"Re-login via `agy login --no-browser` and update .gemini-credentials.json. Detail: {Truncate(detail, 400)}",
+                        nonRetryable: true);
+                }
+
+                throw new InvalidOperationException(
+                    $"Antigravity token refresh via `agy usage --json` failed (exit {exitCode}): {Truncate(detail, 400)}");
+            }
+
+            if (!File.Exists(workTokenPath))
+                throw new InvalidOperationException("Antigravity CLI removed the working token file during refresh");
+
+            var updatedJson = await File.ReadAllTextAsync(workTokenPath, ct);
+            var updatedCreds = JsonNode.Parse(updatedJson) as JsonObject
+                ?? throw new InvalidOperationException("Failed to parse refreshed Antigravity OAuth token JSON");
+            var updatedToken = updatedCreds["token"] as JsonObject
+                ?? throw new InvalidOperationException("Missing token object in refreshed Antigravity OAuth token file");
+
+            var newAccessToken = updatedToken["access_token"]?.GetValue<string>()
+                ?? throw new InvalidOperationException("Missing token.access_token after Antigravity refresh");
+            var newRefreshToken = updatedToken["refresh_token"]?.GetValue<string>() ?? existingRefreshToken;
+            var newExpiryRaw = updatedToken["expiry"]?.GetValue<string>()
+                ?? throw new InvalidOperationException("Missing token.expiry after Antigravity refresh");
+
+            if (!DateTimeOffset.TryParse(newExpiryRaw, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var newExpiryDto))
+                throw new InvalidOperationException($"Unparseable token.expiry '{newExpiryRaw}' after Antigravity refresh");
+
+            if (newExpiryDto <= DateTimeOffset.UtcNow)
+                throw new InvalidOperationException(
+                    $"Antigravity token was not refreshed (expiry is still {newExpiryRaw}).");
+
+            var newExpiresAtMs = newExpiryDto.ToUnixTimeMilliseconds();
+            var updatedEmail = updatedCreds["id_token_email"]?.GetValue<string>() ?? email;
+
+            try { File.Copy(sourcePath, sourcePath + ".backup.json", overwrite: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogDebug(ex, "Could not write backup beside {Path}", sourcePath);
+            }
+
+            // Copy directly over the bind-mounted target (same inode; avoids EBUSY from rename(2)).
+            File.Copy(workTokenPath, sourcePath, overwrite: true);
+
+            _logger.LogInformation(
+                "Gemini (Antigravity) token refreshed via agy, new expiry: {Expiry}", newExpiryDto);
+
+            return new AgentTokenResult(
+                Refreshed: true,
+                Provider: "gemini",
+                AccessToken: newAccessToken,
+                RefreshToken: newRefreshToken,
+                ExpiresAt: newExpiresAtMs,
+                AccountId: updatedEmail);
+        }
+        finally
         {
-            var body = await response.Content.ReadAsStringAsync(ct);
-            // 400 with error=invalid_grant means the refresh token was revoked — not retryable.
-            if (response.StatusCode == System.Net.HttpStatusCode.BadRequest && body.Contains("invalid_grant"))
-                throw new ApplicationFailureException(
-                    $"Gemini refresh token revoked (invalid_grant). Manual re-auth required via `gemini auth` on host. Body: {body}",
-                    nonRetryable: true);
+            try
+            {
+                if (Directory.Exists(workHome))
+                    Directory.Delete(workHome, recursive: true);
+            }
+            catch
+            {
+                // Best-effort temp cleanup.
+            }
+        }
+    }
 
-            throw new InvalidOperationException(
-                $"Gemini token refresh failed with {response.StatusCode}: {body}");
+    private static async Task<(int ExitCode, string Stdout, string Stderr)> RunAgyUsageAsync(
+        string workHome, CancellationToken ct)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = AgyCliBin,
+            WorkingDirectory = workHome,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("usage");
+        psi.ArgumentList.Add("--json");
+        psi.Environment["HOME"] = workHome;
+        psi.Environment["XDG_CONFIG_HOME"] = Path.Combine(workHome, ".config");
+        psi.Environment["XDG_DATA_HOME"] = Path.Combine(workHome, ".local", "share");
+        psi.Environment["XDG_CACHE_HOME"] = Path.Combine(workHome, ".cache");
+        psi.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
+        psi.Environment.Remove("GEMINI_API_KEY");
+        psi.Environment.Remove("GOOGLE_API_KEY");
+
+        using var proc = Process.Start(psi)
+            ?? throw new InvalidOperationException($"Failed to start `{AgyCliBin} usage --json`");
+        proc.StandardInput.Close();
+
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+
+        try
+        {
+            await proc.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            throw;
         }
 
-        var responseJson = await response.Content.ReadAsStringAsync(ct);
-        var tokenResponse = JsonNode.Parse(responseJson);
-
-        var newAccessToken = tokenResponse?["access_token"]?.GetValue<string>()
-            ?? throw new InvalidOperationException("Missing access_token in Gemini refresh response");
-
-        // Google does not rotate refresh tokens on access token refresh.
-        var expiresIn = tokenResponse?["expires_in"]?.GetValue<long>() ?? 3600L;
-        var newExpiresAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + expiresIn * 1000;
-
-        // Update oauth_creds.json atomically. Preserve all existing fields; only overwrite
-        // access_token and expiry_date. refresh_token, client_id, client_secret stay unchanged.
-        creds["access_token"] = newAccessToken;
-        creds["expiry_date"] = newExpiresAt;
-
-        // File.Move (rename(2)) fails with EBUSY on single-file bind mounts because Docker
-        // holds the host inode at the mount point. Use the claude/codex pattern: write
-        // a tmp file, then File.Copy over the bind-mounted target (writes to the same
-        // inode, which is allowed), then delete the tmp.
-        var tmpPath = GeminiCredentialsPath + ".tmp";
-        await File.WriteAllTextAsync(tmpPath,
-            creds.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
-        File.Copy(tmpPath, GeminiCredentialsPath, overwrite: true);
-        File.Delete(tmpPath);
-
-        _logger.LogInformation("Gemini token refreshed, new expiry in {ExpiresIn}s", expiresIn);
-
-        return new AgentTokenResult(
-            Refreshed: true,
-            Provider: "gemini",
-            AccessToken: newAccessToken,
-            // Google does not issue a new refresh_token; pass the existing one for broadcast consistency.
-            RefreshToken: refreshToken,
-            ExpiresAt: newExpiresAt);
+        return (proc.ExitCode, await stdoutTask, await stderrTask);
     }
+
+    private static bool IsRevokedAuthOutput(string text) =>
+        text.Contains("invalid_grant", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("not signed in", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("unauthenticated", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("revoked", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains("please sign in", StringComparison.OrdinalIgnoreCase);
+
+    private static string Truncate(string text, int maxLen) =>
+        text.Length <= maxLen ? text.Trim() : text[..maxLen].Trim() + "...";
 
     // -------------------------------------------------------------------------
     // Helpers

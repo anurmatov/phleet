@@ -57,10 +57,6 @@ public sealed class ContainerProvisioningService(
         if (agent is null)
             return ProvisionPreview.NotFound(agentName);
 
-        if (agent.Provider == AgentProviders.Gemini)
-            return new ProvisionPreview(agentName, agent.ContainerName, agent.ContainerName,
-                new ContainerSpec("", 0, [], [], []), null, [AgentProviders.AntigravityUnavailable]);
-
         var envValues = LoadEnvFile(Options.EnvFilePath);
 
         // A preview mints nothing: a bound key shows a fixed marker where a provision puts a placeholder.

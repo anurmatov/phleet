@@ -4,13 +4,14 @@ using System.Text;
 using System.Text.Json;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Models;
+using Fleet.Agent.Services;
 using Fleet.Shared;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-namespace Fleet.Agent.Services;
+namespace Fleet.Agent.Tests.Harness;
 
-// Historical print-mode fixture only; this source is not compiled into Fleet.Agent.
+// Historical print-mode fixture only; production Gemini agents use Fleet.Agent.Services.GeminiExecutor (ACP).
 
 /// <summary>
 /// Runs Google's Antigravity CLI (<c>agy</c>) for a gemini agent: one process per turn, in one kept
@@ -32,7 +33,7 @@ namespace Fleet.Agent.Services;
 /// would not deliver whole (<see cref="GeminiInstructionFiles"/>) end the turn with an error before
 /// a process is started.</para>
 /// </remarks>
-public sealed class GeminiExecutor : IAgentExecutor
+public sealed class LegacyPrintGeminiExecutor : IAgentExecutor
 {
     /// <summary>The Antigravity CLI as installed in the agent image.</summary>
     internal const string CliBin = "agy";
@@ -74,7 +75,7 @@ public sealed class GeminiExecutor : IAgentExecutor
     private readonly AgentOptions _config;
     private readonly UsageReporter? _usage;
     private readonly PromptBuilder _promptBuilder;
-    private readonly ILogger<GeminiExecutor> _logger;
+    private readonly ILogger<LegacyPrintGeminiExecutor> _logger;
     private readonly ProviderSessionFile _sessionFile;
     private readonly string _geminiHome;
     private readonly TimeSpan _exitWait;
@@ -111,15 +112,15 @@ public sealed class GeminiExecutor : IAgentExecutor
     public Task<bool> CancelBackgroundTaskAsync(string taskId, CancellationToken ct = default) =>
         Task.FromResult(false);
 
-    public GeminiExecutor(
-        IOptions<AgentOptions> config, PromptBuilder promptBuilder, ILogger<GeminiExecutor> logger,
+    public LegacyPrintGeminiExecutor(
+        IOptions<AgentOptions> config, PromptBuilder promptBuilder, ILogger<LegacyPrintGeminiExecutor> logger,
         UsageReporter? usage = null)
         : this(config, promptBuilder, logger, _ => throw new InvalidOperationException("A scripted fixture is required."), usage: usage)
     {
     }
 
-    internal GeminiExecutor(
-        IOptions<AgentOptions> config, PromptBuilder promptBuilder, ILogger<GeminiExecutor> logger,
+    internal LegacyPrintGeminiExecutor(
+        IOptions<AgentOptions> config, PromptBuilder promptBuilder, ILogger<LegacyPrintGeminiExecutor> logger,
         Func<ProcessStartInfo, Process?> processStarter,
         Func<Process, Task<bool>>? terminate = null,
         UsageReporter? usage = null,

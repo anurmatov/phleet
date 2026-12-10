@@ -83,6 +83,6 @@ public class ToolProgressClientEventTests
 
     private static AgentProgress Gemini(string eventJson)
     {
-        return GeminiExecutor.MapStep(JsonDocument.Parse(eventJson).RootElement, new GeminiExecutor.TurnState())[0];
+        return LegacyPrintGeminiExecutor.MapStep(JsonDocument.Parse(eventJson).RootElement, new LegacyPrintGeminiExecutor.TurnState())[0];
     }
 }

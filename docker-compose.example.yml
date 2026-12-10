@@ -18,7 +18,7 @@
 # setup.sh, make sure the following files exist under ${FLEET_BASE_DIR}:
 #   .claude-credentials.json  — copy of ~/.claude/.credentials.json
 #   .codex-credentials.json   — copy of ~/.codex/auth.json (if using codex)
-#   .gemini-credentials.json  — an empty placeholder for the retired Gemini refresh bridge
+#   .gemini-credentials.json  — copy of ~/.gemini/antigravity-cli/antigravity-oauth-token (if using gemini)
 
 services:
 
@@ -369,10 +369,11 @@ services:
       # If you're not using codex, create an empty placeholder file:
       #   touch ${FLEET_BASE_DIR}/.codex-credentials.json
       - ${FLEET_BASE_DIR}/.codex-credentials.json:/root/.codex/auth.json
-      # The retired Gemini CLI sign-in. Setup only
-      # creates this as an empty placeholder so the mount does not fail:
+      # Gemini (Antigravity CLI) subscription OAuth token — copied by setup.sh from
+      # ~/.gemini/antigravity-cli/antigravity-oauth-token. If you're not using gemini, create an
+      # empty placeholder file:
       #   touch ${FLEET_BASE_DIR}/.gemini-credentials.json
-      - ${FLEET_BASE_DIR}/.gemini-credentials.json:/root/.gemini/oauth_creds.json
+      - ${FLEET_BASE_DIR}/.gemini-credentials.json:/root/.gemini-host/antigravity-oauth-token
       # The bridge's state directory: #488's record of workflow failures not yet delivered (notifier
       # on) and the delegations waiting for their agent (durable delegation on).
       - ${FLEET_BASE_DIR}/temporal-bridge:/var/lib/fleet-temporal-bridge
@@ -407,12 +408,11 @@ services:
       # Set only if you want the fleet to auto-refresh Claude/Codex/Gemini tokens.
       - AuthTokenRefresh__ClaudeClientId=${AUTHTOKENREFRESH__CLAUDECLIENTID:-}
       - AuthTokenRefresh__CodexClientId=${AUTHTOKENREFRESH__CODEXCLIENTID:-}
-      # Gemini OAuth installed-app constants for the retired Gemini CLI sign-in. setup.sh no
-      # longer extracts them or creates the auth-token-refresh-gemini-30m schedule; these
-      # stay empty unless an older install set them.
+      # Gemini (Antigravity CLI) refreshes natively via the pinned `agy` binary — no OAuth client
+      # ID/secret extraction needed. Kept here only for backwards compatibility with older configs.
       - AuthTokenRefresh__GeminiClientId=${AUTHTOKENREFRESH__GEMINICLIENTID:-}
       - AuthTokenRefresh__GeminiClientSecret=${AUTHTOKENREFRESH__GEMINICLIENTSECRET:-}
-    mem_limit: 256m
+    mem_limit: 512m
     restart: unless-stopped
     depends_on:
       rabbitmq:

@@ -4,6 +4,7 @@ using System.Text.Json;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Models;
 using Fleet.Agent.Services;
+using GeminiExecutor = Fleet.Agent.Tests.Harness.LegacyPrintGeminiExecutor;
 using Fleet.Agent.Services.Credentials;
 using Fleet.Shared;
 using Microsoft.Extensions.Logging;
@@ -509,15 +510,23 @@ public sealed class GeminiExecutorTests : IDisposable
     }
 
     [Fact]
-    public async Task AGeminiTokenBroadcast_ChangesNothing_AndRestartsNothing()
+    public async Task AGeminiTokenBroadcast_UpdatesAntigravityTokenFile_AndRestartsExecutor()
     {
         var options = new AgentOptions { Name = "test", Role = "test", WorkDir = _workDir, Provider = "gemini" };
         var executor = Substitute.For<IAgentExecutor>();
+        executor.TryStopProcessAsync().Returns(true);
+        var tokenPath = Path.Combine(_workDir, "antigravity-oauth-token");
 
-        await new ProviderTokenUpdater(options, executor, NullLogger.Instance).ApplyAsync(
-            """{"provider":"gemini","accessToken":"synthetic-access-token","expiresAt":4102444800000}""");
+        var updater = new ProviderTokenUpdater(options, executor, NullLogger.Instance)
+        {
+            GeminiTokenPath = tokenPath,
+        };
+        await updater.ApplyAsync(
+            """{"provider":"gemini","accessToken":"synthetic-access-token","refreshToken":"synthetic-refresh","expiresAt":4102444800000}""");
 
-        await executor.DidNotReceive().TryStopProcessAsync();
+        Assert.True(File.Exists(tokenPath));
+        Assert.Contains("synthetic-access-token", await File.ReadAllTextAsync(tokenPath));
+        await executor.Received(1).TryStopProcessAsync();
         executor.DidNotReceive().RequestRestart();
     }
 

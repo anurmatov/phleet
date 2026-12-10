@@ -6,7 +6,7 @@ namespace Fleet.Temporal.Models;
 public sealed record AuthTokenRefreshWorkflowInput(
     /// <summary>
     /// Providers to refresh. Defaults to ["claude"] if null/empty.
-    /// Supported values: "claude", "codex".
+    /// Supported values: "claude", "codex", "gemini".
     /// </summary>
     string[]? Providers = null,
     /// <summary>

@@ -130,15 +130,11 @@ public class StartupConfigurationGateTests
     [InlineData(null)]
     [InlineData("  ")]
     [InlineData("synthetic-legacy-key")]
-    public void GeminiAgentWithOrWithoutALegacyKey_ThrowsSoTheHostNeverRuns(string? value)
+    public void GeminiAgent_PassesStartupGate_InSubscriptionMode(string? value)
     {
-        using var services = BuildServices("gemini", "gemini-4-argon-medium");
+        using var services = BuildServices("gemini", "gemini-4-neon-high");
 
-        var ex = Assert.Throws<InvalidOperationException>(
-            () => AgentHostRegistration.ValidateStartupConfiguration(services, _ => value));
-
-        Assert.Contains("antigravity_subscription_unqualified", ex.Message);
-        Assert.DoesNotContain("synthetic-legacy-key", ex.Message);
+        AgentHostRegistration.ValidateStartupConfiguration(services, _ => value);
     }
 
     [Theory]

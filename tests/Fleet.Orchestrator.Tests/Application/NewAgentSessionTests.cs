@@ -129,37 +129,19 @@ public sealed class NewAgentSessionTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false, HttpStatusCode.Created)]
-    [InlineData(true, HttpStatusCode.MultiStatus)]
-    public async Task AGeminiRecord_CanBeSavedButNotProvisioned(bool provision, HttpStatusCode expected)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGeminiRecord_CanBeSavedAndProvisionedWithoutApiKey(bool provision)
     {
-        var response = await PostAsync(new { name = "agent1", role = "developer", model = "gemini-4-argon-medium", provider = "gemini", provision });
-        Assert.Equal(expected, response.StatusCode);
+        var response = await PostAsync(new { name = "agent1", role = "developer", model = "gemini-4-neon-high", provider = "gemini", provision });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         Assert.True(await IsStoredAsync("agent1"));
-        if (provision) Assert.Contains("antigravity_subscription_unqualified", await response.Content.ReadAsStringAsync());
-        var update = await _client.PutAsJsonAsync("/api/agents/agent1/config", new { model = "gemini-4-argon-low" });
+        var update = await _client.PutAsJsonAsync("/api/agents/agent1/config", new { model = "gemini-4-hydrogen-low" });
         Assert.Equal(HttpStatusCode.OK, update.StatusCode);
-        Assert.Empty(_harness.CreateBodies);
-        Assert.False(Directory.Exists(_harness.GeneratedDir("fleet-agent1")));
+        Assert.Equal(provision ? 1 : 0, _harness.CreateBodies.Count);
         var preview = await _harness.Service.PreviewAsync("agent1");
-        Assert.Contains(preview.Diffs, d => d.StartsWith("antigravity_subscription_unqualified"));
+        Assert.DoesNotContain(preview.Diffs, d => d.StartsWith("antigravity_subscription_unqualified"));
         Assert.DoesNotContain(preview.Diffs, d => d.StartsWith("mcp_headers_unsupported"));
-    }
-
-    [Fact]
-    public async Task AGeminiRecordWithALegacyKey_CannotBeProvisioned()
-    {
-        File.AppendAllText(_harness.EnvFile, "GEMINI_API_KEY=synthetic-gemini-api-key\n");
-
-        var response = await PostAsync(new
-        {
-            name = "agent1", role = "developer", model = "gemini-4-argon-medium", provider = "gemini",
-            envRefs = new[] { "GEMINI_API_KEY" }, provision = true,
-        });
-
-        Assert.Equal(HttpStatusCode.MultiStatus, response.StatusCode);
-        Assert.Contains("antigravity_subscription_unqualified", await response.Content.ReadAsStringAsync());
-        Assert.Empty(_harness.CreateBodies);
     }
 
     // ── REST ─────────────────────────────────────────────────────────────────────────────────────

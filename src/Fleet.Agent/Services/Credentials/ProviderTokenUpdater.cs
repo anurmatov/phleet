@@ -24,6 +24,9 @@ internal sealed class ProviderTokenUpdater(AgentOptions agentConfig, IAgentExecu
     /// <summary>Where a claude token broadcast writes. Settable so tests do not touch the real home.</summary>
     internal string ClaudeCredentialsPath { get; set; } = "/root/.claude/.credentials.json";
 
+    /// <summary>Where a gemini (Antigravity CLI) token broadcast writes. Settable so tests do not touch the real home.</summary>
+    internal string GeminiTokenPath { get; set; } = "/root/.gemini/antigravity-cli/antigravity-oauth-token";
+
     internal async Task ApplyAsync(string tokenJson)
     {
         var shared = JsonNode.Parse(tokenJson);
@@ -62,11 +65,7 @@ internal sealed class ProviderTokenUpdater(AgentOptions agentConfig, IAgentExecu
         }
         else if (provider == "gemini")
         {
-            // A gemini agent runs the Antigravity CLI with an API key from its environment. It holds
-            // no Google sign-in, and this broadcast would create one in the persisted /root/.gemini.
-            // Nothing to restart either: every turn starts its own process.
-            _logger.LogInformation("Gemini token update ignored — the agent uses an API key");
-            return;
+            await ApplyGeminiTokenUpdateAsync(shared!, newAccessToken, newRefreshToken, newExpiresAt.Value);
         }
         else
         {
@@ -162,36 +161,59 @@ internal sealed class ProviderTokenUpdater(AgentOptions agentConfig, IAgentExecu
         _logger.LogInformation("Codex auth.json updated, new expiry: {ExpiresAt}", newExpiresAt);
     }
 
-    private async Task ApplyGeminiTokenUpdateAsync(string newAccessToken, long newExpiresAt)
+    private async Task ApplyGeminiTokenUpdateAsync(
+        JsonNode payload, string newAccessToken, string? newRefreshToken, long newExpiresAt)
     {
-        const string credsPath = "/root/.gemini/oauth_creds.json";
+        var tokenPath = GeminiTokenPath;
 
-        JsonNode creds;
-        if (File.Exists(credsPath))
+        JsonObject creds;
+        if (File.Exists(tokenPath) && JsonNode.Parse(await File.ReadAllTextAsync(tokenPath)) is JsonObject existing)
         {
-            creds = JsonNode.Parse(await File.ReadAllTextAsync(credsPath))!;
+            creds = existing;
         }
         else
         {
-            _logger.LogInformation("Gemini oauth_creds.json not found, creating from token update");
-            Directory.CreateDirectory(Path.GetDirectoryName(credsPath)!);
-            creds = JsonNode.Parse("{}")!;
+            _logger.LogInformation("Antigravity oauth token file not found, creating from token update");
+            Directory.CreateDirectory(Path.GetDirectoryName(tokenPath)!);
+            creds = new JsonObject
+            {
+                ["auth_method"] = "consumer",
+                ["token"] = new JsonObject { ["token_type"] = "Bearer" },
+            };
         }
 
-        // Only update access_token and expiry_date — refresh_token, client_id, client_secret
-        // must be preserved exactly as-is (Google does not rotate the refresh token).
-        creds["access_token"] = newAccessToken;
-        creds["expiry_date"] = newExpiresAt;
+        if (creds["token"] is not JsonObject token)
+        {
+            token = new JsonObject { ["token_type"] = "Bearer" };
+            creds["token"] = token;
+        }
+
+        var expiryDto = DateTimeOffset.FromUnixTimeMilliseconds(newExpiresAt).ToUniversalTime();
+        var expiresInSeconds = Math.Max(0L, (long)(expiryDto - DateTimeOffset.UtcNow).TotalSeconds);
+
+        token["access_token"] = newAccessToken;
+        if (token["token_type"] is null)
+            token["token_type"] = "Bearer";
+        if (!string.IsNullOrEmpty(newRefreshToken))
+            token["refresh_token"] = newRefreshToken;
+        token["expiry"] = expiryDto.ToString("O");
+        token["expires_in"] = expiresInSeconds;
+
+        if (creds["auth_method"] is null)
+            creds["auth_method"] = "consumer";
+        if (payload["accountId"]?.GetValue<string>() is { Length: > 0 } email)
+            creds["id_token_email"] = email;
 
         var content = creds.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
         try
         {
-            await WriteCredentialFileAsync(credsPath, content);
-            _logger.LogInformation("Gemini oauth_creds.json updated, new expiry: {ExpiresAt}", newExpiresAt);
+            Directory.CreateDirectory(Path.GetDirectoryName(tokenPath)!);
+            await WriteCredentialFileAsync(tokenPath, content);
+            _logger.LogInformation("Antigravity oauth token updated, new expiry: {Expiry}", expiryDto);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Failed to write Gemini oauth_creds.json (path: {Path})", credsPath);
+            _logger.LogError(ex, "Failed to write Antigravity oauth token (path: {Path})", tokenPath);
         }
     }
 

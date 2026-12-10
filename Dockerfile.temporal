@@ -13,6 +13,26 @@ RUN dotnet publish src/Fleet.Temporal/Fleet.Temporal.csproj -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 WORKDIR /app
-RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
+ARG AGY_CLI_VERSION=1.5.28
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+# Pinned Antigravity CLI (agy) so RefreshAuthTokenActivity refreshes Google OAuth tokens natively
+# via file-backed credential storage without extracting or storing OAuth client secrets.
+RUN ARCH="$(dpkg --print-architecture)" && \
+    case "$ARCH" in \
+      amd64) AGY_ASSET=agy_cli_linux_x64.tar.gz; AGY_SHA256=b648a39bbab6d15c9b8516395cc59a14e39ae6c3ead23dc7f9d98cfe37371613 ;; \
+      arm64) AGY_ASSET=agy_cli_linux_arm64.tar.gz; AGY_SHA256=5080e164544c0fd2f94bb2734e8a510d93793f0d7f0a58e62e5b9542540d7479 ;; \
+      *) echo "ERROR: no pinned agy sha256 for architecture ${ARCH}" && exit 1 ;; \
+    esac && \
+    curl -fsSL "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_CLI_VERSION}/${AGY_ASSET}" \
+      -o /tmp/agy.tar.gz && \
+    echo "${AGY_SHA256}  /tmp/agy.tar.gz" | sha256sum -c - && \
+    tar xzf /tmp/agy.tar.gz -C /tmp antigravity && \
+    install -m 0755 /tmp/antigravity /usr/local/bin/agy && \
+    rm -f /tmp/agy.tar.gz /tmp/antigravity
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+RUN ACTUAL_AGY_VERSION="$(agy --version)" && \
+    echo "Installed agy ${ACTUAL_AGY_VERSION}" && \
+    [ "$ACTUAL_AGY_VERSION" = "$AGY_CLI_VERSION" ] || \
+    (echo "ERROR: expected agy ${AGY_CLI_VERSION}, got ${ACTUAL_AGY_VERSION}" && exit 1)
 COPY --from=build /app .
 ENTRYPOINT ["dotnet", "Fleet.Temporal.dll"]

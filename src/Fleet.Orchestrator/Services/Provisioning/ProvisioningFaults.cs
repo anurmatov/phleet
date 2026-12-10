@@ -88,9 +88,7 @@ internal static class ProvisioningFaults
     /// container.
     /// </remarks>
     internal static string? DescribeProviderPreflightFault(Agent agent) =>
-        agent.Provider == AgentProviders.Gemini
-            ? AgentProviders.AntigravityUnavailable
-            : AgentProviders.DescribeFault(agent.Provider);
+        AgentProviders.DescribeFault(agent.Provider);
 
     /// <summary>
     /// P1 (#382): a codex agent whose model is <c>ollama/…</c> or <c>lmstudio/…</c> and has no local

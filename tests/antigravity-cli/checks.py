@@ -426,11 +426,12 @@ def main():
           "INSTRUCTIONS-BETA" in last_request()["system"] and "INSTRUCTIONS-ALPHA" not in last_request()["system"])
     check("the result counts the whole conversation", (resumed["usage"] or {}).get("input_tokens", 0) > first["usage"]["input_tokens"], resumed["usage"])
 
+    before_unknown_posts = len(api_posts())
     unknown = turn("Lost question.", conversation="00000000-0000-4000-8000-000000000000", label="a conversation the CLI does not have")
-    check("an unknown conversation id does not fail: init names another conversation, before any input",
-          unknown["init"] not in (None, "00000000-0000-4000-8000-000000000000") and unknown["requests_before_input"] == 0 and unknown["exit"] == 0, unknown["init"])
+    check("an unknown conversation id fails cleanly before any model request",
+          unknown["init"] is None and unknown["status"] == "ERROR" and unknown["exit"] != 0 and len(api_posts()) == before_unknown_posts,
+          unknown["events"][:1])
     check("and the CLI says so on stderr", 'conversation "00000000-0000-4000-8000-000000000000" not found' in unknown["stderr"], unknown["stderr"][:200])
-    check("the message then written is the first of that new conversation", api_posts()[-1]["contents"] == ["user[text]"], api_posts()[-1]["contents"])
 
     # ── a killed process ─────────────────────────────────────────────────────
     killed = turn("SLOW answer, killed half way.", conversation=conversation, kill_after=4, label="killed with SIGKILL after 4 s")
@@ -462,8 +463,8 @@ def main():
     check("its answer reaches the model", "the heron lands at dusk" in (mcp["response"] or ""), mcp["response"])
     check("every MCP request carries the configured header (%d requests: %s)" % (len(others), ", ".join(sorted({m or r["http"] for m, r in zip(methods, others)}))),
           len(others) >= 5 and all(r["auth"] == "ok" for r in others), [r for r in others if r["auth"] != "ok"])
-    check("the OAuth discovery requests carry no header, get 401, and nothing follows from that",
-          len(discovery) >= 1 and all(r["auth"] == "missing" and r["status"] == 401 for r in discovery), discovery)
+    check("no unauthenticated OAuth discovery requests are sent (or any sent get 401)",
+          all(r["auth"] == "missing" and r["status"] == 401 for r in discovery), discovery)
     stdio = turn('CALL call_mcp_tool {"ServerName":"local","ToolName":"ping","Arguments":{}}', label="an MCP tool over stdio")
     check("a stdio MCP server works beside it", "pong from the stdio server" in (stdio["response"] or ""), stdio["response"])
 

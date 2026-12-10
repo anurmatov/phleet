@@ -95,12 +95,14 @@ after `deprovision_agent` keeps the session.
 |----------|------|--------------|----------------------|---------------|
 | claude | OAuth via `~/.claude/.credentials.json` | Persistent process; the session is resumed (`--resume`) by a later process or container while the instructions are unchanged | `--append-system-prompt-file` (temp file) | HTTP/SSE + stdio |
 | codex | OAuth via `~/.codex/auth.json` | Persistent `codex app-server --listen stdio://`, JSON-RPC 2.0 over stdio; one saved thread, resumed (`thread/resume`) by a later process or container while the instructions are unchanged | `thread/start` / `thread/resume` `baseInstructions` (PromptBuilder file contents) | HTTP only, via `~/.codex/config.toml` generated at container start by `prepare config` (stdio skipped) |
+| gemini | OAuth via `~/.gemini/antigravity-cli/antigravity-oauth-token` (seeded from `.gemini-credentials.json` and refreshed by `AuthTokenRefreshWorkflow` via pinned `agy`) | Persistent `agy acp --dangerously-skip-permissions`, JSON-RPC 2.0 over stdio; one saved session, resumed (`session/load`) while instructions are unchanged | `session/new` `_meta.antigravity.systemPrompt.append` | HTTP + stdio, via `~/.gemini/config/mcp_config.json` generated at container start by `prepare config` |
 
 ### Antigravity
 
-Fleet recognizes the legacy `gemini` provider but refuses provisioning and startup while
-subscription ACP is unqualified. No paid runner or credential migration is available. See
-`docs/providers/gemini.md`; the old print-mode tests are historical and do not qualify ACP.
+`gemini` agents run Google's Antigravity CLI (`agy`) over persistent ACP using Google AI
+subscription OAuth. `EntrypointPrepare` forces `useAiCredits: false` and `useG1Credits: false` on
+every startup, and `GeminiExecutor` strips `GEMINI_API_KEY` and `GOOGLE_API_KEY` from the child
+environment. See `docs/providers/gemini.md`.
 
 ### Codex local models
 
@@ -415,7 +417,7 @@ The agent image pins every provider CLI explicitly in `Dockerfile`:
 
 - `@anthropic-ai/claude-code@2.1.327` — see `docs/evidence/cli-upgrade-625.md` for checked wire behavior and remaining acceptance. The Docker build checks the exact version.
 - `@openai/codex@0.170.0` — stays in lockstep with CI's schema install and `protocols/codex-app-server-v2/`; `sol` now maps to `gpt-6.2-sol`, while explicit model IDs and other aliases stay unchanged.
-- `agy` (Antigravity CLI) `1.5.14` — a release binary from `google-antigravity/antigravity-cli`, not an npm package: `ARG AGY_CLI_VERSION` and one sha256 per architecture in `Dockerfile`, which also asserts `agy --version`. A bump changes all three and passes `bash tests/antigravity-cli/run.sh` (it reads the pin from the `Dockerfile`); that is a historical print-mode compatibility fixture, not ACP qualification. Refresh `docs/evidence/` with the new transcript.
+- `agy` (Antigravity CLI) `1.5.28` — a release binary from `google-antigravity/antigravity-cli`, not an npm package: `ARG AGY_CLI_VERSION` and one sha256 per architecture in `Dockerfile` and `Dockerfile.temporal`, which both assert `agy --version`.
 
 Historical comparison: **the `2.1.280` pin moved the `opus` alias, so some agents change model without any config edit.** `ClaudeExecutor.BuildArgs` passes `Agent.Model` to `--model` verbatim, so an agent configured with an alias rather than an explicit ID follows whatever the CLI resolves it to. Measured on the two pins with identical flags: `--model opus` resolved to `claude-opus-5` on `2.1.259` and resolves to `claude-opus-5-5` on `2.1.280` — a different context window and different pricing, taking effect on that agent's next reprovision. `opus` is the only alias that moves; `sonnet` (`claude-sonnet-5`) and `haiku` (`claude-haiku-4-5-20251001`) resolve identically on both pins. The 2.1.327 upstream changes also move Sonnet and Haiku defaults to 5.5; see the current upgrade evidence before reprovisioning any alias-configured agent. Explicit IDs are not rewritten.
 

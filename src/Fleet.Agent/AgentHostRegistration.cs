@@ -64,6 +64,7 @@ public static class AgentHostRegistration
         services.AddSingleton<UsageReporter>();
         services.AddSingleton<ClaudeExecutor>();
         services.AddSingleton<CodexExecutor>();
+        services.AddSingleton<GeminiExecutor>();
 
         // Hosted provider (#335 D4/D5). Keyed off the orchestrator-emitted flag, the same value
         // entrypoint.sh read to decide whether to hand a key over. Absent, nothing is constructed
@@ -85,7 +86,7 @@ public static class AgentHostRegistration
             {
                 null or "" or AgentProviders.Claude => sp.GetRequiredService<ClaudeExecutor>(),
                 AgentProviders.Codex => sp.GetRequiredService<CodexExecutor>(),
-                AgentProviders.Gemini => throw new InvalidOperationException(AgentProviders.AntigravityUnavailable),
+                AgentProviders.Gemini => sp.GetRequiredService<GeminiExecutor>(),
                 _ => throw new InvalidOperationException(AgentProviders.UnknownProviderText(provider)),
             };
         });
@@ -151,8 +152,6 @@ public static class AgentHostRegistration
         // PV1 first: an unknown provider must not reach any check written for a known one.
         if (AgentProviders.DescribeFault(agent.Provider) is { } providerFault)
             Fail(providerFault);
-        if (agent.Provider == AgentProviders.Gemini)
-            Fail(AgentProviders.AntigravityUnavailable);
 
         if (DescribeHostedProviderFault(services, agent) is { } hostedFault)
             Fail(hostedFault);

@@ -37,6 +37,7 @@ public sealed class AgentProvidersTests
     [Theory]
     [InlineData("claude", typeof(ClaudeExecutor))]
     [InlineData("codex", typeof(CodexExecutor))]
+    [InlineData("gemini", typeof(GeminiExecutor))]
     public async Task EachKnownProvider_ResolvesItsOwnExecutor(string provider, Type executor)
     {
         await using var services = BuildCore(provider);
@@ -67,14 +68,6 @@ public sealed class AgentProvidersTests
         var ex = Assert.Throws<InvalidOperationException>(() => services.GetRequiredService<IAgentExecutor>());
 
         Assert.Equal($"Unknown provider '{provider}'; use claude, codex or gemini.", ex.Message);
-    }
-
-    [Fact]
-    public void GeminiCannotResolveAnExecutor()
-    {
-        using var services = BuildCore("gemini");
-        var error = Assert.Throws<InvalidOperationException>(() => services.GetRequiredService<IAgentExecutor>());
-        Assert.Equal(AgentProviders.AntigravityUnavailable, error.Message);
     }
 
     [Fact]

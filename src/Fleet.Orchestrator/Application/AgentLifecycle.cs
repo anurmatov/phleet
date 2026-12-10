@@ -76,14 +76,10 @@ public sealed class AgentLifecycle(
         var stored = await ReadStoredAgentAsync(agentName);
         if (stored is null)
             return WriteFaults.NotFound("agent_not_found", $"Agent '{agentName}' not found in registry or DB");
-        if (stored.Provider == AgentProviders.Gemini)
-            return AntigravityBlocked();
 
         // Neither the mutable agent row nor a heartbeat proves what the stopped container will run.
         var containerName = stored.ContainerName;
         var (id, appliedProvider) = await ReadAppliedProviderAsync(containerName);
-        if (appliedProvider == AgentProviders.Gemini)
-            return AntigravityBlocked();
         if (id is null || appliedProvider != AgentProviders.Normalize(stored.Provider))
             return WriteFaults.Invalid("applied_provider_unverified",
                 "The container's applied provider could not be verified against its saved provider; reprovision before starting it.");
@@ -123,8 +119,6 @@ public sealed class AgentLifecycle(
             foreach (var mount in root.GetProperty("Mounts").EnumerateArray())
             {
                 var destination = mount.GetProperty("Destination").GetString();
-                if (destination == ContainerSpecBuilder.GeminiHome)
-                    return (id, AgentProviders.Gemini);
                 if (destination == "/app/appsettings.json")
                 {
                     if (++configMounts != 1 || mount.GetProperty("Type").GetString() != "bind" ||
@@ -166,9 +160,6 @@ public sealed class AgentLifecycle(
         return db is null ? null : await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Name == agentName);
     }
 
-    private static WriteFault AntigravityBlocked() =>
-        WriteFaults.Invalid("antigravity_subscription_unqualified", AgentProviders.AntigravityUnavailable);
-
     /// <summary>What Docker says about a container now. Read-only; null when it cannot say.</summary>
     public Task<string?> DescribeContainerAsync(string containerName) => docker.GetContainerStatusAsync(containerName);
 
@@ -190,8 +181,6 @@ public sealed class AgentLifecycle(
         var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Name == agentName);
         if (agent is null)
             return WriteFaults.AgentNotFound(agentName);
-        if (agent.Provider == AgentProviders.Gemini)
-            return AntigravityBlocked();
 
         var instruction = await db.Instructions.Include(i => i.Versions).FirstOrDefaultAsync(i => i.Name == instructionName);
         if (instruction is null)

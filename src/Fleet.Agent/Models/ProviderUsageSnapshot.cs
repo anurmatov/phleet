@@ -187,6 +187,32 @@ public sealed record ProviderUsageSnapshot
         DurationMs = durationMs,
     };
 
+    /// <summary>
+    /// The Antigravity ACP <c>session/prompt</c> result's <c>usage</c> object. ACP reports
+    /// per-turn counts in camelCase (<c>inputTokens</c>, <c>outputTokens</c>,
+    /// <c>cachedReadTokens</c>, <c>cachedWriteTokens</c>), so <see cref="IsCumulative"/> is false.
+    /// </summary>
+    public static ProviderUsageSnapshot ForGeminiAcp(
+        string? configuredModel,
+        long durationMs,
+        JsonObject? usage = null,
+        long? contextWindow = null,
+        string? sessionId = null,
+        long processGeneration = 0) => new()
+    {
+        Provider = "gemini",
+        Model = ModelOrFallback(null, configuredModel),
+        SessionId = string.IsNullOrWhiteSpace(sessionId) ? null : sessionId,
+        ProcessGeneration = processGeneration,
+        IsCumulative = false,
+        InputTokens = ReadLong(usage, "inputTokens"),
+        OutputTokens = ReadLong(usage, "outputTokens"),
+        CacheReadTokens = ReadLong(usage, "cachedReadTokens"),
+        CacheCreationTokens = ReadLong(usage, "cachedWriteTokens"),
+        ContextWindow = contextWindow is > 0 ? contextWindow : null,
+        DurationMs = durationMs,
+    };
+
     private static decimal? SumCosts(List<JsonProperty> models)
     {
         if (models.Count == 0) return null;

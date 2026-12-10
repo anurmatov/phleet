@@ -59,9 +59,6 @@ internal static class ContainerSpecBuilder
         Agent agent, Dictionary<string, string> envValues, string whisperServiceUrl, string kokoroServiceUrl,
         IReadOnlyCollection<SecretBinding> bindings, SecretPlan secrets, bool usageEnabled = false)
     {
-        if (agent.Provider == AgentProviders.Gemini)
-            return []; // A blocked provider has no environment, including legacy secret refs.
-
         var env = new List<string>();
 
         // Secret refs from DB — resolve values from .env if available
@@ -163,7 +160,14 @@ internal static class ContainerSpecBuilder
         {
             case AgentProviders.Gemini:
             {
-                // The subscription runtime owns its profile; Fleet does not mount it.
+                // Persistent Antigravity CLI home so ACP sessions survive container reprovision.
+                binds.Add($"./workspaces/{containerName}/{GeminiHomeHostDirectory}:{GeminiHome}");
+
+                // Mount host-refreshed Antigravity OAuth token for seeding new gemini containers
+                // (entrypoint.sh copies this into /root/.gemini/antigravity-cli/antigravity-oauth-token).
+                var geminiTokenStorePath = Path.Combine(baseDir, ".gemini-credentials.json");
+                if (File.Exists(geminiTokenStorePath))
+                    binds.Add("./.gemini-credentials.json:/root/.gemini-host/antigravity-oauth-token:ro");
                 break;
             }
             case AgentProviders.Codex:

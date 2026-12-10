@@ -138,7 +138,6 @@ public sealed class EntrypointPrepareTests : IDisposable
         { "provider is a list", """{"Agent":{"Provider":["codex"]}}""", "'Agent:Provider' must be a single value" },
         { "local URL is an object", """{"Agent":{"AnthropicBaseUrl":{"u":"http://x"}}}""", "'Agent:AnthropicBaseUrl' must be a single value" },
         { "unknown provider", """{"Agent":{"Provider":"foo"}}""", "ERROR: Unknown provider 'foo'; use claude, codex or gemini." },
-        { "blocked Antigravity", """{"Agent":{"Provider":"gemini"}}""", "antigravity_subscription_unqualified" },
         { "provider differs by case", """{"Agent":{"Provider":"Codex"}}""", "ERROR: Unknown provider 'Codex'; use claude, codex or gemini." },
         { "hosted without a key name", """{"Agent":{"Provider":"codex","HostedProvider":true}}""", "Agent.HostedProviderKeyEnv is missing or invalid" },
         { "hosted with a key name that is not a variable name", """{"Agent":{"Provider":"codex","HostedProvider":true,"HostedProviderKeyEnv":"zai key"}}""", "Agent.HostedProviderKeyEnv is missing or invalid" },
@@ -314,9 +313,10 @@ public sealed class EntrypointPrepareTests : IDisposable
             Read(AntigravityMcpFile));
         if (!OperatingSystem.IsWindows())
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Path.Combine(_root, AntigravityMcpFile)));
-        // The Gemini CLI's settings file is not written any more: the agent passes the settings per process.
+        // The legacy Gemini CLI settings file is not written; Antigravity credit safeguards are written.
         Assert.False(File.Exists(Path.Combine(_root, "root/.gemini/settings.json")));
-        Assert.False(File.Exists(Path.Combine(_root, "root/.gemini/antigravity-cli/settings.json")));
+        Assert.Contains("\"useAiCredits\": false", Read("root/.gemini/config/config.json"));
+        Assert.Contains("\"useG1Credits\": false", Read("root/.gemini/antigravity-cli/settings.json"));
     }
 
     [Fact]
@@ -512,7 +512,7 @@ public sealed class EntrypointPrepareTests : IDisposable
             .SelectMany(l => System.Text.RegularExpressions.Regex.Matches(l, "\"\\$PROVIDER\" !?= \"([^\"]*)\"").Select(m => m.Groups[1].Value))
             .ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(AgentProviders.All.Where(p => p != AgentProviders.Gemini).ToHashSet(StringComparer.Ordinal), compared);
+        Assert.Equal(AgentProviders.All.ToHashSet(StringComparer.Ordinal), compared);
     }
 
     [Fact]

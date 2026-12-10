@@ -1,4 +1,6 @@
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Fleet.Agent.Configuration;
 using Fleet.Shared;
@@ -142,12 +144,6 @@ public static partial class EntrypointPrepare
 
         // PV1 (#386): an unknown provider fails closed. It used to fall through to the Claude branch
         // and receive Claude credentials in a container where the model drives a shell.
-        if (agent.Provider == AgentProviders.Gemini)
-        {
-            stderr.WriteLine($"ERROR: {AgentProviders.AntigravityUnavailable}");
-            return 1;
-        }
-
         if (AgentProviders.DescribeFault(agent.Provider) is { } fault)
         {
             stderr.WriteLine($"ERROR: {fault}");
@@ -271,6 +267,7 @@ public static partial class EntrypointPrepare
         {
             Directory.CreateDirectory(Path.GetDirectoryName(paths.AntigravityMcpConfig)!);
             WriteOwnerOnly(paths.AntigravityMcpConfig, result.Text);
+            WriteAntigravityCreditSafeguards(paths);
             stdout.WriteLine($"Gemini MCP: wrote {result.ServerCount} server(s) to {paths.AntigravityMcpConfig}");
             return true;
         }
@@ -280,6 +277,52 @@ public static partial class EntrypointPrepare
                            + "start could keep MCP servers and headers that were removed, so the gemini agent does not start.");
             return false;
         }
+    }
+
+    /// <summary>
+    /// Ensures AI credit overages stay disabled on every gemini container startup so subscription
+    /// agents stay within included plan quota.
+    /// </summary>
+    private static void WriteAntigravityCreditSafeguards(PreparePaths paths)
+    {
+        var configPath = Path.Combine(paths.GeminiHome, "config", "config.json");
+        JsonObject configObj;
+        try
+        {
+            configObj = File.Exists(configPath) && JsonNode.Parse(File.ReadAllText(configPath)) is JsonObject existing
+                ? existing
+                : new JsonObject();
+        }
+        catch (JsonException)
+        {
+            configObj = new JsonObject();
+        }
+
+        if (configObj["userSettings"] is not JsonObject userSettings)
+        {
+            userSettings = new JsonObject();
+            configObj["userSettings"] = userSettings;
+        }
+        userSettings["useAiCredits"] = false;
+        Directory.CreateDirectory(Path.GetDirectoryName(configPath)!);
+        WriteOwnerOnly(configPath, configObj.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+
+        var settingsPath = Path.Combine(paths.GeminiHome, "antigravity-cli", "settings.json");
+        JsonObject settingsObj;
+        try
+        {
+            settingsObj = File.Exists(settingsPath) && JsonNode.Parse(File.ReadAllText(settingsPath)) is JsonObject existing
+                ? existing
+                : new JsonObject();
+        }
+        catch (JsonException)
+        {
+            settingsObj = new JsonObject();
+        }
+
+        settingsObj["useG1Credits"] = false;
+        Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+        WriteOwnerOnly(settingsPath, settingsObj.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
     }
 
     private static string Reason(Exception ex) => ex switch

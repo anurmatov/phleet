@@ -19,7 +19,7 @@ WORKDIR /app
 
 ARG CLAUDE_CODE_VERSION=2.1.327
 ARG CODEX_CLI_VERSION=0.170.0
-ARG AGY_CLI_VERSION=1.5.14
+ARG AGY_CLI_VERSION=1.5.28
 ARG MC_VERSION=RELEASE.2025-08-13T08-35-41Z
 
 # ffmpeg/ffprobe let agents look inside video attachments (#361). DejaVu and fontconfig let
@@ -81,15 +81,15 @@ ENV FLEET_BUILD_COMMIT=$GIT_COMMIT
 
 COPY --from=build /app .
 
-# Pinned Antigravity CLI (agy) for offline compatibility checks. A closed binary from the
+# Pinned Antigravity CLI (agy) for Gemini subscription agents (ACP). A closed binary from the
 # pinned GitHub release. The sha256 values of the two release archives live here, never fetched
 # from the same release at build time; a new AGY_CLI_VERSION needs both values replaced with it,
 # and `bash tests/antigravity-cli/run.sh` (which reads the version and the two values from here)
 # run against it: that harness is what says whether the fleet's assumptions about the CLI still hold.
 RUN ARCH="$(dpkg --print-architecture)" && \
     case "$ARCH" in \
-      amd64) AGY_ASSET=agy_cli_linux_x64.tar.gz; AGY_SHA256=d58386322d2073e96b33f7cc32b4e9ae2db6228f58440369725967b2de48c7b5 ;; \
-      arm64) AGY_ASSET=agy_cli_linux_arm64.tar.gz; AGY_SHA256=e5f69a3123fac66974b303d9a201f381a0fb32b3ef869d9139da85d5caf67a2a ;; \
+      amd64) AGY_ASSET=agy_cli_linux_x64.tar.gz; AGY_SHA256=b648a39bbab6d15c9b8516395cc59a14e39ae6c3ead23dc7f9d98cfe37371613 ;; \
+      arm64) AGY_ASSET=agy_cli_linux_arm64.tar.gz; AGY_SHA256=5080e164544c0fd2f94bb2734e8a510d93793f0d7f0a58e62e5b9542540d7479 ;; \
       *) echo "ERROR: no pinned agy sha256 for architecture ${ARCH}" && exit 1 ;; \
     esac && \
     curl -fsSL "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_CLI_VERSION}/${AGY_ASSET}" \

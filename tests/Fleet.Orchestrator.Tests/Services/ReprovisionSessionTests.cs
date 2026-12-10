@@ -182,25 +182,26 @@ public sealed class ReprovisionSessionTests : IAsyncLifetime
     [InlineData("/root/.gemini/repo", "gemini/repo", "fresh")]
     [InlineData("/root/.claude/../.gemini", "gemini", "fresh")]
     [InlineData("/root/.gemini", "gemini", "auto")]
-    public async Task GeminiHome_RefusedReprovisionPreservesLegacySession(
+    public async Task GeminiHome_FreshReprovisionRemovesSession_AutoKeepsIt(
         string workDir, string hostSubdir, string session)
     {
         var agent = Claude();
         agent.Provider = "gemini";
-        agent.Model = "gemini-4-argon-medium";
+        agent.Model = "gemini-4-neon-high";
         agent.WorkDir = workDir;
-        agent.EnvRefs.Add(new AgentEnvRef { EnvKeyName = "GEMINI_API_KEY" });
-        File.AppendAllText(_harness.EnvFile, "GEMINI_API_KEY=synthetic-gemini-api-key\n");
         await _harness.SeedAsync(db => db.Agents.Add(agent));
         _harness.ContainerExists = true;
         var file = Path.Combine(WorkspaceDir(), hostSubdir, AgentSessionFile.RelativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         await File.WriteAllTextAsync(file, "saved session");
+
+        Assert.Contains("./workspaces/fleet-agent1/gemini:/root/.gemini",
+            ContainerProvisioningService.BuildBinds(agent, _harness.BaseDir));
+        Assert.Equal(file, SessionFileRemoval.HostPath(agent, _harness.BaseDir));
+
         var result = await _harness.Service.ReprovisionAsync("agent1", session: session);
-        Assert.False(result.Success);
-        Assert.Contains("antigravity_subscription_unqualified", result.Message);
-        Assert.Empty(_harness.DockerRequests);
-        Assert.Equal("saved session", await File.ReadAllTextAsync(file));
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(session == "auto", File.Exists(file));
     }
 
     /// <summary>

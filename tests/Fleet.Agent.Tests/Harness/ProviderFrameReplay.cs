@@ -251,10 +251,10 @@ internal static class ProviderFrameReplay
     public static (IReadOnlyList<AgentProgress> Progress, string Accumulated) ReplayGeminiFrames(
         IReadOnlyList<JsonElement> frames)
     {
-        var turn = new GeminiExecutor.TurnState();
+        var turn = new LegacyPrintGeminiExecutor.TurnState();
         var progress = new List<AgentProgress>();
         foreach (var frame in frames)
-            progress.AddRange(GeminiExecutor.MapStep(frame, turn));
+            progress.AddRange(LegacyPrintGeminiExecutor.MapStep(frame, turn));
         return (progress, turn.Text.ToString());
     }
 
@@ -267,7 +267,7 @@ internal static class ProviderFrameReplay
             Role = "test",
             WorkDir = "/workspace/example", // hygiene-ok: the fixture-corpus workspace root
             Provider = "gemini",
-            Model = "gemini-3.1-pro-low",
+            Model = "gemini-4-neon-high",
         });
         return new GeminiExecutor(
             options, new PromptBuilder(options, NullLogger<PromptBuilder>.Instance),

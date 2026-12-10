@@ -27,18 +27,18 @@ public sealed class AntigravityHarnessParityTests
         // The Python list is JSON apart from the quotes around the settings object.
         var flags = Regex.Replace(Value("FLAGS"), @"'(\{.*\})'", m => JsonSerializer.Serialize(m.Groups[1].Value));
 
-        Assert.Equal(GeminiExecutor.BuildArgs(model: null, resumeId: null), JsonSerializer.Deserialize<string[]>(flags));
+        Assert.Equal(LegacyPrintGeminiExecutor.BuildArgs(model: null, resumeId: null), JsonSerializer.Deserialize<string[]>(flags));
     }
 
     [Fact]
     public void TheHarness_ChecksTheLimitsTheExecutorEnforces()
     {
-        Assert.Equal(GeminiExecutor.MaxPromptBytes.ToString(), Value("MAX_PROMPT_BYTES"));
+        Assert.Equal(LegacyPrintGeminiExecutor.MaxPromptBytes.ToString(), Value("MAX_PROMPT_BYTES"));
         Assert.Equal(GeminiInstructionFiles.ChunkBytes.ToString(), Value("CHUNK_BYTES"));
         Assert.Equal(GeminiInstructionFiles.BudgetBytes.ToString(), Value("BUDGET_BYTES"));
         Assert.Equal(JsonSerializer.Serialize(GeminiInstructionFiles.FrontMatter), Value("FRONT_MATTER"));
         Assert.Equal(JsonSerializer.Serialize(GeminiInstructionFiles.FilePrefix), Value("FILE_PREFIX"));
-        Assert.Equal(JsonSerializer.Serialize(GeminiExecutor.DisableAutoUpdateVariable), Value("DISABLE_AUTO_UPDATE"));
+        Assert.Equal(JsonSerializer.Serialize(LegacyPrintGeminiExecutor.DisableAutoUpdateVariable), Value("DISABLE_AUTO_UPDATE"));
     }
 
     [Fact]

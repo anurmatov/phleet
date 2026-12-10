@@ -391,7 +391,12 @@ def main():
         os.chmod(mcp_file, 0o600)
     note("~/.gemini/config/mcp_config.json:\n  " + mcp_file.read_text().replace(MCP_AUTHORIZATION, "Bearer <token>").strip().replace("\n", "\n  "))
     check("the MCP file is for its owner only", (mcp_file.stat().st_mode & 0o777) == 0o600, oct(mcp_file.stat().st_mode))
-    check("no settings file is needed", not (GEMINI / "antigravity-cli" / "settings.json").exists())
+    if os.environ.get("HARNESS_PREPARE") == "image":
+        check("credit safeguards are written by prepare config",
+              '"useG1Credits": false' in (GEMINI / "antigravity-cli" / "settings.json").read_text()
+              and '"useAiCredits": false' in (GEMINI / "config" / "config.json").read_text())
+    else:
+        check("no settings file is needed", not (GEMINI / "antigravity-cli" / "settings.json").exists())
 
     # ── a turn, with instructions ────────────────────────────────────────────
     instructions = "INSTRUCTIONS-ALPHA\nYou are a synthetic test agent.\n"

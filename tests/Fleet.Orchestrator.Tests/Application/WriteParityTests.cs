@@ -642,27 +642,15 @@ public sealed class WriteParityTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("start", true)]
-    [InlineData("restart", true)]
-    [InlineData("restart", false)]
-    public async Task LegacyGeminiCannotStartOrRestartAnExistingContainer(string action, bool register)
-    {
-        await SeedAgentAsync("gemini-old", a => a.Provider = "gemini", register);
-        var result = await _client.PostAsync($"/api/agents/gemini-old/{action}", null);
-        Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
-        Assert.Contains("antigravity_subscription_unqualified", await result.Content.ReadAsStringAsync());
-    }
-
-    [Theory]
-    [InlineData("start", "gemini", true, false)]
-    [InlineData("restart", "gemini", true, false)]
-    [InlineData("restart", "claude", true, false)]
-    [InlineData("start", "codex", false, false)]
-    [InlineData("restart", "claude", false, true)]
+    [InlineData("start", "gemini", "gemini", true)]
+    [InlineData("restart", "gemini", "gemini", true)]
+    [InlineData("start", "gemini", "claude", false)]
+    [InlineData("start", "codex", "claude", false)]
+    [InlineData("restart", "claude", "claude", true)]
     public async Task LifecycleUsesTheAppliedProviderAndInspectedId(
-        string action, string appliedProvider, bool legacyBind, bool allowed)
+        string action, string appliedProvider, string storedProvider, bool allowed)
     {
-        await SeedAgentAsync("agent-a", register: true);
+        await SeedAgentAsync("agent-a", a => a.Provider = storedProvider, register: true);
         const string container = "fleet-agent-a";
         var id = new string('a', 64);
         var path = Path.Combine(_app.Configuration["Provisioning:BaseDir"]!, "workspaces", container, ".generated", "appsettings.json");
@@ -671,8 +659,6 @@ public sealed class WriteParityTests : IAsyncLifetime
         try
         {
             List<object> mounts = [new { Type = "bind", Source = path, Destination = "/app/appsettings.json", RW = false }];
-            if (legacyBind)
-                mounts.Add(new { Type = "bind", Source = "/legacy", Destination = "/root/.gemini", RW = true });
             _containerInspect = JsonSerializer.Serialize(new
             {
                 Id = id, Mounts = mounts, Config = new { Env = Array.Empty<string>() }, State = new { Running = false }

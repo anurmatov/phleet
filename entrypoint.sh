@@ -145,6 +145,19 @@ if [ "$PROVIDER" = "codex" ]; then
     # Written even without .mcp.json, so a stale file from an earlier start never survives.
     mkdir -p /root/.codex
     fleet_prepare config || echo "WARN: codex config.toml not written: prepare exited non-zero" >&2
+elif [ "$PROVIDER" = "gemini" ]; then
+    # Gemini (Antigravity CLI) subscription auth — always overwrite from host mount
+    # (source of truth, kept fresh by AuthTokenRefreshWorkflow).
+    if [ -f /root/.gemini-host/antigravity-oauth-token ]; then
+        mkdir -p /root/.gemini/antigravity-cli
+        cp /root/.gemini-host/antigravity-oauth-token /root/.gemini/antigravity-cli/antigravity-oauth-token
+        chmod 600 /root/.gemini/antigravity-cli/antigravity-oauth-token
+    fi
+    mkdir -p /root/.gemini/config /root/.gemini/antigravity-cli
+    if ! fleet_prepare config; then
+        echo "ERROR: gemini configuration could not be written; not starting." >&2
+        exit 1
+    fi
 elif [ "$PROVIDER" != "claude" ]; then
     # PV1 (#386): an unknown provider fails closed. `prepare facts` refuses one before this point;
     # this is the branch's own default, so a name this script has no case for never falls through

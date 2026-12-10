@@ -394,12 +394,14 @@ public class ContainerProvisioningServiceTests
     }
 
     [Fact]
-    public void BlockedGeminiHasNoProviderProfileOrCredentialBind()
+    public void GeminiMountsPersistentHomeAndHostOAuthToken()
     {
         var binds = BindsWithAllHostCredentialFiles(MinimalAgent("agolden", "gemini"));
-        Assert.DoesNotContain(binds, b => b.Contains("/root/.gemini", StringComparison.Ordinal));
-        Assert.DoesNotContain(binds, b => b.Contains("credentials", StringComparison.Ordinal));
+        Assert.Contains("./workspaces/fleet-agolden/gemini:/root/.gemini", binds);
+        Assert.Contains("./.gemini-credentials.json:/root/.gemini-host/antigravity-oauth-token:ro", binds);
         Assert.DoesNotContain(binds, b => b.Contains("oauth_creds", StringComparison.Ordinal));
+        Assert.DoesNotContain(binds, b => b.Contains(".claude-credentials.json", StringComparison.Ordinal));
+        Assert.DoesNotContain(binds, b => b.Contains(".codex-credentials.json", StringComparison.Ordinal));
     }
 
     // GenerateAppsettingsJson for MinimalAgent("agolden", "claude") on main at 9a2b6cc, verbatim.

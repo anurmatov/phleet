@@ -510,19 +510,21 @@ section "[2/7] AI Provider Auth..."
 echo "  Which AI provider(s) do you want to use?"
 echo "    1) claude"
 echo "    2) codex"
-echo "    3) unavailable (Antigravity subscription qualification pending)"
+echo "    3) gemini (Antigravity CLI subscription)"
 echo "    4) claude + codex"
+echo "    5) all (claude + codex + gemini)"
 echo "  Local models (Claude local, Codex local) are set per agent in the dashboard — see docs/providers/local-models.md."
 read -rp "  Choice [1]: " provider_choice
 provider_choice="${provider_choice:-1}"
 
-USE_CLAUDE=false; USE_CODEX=false
+USE_CLAUDE=false; USE_CODEX=false; USE_GEMINI=false
 case "$provider_choice" in
   1) USE_CLAUDE=true ;;
   2) USE_CODEX=true ;;
+  3) USE_GEMINI=true ;;
   4) USE_CLAUDE=true; USE_CODEX=true ;;
-  3|5) fail "Antigravity API-key mode was removed; subscription ACP is not available."; exit 1 ;;
-  *) fail "Invalid choice — enter 1, 2 or 4"; exit 1 ;;
+  5) USE_CLAUDE=true; USE_CODEX=true; USE_GEMINI=true ;;
+  *) fail "Invalid choice — enter 1, 2, 3, 4 or 5"; exit 1 ;;
 esac
 
 # Set by check_creds_claude — path to a readable credentials JSON file
@@ -619,8 +621,24 @@ check_creds_codex() {
   fi
 }
 
+check_creds_gemini() {
+  local creds="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
+  if [[ ! -f "$creds" ]]; then
+    fail "gemini (Antigravity) credentials not found at $creds"
+    echo "  Sign in with \`agy login --no-browser\` on a headless host (or copy antigravity-oauth-token there), then re-run ./setup.sh"
+    exit 1
+  fi
+  local refresh_token
+  refresh_token=$(jq -r '.token.refresh_token // empty' "$creds" 2>/dev/null)
+  if [[ -z "$refresh_token" ]]; then
+    fail "gemini credentials at $creds are missing token.refresh_token — re-authenticate via \`agy login\` and re-run ./setup.sh"; exit 1
+  fi
+  ok "gemini (Antigravity) credentials valid (refresh_token present)"
+}
+
 if $USE_CLAUDE;  then check_creds_claude;  fi
 if $USE_CODEX;   then check_creds_codex;   fi
+if $USE_GEMINI;  then check_creds_gemini;  fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 section "[3/7] Configuration..."
@@ -903,11 +921,20 @@ else
     chmod 600 "$FLEET_BASE_DIR/.codex-credentials.json"
   fi
 fi
-# Gemini has no credential file any more (an API key in .env instead). The compose file still
-# mounts this path, so a placeholder keeps the bind mount from failing.
-if ! $DRY_RUN && [[ ! -f "$FLEET_BASE_DIR/.gemini-credentials.json" ]]; then
-  printf '{}' > "$FLEET_BASE_DIR/.gemini-credentials.json"
-  chmod 600 "$FLEET_BASE_DIR/.gemini-credentials.json"
+if $USE_GEMINI; then
+  if ! $DRY_RUN; then
+    cp "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" "$FLEET_BASE_DIR/.gemini-credentials.json"
+    chmod 600 "$FLEET_BASE_DIR/.gemini-credentials.json"
+    ok "Gemini (Antigravity) credentials → $FLEET_BASE_DIR/.gemini-credentials.json"
+  else
+    echo -e "  ${YELLOW}[dry-run]${NC} Would copy ~/.gemini/antigravity-cli/antigravity-oauth-token → $FLEET_BASE_DIR/.gemini-credentials.json"
+  fi
+else
+  # Placeholder so the compose bind-mount doesn't fail
+  if ! $DRY_RUN && [[ ! -f "$FLEET_BASE_DIR/.gemini-credentials.json" ]]; then
+    printf '{}' > "$FLEET_BASE_DIR/.gemini-credentials.json"
+    chmod 600 "$FLEET_BASE_DIR/.gemini-credentials.json"
+  fi
 fi
 
 # Copy seed.example.json → $FLEET_BASE_DIR/seed.json if missing
@@ -1124,6 +1151,9 @@ elif $DRY_RUN; then
   if $USE_CODEX; then
     echo -e "  ${YELLOW}[dry-run]${NC} Would POST http://localhost:3600/api/schedules (auth-token-refresh-codex-30m)"
   fi
+  if $USE_GEMINI; then
+    echo -e "  ${YELLOW}[dry-run]${NC} Would POST http://localhost:3600/api/schedules (auth-token-refresh-gemini-30m)"
+  fi
 else
   ORCH_URL="http://localhost:3600"
   ORCH_TOKEN=$(read_env_var "$ENV_FILE" "ORCHESTRATOR_AUTH_TOKEN")
@@ -1164,6 +1194,7 @@ EOF
 
   if $USE_CLAUDE; then create_refresh_schedule "claude"; fi
   if $USE_CODEX;  then create_refresh_schedule "codex";  fi
+  if $USE_GEMINI; then create_refresh_schedule "gemini"; fi
 fi
 
 echo

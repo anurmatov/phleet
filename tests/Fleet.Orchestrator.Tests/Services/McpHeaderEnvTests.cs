@@ -285,8 +285,6 @@ public class McpHeaderEnvTests
         { "dangling", McpHeaderMappings.RefMissing },
         { "missing-value", McpHeaderMappings.ValueMissing },
         { "nul-value", McpHeaderMappings.ValueMissing },
-        // A switch to gemini is refused before applying header mappings.
-        { "gemini-without-its-key", "antigravity_subscription_unqualified" },
         { "sse", McpHeaderMappings.Unsupported },
         { "other-host", McpHeaderMappings.BindingMismatch },
         { "other-header", McpHeaderMappings.BindingMismatch },
@@ -321,7 +319,6 @@ public class McpHeaderEnvTests
                 case "dangling": db.AgentEnvRefs.Remove(agent.EnvRefs.Single(r => r.EnvKeyName == PlainRef)); break;
                 case "missing-value": File.WriteAllText(first.EnvFile, File.ReadAllText(first.EnvFile).Replace($"{PlainRef}={PlainValue}\n", "")); break;
                 case "nul-value": File.AppendAllText(first.EnvFile, $"{PlainRef}=synthetic\0nul\n"); break;
-                case "gemini-without-its-key": agent.Provider = "gemini"; break;
                 case "sse": example.TransportType = "sse"; break;
                 case "other-host": example.Url = "https://other.example.test/mcp"; break;
                 case "other-header": example.HeaderEnvRefsJson = Mappings(("X-Example-Key", KeyRef), ("X-Other", SecretRef)); break;

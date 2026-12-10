@@ -50,10 +50,10 @@ grep -qx CONTINUED "$DIR/output"
 grep -qx 'SYNTHETIC_FIELD=fixture-real-value' "$DIR/env"
 echo 'PASS a stored <secret> placeholder is asked for again, not kept'
 
-# Subscription qualification is pending, and the installer must not collect a paid key.
-grep -q 'Antigravity subscription qualification pending' "$ROOT/setup.sh"
+# Gemini uses Antigravity subscription OAuth, and the installer must not collect a paid API key.
+grep -q 'Antigravity CLI subscription' "$ROOT/setup.sh"
 if grep -q 'GEMINI_API_KEY' "$ROOT/setup.sh"; then
   echo 'FAIL setup.sh still collects the retired Gemini API key' >&2
   exit 1
 fi
-echo 'PASS Gemini setup does not collect a paid key'
+echo 'PASS Gemini setup uses subscription auth and does not collect a paid key'

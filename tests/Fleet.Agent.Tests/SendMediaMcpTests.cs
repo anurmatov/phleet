@@ -1,10 +1,12 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Interfaces;
+using Fleet.Agent.Prepare;
 using Fleet.Agent.Services;
 using Fleet.Agent.Services.LocalMedia;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -64,6 +66,92 @@ public sealed class SendMediaMcpTests : IDisposable
         Assert.False(Directory.Exists(Outbox));
         Assert.Empty(_bot.Uploads);
     }
+
+    [Fact]
+    public async Task Startup_UnattestedTmpfs_DoesNotCreateOutboxOrPublishServer()
+    {
+        var (listener, _) = MakeListener(privateShm: false, publish: _ => Assert.Fail("unattested tmpfs"));
+        await using var owned = listener;
+        await listener.StartAsync(default);
+        Assert.Null(listener.Address);
+        Assert.False(Directory.Exists(Outbox));
+        Assert.Empty(_bot.Uploads);
+    }
+
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("codex")]
+    [InlineData("gemini")]
+    public async Task Startup_OccupiedPort_ProviderConfigCannotConnectToForeignListener(string provider)
+    {
+        using var foreign = new TcpListener(IPAddress.Loopback, 8092);
+        foreign.Start();
+        var (paths, agent) = ProviderFixture(provider, stale: provider != "claude");
+        using var config = new LocalMediaProviderConfig();
+        var published = false;
+        var (listener, _) = MakeListener(port: 8092, publish: address =>
+        {
+            published = true;
+            config.Publish(agent, address, paths);
+        });
+        await using var owned = listener;
+        await listener.StartAsync(default);
+
+        Assert.Null(listener.Address);
+        Assert.False(published);
+        var content = provider == "claude" ? File.ReadAllText(paths.McpJson) : ReadProviderConfig(paths, provider);
+        Assert.Null(config.ClaudePath);
+        Assert.Contains("memory-example", content);
+        Assert.DoesNotContain("local-media", content, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(":8092", content);
+        Assert.False(foreign.Pending());
+        Assert.Empty(_bot.Uploads);
+    }
+
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("codex")]
+    [InlineData("gemini")]
+    public async Task Startup_OwnedPort_PublishesOnlyTheOwnedProviderEndpoint(string provider)
+    {
+        var (paths, agent) = ProviderFixture(provider);
+        using var config = new LocalMediaProviderConfig();
+        var (listener, _) = MakeListener(publish: address => config.Publish(agent, address, paths));
+        await using var owned = listener;
+        await listener.StartAsync(default);
+
+        var address = Assert.IsType<Uri>(listener.Address);
+        var content = provider == "claude" ? File.ReadAllText(Assert.IsType<string>(config.ClaudePath))
+            : ReadProviderConfig(paths, provider);
+        Assert.Contains("memory-example", content);
+        Assert.Contains(address.AbsoluteUri, content);
+        Assert.Equal("send_media", Assert.Single((await Rpc(address, "tools/list")).GetProperty("tools").EnumerateArray())
+            .GetProperty("name").GetString());
+    }
+
+    private (PreparePaths Paths, AgentOptions Agent) ProviderFixture(string provider, bool stale = false)
+    {
+        var root = Path.Combine(Path.GetTempPath(), _child);
+        var paths = new PreparePaths(root, "/root");
+        Directory.CreateDirectory(paths.AppDirectory);
+        var work = Path.GetDirectoryName(paths.McpJson)!;
+        Directory.CreateDirectory(work);
+        File.WriteAllText(paths.McpJson, stale
+            ? """{"mcpServers":{"LOCAL-MEDIA":{"type":"http","url":"http://127.0.0.1:8092/local-media/v1/mcp"},"memory-example":{"type":"http","url":"https://example.test/mcp"}}}"""
+            : """{"mcpServers":{"memory-example":{"type":"http","url":"https://example.test/mcp"}}}""");
+        var agent = new AgentOptions
+        {
+            Name = "agent1", Role = "test", Model = "test", WorkDir = work, Provider = provider,
+            AllowedTools = [SendMediaTool.Grant],
+        };
+        File.WriteAllText(paths.Appsettings, JsonSerializer.Serialize(new { Agent = agent }));
+        Assert.Equal(0, EntrypointPrepare.Run(["config", "--root", root], TextWriter.Null, TextWriter.Null,
+            key => key == "HOME" ? "/root" : null));
+        return (paths, agent);
+    }
+
+    private static string ReadProviderConfig(PreparePaths paths, string provider) =>
+        File.ReadAllText(provider == "codex" ? paths.CodexConfig : paths.AntigravityMcpConfig);
 
     [Fact]
     public async Task Mcp_AllowlistRemovalAndDifferentDestination_DoNotUpload()
@@ -219,13 +307,13 @@ public sealed class SendMediaMcpTests : IDisposable
     }
 
     private (LocalMediaListener, AllowlistHolder) MakeListener(bool grant = true, bool bot = true, string? pin = Chat,
-        Action? opened = null)
+        Action? opened = null, bool privateShm = true, int port = 0, Action<Uri>? publish = null)
     {
         var telegram = new TelegramOptions { BotToken = bot ? BotToken : "", MediaSendChatId = pin, AllowedGroupIds = [-10005, -10006] };
         var agent = new AgentOptions { Name = "agent1", Role = "test", WorkDir = "/tmp", AllowedTools = grant ? [SendMediaTool.Grant] : [] };
         var allowlist = new AllowlistHolder(Options.Create(telegram));
         return (new(agent, telegram, allowlist, NullLoggerFactory.Instance,
-            () => AgentTransport.LocalMediaBot.Create(telegram.BotToken, _bot), _child, 0, opened), allowlist);
+            () => AgentTransport.LocalMediaBot.Create(telegram.BotToken, _bot), _child, port, opened, privateShm, publish), allowlist);
     }
 
     private async Task Refused(Uri address, string file, string chat, string kind, string expected)
@@ -291,6 +379,8 @@ public sealed class SendMediaMcpTests : IDisposable
 
     public void Dispose()
     {
+        var providerRoot = Path.Combine(Path.GetTempPath(), _child);
+        if (Directory.Exists(providerRoot)) Directory.Delete(providerRoot, true);
         _mcp.Dispose();
         _bot.Dispose();
         if (Directory.Exists(Outbox)) Directory.Delete(Outbox, true);

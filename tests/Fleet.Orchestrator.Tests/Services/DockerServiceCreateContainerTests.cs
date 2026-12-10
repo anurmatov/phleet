@@ -137,4 +137,24 @@ public class DockerServiceCreateContainerTests
         Assert.Equal("50m", cfg.GetProperty("max-size").GetString());
         Assert.Equal("5", cfg.GetProperty("max-file").GetString());
     }
+    [Theory]
+    [InlineData(true, null, true)]
+    [InlineData(false, null, false)]
+    [InlineData(true, "/synthetic:/dev/shm:rw", false)]
+    [InlineData(true, "/synthetic:/dev:rw", false)]
+    [InlineData(true, "/synthetic:/dev/./shm/outbox:rw", false)]
+    public async Task CreateContainerAsync_PrivateMediaProofRequiresPrivateIpcAndNoSharedBind(
+        bool requested, string? bind, bool expected)
+    {
+        var (svc, handler) = BuildService();
+        const string proof = "FLEET_LOCAL_MEDIA_PRIVATE_SHM=1";
+        await svc.CreateContainerAsync("test-container", "test-image", 512 * 1024 * 1024,
+            [proof], bind is null ? [] : [bind], "test-net", privateMediaShm: requested);
+
+        using var json = JsonDocument.Parse(handler.LastRequestBody!);
+        var host = json.RootElement.GetProperty("HostConfig");
+        Assert.Equal(expected, host.TryGetProperty("IpcMode", out var mode));
+        if (expected) Assert.Equal("private", mode.GetString());
+        Assert.Equal(expected, json.RootElement.GetProperty("Env").EnumerateArray().Any(e => e.GetString() == proof));
+    }
 }

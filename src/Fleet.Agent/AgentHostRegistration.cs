@@ -58,6 +58,7 @@ public static class AgentHostRegistration
 
         // Register services
         services.AddSingleton<PromptBuilder>();
+        services.AddSingleton<LocalMediaProviderConfig>();
         // #460: the harness plan, computed once; the executors apply it and heartbeats report its sha.
         services.AddSingleton<AgentHarness>();
         // Usage feed (default off): the executors hand it each terminal turn; the heartbeat service
@@ -313,6 +314,8 @@ public static class AgentHostRegistration
     public static IServiceCollection AddAgentDaemonServices(
         this IServiceCollection services, IConfiguration configuration)
     {
+        // Both config publication and listener ownership precede any provider start or task intake.
+        services.AddHostedService<LocalMediaListener>();
         // File listener startup completes before task intake and CLI warmup can start.
         // Without files, preserve the existing capture service startup order.
         var journalFilesEnabled = configuration.GetValue<bool>("Journal:FilesEnabled") || configuration.GetValue<bool>("Journal:SendEnabled");
@@ -395,7 +398,6 @@ public static class AgentHostRegistration
         services.AddSingleton<InjectionOutcomeCounter>();
         services.AddSingleton<QueueLaneCounter>();
 
-        services.AddHostedService<LocalMediaListener>();
         services.AddHostedService<WarmupService>();
         services.AddHostedService<OrchestratorHeartbeatService>();
 

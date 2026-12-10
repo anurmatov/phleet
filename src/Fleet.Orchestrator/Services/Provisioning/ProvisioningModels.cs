@@ -9,6 +9,10 @@ public record ContainerSpec(
     List<string> Binds,
     List<string> Networks)
 {
+    /// <summary>Request a Docker-owned private IPC mount for an opted-in media agent.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool PrivateMediaShm { get; init; }
+
     /// <summary><c>host:address</c> entries: bound hosts pointed at <c>fleet-secrets</c>.</summary>
     public List<string> ExtraHosts { get; init; } = [];
 

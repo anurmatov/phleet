@@ -1,6 +1,8 @@
 using System.Net;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Interfaces;
+using Fleet.Agent.Prepare;
+using Fleet.Shared;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -26,19 +28,24 @@ internal sealed class LocalMediaListener : IHostedService, IAsyncDisposable
     private readonly string _child;
     private readonly int _port;
     private readonly Action? _fileOpened;
+    private readonly bool _privateShm;
+    private readonly Action<Uri>? _publish;
     private WebApplication? _app;
     private OutboxFile? _outbox;
     private AgentTransport.LocalMediaBot? _bot;
     internal Uri? Address { get; private set; }
 
     public LocalMediaListener(IOptions<AgentOptions> agent, IOptions<TelegramOptions> telegram,
-        AllowlistHolder allowlist, ILoggerFactory logs)
+        AllowlistHolder allowlist, ILoggerFactory logs, LocalMediaProviderConfig providers)
         : this(agent.Value, telegram.Value, allowlist, logs,
-            () => AgentTransport.LocalMediaBot.Create(telegram.Value.BotToken), OutboxFile.DirectoryName, Port) { }
+            () => AgentTransport.LocalMediaBot.Create(telegram.Value.BotToken), OutboxFile.DirectoryName, Port,
+            privateShm: Environment.GetEnvironmentVariable(LocalMediaProvisioning.PrivateShmVariable) == "1",
+            publish: uri => providers.Publish(agent.Value, uri, new PreparePaths(null, Environment.GetEnvironmentVariable("HOME") ?? ""))) { }
 
     // Tests use a unique child of the same verified tmpfs and an ephemeral loopback port.
     internal LocalMediaListener(AgentOptions agent, TelegramOptions telegram, AllowlistHolder allowlist,
-        ILoggerFactory logs, Func<AgentTransport.LocalMediaBot?> botFactory, string child, int port, Action? fileOpened = null)
+        ILoggerFactory logs, Func<AgentTransport.LocalMediaBot?> botFactory, string child, int port, Action? fileOpened = null,
+        bool privateShm = false, Action<Uri>? publish = null)
     {
         _agent = agent;
         _telegram = telegram;
@@ -48,11 +55,13 @@ internal sealed class LocalMediaListener : IHostedService, IAsyncDisposable
         _child = child;
         _port = port;
         _fileOpened = fileOpened;
+        _privateShm = privateShm;
+        _publish = publish;
     }
 
     public async Task StartAsync(CancellationToken ct)
     {
-        if (!_agent.AllowedTools.Contains(SendMediaTool.Grant, StringComparer.OrdinalIgnoreCase) ||
+        if (!_privateShm || !_agent.AllowedTools.Contains(SendMediaTool.Grant, StringComparer.OrdinalIgnoreCase) ||
             !SendMediaTool.TryChat(_telegram.MediaSendChatId, out var pin) ||
             string.IsNullOrWhiteSpace(_telegram.BotToken))
             return;
@@ -93,7 +102,9 @@ internal sealed class LocalMediaListener : IHostedService, IAsyncDisposable
             _app.MapMcp(Path);
             await _app.StartAsync(ct);
             var addresses = _app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
-            Address = new Uri(new Uri(addresses!.Addresses.Single()), Path);
+            var ownedAddress = new Uri(new Uri(addresses!.Addresses.Single()), Path);
+            _publish?.Invoke(ownedAddress);
+            Address = ownedAddress;
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {

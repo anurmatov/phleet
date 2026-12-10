@@ -22,6 +22,7 @@ internal static class AgentConfigFiles
     internal const string LocalMediaEndpointFault = "local_media_endpoint_reserved";
     internal static bool IsLocalMediaEndpoint(string name) =>
         string.Equals(name, LocalMediaServerName, StringComparison.OrdinalIgnoreCase);
+    internal static bool HasLocalMediaGrant(Agent agent) => agent.Tools.Any(t => t.IsEnabled && IsLocalMediaGrant(t.ToolName));
     private static bool IsLocalMediaGrant(string name) =>
         string.Equals(name, LocalMediaGrant, StringComparison.OrdinalIgnoreCase);
 
@@ -547,8 +548,6 @@ internal static class AgentConfigFiles
         if (filesEnabled && (HasFilesGrant(agent) || JournalGrants.HasSendGrant(agent)) && agent.JournalEnabled && HasTelegramBot(agent)
             && !string.IsNullOrWhiteSpace(journalReadToken))
             mcpServers[JournalFilesServerName] = new { type = "http", url = "http://127.0.0.1:8091/journal-files/v1/mcp" };
-        if (agent.Tools.Any(t => t.IsEnabled && IsLocalMediaGrant(t.ToolName)))
-            mcpServers[LocalMediaServerName] = new { type = "http", url = "http://127.0.0.1:8092/local-media/v1/mcp" };
         return JsonSerializer.Serialize(new { mcpServers }, IndentedJson);
     }
 

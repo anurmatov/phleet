@@ -13,15 +13,14 @@ public sealed class LocalMediaProvisioningTests
     [InlineData("codex", true, true)]
     [InlineData("gemini", true, true)]
     [InlineData("codex", false, false)]
-    public void GeneratedEndpoint_RequiresExplicitEnabledGrant_RegardlessOfJournal(string provider, bool enabled, bool expected)
+    public void GeneratedConfig_RecordsGrantButNeverPublishesEndpointBeforeStartup(string provider, bool enabled, bool expected)
     {
         var agent = new Agent { Name = "agent1", DisplayName = "Agent 1", Role = "test", Model = "test", ContainerName = "agent1", Provider = provider, JournalEnabled = false };
         agent.Tools.Add(new() { ToolName = "mcp__local-media__send_media", IsEnabled = enabled });
         using var config = JsonDocument.Parse(AgentConfigFiles.GenerateMcpJson(agent, "http://memory.example/mcp"));
-        var present = config.RootElement.GetProperty("mcpServers").TryGetProperty("local-media", out var endpoint);
-        Assert.Equal(expected, present);
-        if (present)
-            Assert.Equal("http://127.0.0.1:8092/local-media/v1/mcp", endpoint.GetProperty("url").GetString());
+        Assert.False(config.RootElement.GetProperty("mcpServers").TryGetProperty("local-media", out _));
+        Assert.Equal(expected, AgentConfigFiles.HasLocalMediaGrant(agent));
+        Assert.Equal(expected, AgentConfigFiles.AllowedToolsFor(agent, "").Contains("mcp__local-media__send_media"));
     }
 
     [Fact]

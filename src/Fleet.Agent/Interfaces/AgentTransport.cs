@@ -53,7 +53,6 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     /// <summary>True when the journal was injected (a token is set). For the registration tests.</summary>
     internal bool JournalEnabled => _journal is not null;
 
-    /// <summary>This agent's own bot id, or null without a bot. The tool-send receipt check (#394).</summary>
     /// <summary>A separate request policy for outbox uploads, using this agent's own bot credential.</summary>
     internal sealed class LocalMediaBot : IDisposable
     {
@@ -149,6 +148,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         public void Dispose() => _http.Dispose();
     }
 
+    /// <summary>This agent's own bot id, or null without a bot. The tool-send receipt check (#394).</summary>
     internal long? BotId => _bot?.BotId;
     long? ITelegramMediaSender.BotId => BotId;
 

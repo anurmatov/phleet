@@ -129,7 +129,8 @@ Off by default. When it is on, each agent sends one row for every provider turn 
 
 `send_media` is off by default. An operator can grant `mcp__local-media__send_media` to one bot agent
 and set `Telegram__MediaSendChatId` through that agent's Env Refs, then reprovision to apply both.
-The pinned chat must also be on the agent's current Telegram allowlist.
+The pinned chat must also be on the agent's current Telegram allowlist. The provider sees the
+tool only after the agent binds its own loopback listener and verifies its private Docker tmpfs.
 
 Stage a file in `/dev/shm/agent-media-outbox` in that agent's container, then call the tool with its
 basename, the chat ID as a decimal string, and `photo`, `video`, `audio`, or `document`.

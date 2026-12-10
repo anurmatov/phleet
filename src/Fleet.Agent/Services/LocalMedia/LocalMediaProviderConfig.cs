@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Prepare;
 using Fleet.Shared;
@@ -44,21 +43,47 @@ public sealed class LocalMediaProviderConfig : IDisposable
     internal static byte[]? WithOwnedServer(byte[]? input, Uri? address)
     {
         if (input is null && address is null) return null;
-        var root = input is null ? new JsonObject() : JsonNode.Parse(input) as JsonObject;
-        if (root is null || root["mcpServers"] is not (null or JsonObject))
+        using var document = JsonDocument.Parse(input ?? "{}"u8.ToArray());
+        var root = document.RootElement;
+        var isObject = root.ValueKind == JsonValueKind.Object;
+        JsonElement servers = default;
+        if (isObject) root.TryGetProperty("mcpServers", out servers);
+        if (!isObject || servers.ValueKind is not (JsonValueKind.Object or JsonValueKind.Null or JsonValueKind.Undefined))
         {
             if (address is not null)
                 throw new InvalidDataException("malformed local media provider config");
             return input; // Existing provider parser owns errors on malformed config.
         }
-        var servers = (JsonObject?)root["mcpServers"] ?? new JsonObject();
-        var reserved = servers.Select(p => p.Key).Where(n => n.Equals(Name, StringComparison.OrdinalIgnoreCase)).ToArray();
-        if (reserved.Length == 0 && address is null) return input;
-        foreach (var name in reserved) servers.Remove(name);
-        if (address is not null)
-            servers[Name] = new JsonObject { ["type"] = "http", ["url"] = address.AbsoluteUri };
-        if (root["mcpServers"] is null) root["mcpServers"] = servers;
-        return JsonSerializer.SerializeToUtf8Bytes(root);
+
+        var hasServers = servers.ValueKind == JsonValueKind.Object;
+        if (address is null && (!hasServers || !servers.EnumerateObject().Any(item => IsReserved(item.Name))))
+            return input;
+
+        // Copy the JSON verbatim in meaning, including repeated unrelated keys. Codex's
+        // compatibility parser deliberately keeps the last value for those keys.
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output))
+        {
+            writer.WriteStartObject();
+            foreach (var property in root.EnumerateObject())
+                if (!property.NameEquals("mcpServers")) property.WriteTo(writer);
+            writer.WriteStartObject("mcpServers");
+            if (hasServers)
+                foreach (var server in servers.EnumerateObject())
+                    if (!IsReserved(server.Name)) server.WriteTo(writer);
+            if (address is not null)
+            {
+                writer.WriteStartObject(Name);
+                writer.WriteString("type", "http");
+                writer.WriteString("url", address.AbsoluteUri);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+        return output.ToArray();
+
+        static bool IsReserved(string name) => name.Equals(Name, StringComparison.OrdinalIgnoreCase);
     }
 
     public void Dispose()

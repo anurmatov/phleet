@@ -110,7 +110,7 @@ public partial class CodexExecutorTests
         File.WriteAllText(rollout, savedRollout);
 
         var entrypoint = File.ReadAllText(RepoPaths.Resolve("entrypoint.sh"));
-        var start = entrypoint.IndexOf("if [ \"$PROVIDER\" = \"gemini\" ]; then", StringComparison.Ordinal);
+        var start = entrypoint.IndexOf("if [ \"$PROVIDER\" = \"codex\" ]; then", StringComparison.Ordinal);
         var end = entrypoint.IndexOf("# Git identity", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start, "entrypoint provider branch not found");
         var branch = entrypoint[start..end].Replace("/root/", home + "/", StringComparison.Ordinal);

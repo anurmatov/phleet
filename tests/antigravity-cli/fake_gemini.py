@@ -25,6 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = sys.argv[2]
 KEY = os.environ.get("STANDIN_KEY", "")
+PROTECTED = os.environ.get("STANDIN_PROTECTED_MARKER", "")
 USAGE = {"promptTokenCount": 1200, "candidatesTokenCount": 30, "totalTokenCount": 1237,
          "cachedContentTokenCount": 400, "thoughtsTokenCount": 7}
 
@@ -60,6 +61,12 @@ class Handler(BaseHTTPRequestHandler):
             places.append("(body)")
         return sorted(places)
 
+    def protected_receipt(self, raw):
+        if not PROTECTED:
+            return {}
+        return {"protected_marker_seen": PROTECTED.encode() in raw or PROTECTED in self.path
+                or any(PROTECTED in value for value in self.headers.values())}
+
     def send_json(self, status, payload):
         body = json.dumps(payload).encode()
         self.send_response(status)
@@ -69,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
-        record({"GET": self.path, "key_in": self.key_places(b"")})
+        record({"GET": self.path, "key_in": self.key_places(b""), **self.protected_receipt(b"")})
         self.send_json(200, {})
 
     def do_POST(self):
@@ -97,6 +104,9 @@ class Handler(BaseHTTPRequestHandler):
             "turn_bytes": len(turn.encode()), "contents": [shape(c) for c in contents],
             "user_texts": [text_of(c)[:80] for c in contents if c.get("role") == "user" and text_of(c)],
             "tools": [d["name"] for d in declarations],
+            **self.protected_receipt(raw),
+            **({"function_responses": [p["functionResponse"] for p in last.get("parts", [])
+                                      if "functionResponse" in p]} if PROTECTED and answered else {}),
         })
         with open(LOG + ".last-request.json", "w") as last_request:
             json.dump({"system": system, "turn": turn, "tools": [d["name"] for d in declarations]}, last_request)
@@ -113,7 +123,20 @@ class Handler(BaseHTTPRequestHandler):
             response = next(p["functionResponse"] for p in last["parts"] if "functionResponse" in p)
             parts = [{"text": "Tool said: " + json.dumps(response.get("response"), ensure_ascii=False)[:600]}]
         elif call:
-            parts = [{"functionCall": {"name": call.group(1), "args": json.loads(call.group(2))}}]
+            name, args = call.group(1), json.loads(call.group(2))
+            if PROTECTED:
+                declaration = next((d for d in declarations if d["name"] == name), None)
+                if "$file_path" in args:
+                    schema = (declaration or {}).get("parameters", (declaration or {}).get("parametersJsonSchema", {}))
+                    paths = [p for p in schema.get("properties", {}) if p.lower().replace("_", "") in ("path", "absolutepath", "filepath")]
+                    if len(paths) != 1:
+                        record({"native_read_schema_mismatch": list(schema.get("properties", {}))})
+                        self.send_json(400, {"error": {"message": "expected one declared native file path argument"}})
+                        return
+                    args[paths[0]] = args.pop("$file_path")
+                if path.endswith(":streamGenerateContent"):
+                    record({"scripted_call": {"name": name, "declared": declaration is not None}})
+            parts = [{"functionCall": {"name": name, "args": args}}]
         else:
             slow = re.search(r"\bSLOW\b", script) is not None
             count = sum(1 for c in contents if c.get("role") == "user" and text_of(c))

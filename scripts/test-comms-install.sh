@@ -242,14 +242,14 @@ grep -q ' pull comms-seaweedfs' "$CALLS"
 echo 'PASS pinned image pull failure leaves lifecycle untouched'
 # A fresh full dry-run has no .env yet. Preview from the example without creating runtime state.
 FRESH="$DIR/fresh"
-mkdir -p "$FRESH/scripts/lib" "$DIR/home/.gemini" "$DIR/previews"
+mkdir -p "$FRESH/scripts/lib" "$DIR/home/.claude" "$DIR/previews"
 cp "$ROOT/setup.sh" "$ROOT/.env.example" "$ROOT/docker-compose.example.yml" "$FRESH/"
 cp "$ROOT"/scripts/lib/*.sh "$FRESH/scripts/lib/"
 cp "$ROOT/scripts/mint-identity-token.sh" "$FRESH/scripts/"
-printf '%s\n' '{"refresh_token":"synthetic-fixture-token"}' > "$DIR/home/.gemini/oauth_creds.json"
+printf '%s\n' '{"claudeAiOauth":{"expiresAt":4102444800000}}' > "$DIR/home/.claude/.credentials.json"
 cp "$FRESH/.env.example" "$DIR/example-before"
 : > "$CALLS"
-if ! printf '3\nn\n' | HOME="$DIR/home" TMPDIR="$DIR/previews" bash "$FRESH/setup.sh" --dry-run > "$DIR/output" 2>&1; then
+if ! printf '1\nn\n' | HOME="$DIR/home" TMPDIR="$DIR/previews" bash "$FRESH/setup.sh" --dry-run > "$DIR/output" 2>&1; then
   cat "$DIR/output" >&2; exit 1
 fi
 [[ ! -e "$FRESH/fleet" && ! -e "$FRESH/.env" ]]

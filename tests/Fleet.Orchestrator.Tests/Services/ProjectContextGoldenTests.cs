@@ -94,7 +94,6 @@ public class ProjectContextGoldenTests
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]
-    [InlineData("gemini")]
     public async Task Assignments_GenerateByteIdenticalFiles(string provider)
     {
         await using var harness = ProvisioningHarness.Create();

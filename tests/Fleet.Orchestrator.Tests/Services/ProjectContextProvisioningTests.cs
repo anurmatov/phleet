@@ -23,7 +23,6 @@ public class ProjectContextProvisioningTests
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]
-    [InlineData("gemini")]
     public async Task PreExistingFullMd_IsDeleted_AndOutputEqualsGolden(string provider)
     {
         await using var h = ProvisioningHarness.Create();
@@ -56,7 +55,6 @@ public class ProjectContextProvisioningTests
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]
-    [InlineData("gemini")]
     public async Task NoFallbackServer_NoGrant_NoRoutingBlock(string provider)
     {
         await using var h = ProvisioningHarness.Create(new Dictionary<string, string?>

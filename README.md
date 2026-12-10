@@ -48,7 +48,7 @@ After setup one agent is running: the co-CTO. It is the only agent with the full
 You need:
 
 - **Docker 24+ with Compose**, about 8 GB RAM and 20 GB free disk.
-- **A provider CLI signed in on the host**: `claude` or `codex`. Setup copies its credentials for the agents. A Gemini agent needs no sign-in: it uses a paid Gemini API key in `.env` (`GEMINI_API_KEY`), see [docs/providers/gemini.md](docs/providers/gemini.md).
+- **A provider CLI signed in on the host**: `claude` or `codex`. Setup copies its credentials for the agents. Antigravity is unavailable pending [subscription qualification](docs/providers/gemini.md).
 - **Two Telegram bots** from [@BotFather](https://t.me/BotFather): one for the co-CTO, one shared by every other agent.
 - **A GitHub App** with access to your repos: its App ID and private key file.
 
@@ -77,7 +77,7 @@ The full walk-through, including the optional Telegram group and how to fully re
 </p>
 
 1. The orchestrator bootstraps agents from `seed.json` into MySQL on first start.
-2. Each agent container starts, authenticates via a GitHub App JWT, and launches a persistent AI process (`claude -p`, `codex app-server`; gemini runs one `agy` process per turn in a kept conversation).
+2. Each agent container starts, authenticates via a GitHub App JWT, and launches a persistent AI process (`claude -p`, `codex app-server`).
 3. Agents receive tasks via Telegram DM or RabbitMQ and stream responses back.
 4. Temporal workflows orchestrate multi-step, multi-agent tasks.
 5. Fleet Memory provides shared semantic memory across all agents (search, store, retrieve).
@@ -90,7 +90,7 @@ The services, how a task flows, consensus review and the visual workflow editor 
 |---|---|---|
 | Claude | Most used | |
 | Codex | Supported, less run time than Claude | |
-| Gemini | Supported, with limits | [docs/providers/gemini.md](docs/providers/gemini.md) |
+| Antigravity (`gemini`) | Unavailable | [docs/providers/gemini.md](docs/providers/gemini.md) |
 | A local model through Claude or Codex (for example Ollama) | Supported | [docs/providers/local-models.md](docs/providers/local-models.md) |
 | GLM on a Z.ai GLM Coding Plan, through Codex | Supported, subscriber-only | [docs/providers/codex-hosted-models.md](docs/providers/codex-hosted-models.md) |
 
@@ -120,7 +120,7 @@ Off by default. When it is on, each agent sends one row for every provider turn 
 | `USAGE_AUTH_TOKEN` | empty | `Usage__AuthToken`: the receiver's bearer |
 
 - **Turning it on:** set all three, recreate the orchestrator, then reprovision the agents. Agents get only `Usage__Enabled=true`; the receiver address and bearer stay in the orchestrator. Enabled with a URL that is not a plain origin, or with no token, it stays off, logs `usage_misconfigured` once, and the page says it is not configured.
-- **What a row means:** a missing value was not reported and a `0` was reported as zero. Claude and Codex report session totals; each row carries this turn's difference plus the provider's totals (`cum_*`). A row with no comparable earlier turn (first turn, new session, process or model, or a counter that went down) is marked `delta_reset` and kept out of every sum. Gemini reports no tokens or cost. Delivery is best effort: a full queue, a stopped broker or a receiver error drops the row, with no retry.
+- **What a row means:** a missing value was not reported and a `0` was reported as zero. Claude and Codex report session totals; each row carries this turn's difference plus the provider's totals (`cum_*`). A row with no comparable earlier turn (first turn, new session, process or model, or a counter that went down) is marked `delta_reset` and kept out of every sum. Delivery is best effort: a full queue, a stopped broker or a receiver error drops the row, with no retry.
 - **What the page shows:** recorded turns only, as a provider-reported estimate, not a bill. A partial value is labelled a subtotal with its coverage. The page fetches on load, on a filter change and on Refresh, and never polls.
 - **Rotating the bearer:** set the new token on the receiver and `USAGE_AUTH_TOKEN` together (the Credentials page masks it), then recreate the orchestrator. Until both match, rows are dropped and the page answers `usage_unavailable`. Do not print the token anywhere.
 - **Turning it off:** set `USAGE_ENABLED=false`, recreate the orchestrator and reprovision the agents. The receiver, its schema and the stored rows are untouched.

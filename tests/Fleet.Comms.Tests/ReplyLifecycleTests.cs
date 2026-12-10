@@ -29,12 +29,14 @@ public sealed class ReplyLifecycleTests
     public async Task Successful_stop_or_restart_refuses_Reply_until_the_current_runtime_reports(bool restart)
     {
         var key = new byte[32];
-        var transport = new RuntimeApi();
+        using var workspace = new AppliedWorkspace();
+        var transport = new RuntimeApi { ConfigPath = workspace.ConfigPath };
         using var docker = new DockerService(NullLogger<DockerService>.Instance,
             new HttpClient(transport) { BaseAddress = new Uri("http://localhost") });
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
+        builder.Configuration["Provisioning:BaseDir"] = workspace.Path;
         builder.Configuration["Journal:TokenKey"] = Convert.ToBase64String(key);
         var database = Guid.NewGuid().ToString();
         builder.Services.AddDbContext<OrchestratorDbContext>(o => o.UseInMemoryDatabase(database));
@@ -128,8 +130,23 @@ public sealed class ReplyLifecycleTests
         Assert.False(withoutDocker.AgentReplySupported);
     }
 
+    private sealed class AppliedWorkspace : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("reply-lifecycle-").FullName;
+        public string ConfigPath => System.IO.Path.Combine(Path, "workspaces", "configured-agent1", ".generated", "appsettings.json");
+
+        public AppliedWorkspace()
+        {
+            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(ConfigPath)!);
+            File.WriteAllText(ConfigPath, """{"Agent":{"Provider":"claude"}}""");
+        }
+
+        public void Dispose() => Directory.Delete(Path, recursive: true);
+    }
+
     private sealed class RuntimeApi : HttpMessageHandler
     {
+        public string? ConfigPath;
         public bool Exists = true;
         public bool Unresponsive;
         public string Id = new('a', 64);
@@ -144,7 +161,12 @@ public sealed class ReplyLifecycleTests
                 if (!Exists) return new HttpResponseMessage(HttpStatusCode.NotFound);
                 Reads.Add(request.RequestUri!.AbsolutePath.Replace("/v1.41", ""));
                 return new HttpResponseMessage(HttpStatusCode.OK) {
-                    Content = new StringContent(JsonSerializer.Serialize(new { Id, State = new { Running = _running, StartedAt = Started } })) };
+                    Content = new StringContent(JsonSerializer.Serialize(new
+                    {
+                        Id, State = new { Running = _running, StartedAt = Started },
+                        Config = new { Env = Array.Empty<string>() },
+                        Mounts = new[] { new { Type = "bind", Source = ConfigPath, Destination = "/app/appsettings.json", RW = false } }
+                    })) };
             }
             _running = !request.RequestUri!.AbsolutePath.EndsWith("/stop", StringComparison.Ordinal);
             if (_running) Started = DateTimeOffset.UtcNow;

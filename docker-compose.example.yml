@@ -18,7 +18,7 @@
 # setup.sh, make sure the following files exist under ${FLEET_BASE_DIR}:
 #   .claude-credentials.json  — copy of ~/.claude/.credentials.json
 #   .codex-credentials.json   — copy of ~/.codex/auth.json (if using codex)
-#   .gemini-credentials.json  — an empty placeholder; gemini agents use GEMINI_API_KEY instead
+#   .gemini-credentials.json  — an empty placeholder for the retired Gemini refresh bridge
 
 services:
 
@@ -369,7 +369,7 @@ services:
       # If you're not using codex, create an empty placeholder file:
       #   touch ${FLEET_BASE_DIR}/.codex-credentials.json
       - ${FLEET_BASE_DIR}/.codex-credentials.json:/root/.codex/auth.json
-      # The retired Gemini CLI sign-in. Gemini agents now use GEMINI_API_KEY, and setup.sh only
+      # The retired Gemini CLI sign-in. Setup only
       # creates this as an empty placeholder so the mount does not fail:
       #   touch ${FLEET_BASE_DIR}/.gemini-credentials.json
       - ${FLEET_BASE_DIR}/.gemini-credentials.json:/root/.gemini/oauth_creds.json
@@ -408,8 +408,8 @@ services:
       - AuthTokenRefresh__ClaudeClientId=${AUTHTOKENREFRESH__CLAUDECLIENTID:-}
       - AuthTokenRefresh__CodexClientId=${AUTHTOKENREFRESH__CODEXCLIENTID:-}
       # Gemini OAuth installed-app constants for the retired Gemini CLI sign-in. setup.sh no
-      # longer extracts them or creates the auth-token-refresh-gemini-30m schedule (gemini agents
-      # use GEMINI_API_KEY), so these stay empty unless an older install set them.
+      # longer extracts them or creates the auth-token-refresh-gemini-30m schedule; these
+      # stay empty unless an older install set them.
       - AuthTokenRefresh__GeminiClientId=${AUTHTOKENREFRESH__GEMINICLIENTID:-}
       - AuthTokenRefresh__GeminiClientSecret=${AUTHTOKENREFRESH__GEMINICLIENTSECRET:-}
     mem_limit: 256m

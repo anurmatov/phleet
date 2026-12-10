@@ -10,6 +10,8 @@ using Microsoft.Extensions.Options;
 
 namespace Fleet.Agent.Services;
 
+// Historical print-mode fixture only; this source is not compiled into Fleet.Agent.
+
 /// <summary>
 /// Runs Google's Antigravity CLI (<c>agy</c>) for a gemini agent: one process per turn, in one kept
 /// conversation, with a paid Gemini API key (<c>GEMINI_API_KEY</c>, inherited from the container).
@@ -112,7 +114,7 @@ public sealed class GeminiExecutor : IAgentExecutor
     public GeminiExecutor(
         IOptions<AgentOptions> config, PromptBuilder promptBuilder, ILogger<GeminiExecutor> logger,
         UsageReporter? usage = null)
-        : this(config, promptBuilder, logger, Process.Start, usage: usage)
+        : this(config, promptBuilder, logger, _ => throw new InvalidOperationException("A scripted fixture is required."), usage: usage)
     {
     }
 

@@ -76,7 +76,7 @@ enabled_tools = ["send"]
 # ── cut the branch and rewrite its paths ─────────────────────────────────────
 
 branch="$WORK/branch.sh" harness="$WORK/harness.sh"
-awk '/^elif \[ "\$PROVIDER" = "codex" \]; then$/ {copy=1; next}
+awk '/^if \[ "\$PROVIDER" = "codex" \]; then$/ {copy=1; next}
      copy && /^(elif|else|fi)([ ;]|$)/ {exit}
      copy' "$ENTRYPOINT" > "$branch"
 [ -s "$branch" ] || fail_assert "no codex branch found in entrypoint.sh"

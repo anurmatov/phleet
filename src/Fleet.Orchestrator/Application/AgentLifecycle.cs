@@ -1,6 +1,9 @@
+using System.Text.Json;
+using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Services;
 using Fleet.Orchestrator.Services.Push;
+using Fleet.Shared;
 using Microsoft.EntityFrameworkCore;
 
 namespace Fleet.Orchestrator.Application;
@@ -61,38 +64,110 @@ public sealed class AgentLifecycle(
         if (agent is null)
             return WriteFaults.NotFound("agent_not_registered", $"Agent '{agentName}' not found in registry");
 
-        var containerName = agent.ContainerName ?? agentName;
-        if (!await docker.StartContainerAsync(containerName))
-            return WriteFaults.Failed("docker_failed", $"Failed to start container '{containerName}' — check orchestrator logs");
-
-        registry.InvalidateReply(agentName);
-        return WriteOutcome<ContainerAction>.Ok(new ContainerAction(containerName));
+        return await ResumeContainerAsync(agentName, restart: false);
     }
 
-    /// <summary>
-    /// Restarts the agent's container. The registry (live state) names it first; the database is
-    /// the fallback, which is what reaches a stopped or crashed agent.
-    /// </summary>
-    public async Task<WriteOutcome<ContainerAction>> RestartAsync(string agentName)
+    /// <summary>Restart only the registered container whose applied provider still matches storage.</summary>
+    public Task<WriteOutcome<ContainerAction>> RestartAsync(string agentName) =>
+        ResumeContainerAsync(agentName, restart: true);
+
+    private async Task<WriteOutcome<ContainerAction>> ResumeContainerAsync(string agentName, bool restart)
     {
-        var containerName = registry.Get(agentName)?.ContainerName;
-        if (containerName is null)
-        {
-            using var scope = scopes.CreateScope();
-            var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
-            var stored = db is null ? null : await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Name == agentName);
-            containerName = stored?.ContainerName;
-        }
-
-        if (containerName is null)
+        var stored = await ReadStoredAgentAsync(agentName);
+        if (stored is null)
             return WriteFaults.NotFound("agent_not_found", $"Agent '{agentName}' not found in registry or DB");
+        if (stored.Provider == AgentProviders.Gemini)
+            return AntigravityBlocked();
 
-        if (!await docker.RestartContainerAsync(containerName))
-            return WriteFaults.Failed("docker_failed", $"Failed to restart container '{containerName}' — check orchestrator logs");
+        // Neither the mutable agent row nor a heartbeat proves what the stopped container will run.
+        var containerName = stored.ContainerName;
+        var (id, appliedProvider) = await ReadAppliedProviderAsync(containerName);
+        if (appliedProvider == AgentProviders.Gemini)
+            return AntigravityBlocked();
+        if (id is null || appliedProvider != AgentProviders.Normalize(stored.Provider))
+            return WriteFaults.Invalid("applied_provider_unverified",
+                "The container's applied provider could not be verified against its saved provider; reprovision before starting it.");
+
+        // Address the inspected container by immutable ID, not a name that may have been reused.
+        var succeeded = restart ? await docker.RestartContainerAsync(id) : await docker.StartContainerAsync(id);
+        if (!succeeded)
+            return WriteFaults.Failed("docker_failed", $"Failed to {(restart ? "restart" : "start")} container '{containerName}' — check orchestrator logs");
 
         registry.InvalidateReply(agentName);
         return WriteOutcome<ContainerAction>.Ok(new ContainerAction(containerName));
     }
+
+    private async Task<(string? Id, string? Provider)> ReadAppliedProviderAsync(string containerName)
+    {
+        using var scope = scopes.CreateScope();
+        var config = scope.ServiceProvider.GetRequiredService<IConfiguration>();
+        var baseDir = ProvisioningOptions.From(config).BaseDir;
+        if (string.IsNullOrWhiteSpace(baseDir))
+            return default;
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var inspect = await docker.InspectContainerAsync(containerName, deadline.Token);
+        if (inspect is null)
+            return default;
+
+        var path = Path.Combine(baseDir, "workspaces", containerName, ".generated", "appsettings.json");
+        try
+        {
+            using var document = JsonDocument.Parse(inspect);
+            var root = document.RootElement;
+            var id = root.GetProperty("Id").GetString();
+            if (id is not { Length: 64 } || !id.All(Uri.IsHexDigit))
+                return default;
+
+            var configMounts = 0;
+            foreach (var mount in root.GetProperty("Mounts").EnumerateArray())
+            {
+                var destination = mount.GetProperty("Destination").GetString();
+                if (destination == ContainerSpecBuilder.GeminiHome)
+                    return (id, AgentProviders.Gemini);
+                if (destination == "/app/appsettings.json")
+                {
+                    if (++configMounts != 1 || mount.GetProperty("Type").GetString() != "bind" ||
+                        mount.GetProperty("Source").GetString() != path ||
+                        mount.GetProperty("RW").ValueKind != JsonValueKind.False)
+                        return default;
+                }
+                else if (destination is "/app" || destination?.StartsWith("/app/appsettings.", StringComparison.Ordinal) == true)
+                    return default;
+            }
+
+            if (configMounts != 1)
+                return default;
+            foreach (var variable in root.GetProperty("Config").GetProperty("Env").EnumerateArray())
+            {
+                var key = variable.GetString()?.Split('=', 2)[0].Replace("__", ":", StringComparison.Ordinal);
+                if (key is null || key.Equals("Agent:Provider", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("DOTNET_Agent:Provider", StringComparison.OrdinalIgnoreCase) ||
+                    key.Equals("ASPNETCORE_Agent:Provider", StringComparison.OrdinalIgnoreCase))
+                    return default;
+            }
+
+            // Read only the known provisioning bind; never follow a path supplied by Docker.
+            using var applied = JsonDocument.Parse(await File.ReadAllTextAsync(path, deadline.Token));
+            var provider = applied.RootElement.GetProperty("Agent").GetProperty("Provider").GetString();
+            return AgentProviders.IsKnown(provider) ? (id, AgentProviders.Normalize(provider)) : default;
+        }
+        catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException
+            or IOException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            return default;
+        }
+    }
+
+    private async Task<Agent?> ReadStoredAgentAsync(string agentName)
+    {
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
+        return db is null ? null : await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Name == agentName);
+    }
+
+    private static WriteFault AntigravityBlocked() =>
+        WriteFaults.Invalid("antigravity_subscription_unqualified", AgentProviders.AntigravityUnavailable);
 
     /// <summary>What Docker says about a container now. Read-only; null when it cannot say.</summary>
     public Task<string?> DescribeContainerAsync(string containerName) => docker.GetContainerStatusAsync(containerName);
@@ -112,8 +187,11 @@ public sealed class AgentLifecycle(
         if (string.IsNullOrWhiteSpace(instructionName))
             return WriteFaults.Invalid("instruction_name_required", "instructionName is required");
 
-        if (!await db.Agents.AsNoTracking().AnyAsync(a => a.Name == agentName))
+        var agent = await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Name == agentName);
+        if (agent is null)
             return WriteFaults.AgentNotFound(agentName);
+        if (agent.Provider == AgentProviders.Gemini)
+            return AntigravityBlocked();
 
         var instruction = await db.Instructions.Include(i => i.Versions).FirstOrDefaultAsync(i => i.Name == instructionName);
         if (instruction is null)

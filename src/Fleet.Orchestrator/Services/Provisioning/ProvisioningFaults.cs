@@ -88,7 +88,9 @@ internal static class ProvisioningFaults
     /// container.
     /// </remarks>
     internal static string? DescribeProviderPreflightFault(Agent agent) =>
-        AgentProviders.DescribeFault(agent.Provider);
+        agent.Provider == AgentProviders.Gemini
+            ? AgentProviders.AntigravityUnavailable
+            : AgentProviders.DescribeFault(agent.Provider);
 
     /// <summary>
     /// P1 (#382): a codex agent whose model is <c>ollama/…</c> or <c>lmstudio/…</c> and has no local
@@ -119,54 +121,4 @@ internal static class ProvisioningFaults
     }
 
     internal const string CodexOssBaseUrlEnvRef = "CODEX_OSS_BASE_URL";
-
-    /// <summary>The variable the Antigravity CLI reads its Gemini API key from, and so the Env Ref a gemini agent must hold.</summary>
-    internal const string GeminiApiKeyEnvRef = "GEMINI_API_KEY";
-
-    /// <summary>The name every fault of <see cref="DescribeGeminiApiKeyFault"/> starts with.</summary>
-    internal const string GeminiApiKeyMissing = "gemini_api_key_missing";
-
-    /// <summary>
-    /// A gemini agent signs in with a Gemini API key in <see cref="GeminiApiKeyEnvRef"/> and nothing
-    /// else: no credential file is mounted for it. So it must hold an Env Ref of exactly that name,
-    /// backed by a usable value in <c>.env</c> (not blank, not the <c>&lt;secret&gt;</c> placeholder):
-    /// delivered as it is, or, for a bound secret whose placeholder is exposed under the name, sent by
-    /// the forwarder, which answers <c>503 secret_unavailable</c> without one. Returns the fault, or
-    /// null; it names names, never a value. Null for every other provider.
-    /// </summary>
-    /// <remarks>
-    /// The blank-value case follows <see cref="DescribeCodexServerUrlFault"/>: the Env Ref loop would
-    /// inject the literal <c>&lt;secret&gt;</c> for a key <c>.env</c> does not hold, and the agent
-    /// would start and fail every turn. Found in <c>PrepareAsync</c>, so a provision writes nothing
-    /// and a reprovision keeps the old container, and reported by a preview.
-    /// </remarks>
-    internal static string? DescribeGeminiApiKeyFault(
-        Agent agent, IReadOnlyDictionary<string, string> envValues, IReadOnlyCollection<SecretBinding> bindings)
-    {
-        if (!string.Equals(agent.Provider, AgentProviders.Gemini, StringComparison.Ordinal))
-            return null;
-
-        if (!agent.EnvRefs.Any(e => e.EnvKeyName == GeminiApiKeyEnvRef))
-            return $"{GeminiApiKeyMissing}: a gemini agent signs in with a Gemini API key, and this agent has no "
-                 + $"{GeminiApiKeyEnvRef} Env Ref. Put the key in .env under that name and attach it to the agent as an Env Ref.";
-
-        var bound = bindings.FirstOrDefault(b => string.Equals(b.EnvKeyName, GeminiApiKeyEnvRef, StringComparison.Ordinal));
-        if (bound is not null && !bound.ExposeAsList.Contains(GeminiApiKeyEnvRef, StringComparer.Ordinal))
-            return $"{GeminiApiKeyMissing}: {GeminiApiKeyEnvRef} is a bound secret that is not exposed under its own name, "
-                 + "so the agent's CLI would find no key. Expose the binding's placeholder as "
-                 + $"{GeminiApiKeyEnvRef}, or remove the binding.";
-
-        if (envValues.TryGetValue(GeminiApiKeyEnvRef, out var value) && !string.IsNullOrWhiteSpace(value)
-            && value != HostedModelProviders.MissingSecretPlaceholder)
-        {
-            return null;
-        }
-
-        return bound is not null
-            ? $"{GeminiApiKeyMissing}: {GeminiApiKeyEnvRef} is a bound secret with no usable value in the orchestrator's "
-            + ".env (missing, blank or the <secret> placeholder), so the forwarder would answer 503 secret_unavailable. "
-            + "Put the key in .env under that name."
-            : $"{GeminiApiKeyMissing}: this agent's {GeminiApiKeyEnvRef} Env Ref has no usable value in the "
-            + "orchestrator's .env (missing, blank or the <secret> placeholder). Put the key in .env under that name.";
-    }
 }

@@ -123,29 +123,8 @@ if [ -d "$FLEET_SECRETS_SSH" ]; then
     echo "Secret placeholders: SSH keys are used through $FLEET_SECRETS_SSH/agent.sock."
 fi
 
-if [ "$PROVIDER" = "gemini" ]; then
-    # A gemini agent runs the Antigravity CLI (agy) with a paid Gemini API key, which the CLI reads
-    # from GEMINI_API_KEY (an Env Ref of the agent; a placeholder when the key is a bound secret).
-    # There is no Google sign-in and no credential file. Without the key the CLI cannot make one
-    # request, so the container does not start. The value is never printed.
-    if [ -z "${GEMINI_API_KEY:-}" ] || [ -z "${GEMINI_API_KEY//[[:space:]]/}" ]; then
-        echo "ERROR: GEMINI_API_KEY is not set, and provider=gemini needs a Gemini API key." >&2
-        echo "Put the key in ./fleet/.env, give the agent an Env Ref named GEMINI_API_KEY, then reprovision." >&2
-        exit 1
-    fi
-
-    # ~/.gemini/config/mcp_config.json: /workspace/.mcp.json in the shape the CLI reads, headers
-    # included, for its owner only. The CLI reads MCP servers only from there and does not discover
-    # .mcp.json, so without this step a gemini agent has no MCP tools. Without .mcp.json the file is
-    # written with no servers. A file that cannot be written stops the container: ~/.gemini persists,
-    # so the file from an earlier start would keep servers and headers since removed. The CLI's
-    # settings are not a file: the agent passes them to every process.
-    if ! fleet_prepare config; then
-        echo "ERROR: gemini mcp_config.json could not be replaced; the agent does not start with a stale MCP file." >&2
-        exit 1
-    fi
-
-elif [ "$PROVIDER" = "codex" ]; then
+# phleet:provider-credentials
+if [ "$PROVIDER" = "codex" ]; then
     if [ "$HOSTED_PROVIDER" = "true" ]; then
         # A hosted-provider agent holds no OpenAI credential (#335 D6). /root/.codex persists in the
         # workspace volume, so an auth.json from an earlier model must be removed, not just skipped.

@@ -69,7 +69,6 @@ public sealed class EntrypointPrepareTests : IDisposable
     [InlineData("""{"Agent":{"Provider":""}}""", "claude")]
     [InlineData("""{"Agent":{"Provider":"claude"}}""", "claude")]
     [InlineData("""{"Agent":{"Provider":"codex"}}""", "codex")]
-    [InlineData("""{"Agent":{"Provider":"gemini"}}""", "gemini")]
     public void Facts_Provider_MissingNullOrEmptyMeansClaude(string appsettings, string expected)
     {
         Appsettings(appsettings);
@@ -139,6 +138,7 @@ public sealed class EntrypointPrepareTests : IDisposable
         { "provider is a list", """{"Agent":{"Provider":["codex"]}}""", "'Agent:Provider' must be a single value" },
         { "local URL is an object", """{"Agent":{"AnthropicBaseUrl":{"u":"http://x"}}}""", "'Agent:AnthropicBaseUrl' must be a single value" },
         { "unknown provider", """{"Agent":{"Provider":"foo"}}""", "ERROR: Unknown provider 'foo'; use claude, codex or gemini." },
+        { "blocked Antigravity", """{"Agent":{"Provider":"gemini"}}""", "antigravity_subscription_unqualified" },
         { "provider differs by case", """{"Agent":{"Provider":"Codex"}}""", "ERROR: Unknown provider 'Codex'; use claude, codex or gemini." },
         { "hosted without a key name", """{"Agent":{"Provider":"codex","HostedProvider":true}}""", "Agent.HostedProviderKeyEnv is missing or invalid" },
         { "hosted with a key name that is not a variable name", """{"Agent":{"Provider":"codex","HostedProvider":true,"HostedProviderKeyEnv":"zai key"}}""", "Agent.HostedProviderKeyEnv is missing or invalid" },
@@ -506,13 +506,13 @@ public sealed class EntrypointPrepareTests : IDisposable
     }
 
     [Fact]
-    public void Script_BranchesOnExactlyTheKnownProviders()
+    public void Script_BranchesOnExactlyTheLaunchableProviders()
     {
         var compared = ScriptCode
             .SelectMany(l => System.Text.RegularExpressions.Regex.Matches(l, "\"\\$PROVIDER\" !?= \"([^\"]*)\"").Select(m => m.Groups[1].Value))
             .ToHashSet(StringComparer.Ordinal);
 
-        Assert.Equal(AgentProviders.All.ToHashSet(StringComparer.Ordinal), compared);
+        Assert.Equal(AgentProviders.All.Where(p => p != AgentProviders.Gemini).ToHashSet(StringComparer.Ordinal), compared);
     }
 
     [Fact]

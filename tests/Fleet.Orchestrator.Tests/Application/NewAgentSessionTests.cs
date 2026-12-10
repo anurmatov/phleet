@@ -128,31 +128,26 @@ public sealed class NewAgentSessionTests : IAsyncLifetime
         return seen;
     }
 
-    /// <summary>
-    /// A gemini agent signs in with an API key it holds as the <c>GEMINI_API_KEY</c> Env Ref. A
-    /// record created without it is stored like any other and can be edited, but it gets no
-    /// container, and the preview says why.
-    /// </summary>
     [Theory]
     [InlineData(false, HttpStatusCode.Created)]
     [InlineData(true, HttpStatusCode.MultiStatus)]
-    public async Task AGeminiRecordWithoutItsApiKey_CanBeSavedButNotProvisioned(bool provision, HttpStatusCode expected)
+    public async Task AGeminiRecord_CanBeSavedButNotProvisioned(bool provision, HttpStatusCode expected)
     {
         var response = await PostAsync(new { name = "agent1", role = "developer", model = "gemini-4-argon-medium", provider = "gemini", provision });
         Assert.Equal(expected, response.StatusCode);
         Assert.True(await IsStoredAsync("agent1"));
-        if (provision) Assert.Contains("gemini_api_key_missing", await response.Content.ReadAsStringAsync());
+        if (provision) Assert.Contains("antigravity_subscription_unqualified", await response.Content.ReadAsStringAsync());
         var update = await _client.PutAsJsonAsync("/api/agents/agent1/config", new { model = "gemini-4-argon-low" });
         Assert.Equal(HttpStatusCode.OK, update.StatusCode);
         Assert.Empty(_harness.CreateBodies);
         Assert.False(Directory.Exists(_harness.GeneratedDir("fleet-agent1")));
         var preview = await _harness.Service.PreviewAsync("agent1");
-        Assert.Contains(preview.Diffs, d => d.StartsWith("gemini_api_key_missing"));
+        Assert.Contains(preview.Diffs, d => d.StartsWith("antigravity_subscription_unqualified"));
         Assert.DoesNotContain(preview.Diffs, d => d.StartsWith("mcp_headers_unsupported"));
     }
 
     [Fact]
-    public async Task AGeminiAgentCreatedWithItsApiKey_IsProvisioned_WithTheKeyAndItsCliHome()
+    public async Task AGeminiRecordWithALegacyKey_CannotBeProvisioned()
     {
         File.AppendAllText(_harness.EnvFile, "GEMINI_API_KEY=synthetic-gemini-api-key\n");
 
@@ -162,11 +157,9 @@ public sealed class NewAgentSessionTests : IAsyncLifetime
             envRefs = new[] { "GEMINI_API_KEY" }, provision = true,
         });
 
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-        var body = JsonDocument.Parse(_harness.CreateBodies.Single()).RootElement;
-        Assert.Contains("GEMINI_API_KEY=synthetic-gemini-api-key", body.GetProperty("Env").EnumerateArray().Select(e => e.GetString()));
-        Assert.Contains($"{_harness.BaseDir}/workspaces/fleet-agent1/gemini:/root/.gemini",
-            body.GetProperty("HostConfig").GetProperty("Binds").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(HttpStatusCode.MultiStatus, response.StatusCode);
+        Assert.Contains("antigravity_subscription_unqualified", await response.Content.ReadAsStringAsync());
+        Assert.Empty(_harness.CreateBodies);
     }
 
     // ── REST ─────────────────────────────────────────────────────────────────────────────────────

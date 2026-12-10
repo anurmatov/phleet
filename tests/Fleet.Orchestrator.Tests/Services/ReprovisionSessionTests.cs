@@ -177,17 +177,12 @@ public sealed class ReprovisionSessionTests : IAsyncLifetime
         Assert.Equal(session == "auto", File.Exists(file));
     }
 
-    /// <summary>
-    /// A gemini agent's CLI home (<c>/root/.gemini</c>) is a host directory too, mounted for that
-    /// provider alone: a work directory under it has a session file that outlives the container,
-    /// and a new session removes it at the same point as under the other two homes.
-    /// </summary>
     [Theory]
     [InlineData("/root/.gemini", "gemini", "fresh")]
     [InlineData("/root/.gemini/repo", "gemini/repo", "fresh")]
     [InlineData("/root/.claude/../.gemini", "gemini", "fresh")]
     [InlineData("/root/.gemini", "gemini", "auto")]
-    public async Task GeminiHome_Reprovision_RemovesOnlyForFreshAfterContainerRemoval(
+    public async Task GeminiHome_RefusedReprovisionPreservesLegacySession(
         string workDir, string hostSubdir, string session)
     {
         var agent = Claude();
@@ -201,23 +196,11 @@ public sealed class ReprovisionSessionTests : IAsyncLifetime
         var file = Path.Combine(WorkspaceDir(), hostSubdir, AgentSessionFile.RelativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         await File.WriteAllTextAsync(file, "saved session");
-        var fileAt = new Dictionary<string, bool>();
-        _harness.OnDockerRequest = call =>
-        {
-            if (call.StartsWith("DELETE ", StringComparison.Ordinal)) fileAt["remove"] = File.Exists(file);
-            if (call.EndsWith("/containers/create", StringComparison.Ordinal)) fileAt["create"] = File.Exists(file);
-            return Task.CompletedTask;
-        };
-
-        Assert.Contains("./workspaces/fleet-agent1/gemini:/root/.gemini",
-            ContainerProvisioningService.BuildBinds(agent, _harness.BaseDir));
-        Assert.Equal(file, SessionFileRemoval.HostPath(agent, _harness.BaseDir));
         var result = await _harness.Service.ReprovisionAsync("agent1", session: session);
-
-        Assert.True(result.Success, result.Message);
-        Assert.True(fileAt["remove"]);
-        Assert.Equal(session == "auto", fileAt["create"]);
-        Assert.Equal(session == "auto", File.Exists(file));
+        Assert.False(result.Success);
+        Assert.Contains("antigravity_subscription_unqualified", result.Message);
+        Assert.Empty(_harness.DockerRequests);
+        Assert.Equal("saved session", await File.ReadAllTextAsync(file));
     }
 
     /// <summary>

@@ -50,7 +50,7 @@ public partial class ProvisioningPlanGoldenTests
 
     public static TheoryData<string> Agents => new()
     {
-        "agent-cloud", "agent-local", "agent-codex-local", "agent-codex-hosted", "agent-gemini", "agent-secret",
+        "agent-cloud", "agent-local", "agent-codex-local", "agent-codex-hosted", "agent-secret",
     };
 
     [Theory]

@@ -12,6 +12,12 @@ namespace Fleet.Orchestrator.Endpoints;
 /// </summary>
 public static class CredentialEndpoints
 {
+    // This endpoint reloads connection credentials in the connector services, not agents.
+    private static readonly HashSet<string> RestartableConnectionServices = new(StringComparer.Ordinal)
+    {
+        "fleet-telegram", "fleet-bridge", "fleet-temporal-bridge",
+    };
+
     public static IEndpointRouteBuilder MapCredentialEndpoints(this IEndpointRouteBuilder app)
     {
         var callerAuthenticator = app.ServiceProvider.GetRequiredService<CallerAuthenticator>();
@@ -26,18 +32,18 @@ public static class CredentialEndpoints
             var body = await request.ReadFromJsonAsync<RestartServicesRequest>();
             var errors = new Dictionary<string, string>();
             var restarted = new List<string>();
-            foreach (var svc in body?.Services ?? [])
+            foreach (var svc in (body?.Services ?? []).Distinct(StringComparer.Ordinal))
             {
-                try
+                if (svc is null || !RestartableConnectionServices.Contains(svc))
                 {
-                    await docker.StopContainerAsync(svc);
-                    await docker.StartContainerAsync(svc);
+                    errors[svc ?? "null"] = "Not a credential connection service";
+                    continue;
+                }
+
+                if (await docker.RestartContainerAsync(svc))
                     restarted.Add(svc);
-                }
-                catch (Exception ex)
-                {
-                    errors[svc] = ex.Message;
-                }
+                else
+                    errors[svc] = "Could not restart the connection service";
             }
             return errors.Count > 0
                 ? Results.Json(new { restarted, errors }, statusCode: 207)

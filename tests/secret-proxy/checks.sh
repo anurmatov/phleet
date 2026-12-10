@@ -28,8 +28,11 @@ ssh_wait() { for _ in $(seq 1 15); do [ "$(ssh_result "$SSH_BOUND")" = ok ] && {
 case "$PHASE" in
 setup)
     # The real lines of entrypoint.sh that trust the CA, then the real placeholder-mode GitHub setup.
-    awk '/^# Secret placeholders\. When this agent holds a bound secret/{copy=1} /^if \[ "\$PROVIDER" = "gemini" \]/{copy=0} copy' \
-        /app/entrypoint.sh > /tmp/trust.sh
+    awk '/^# Secret placeholders\. When this agent holds a bound secret/{copy=1}
+         /^# phleet:provider-credentials$/{closed=copy; exit}
+         copy
+         END {if (!closed) exit 1}' /app/entrypoint.sh > /tmp/trust.sh \
+        || fail "could not find the boundary of the CA/SSH block"
     grep -q update-ca-certificates /tmp/trust.sh || fail "could not extract the CA block from entrypoint.sh"
     bash /tmp/trust.sh
     bash /app/gh-auth.sh --placeholder

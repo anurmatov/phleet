@@ -50,13 +50,10 @@ grep -qx CONTINUED "$DIR/output"
 grep -qx 'SYNTHETIC_FIELD=fixture-real-value' "$DIR/env"
 echo 'PASS a stored <secret> placeholder is asked for again, not kept'
 
-# Gemini runs the Antigravity CLI with a Gemini API key: setup asks for the key and keeps no step
-# of the retired Google sign-in (no oauth_creds.json, no npm package, no refresh schedule).
-grep -q 'gemini (Antigravity CLI with a paid Gemini API key)' "$ROOT/setup.sh"
-grep -q 'docs/providers/gemini.md' "$ROOT/setup.sh"
-grep -q 'prompt_field "$ENV_FILE" "GEMINI_API_KEY"' "$ROOT/setup.sh"
-if grep -qE 'oauth_creds|@google/gemini-cli|auth-token-refresh-gemini|create_refresh_schedule "gemini"' "$ROOT/setup.sh"; then
-  echo 'FAIL setup.sh still carries a step of the retired Gemini sign-in' >&2
+# Subscription qualification is pending, and the installer must not collect a paid key.
+grep -q 'Antigravity subscription qualification pending' "$ROOT/setup.sh"
+if grep -q 'GEMINI_API_KEY' "$ROOT/setup.sh"; then
+  echo 'FAIL setup.sh still collects the retired Gemini API key' >&2
   exit 1
 fi
-echo 'PASS Gemini choice asks for GEMINI_API_KEY and keeps no Google sign-in step'
+echo 'PASS Gemini setup does not collect a paid key'

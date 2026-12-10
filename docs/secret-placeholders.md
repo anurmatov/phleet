@@ -105,10 +105,6 @@ A binding is the trust decision, so only the operator can write one: REST behind
 `manage_agent_env_refs` refuses to attach a bound key unless its binding says `agentAttachable`.
 Removing an Env Ref is always allowed, by anyone who could remove it before.
 
-A gemini agent's `GEMINI_API_KEY` can be bound (hosts `generativelanguage.googleapis.com`,
-`headerName` `X-Goog-Api-Key`); what was and was not verified is in
-[providers/gemini.md](providers/gemini.md#with-secret-placeholders).
-
 Not bindable: a `TELEGRAM_*_BOT_TOKEN` (the agent process uses it in a URL path), a hosted-model
 key (already kept out of the agent by its own forwarder), and any name the agent process reads as
 its own configuration (`Section__Key`).

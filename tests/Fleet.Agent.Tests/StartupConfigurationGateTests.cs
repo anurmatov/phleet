@@ -117,31 +117,28 @@ public class StartupConfigurationGateTests
 
     [Theory]
     [InlineData("claude", "zai/glm-5.3")]
-    [InlineData("gemini", "zai/glm-5.3")]
     [InlineData("codex", "gpt-5")]
     [InlineData("codex", "acme/x")]
     public void NonHostedAgent_WithNoFlags_PassesParity(string provider, string model)
     {
         using var services = BuildServices(provider, model, hostedProvider: false);
 
-        AgentHostRegistration.ValidateStartupConfiguration(services, GeminiKeyOnly(provider));
+        AgentHostRegistration.ValidateStartupConfiguration(services, _ => null);
     }
-
-    /// <summary>The environment of an agent that holds nothing but what its provider cannot start without.</summary>
-    private static Func<string, string?> GeminiKeyOnly(string provider) =>
-        name => provider == "gemini" && name == "GEMINI_API_KEY" ? "synthetic-key-value" : null;
 
     [Theory]
     [InlineData(null)]
     [InlineData("  ")]
-    public void GeminiAgentWithoutAnApiKey_ThrowsSoTheHostNeverRuns(string? value)
+    [InlineData("synthetic-legacy-key")]
+    public void GeminiAgentWithOrWithoutALegacyKey_ThrowsSoTheHostNeverRuns(string? value)
     {
         using var services = BuildServices("gemini", "gemini-4-argon-medium");
 
         var ex = Assert.Throws<InvalidOperationException>(
             () => AgentHostRegistration.ValidateStartupConfiguration(services, _ => value));
 
-        Assert.Contains("GEMINI_API_KEY is not set", ex.Message);
+        Assert.Contains("antigravity_subscription_unqualified", ex.Message);
+        Assert.DoesNotContain("synthetic-legacy-key", ex.Message);
     }
 
     [Theory]
@@ -185,12 +182,11 @@ public class StartupConfigurationGateTests
     // Other providers never reach CodexExecutor, so a prefixed model there is not this gate's
     // business — it must not block an agent the fault cannot affect.
     [InlineData("claude", "ollama/gpt-oss:20b")]
-    [InlineData("gemini", "ollama/gpt-oss:20b")]
     public void UnaffectedAgents_Pass(string provider, string model)
     {
         using var services = BuildServices(provider, model);
 
-        AgentHostRegistration.ValidateStartupConfiguration(services, GeminiKeyOnly(provider));
+        AgentHostRegistration.ValidateStartupConfiguration(services, _ => null);
     }
 
     // ── #382 S1: codex local model mode from Agent:CodexOssBaseUrl ──────────
@@ -275,7 +271,6 @@ public class StartupConfigurationGateTests
     [Theory]
     // V1
     [InlineData("codex", LocalTag, LocalUrl, null, "applies only to provider claude")]
-    [InlineData("gemini", LocalTag, LocalUrl, null, "applies only to provider claude")]
     // V2 (whitespace-only is a fault, never off)
     [InlineData("claude", LocalTag, "   ", null, "has surrounding whitespace")]
     [InlineData("claude", LocalTag, "http://inference-host:11434/v1", null, "has a path")]

@@ -18,12 +18,8 @@
 # 3. KEY ISOLATION. The head of the current script, run unmodified with a hosted key in its
 #    environment and a `dotnet` shim that records what each call can see: no call sees the key's
 #    name or value, the key file gets the value at mode 0400, and nothing carries it afterwards.
-# 4. GEMINI. Changed on purpose, so there is no original to compare with: the original prepared the
-#    Gemini CLI (a Google sign-in file, ~/.gemini/settings.json from inline Python) and refused an
-#    API key; a gemini agent now runs the Antigravity CLI with GEMINI_API_KEY. The current branch
-#    must exit 1 without the key before anything is written, and with it leave exactly the files in
-#    fixtures/expected/ as ~/.gemini/config/mcp_config.json, for its owner only, and no settings file.
-#
+# 4. GEMINI. Refuse both legacy key configs and unsigned subscription starts.
+
 # Every /root/, /app/, /workspace/ and /run/ literal is rewritten into the scratch tree, and the
 # agent binary is given the same tree through `prepare --root`, so nothing outside it is touched.
 set -euo pipefail
@@ -82,7 +78,7 @@ CHAIN_STOP='# Git identity'
 cut_block "$LEGACY" '#!/bin/bash' 'if [ "$HOSTED_PROVIDER" = "true" ]; then' > "$WORK/legacy.facts"
 cut_block "$LEGACY" "$CHAIN_START" "$CHAIN_STOP" > "$WORK/legacy.chain"
 cut_block "$CURRENT" '# Facts from the generated configuration' '# Hosted model provider (#335 D5)' > "$WORK/current.facts"
-cut_block "$CURRENT" "$CHAIN_START" "$CHAIN_STOP" > "$WORK/current.chain"
+cut_block "$CURRENT" 'if [ "$PROVIDER" = "codex" ]; then' "$CHAIN_STOP" > "$WORK/current.chain"
 cut_block "$CURRENT" '#!/bin/bash' '# Secret placeholders. When this agent holds a bound secret' > "$WORK/current.head"
 for part in legacy.facts legacy.chain current.facts current.chain current.head; do
     [ -s "$WORK/$part" ] || fail_assert "could not cut $part out of its script"
@@ -308,80 +304,17 @@ for blank in "" "   " "<secret>"; do
 done
 echo "PASS hosted agent with an unset, blank or placeholder key: exit 1, named, no key file"
 
-# ── 4. gemini: the Antigravity CLI ────────────────────────────────────────────
-
-GEMINI_KEY='example-gemini-key-value 4567'
-GEMINI_MCP=.gemini/config/mcp_config.json
-GEMINI_CASES=0
-
-# $1 = case name, $2 = appsettings fixture, $3 = mcp fixture or -, $4 = a warning stderr must
-# hold, or -. Runs the current provider branch with the key and compares what it wrote with
-# fixtures/expected/$1.json.
-gemini_writes() {
-    local tree="$WORK/$1"
-    seed_tree "$tree" "$2" "$3" missing
-    # A file from an earlier start, readable by everyone and holding a header value: replaced.
-    mkdir -p "$tree/root/.gemini/config"
-    printf '{"mcpServers":{"stale":{"url":"http://stale","headers":{"Authorization":"Bearer stale-token"}}}}' > "$tree/root/$GEMINI_MCP"
-    chmod 644 "$tree/root/$GEMINI_MCP"
-    write_current_script "$tree"
-    run_tree "$tree" GEMINI_API_KEY="$GEMINI_KEY"
-    [ "$RC" -eq 0 ] || { cat "$tree/err" >&2; fail_assert "$1: the gemini branch exited $RC"; }
-    grep -qx CHAIN-COMPLETED "$tree/out" || fail_assert "$1: the gemini branch did not complete"
-    grep -qx 'PROVIDER=gemini' "$tree/facts" || fail_assert "$1: the provider was not reported as gemini"
-    cmp -s "$FIXTURES/expected/$1.json" "$tree/root/$GEMINI_MCP" \
-        || { diff "$FIXTURES/expected/$1.json" "$tree/root/$GEMINI_MCP" >&2 || true; fail_assert "$1: $GEMINI_MCP is not fixtures/expected/$1.json"; }
-    [ "$(file_mode "$tree/root/$GEMINI_MCP")" = 600 ] || fail_assert "$1: $GEMINI_MCP is not mode 0600"
-    [ "$4" = - ] || grep -qF -- "$4" "$tree/err" || { cat "$tree/err" >&2; fail_assert "$1: no warning '$4'"; }
-    [ ! -e "$tree/root/.gemini/settings.json" ] && [ ! -e "$tree/root/.gemini/antigravity-cli/settings.json" ] \
-        || fail_assert "$1: a settings file was written"
-    [ ! -e "$tree/root/.gemini/oauth_creds.json" ] || fail_assert "$1: a Google sign-in file appeared"
-    ! grep -rqF -e "$GEMINI_KEY" "$tree/out" "$tree/err" "$tree/root" || fail_assert "$1: the key was printed or written"
-    GEMINI_CASES=$((GEMINI_CASES + 1))
-    echo "PASS gemini $1: $GEMINI_MCP as expected, mode 0600"
-}
-
-gemini_writes gemini-mcp            gemini.json         basic.json      "WARN: skipping MCP server 'gamma' (it has headers and Agent.McpHeaderSupport is not set)"
-gemini_writes gemini-headers        gemini-headers.json basic.json      -
-gemini_writes gemini-no-mcp         gemini.json         -               "not found; gemini agent will start without MCP tools"
-gemini_writes gemini-no-servers     gemini.json         no-servers.json -
-gemini_writes gemini-mcp-unreadable gemini-headers.json broken.json     "gemini agent will start without MCP tools"
-# odd.json names two servers twice: a file like that is not used at all, rather than guessed at.
-gemini_writes gemini-odd-headers    gemini-headers.json odd.json        "gemini agent will start without MCP tools"
-grep -qF '"Authorization": "Bearer example-read-token"' "$WORK/gemini-headers/root/$GEMINI_MCP" || fail_assert "gemini-headers: the header was not carried over"
-grep -qF '"command": "node"' "$WORK/gemini-mcp/root/$GEMINI_MCP" || fail_assert "gemini-mcp: the stdio server was left out"
-! grep -qF 'example-read-token' "$WORK/gemini-mcp/root/$GEMINI_MCP" || fail_assert "gemini-mcp: a header value was written without header support"
-
-# Without the key the container does not start, nothing is prepared, and the value is never asked for.
-for blank in unset "" "   "; do
-    tree="$WORK/gemini-no-key-${#blank}"
+# Gemini is recognized but never starts, even with the old key still present.
+for key in unset synthetic-legacy-key; do
+    tree="$WORK/gemini-$key"
     seed_tree "$tree" gemini-headers.json basic.json missing
     write_current_script "$tree"
-    if [ "$blank" = unset ]; then run_tree "$tree"; else run_tree "$tree" GEMINI_API_KEY="$blank"; fi
-    [ "$RC" -eq 1 ] || { cat "$tree/err" >&2; fail_assert "gemini with key '$blank': expected exit 1, got $RC"; }
-    grep -qF 'ERROR: GEMINI_API_KEY is not set' "$tree/err" || fail_assert "gemini with key '$blank': no named error"
-    ! grep -qx CHAIN-COMPLETED "$tree/out" || fail_assert "gemini with key '$blank': the branch completed"
-    [ ! -e "$tree/root/$GEMINI_MCP" ] || fail_assert "gemini with key '$blank': an MCP file was written"
+    if [ "$key" = unset ]; then run_tree "$tree"; else run_tree "$tree" GEMINI_API_KEY="$key"; fi
+    [ "$RC" -eq 1 ] || fail_assert "gemini startup did not refuse"
+    grep -qF 'antigravity_subscription_unqualified' "$tree/err" || fail_assert "gemini refusal missing"
+    ! grep -qx CHAIN-COMPLETED "$tree/out" || fail_assert "gemini branch completed"
+    [ ! -e "$tree/root/.gemini/config/mcp_config.json" ] || fail_assert "gemini wrote an MCP file"
+    ! grep -qF 'synthetic-legacy-key' "$tree/out" "$tree/err" || fail_assert "gemini printed the key"
 done
-echo "PASS gemini without a key (unset, empty, blank): exit 1, named, nothing written"
 
-# An MCP file that cannot be replaced stops the container: ~/.gemini persists, and the old file
-# would keep servers and headers since removed. A directory where the file goes stands in for any
-# write failure.
-tree="$WORK/gemini-mcp-unwritable"
-seed_tree "$tree" gemini-headers.json basic.json missing
-mkdir -p "$tree/root/$GEMINI_MCP"
-write_current_script "$tree"
-run_tree "$tree" GEMINI_API_KEY="$GEMINI_KEY"
-[ "$RC" -eq 1 ] || { cat "$tree/err" >&2; fail_assert "gemini with an unwritable MCP file: expected exit 1, got $RC"; }
-grep -qF 'ERROR: gemini mcp_config.json could not be replaced' "$tree/err" || { cat "$tree/err" >&2; fail_assert "gemini with an unwritable MCP file: no named error"; }
-! grep -qx CHAIN-COMPLETED "$tree/out" || fail_assert "gemini with an unwritable MCP file: the branch completed"
-! grep -rqF -e "$GEMINI_KEY" "$tree/out" "$tree/err" || fail_assert "gemini with an unwritable MCP file: the key was printed"
-echo "PASS gemini with an MCP file that cannot be replaced: exit 1, named, the agent does not start"
-
-# The original accepted only a Google sign-in and refused an API key; the current branch must not
-# carry either rule over.
-! grep -qE 'oauth_creds|GOOGLE_API_KEY|GEMINI_CLI_TRUST_WORKSPACE' "$WORK/current.chain" \
-    || fail_assert "the current gemini branch still handles the Gemini CLI's sign-in"
-
-echo "PASS entrypoint prepare: golden $GOLDEN, fail closed, key isolation, gemini $GEMINI_CASES"
+echo "PASS entrypoint prepare: golden $GOLDEN, fail closed, key isolation, Gemini retired"

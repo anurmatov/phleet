@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Models;
 using Fleet.Agent.Services;
+using Fleet.Agent.Tests.Harness;
+using Fleet.Protocol;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -33,6 +36,8 @@ public sealed class GeminiAcpExecutorTests : IDisposable
             env_log_path = os.environ["FAKE_ACP_ENV"]
             fail_load = os.environ.get("FAKE_ACP_FAIL_LOAD") == "1"
             ask_permission = os.environ.get("FAKE_ACP_ASK_PERMISSION") == "1"
+            fail_prompt = os.environ.get("FAKE_ACP_FAIL_PROMPT") == "1"
+            tool_name = os.environ.get("FAKE_ACP_TOOL_NAME")
 
             with open(env_log_path, "w") as f:
                 json.dump({
@@ -96,7 +101,7 @@ public sealed class GeminiAcpExecutorTests : IDisposable
                     send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": []}})
                 elif method == "session/prompt":
                     sid = params["sessionId"]
-                    text = params["prompt"][0]["text"]
+                    text = params["prompt"][0]["text"].split("\n")[-1]
                     if ask_permission:
                         send({
                             "jsonrpc": "2.0", "id": 9001, "method": "session/request_permission",
@@ -113,20 +118,25 @@ public sealed class GeminiAcpExecutorTests : IDisposable
                         "sessionId": sid,
                         "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Checking workspace..."}}
                     }})
+                    tool = {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "status": "in_progress"}
+                    if tool_name == "run_command":
+                        tool.update(name=tool_name, args={"CommandLine": "echo ok"})
+                    else:
+                        tool["title"] = "Read sample.txt"
+                        if tool_name is not None:
+                            tool["name"] = tool_name
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
-                        "sessionId": sid,
-                        "update": {
-                            "sessionUpdate": "tool_call", "toolCallId": "tc-1",
-                            "name": "run_command", "args": {"CommandLine": "echo ok"}, "status": "in_progress"
-                        }
+                        "sessionId": sid, "update": tool
                     }})
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
                         "sessionId": sid,
                         "update": {
-                            "sessionUpdate": "tool_call_update", "toolCallId": "tc-1",
-                            "name": "run_command", "status": "completed"
+                            "sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed"
                         }
                     }})
+                    if fail_prompt:
+                        send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "synthetic prompt failure"}})
+                        continue
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
                         "sessionId": sid,
                         "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Echo: "}}
@@ -158,7 +168,9 @@ public sealed class GeminiAcpExecutorTests : IDisposable
         UsageReporter? usage = null,
         bool failLoad = false,
         bool askPermission = false,
-        string model = "gemini-4-neon-high")
+        string model = "gemini-4-neon-high",
+        bool failPrompt = false,
+        string? toolName = "run_command")
     {
         var opts = Options.Create(new AgentOptions
         {
@@ -196,6 +208,11 @@ public sealed class GeminiAcpExecutorTests : IDisposable
             psi.Environment["FAKE_ACP_ENV"] = _envLogPath;
             psi.Environment["FAKE_ACP_FAIL_LOAD"] = failLoad ? "1" : "0";
             psi.Environment["FAKE_ACP_ASK_PERMISSION"] = askPermission ? "1" : "0";
+            psi.Environment["FAKE_ACP_FAIL_PROMPT"] = failPrompt ? "1" : "0";
+            if (toolName is null)
+                psi.Environment.Remove("FAKE_ACP_TOOL_NAME");
+            else
+                psi.Environment["FAKE_ACP_TOOL_NAME"] = toolName;
             return Process.Start(psi);
         }
 
@@ -252,6 +269,98 @@ public sealed class GeminiAcpExecutorTests : IDisposable
             m.GetProperty("params").GetProperty("value").GetString() == "gemini-4-neon-high");
         Assert.Contains(trace, m => m.TryGetProperty("id", out var id) && id.GetInt32() == 9001 &&
             m.GetProperty("result").GetProperty("outcome").GetProperty("optionId").GetString() == "opt-allow");
+    }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    public async Task RunTurn_ToolDisplaySettings_ControlTelegramSends(
+        bool showStats, bool suppressToolMessages, bool failPrompt)
+    {
+        await using var executor = CreateExecutor(failPrompt: failPrompt);
+        var rig = ReplyRig.Build(_workDir, showStats: showStats, journal: false);
+        rig.AgentOptions.Value.SuppressToolMessages = suppressToolMessages;
+        await RunTurnAsync(rig.Manager(executor), GoldenRow.Chat);
+
+        var calls = rig.Bot.Calls;
+        Assert.All(calls, call =>
+        {
+            Assert.True(call.Ok);
+            Assert.Equal("sendMessage", call.Method);
+        });
+        Assert.Equal(suppressToolMessages ? 1 : 2, calls.Count);
+        if (!suppressToolMessages)
+        {
+            Assert.StartsWith("<blockquote expandable>", calls[0].Text);
+            Assert.Contains("run_command", calls[0].Text);
+            Assert.Contains("echo ok", calls[0].Text);
+        }
+
+        var answer = failPrompt
+            ? "Gemini ACP error (-32001): synthetic prompt failure [incomplete — executor reported an error]"
+            : "Echo: question";
+        var final = calls[^1].Text;
+        if (showStats)
+        {
+            Assert.StartsWith(answer, final);
+            Assert.Contains("420 in / 55 out", final);
+            Assert.EndsWith("<blockquote expandable>run_command(echo ok)</blockquote>", final);
+            Assert.Equal(1, final!.Split("<blockquote expandable>").Length - 1);
+        }
+        else
+        {
+            Assert.DoesNotContain("<blockquote", final!);
+            Assert.Equal(answer, final);
+        }
+    }
+
+    [Theory]
+    [InlineData("run_command", "run_command")]
+    [InlineData(null, "tool")]
+    [InlineData(" ", "tool")]
+    public async Task RunTurn_WithTelegramToolDisplaysOff_PublishesOnlyTheToolName(
+        string? toolName, string expectedName)
+    {
+        await using var executor = CreateExecutor(toolName: toolName);
+        var rig = ReplyRig.Build(_workDir, showStats: false, journal: false);
+        rig.AgentOptions.Value.SuppressToolMessages = true;
+        var registry = new ConversationRegistry();
+        var identity = new ConversationIdentity
+        {
+            ChannelId = LoopbackChannelAdapter.DefaultChannelId,
+            ConversationId = "c_1",
+            PrincipalId = "p_owner",
+            SubmissionId = "s_1",
+            Role = PrincipalRole.Owner,
+            Attempt = 1,
+        };
+        var key = registry.Resolve(new ConversationRef(identity.ChannelId, identity.ConversationId, identity.PrincipalId));
+        var bus = new ConversationEventBus(registry, new ConversationEventCounters(), NullLogger<ConversationEventBus>.Instance);
+        await RunTurnAsync(rig.Manager(executor, bus), key, identity);
+
+        var toolEvents = new List<ConversationEvent>();
+        while (bus.ProgressReader.TryRead(out var pending))
+        {
+            var evt = pending.Event;
+            if (evt.Kind == ConversationEventKind.TurnProgress &&
+                evt.PayloadAs<TurnProgressPayload>()?.Activity == ProgressActivity.Tool)
+                toolEvents.Add(evt);
+        }
+
+        var progress = Assert.Single(toolEvents);
+        Assert.True(JsonNode.DeepEquals(
+            new JsonObject { ["activity"] = "tool", ["toolName"] = expectedName },
+            progress.Payload), progress.Payload?.ToJsonString());
+    }
+
+    private static async Task RunTurnAsync(TaskManager manager, long key, ConversationIdentity? identity = null)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.OnTaskCompleted += (_, _, _, _, _, _, _, _) => done.TrySetResult();
+        await manager.StartTask(key, "question", "question", isSessionTask: true, identity: identity);
+        await done.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Fact]

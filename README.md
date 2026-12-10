@@ -125,6 +125,12 @@ Off by default. When it is on, each agent sends one row for every provider turn 
 - **Rotating the bearer:** set the new token on the receiver and `USAGE_AUTH_TOKEN` together (the Credentials page masks it), then recreate the orchestrator. Until both match, rows are dropped and the page answers `usage_unavailable`. Do not print the token anywhere.
 - **Turning it off:** set `USAGE_ENABLED=false`, recreate the orchestrator and reprovision the agents. The receiver, its schema and the stored rows are untouched.
 
+## Telegram tool display
+
+`Agent:ShowStats=false` hides the stats and expandable tool list below the final reply.
+`Agent:SuppressToolMessages=true` independently hides separate tool messages during the turn.
+Set both to hide both Telegram tool displays without turning off name-only client progress events.
+
 ## Documentation
 
 | Topic | Where |

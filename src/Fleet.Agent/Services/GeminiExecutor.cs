@@ -206,7 +206,6 @@ public sealed class GeminiExecutor : IAgentExecutor
             // Stream session/update notifications while session/prompt is in flight.
             var segmentText = new StringBuilder();
             var reportedTools = new HashSet<string>(StringComparer.Ordinal);
-            var toolCalls = new List<ToolCallEntry>();
             long? contextWindow = null;
 
             using var cancelReg = ct.Register(() =>
@@ -225,7 +224,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                 while (reader.TryRead(out var update))
                 {
                     _lastActivity = DateTimeOffset.UtcNow;
-                    if (ProcessUpdate(update, sessionId!, segmentText, reportedTools, toolCalls, ref contextWindow) is { } progress)
+                    if (ProcessUpdate(update, sessionId!, segmentText, reportedTools, ref contextWindow) is { } progress)
                         yield return progress;
                 }
 
@@ -252,7 +251,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             while (reader.TryRead(out var trailing))
             {
                 _lastActivity = DateTimeOffset.UtcNow;
-                if (ProcessUpdate(trailing, sessionId!, segmentText, reportedTools, toolCalls, ref contextWindow) is { } progress)
+                if (ProcessUpdate(trailing, sessionId!, segmentText, reportedTools, ref contextWindow) is { } progress)
                     yield return progress;
             }
 
@@ -306,7 +305,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                     FinalResult = turnError,
                     Summary = turnError,
                     SessionId = sessionId,
-                    Stats = new ExecutionStats { DurationMs = durationMs, ToolCalls = toolCalls.Count > 0 ? toolCalls : null },
+                    Stats = new ExecutionStats { DurationMs = durationMs },
                 };
                 yield break;
             }
@@ -322,7 +321,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             if (string.IsNullOrEmpty(finalText) && isErrorResult)
                 finalText = $"Gemini turn ended with stopReason '{stopReason}'.";
 
-            var stats = BuildExecutionStats(usageObj, contextWindow, durationMs, toolCalls);
+            var stats = BuildExecutionStats(usageObj, contextWindow, durationMs);
 
             if (usageTurn is not null)
             {
@@ -937,7 +936,6 @@ public sealed class GeminiExecutor : IAgentExecutor
         string sessionId,
         StringBuilder segmentText,
         HashSet<string> reportedTools,
-        List<ToolCallEntry> toolCalls,
         ref long? contextWindow)
     {
         var updateSessionId = updateParams["sessionId"]?.GetValue<string>();
@@ -968,9 +966,9 @@ public sealed class GeminiExecutor : IAgentExecutor
                 if (!string.IsNullOrEmpty(toolCallId) && !reportedTools.Add(toolCallId))
                     return null;
 
-                var toolName = update["name"]?.GetValue<string>()
-                    ?? update["title"]?.GetValue<string>()
-                    ?? "tool";
+                // ACP titles may contain arguments; only the tool name goes to client progress.
+                var name = update["name"]?.GetValue<string>();
+                var toolName = string.IsNullOrWhiteSpace(name) ? "tool" : name;
                 var toolArgs = FormatToolArgs(update);
 
                 string? narration = null;
@@ -981,8 +979,6 @@ public sealed class GeminiExecutor : IAgentExecutor
                     if (!string.IsNullOrEmpty(candidate))
                         narration = candidate;
                 }
-
-                toolCalls.Add(new ToolCallEntry(toolName, toolArgs));
 
                 return new AgentProgress
                 {
@@ -1027,7 +1023,7 @@ public sealed class GeminiExecutor : IAgentExecutor
     }
 
     private static ExecutionStats BuildExecutionStats(
-        JsonObject? usageObj, long? contextWindow, int durationMs, List<ToolCallEntry> toolCalls) => new()
+        JsonObject? usageObj, long? contextWindow, int durationMs) => new()
     {
         InputTokens = (int)(ProviderUsageSnapshot.ReadCount(usageObj?["inputTokens"]) ?? 0),
         OutputTokens = (int)(ProviderUsageSnapshot.ReadCount(usageObj?["outputTokens"]) ?? 0),
@@ -1036,7 +1032,6 @@ public sealed class GeminiExecutor : IAgentExecutor
         ContextWindow = (int)(contextWindow ?? 0),
         NumTurns = 1,
         DurationMs = durationMs,
-        ToolCalls = toolCalls.Count > 0 ? toolCalls : null,
     };
 
     private static bool IsAuthOrSessionFault(RpcErrorException ex) =>

@@ -425,6 +425,13 @@ Read the resolved model from the stream-json `init` event's `model` field. For a
 
 When bumping a provider CLI, change every active install pin in the same commit, but preserve dated evidence and rerun the provider-specific verification that depends on its wire protocol or flags. For Codex bumps, regenerate `protocols/codex-app-server-v2/` with the new pinned CLI before committing. For Claude bumps, also diff the resolved model for every alias in use — a bump can move an alias silently, and the version assertion in `Dockerfile` does not catch it.
 
+## Telegram tool display
+
+`Agent:ShowStats` controls the stats and expandable tool list on the final reply.
+`Agent:SuppressToolMessages` controls only the separate tool messages sent during the turn.
+`TurnRun` builds the footer from tool-use events; Gemini returns usage stats, not a separate tool list.
+Neither setting disables structured tool progress: Gemini uses the supplied nonblank name or `tool`, never the ACP title.
+
 ## Telegram Reply Metadata
 
 Task prompts carry `[telegram_message_id: M]` for the current message and

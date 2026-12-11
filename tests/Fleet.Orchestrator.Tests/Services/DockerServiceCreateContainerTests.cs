@@ -137,24 +137,28 @@ public class DockerServiceCreateContainerTests
         Assert.Equal("50m", cfg.GetProperty("max-size").GetString());
         Assert.Equal("5", cfg.GetProperty("max-file").GetString());
     }
+
+    // ── IPC: Docker's default for every agent (#660 retired the media private IPC) ──
+
     [Theory]
-    [InlineData(true, null, true)]
-    [InlineData(false, null, false)]
-    [InlineData(true, "/synthetic:/dev/shm:rw", false)]
-    [InlineData(true, "/synthetic:/dev:rw", false)]
-    [InlineData(true, "/synthetic:/dev/./shm/outbox:rw", false)]
-    public async Task CreateContainerAsync_PrivateMediaProofRequiresPrivateIpcAndNoSharedBind(
-        bool requested, string? bind, bool expected)
+    [InlineData(null, null)]
+    [InlineData(null, "/synthetic:/dev/shm:rw")]
+    [InlineData(9999, null)]
+    [InlineData(9999, "/synthetic:/dev/shm:rw")]
+    public async Task CreateContainerAsync_RequestsDefaultIpc_AndPassesEnvUnchanged(int? hostPort, string? bind)
     {
         var (svc, handler) = BuildService();
-        const string proof = "FLEET_LOCAL_MEDIA_PRIVATE_SHM=1";
-        await svc.CreateContainerAsync("test-container", "test-image", 512 * 1024 * 1024,
-            [proof], bind is null ? [] : [bind], "test-net", privateMediaShm: requested);
+        string[] env = ["ENV=val", "OTHER=1"];
+        string[] binds = bind is null ? ["/a:/b"] : ["/a:/b", bind];
+
+        await svc.CreateContainerAsync("test-container", "test-image", 512L * 1024 * 1024,
+            env, binds, "test-net", hostPort: hostPort);
 
         using var json = JsonDocument.Parse(handler.LastRequestBody!);
         var host = json.RootElement.GetProperty("HostConfig");
-        Assert.Equal(expected, host.TryGetProperty("IpcMode", out var mode));
-        if (expected) Assert.Equal("private", mode.GetString());
-        Assert.Equal(expected, json.RootElement.GetProperty("Env").EnumerateArray().Any(e => e.GetString() == proof));
+        Assert.False(host.TryGetProperty("IpcMode", out _));
+        Assert.Equal(binds, host.GetProperty("Binds").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(env, json.RootElement.GetProperty("Env").EnumerateArray().Select(e => e.GetString()));
+        Assert.DoesNotContain("FLEET_LOCAL_MEDIA", handler.LastRequestBody!, StringComparison.OrdinalIgnoreCase);
     }
 }

@@ -1,5 +1,7 @@
 using Fleet.Shared.Journal;
+using Fleet.Telegram.Media;
 using Telegram.Bot;
+using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 
@@ -19,6 +21,10 @@ namespace Fleet.Telegram.Services;
 /// <para>
 /// Recording only observes. Each method makes exactly the request the tools made before it
 /// existed, and nothing recorded here can fail or delay a send.
+/// </para>
+/// <para>
+/// <see cref="SendRichMediaUnrecordedAsync"/> (#660) is the exception: a <c>send_message</c> call with
+/// <c>parts</c> carries text and photo bytes that no receipt keeps, and it is one request, made once.
 /// </para>
 /// </remarks>
 public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvider? time = null)
@@ -76,6 +82,58 @@ public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvi
     public Task<Message> SendTextUnrecordedAsync(
         ITelegramBotClient fallbackClient, long chatId, string text, ParseMode? parseMode, CancellationToken ct) =>
         fallbackClient.SendMessage(chatId, text, parseMode: parseMode ?? default, cancellationToken: ct);
+
+    /// <summary>The longest one rich-media send may take before its outcome is <c>delivery_unknown</c>.</summary>
+    public static readonly TimeSpan RichMediaDeadline = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// One <c>sendRichMessage</c> (#660) from the agent's own bot: a paragraph block per text part and one
+    /// embedded photo block, in order, the photo uploaded in the same multipart request (<c>attach://</c>).
+    /// <b>Never recorded</b>: no receipt carries a mixed payload.
+    /// </summary>
+    /// <param name="singleAttemptClient">
+    /// From <see cref="BotClientFactory.GetOwnSingleAttemptClient"/>: SDK retries off, so a 429 is this one
+    /// request and nothing else. No fallback, chunking, notifier or second request follows any outcome.
+    /// </param>
+    /// <returns>
+    /// <see cref="RichMediaSend.Sent"/> with the message id only for a response for the same chat carrying
+    /// the expected blocks in order; <see cref="RichMediaSend.TelegramRejected"/> when the Bot API answered
+    /// an error code 400–599; <see cref="RichMediaSend.DeliveryUnknown"/> for transport loss, the deadline,
+    /// cancellation or any other response.
+    /// </returns>
+    public async Task<RichMediaSend> SendRichMediaUnrecordedAsync(
+        ITelegramBotClient singleAttemptClient, long chatId, RichMessageParts parts, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(RichMediaDeadline);
+
+        Message sent;
+        try
+        {
+            sent = await singleAttemptClient.SendRichMessage(chatId, parts.ToInputRichMessage(),
+                cancellationToken: deadline.Token);
+        }
+        catch (ApiRequestException e) when (e.ErrorCode is >= 400 and <= 599)
+        {
+            return new RichMediaSend(RichMediaSend.TelegramRejected, null, e.ErrorCode);
+        }
+        catch (Exception)
+        {
+            return new RichMediaSend(RichMediaSend.DeliveryUnknown, null, null);
+        }
+
+        return parts.IsDeliveredAs(sent, chatId)
+            ? new RichMediaSend(RichMediaSend.Sent, sent.Id, null)
+            : new RichMediaSend(RichMediaSend.DeliveryUnknown, null, null);
+    }
+}
+
+/// <summary>What one rich-media send came to. <paramref name="ErrorCode"/> is the Bot API's, for logs only.</summary>
+public sealed record RichMediaSend(string Outcome, int? MessageId, int? ErrorCode)
+{
+    public const string Sent = "sent";
+    public const string TelegramRejected = "telegram_rejected";
+    public const string DeliveryUnknown = "delivery_unknown";
 }
 
 /// <summary>

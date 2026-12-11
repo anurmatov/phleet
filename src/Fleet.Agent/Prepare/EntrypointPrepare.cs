@@ -1,4 +1,3 @@
-using Fleet.Agent.Services.LocalMedia;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -192,7 +191,7 @@ public static partial class EntrypointPrepare
     /// A missing, unreadable or directory root file is one warning and the MCP tables are still
     /// written, so the agent never loses its MCP tools; the CLI then uses its built-in defaults.
     /// </summary>
-    private static bool WriteCodexConfig(AgentOptions agent, PreparePaths paths, TextWriter stderr, Uri? ownedMedia = null)
+    private static bool WriteCodexConfig(AgentOptions agent, PreparePaths paths, TextWriter stderr)
     {
         try
         {
@@ -209,7 +208,7 @@ public static partial class EntrypointPrepare
                 stderr.WriteLine($"WARN: codex-root.toml unavailable: {Reason(ex)}");
             }
 
-            var mcpJson = ReadMcpJson(paths, ownedMedia);
+            var mcpJson = ReadMcpJson(paths);
             var text = CodexConfigToml.Build(root, mcpJson, agent.AllowedTools, agent.McpHeaderSupport, stderr.WriteLine);
             Directory.CreateDirectory(paths.CodexHome);
             WriteConfigAtomically(paths.CodexConfig, text);
@@ -222,23 +221,65 @@ public static partial class EntrypointPrepare
         }
     }
 
-    private static byte[]? ReadMcpJson(PreparePaths paths, Uri? ownedMedia) => LocalMediaProviderConfig.WithOwnedServer(
-        File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson) ? File.ReadAllBytes(paths.McpJson) : null, ownedMedia);
+    private static byte[]? ReadMcpJson(PreparePaths paths) => WithoutRetiredLocalMedia(
+        File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson) ? File.ReadAllBytes(paths.McpJson) : null);
 
-    internal static void PublishLocalMedia(AgentOptions agent, PreparePaths paths, Uri address)
+    /// <summary>
+    /// The MCP server name of the retired agent-local media tool (#660). It stays reserved: no
+    /// provider is ever given a server of that name, in any case.
+    /// </summary>
+    internal const string RetiredLocalMediaServer = "local-media";
+
+    private static bool IsRetiredLocalMedia(string serverName) =>
+        serverName.Equals(RetiredLocalMediaServer, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// <paramref name="input"/> itself when no <c>mcpServers</c> object in it (every copy of a repeated
+    /// key) names <see cref="RetiredLocalMediaServer"/>, otherwise a copy without those entries. An older
+    /// or hand-made <c>.mcp.json</c> may still carry one. Throws on malformed JSON; a root or
+    /// <c>mcpServers</c> that is not an object is returned unchanged, as the provider's own parser owns
+    /// that error.
+    /// </summary>
+    internal static byte[]? WithoutRetiredLocalMedia(byte[]? input)
     {
-        if (AgentProviders.Normalize(agent.Provider) == AgentProviders.Codex)
-        {
-            if (!WriteCodexConfig(agent, paths, TextWriter.Null, address))
-                throw new IOException("local media config was not published");
-            return;
-        }
+        if (input is null) return null;
+        using var document = JsonDocument.Parse(input);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object || !root.EnumerateObject().Any(property =>
+                IsServerList(property) && property.Value.EnumerateObject().Any(server => IsRetiredLocalMedia(server.Name))))
+            return input;
 
-        var config = AntigravityMcpConfig.Build(ReadMcpJson(paths, address), agent.McpHeaderSupport, _ => { });
-        WriteConfigAtomically(paths.AntigravityMcpConfig, config.Text);
+        // Copy the JSON verbatim in meaning, including repeated unrelated keys. Codex's
+        // compatibility parser deliberately keeps the last value for those keys.
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output))
+        {
+            writer.WriteStartObject();
+            foreach (var property in root.EnumerateObject())
+            {
+                if (!IsServerList(property))
+                {
+                    property.WriteTo(writer);
+                    continue;
+                }
+                writer.WriteStartObject(property.Name);
+                foreach (var server in property.Value.EnumerateObject())
+                    if (!IsRetiredLocalMedia(server.Name)) server.WriteTo(writer);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndObject();
+        }
+        return output.ToArray();
+
+        static bool IsServerList(JsonProperty property) =>
+            property.NameEquals("mcpServers") && property.Value.ValueKind == JsonValueKind.Object;
     }
 
-    private static void WriteConfigAtomically(string path, string text)
+    /// <summary>
+    /// Replaces <paramref name="path"/> with an owner-only (0600) file: written under a new name
+    /// beside it, then renamed over it, so a reader sees the old file or the whole new one.
+    /// </summary>
+    internal static void WriteConfigAtomically(string path, string text)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N");
         try
@@ -288,7 +329,7 @@ public static partial class EntrypointPrepare
             var present = File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson);
             if (!present)
                 stderr.WriteLine($"WARN: {paths.McpJson} not found; gemini agent will start without MCP tools");
-            result = AntigravityMcpConfig.Build(ReadMcpJson(paths, null), agent.McpHeaderSupport, stderr.WriteLine);
+            result = AntigravityMcpConfig.Build(ReadMcpJson(paths), agent.McpHeaderSupport, stderr.WriteLine);
         }
         catch (Exception ex)
         {

@@ -1,4 +1,3 @@
-using Fleet.Shared;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -439,25 +438,6 @@ public sealed class DockerService : IDisposable
         }
     }
 
-    private static bool IsPrivateMediaShmVariable(string setting)
-    {
-        var separator = setting.IndexOf('=');
-        var name = separator < 0 ? setting : setting[..separator];
-        return name.Equals(LocalMediaProvisioning.PrivateShmVariable, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool OverlapsMediaShm(string bind)
-    {
-        var parts = bind.Split(':');
-        if (parts.Length is < 2 or > 3 || !parts[1].StartsWith('/'))
-            return true;
-        // Normalize dot segments so a different spelling of the same mount is not attested.
-        var target = Path.GetFullPath(parts[1]).TrimEnd('/');
-        const string shm = "/dev/shm";
-        return target == shm || target.StartsWith(shm + "/", StringComparison.Ordinal) ||
-            shm.StartsWith(target + "/", StringComparison.Ordinal);
-    }
-
     /// <summary>
     /// Creates a container using the Docker API. Does NOT start it.
     /// Returns the container ID on success, or null on failure.
@@ -479,20 +459,12 @@ public sealed class DockerService : IDisposable
         CancellationToken ct = default,
         string? logMaxSize = null,
         string? logMaxFile = null,
-        IReadOnlyList<string>? extraHosts = null,
-        bool privateMediaShm = false)
+        IReadOnlyList<string>? extraHosts = null)
     {
         try
         {
             var effectiveLogMaxSize = string.IsNullOrWhiteSpace(logMaxSize) ? DefaultLogMaxSize : logMaxSize;
             var effectiveLogMaxFile = string.IsNullOrWhiteSpace(logMaxFile) ? DefaultLogMaxFile : logMaxFile;
-
-            // Only this Docker create path may attest that /dev/shm was provisioned private.
-            // An operator-supplied bind on the mount, its parent or within it invalidates that proof.
-            var ownsShm = privateMediaShm && !binds.Any(OverlapsMediaShm);
-            var containerEnv = env.Where(e => !IsPrivateMediaShmVariable(e)).ToList();
-            if (ownsShm)
-                containerEnv.Add(LocalMediaProvisioning.PrivateShmVariable + "=1");
 
             var logConfig = new
             {
@@ -509,7 +481,6 @@ public sealed class DockerService : IDisposable
             {
                 hostConfig = new
                 {
-                    IpcMode       = ownsShm ? "private" : null,
                     Memory        = memoryBytes,
                     Binds         = binds,
                     RestartPolicy = new { Name = "unless-stopped" },
@@ -529,7 +500,6 @@ public sealed class DockerService : IDisposable
             {
                 hostConfig = new
                 {
-                    IpcMode       = ownsShm ? "private" : null,
                     Memory        = memoryBytes,
                     Binds         = binds,
                     RestartPolicy = new { Name = "unless-stopped" },
@@ -543,7 +513,7 @@ public sealed class DockerService : IDisposable
                 ? (object)new
                 {
                     Image = image,
-                    Env   = containerEnv,
+                    Env   = env,
                     ExposedPorts = new Dictionary<string, object> { ["8080/tcp"] = new { } },
                     HostConfig   = hostConfig,
                     NetworkingConfig = new
@@ -557,7 +527,7 @@ public sealed class DockerService : IDisposable
                 : new
                 {
                     Image = image,
-                    Env   = containerEnv,
+                    Env   = env,
                     ExposedPorts = (Dictionary<string, object>?)null,
                     HostConfig   = hostConfig,
                     NetworkingConfig = new

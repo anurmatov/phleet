@@ -22,7 +22,6 @@ internal static class AgentConfigFiles
     internal const string LocalMediaEndpointFault = "local_media_endpoint_reserved";
     internal static bool IsLocalMediaEndpoint(string name) =>
         string.Equals(name, LocalMediaServerName, StringComparison.OrdinalIgnoreCase);
-    internal static bool HasLocalMediaGrant(Agent agent) => agent.Tools.Any(t => t.IsEnabled && IsLocalMediaGrant(t.ToolName));
     private static bool IsLocalMediaGrant(string name) =>
         string.Equals(name, LocalMediaGrant, StringComparison.OrdinalIgnoreCase);
 

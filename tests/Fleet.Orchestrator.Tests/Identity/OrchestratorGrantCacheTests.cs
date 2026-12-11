@@ -288,7 +288,10 @@ public sealed class OrchestratorGrantCacheTests
                 .ToList();
             Assert.DoesNotContain(sources, f => File.ReadAllText(f).Contains("Query[\"agent\"]"));
 
+            // fleet-telegram's wiring lives in TelegramMcpApp.cs (#660) so tests host the same pipeline.
             var program = File.ReadAllText(Path.Combine(src, project, "Program.cs"));
+            var app = Path.Combine(src, project, "TelegramMcpApp.cs");
+            if (File.Exists(app)) program += File.ReadAllText(app);
             Assert.Contains("AddAgentIdentityFromOrchestrator", program);
             Assert.Contains("UseAgentIdentity", program);
             Assert.Contains("AddAgentToolAuthorization", program);

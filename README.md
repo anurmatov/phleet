@@ -147,7 +147,11 @@ validates the file and uploads it once with the agent's own bot. A refusal shows
 `http://fleet-telegram:3800`), its token and a read-only origin anchor. Before reprovisioning,
 update the live base instructions in the database to the outbox and marker guidance in
 [`src/Fleet.Orchestrator/roles/_base/system.md`](src/Fleet.Orchestrator/roles/_base/system.md):
-seeding does not replace existing instructions. Roll back in reverse order.
+seeding does not replace existing instructions. If you set a custom `AgentIdentity:TrustedOrigins`,
+include that URL, or bot agents refuse to provision. Roll back in reverse order.
+
+A reply that shows the stats tool list (`Agent:ShowStats` with a tool call in the turn) still sends
+markers as literal text and uploads nothing, as it did before this change.
 
 ## Telegram tool display
 

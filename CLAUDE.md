@@ -455,7 +455,10 @@ retried.`). Only a confirmed send to the turn's own chat is journaled.
 The `send_media` tool, its `127.0.0.1:8092` listener and `LocalMediaBot` are gone; `prepare config`
 still strips any `local-media` entry from provider input and the orchestrator keeps the name
 reserved. Rollout: orchestrator, `fleet-telegram`, then agents; update the live DB base
-instructions before reprovisioning agents (seeding does not replace them). Tests:
+instructions before reprovisioning agents (seeding does not replace them). A custom
+`AgentIdentity:TrustedOrigins` must include `Provisioning:TelegramMediaUrl` (default
+`http://fleet-telegram:3800`), or bot agents refuse to provision with `agent_identity_origin_untrusted`.
+A reply with a tool block (Path T) still sends markers as literal text and uploads nothing, as before. Tests:
 `TelegramMediaRouteTests` on Linux with a separate tmpfs at `/dev/shm`.
 
 ## Telegram Reply Metadata
@@ -617,8 +620,8 @@ south token act on another agent's conversation; put a credential in a URL.
 All four MCP servers require valid `AgentIdentity:Key` at startup and signed `fa1` identity on
 selected MCP requests (`docs/agent-identity.md`). There is no enforcement flag or unsigned caller.
 `Fleet.Shared.Mcp` owns middleware, per-request caller resolution and tool-grant filtering.
-`UseServiceIdentity` protects memory internal routes and the orchestrator's exact two authorization
-bootstrap maps before database access. Bootstrap consumers use their own service-purpose bearer,
+`UseServiceIdentity` protects memory internal routes, the orchestrator's exact two authorization
+bootstrap maps and its `fleet-telegram`-only media destination check before database access. Bootstrap consumers use their own service-purpose bearer,
 validated fixed HTTP(S) destinations, no redirects/cookies and a 5-second bound. Grant snapshots
 expire after 10 minutes, polling every 30 seconds with a 5-second miss throttle; populated project
 ACL snapshots retain their existing no-outage-expiry policy. Missing grants fail closed.

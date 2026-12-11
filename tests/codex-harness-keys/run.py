@@ -27,12 +27,11 @@ def fail(msg, code=1):
     sys.exit(code)
 
 
-source = open(os.path.join(ROOT, "src/Fleet.Shared/HarnessExtra.cs"), encoding="utf-8").read()
-KEYS = re.findall(r'new\("([a-z_.]+)", HarnessExtraTarget\.Codex(?:Root|Thread)', source)
+defaults_source = open(os.path.join(ROOT, "src/Fleet.Shared/HarnessDefaults.cs"), encoding="utf-8").read()
+KEYS = re.findall(r'new\("([a-z_.]+)",', defaults_source)
 if len(KEYS) != 10:
-    fail(f"expected 10 Codex keys in HarnessExtra.cs, read {len(KEYS)}: {KEYS}", 2)
-ALIASES = dict(re.findall(r'\["(sol|terra|luna)"\] = "([^"]+)"',
-                          open(os.path.join(ROOT, "src/Fleet.Shared/HarnessDefaults.cs"), encoding="utf-8").read()))
+    fail(f"expected 10 default Codex keys in HarnessDefaults.cs, read {len(KEYS)}: {KEYS}", 2)
+ALIASES = dict(re.findall(r'\["(sol|terra|luna)"\] = "([^"]+)"', defaults_source))
 if sorted(ALIASES) != ["luna", "sol", "terra"]:
     fail(f"expected the sol, terra and luna aliases in HarnessDefaults.cs, read {ALIASES}", 2)
 

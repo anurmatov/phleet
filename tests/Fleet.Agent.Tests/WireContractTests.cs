@@ -348,7 +348,7 @@ public sealed class WireContractTests
             Name = "fleet-agent1", ShortName = "Agent1", Role = "developer", WorkDir = "/tmp",
             Provider = provider, Model = "the-model", Projects = ["alpha", "beta"],
         };
-        var harness = new AgentHarness(options, Environment.GetEnvironmentVariable, NullLogger<AgentHarness>.Instance);
+        var harness = new AgentHarness(options, _ => null, NullLogger<AgentHarness>.Instance);
         await using var executor = new MidTurnIsolationTests.ControlledExecutor(MidTurnInjectionStatus.Injected);
         var manager = MidTurnIsolationTests.Manager(provider, executor);
         var channel = Substitute.For<IChannel>();

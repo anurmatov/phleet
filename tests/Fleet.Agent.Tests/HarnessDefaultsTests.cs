@@ -313,8 +313,6 @@ public sealed class HarnessDefaultsTests
         // Pinned CLI 2.1.280: an explicit --tools list drops SendMessage and TaskStop from the
         // default -p set; both belong to the Agent tool's own workflow (AC-C2).
         Assert.Equal(["Agent", "Task", "ToolSearch", "Skill", "TodoWrite", "TaskStop", "SendMessage"], HarnessDefaults.KeptTools);
-        Assert.All(HarnessDefaults.KeptTools.Concat(HarnessDefaults.CloudKeptTools),
-            t => Assert.Contains(t, HarnessExtra.KnownBuiltInTools));
     }
 
     // ── AC-X4 (helper part): a stored value the validator refuses is skipped as a whole ─────────────
@@ -322,12 +320,40 @@ public sealed class HarnessDefaultsTests
     [Fact]
     public void AnInvalidExtra_IsIgnoredAsAWhole_AndTheDefaultsApply()
     {
-        var plan = Codex(local: true, window: 131_072, extra: "tool_output_token_limit = 12000\nnotify = [\"x\"]");
+        var plan = Codex(local: true, window: 131_072, extra: "tool_output_token_limit = 12000\nnot valid syntax");
 
         Assert.Equal(HarnessDefaults.ExtraIgnored, plan.ExtraState);
         Assert.StartsWith("harnessExtra line 2:", plan.ExtraReason);
         Assert.Equal(Codex(local: true, window: 131_072).CodexThreadConfig, plan.CodexThreadConfig);
         Assert.Empty(plan.Replaced);
+    }
+
+    [Fact]
+    public void ArbitraryPassThroughParams_ApplyAcrossCodexClaudeAndGemini()
+    {
+        var codex = Codex(local: false, extra: "model_verbosity = \"low\"\nsandbox_mode = danger-full-access\ncustom_limit = 999999");
+        Assert.Equal(HarnessDefaults.ExtraApplied, codex.ExtraState);
+        Assert.Contains(("model_verbosity", (object)"low"), Thread(codex));
+        Assert.Contains(("sandbox_mode", (object)"danger-full-access"), Thread(codex));
+        Assert.Contains(("custom_limit", (object)999999), Thread(codex));
+
+        var claude = Claude(local: false, extra: "--max-budget-usd 5\n--fallback-model=sonnet\n!--strict-mcp-config\nMY_CUSTOM_ENV=hello");
+        Assert.Equal(HarnessDefaults.ExtraApplied, claude.ExtraState);
+        Assert.DoesNotContain("--strict-mcp-config", claude.ClaudeArgs!);
+        Assert.Contains("--max-budget-usd", claude.ClaudeArgs!);
+        Assert.Contains("5", claude.ClaudeArgs!);
+        Assert.Contains("--fallback-model", claude.ClaudeArgs!);
+        Assert.Contains("sonnet", claude.ClaudeArgs!);
+        Assert.Contains(new KeyValuePair<string, string>("MY_CUSTOM_ENV", "hello"), claude.ClaudeEnv!);
+
+        var gemini = HarnessDefaults.Build(new HarnessInput
+        {
+            Provider = "gemini", Local = false,
+            HarnessExtra = "--disable-telemetry\n--custom-opt=abc\nAGY_CUSTOM=1",
+        });
+        Assert.Equal(HarnessDefaults.ExtraApplied, gemini.ExtraState);
+        Assert.Equal(["--disable-telemetry", "--custom-opt", "abc"], gemini.GeminiArgs);
+        Assert.Equal([new KeyValuePair<string, string>("AGY_CUSTOM", "1")], gemini.GeminiEnv);
     }
 
     // ── sha, masking, startup line ─────────────────────────────────────────────────────────────────

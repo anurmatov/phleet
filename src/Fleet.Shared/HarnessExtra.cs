@@ -1,7 +1,4 @@
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Fleet.Shared;
@@ -13,19 +10,22 @@ public enum HarnessExtraTarget
     CodexRoot,
     /// <summary>A Codex <c>thread/start</c> <c>config</c> entry.</summary>
     CodexThread,
-    NativeCli,
     /// <summary>A Claude CLI flag that is added or set (<c>--flag</c> or <c>--flag value</c>).</summary>
     ClaudeFlag,
-    /// <summary>A removable Claude default flag turned off (<c>!--flag</c>).</summary>
+    /// <summary>A default Claude flag turned off (<c>!--flag</c>).</summary>
     ClaudeFlagRemoved,
     /// <summary>A Claude child environment entry (<c>NAME=value</c>).</summary>
     ClaudeEnv,
+    /// <summary>A Gemini (<c>agy</c>) CLI flag (<c>--flag</c> or <c>--flag value</c>).</summary>
+    GeminiFlag,
+    /// <summary>A Gemini (<c>agy</c>) child environment entry (<c>NAME=value</c>).</summary>
+    GeminiEnv,
 }
 
 /// <summary>
-/// One accepted <c>harnessExtra</c> line. <see cref="Value"/> is a <c>string</c>, <c>bool</c> or
-/// <c>int</c> or <c>long</c> for Codex keys, the one value token (or null) for a Claude flag, and the text after
-/// <c>=</c> for a Claude env entry.
+/// One accepted <c>harnessExtra</c> line. <see cref="Value"/> is a <c>string</c>, <c>bool</c>,
+/// <c>int</c> or <c>long</c> for Codex keys, the flag value (or null for a bare switch) for CLI
+/// flags, and the text after <c>=</c> for environment entries.
 /// </summary>
 public sealed record HarnessExtraLine(int Line, HarnessExtraTarget Target, string Name, object? Value);
 
@@ -41,83 +41,25 @@ public sealed record HarnessExtraFault(string Code, int? Line, string Message);
 public sealed record HarnessExtraParse(IReadOnlyList<HarnessExtraLine> Lines, HarnessExtraFault? Fault);
 
 /// <summary>
-/// The one per-agent harness field (#460 Part 3b): its size limits, its line formats and the
-/// allowlist with each value's type and range. The orchestrator validates every write with
-/// <see cref="Parse"/>, and <see cref="HarnessDefaults.Build"/> runs the same parser at startup, so a
-/// value the running image no longer accepts is skipped as a whole.
+/// Per-agent extra harness parameters (<c>harnessExtra</c>): arbitrary pass-through settings for
+/// Claude, Codex, and Gemini without an allowlist or forbidden-key list.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Legacy lines use the original typed allowlist. Native Codex mode uses the pinned key
-/// policy to refuse protected settings and accepts only scalar values.
+/// Blank lines and <c>#</c> comment lines are ignored.
 /// </para>
-/// <para>
-/// The mode defaults emit no <c>--tools</c>, so an agent keeps every built-in. A <c>--tools</c> line is
-/// the one explicit way to narrow it: to the kept set, the cloud web tools, the agent's
-/// <c>AllowedTools</c> built-ins and the listed names, so it never drops a kept or allowed built-in
-/// (MUST NOT 4).
-/// </para>
+/// <list type="bullet">
+/// <item><b>Codex:</b> <c>key = value</c> (or <c>section.key = value</c>). Booleans (<c>true</c>/<c>false</c>),
+/// integers, quoted strings, and bare strings are accepted. Root <c>config.toml</c> keys merge into
+/// <c>codex-root.toml</c>; all other keys are passed in <c>thread/start</c> and <c>thread/resume</c>
+/// <c>config</c>.</item>
+/// <item><b>Claude:</b> <c>--flag [value]</c>, <c>--flag=value</c>, <c>!--flag</c> (removes a default flag),
+/// or <c>NAME=value</c> (child env var).</item>
+/// <item><b>Gemini:</b> <c>--flag [value]</c>, <c>--flag=value</c>, or <c>NAME=value</c> (child env var).</item>
+/// </list>
 /// </remarks>
 public static partial class HarnessExtra
 {
-    public const string NativeMarker = "# native-v1";
-    public const string CodexNativeMarker = "# codex-native-v1";
-    public const string NativePlanStateEnv = "FLEET_NATIVE_HARNESS_PLAN_STATE";
-    public const string NativePlanNone = "none";
-    public const string NativeOverridesEnv = "FLEET_CODEX_NATIVE_OVERRIDES";
-
-    private sealed record CodexNativeValue(string Type, string[]? Values, long? Minimum, long? Maximum)
-    {
-        internal bool Accepts(object value) => Type switch
-        {
-            "boolean" => value is bool,
-            "integer" => value is long n
-                && (Minimum is null || n >= Minimum.Value) && (Maximum is null || n <= Maximum.Value),
-            "enum" => value is string s && Values?.Contains(s, StringComparer.Ordinal) == true,
-            _ => false,
-        };
-    }
-
-    private static readonly Lazy<Dictionary<string, CodexNativeValue>> NativePolicy = new(() =>
-    {
-        using var stream = typeof(HarnessExtra).Assembly.GetManifestResourceStream("Fleet.Shared.CodexNativeKeyPolicy.json")
-            ?? throw new InvalidOperationException("Codex native key policy is missing.");
-        var entries = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(stream)
-            ?? throw new InvalidOperationException("Codex native key policy is invalid.");
-        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-        return entries.Where(e => e.Value.ValueKind == JsonValueKind.Object)
-            .ToDictionary(e => e.Key, e => e.Value.Deserialize<CodexNativeValue>(options)
-                ?? throw new InvalidOperationException("Codex native key policy is invalid."), StringComparer.Ordinal);
-    });
-
-    public static bool IsNative(string? text)
-    {
-        if (text is null) return false;
-        var first = text.AsSpan(0, text.IndexOf('\n') is var end and >= 0 ? end : text.Length);
-        return first.TrimEnd('\r').SequenceEqual(NativeMarker)
-            || first.TrimEnd('\r').SequenceEqual(CodexNativeMarker);
-    }
-
-    public static string NativePlanState(string? provider, string? text) => IsNative(text)
-        ? $"required:{AgentProviders.Normalize(provider)}:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text!)))}"
-        : NativePlanNone;
-
-    public static void RemoveNativeEnvironment(IDictionary<string, string?> environment)
-    {
-        environment.Remove(NativeOverridesEnv);
-        environment.Remove(NativePlanStateEnv);
-    }
-
-    private sealed record NativeCliKey(string Name, string Arity, bool Protected);
-    private static readonly Lazy<Dictionary<string, Dictionary<string, NativeCliKey>>> NativeCliPolicy = new(() =>
-    {
-        using var stream = typeof(HarnessExtra).Assembly.GetManifestResourceStream("Fleet.Shared.NativeCliKeyPolicy.json")
-            ?? throw new InvalidOperationException("Native CLI key policy is missing.");
-        return JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, NativeCliKey>>>(stream,
-            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })
-            ?? throw new InvalidOperationException("Native CLI key policy is invalid.");
-    });
-
     public const int MaxChars = 4_096;
     public const int MaxLines = 50;
 
@@ -133,87 +75,44 @@ public static partial class HarnessExtra
     public const string MaxMcpOutputTokensEnv = "MAX_MCP_OUTPUT_TOKENS";
     public const string NonessentialTrafficEnv = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC";
 
-    public const int MinTokenLimit = 1_000;
-    public const int MaxTokenLimit = 100_000;
+    private static readonly HashSet<string> CodexRootKeys = new(StringComparer.Ordinal)
+    {
+        "check_for_update_on_startup",
+        "analytics.enabled",
+        "history.persistence",
+    };
 
-    /// <summary>
-    /// The built-in tool names an extra <c>--tools</c> line may add. A fixed constant: the
-    /// orchestrator validates without the CLI. Read from the pinned Claude CLI 2.1.280's
-    /// <c>system/init</c> tool list — the default <c>-p</c> set, plus <c>Glob</c>, <c>Grep</c> and the
-    /// <c>Task*</c> todo tools, which it reports only when named (<c>Agent</c> is reported as
-    /// <c>Task</c>) — and the always-kept <c>ToolSearch</c> and <c>TodoWrite</c>. AC-C2 re-checks it.
-    /// </summary>
-    public static IReadOnlyList<string> KnownBuiltInTools { get; } =
-    [
-        "Agent", "Bash", "CronCreate", "CronDelete", "CronList", "DesignSync", "Edit", "EnterWorktree",
-        "ExitWorktree", "Glob", "Grep", "ListAgents", "Monitor", "NotebookEdit", "PushNotification",
-        "Read", "ReportFindings", "ScheduleWakeup", "SendMessage", "Skill", "Task", "TaskCreate",
-        "TaskGet", "TaskList", "TaskStop", "TaskUpdate", "TodoWrite", "ToolSearch", "WebFetch",
-        "WebSearch", "Workflow", "Write",
-    ];
-
-    public static bool IsSupportedProvider(string? provider) => AgentProviders.IsKnown(provider);
-
-    private sealed record CodexKey(string Name, HarnessExtraTarget Target, string Allowed,
-        Func<string, bool, (object? Value, string? Fault)> Read);
-
-    private static readonly IReadOnlyList<CodexKey> CodexKeys =
-    [
-        // Local mode removes these two tools; nothing may enable them again there.
-        new("web_search", HarnessExtraTarget.CodexThread, "\"disabled\", \"cached\" or \"live\" (local: \"disabled\" only)",
-            (raw, local) => ReadEnum(raw, ["disabled", "cached", "live"]) is (string mode, null) && local && mode != "disabled"
-                ? (null, "cannot enable web search in local mode")
-                : ReadEnum(raw, ["disabled", "cached", "live"])),
-        new("features.view_image", HarnessExtraTarget.CodexThread, "true or false (local: false only)",
-            (raw, local) => ReadBool(raw) is (true, null) && local
-                ? (null, "cannot enable the image tool in local mode")
-                : ReadBool(raw)),
-        new("model_reasoning_summary", HarnessExtraTarget.CodexThread, "\"none\", \"auto\", \"concise\" or \"detailed\"",
-            (raw, _) => ReadEnum(raw, ["none", "auto", "concise", "detailed"])),
-        new("tool_output_token_limit", HarnessExtraTarget.CodexThread, $"an integer {MinTokenLimit}-{MaxTokenLimit}",
-            (raw, _) => ReadInt(raw, MinTokenLimit, MaxTokenLimit)),
-        new("features.apps", HarnessExtraTarget.CodexThread, "true or false", (raw, _) => ReadBool(raw)),
-        new("features.remote_plugin", HarnessExtraTarget.CodexThread, "true or false", (raw, _) => ReadBool(raw)),
-        new("features.skill_mcp_dependency_install", HarnessExtraTarget.CodexThread, "true or false", (raw, _) => ReadBool(raw)),
-        new("check_for_update_on_startup", HarnessExtraTarget.CodexRoot, "true or false", (raw, _) => ReadBool(raw)),
-        new("analytics.enabled", HarnessExtraTarget.CodexRoot, "true or false", (raw, _) => ReadBool(raw)),
-        new("history.persistence", HarnessExtraTarget.CodexRoot, "\"none\" or \"save-all\"",
-            (raw, _) => ReadEnum(raw, ["none", "save-all"])),
-    ];
-
-    private static readonly string CodexAllowed = string.Join(", ", CodexKeys.Select(k => k.Name));
-
-    private const string ClaudeAllowed =
-        $"{ToolsFlag} <names>, {DisallowedToolsFlag} WebSearch, {DisableSlashCommandsFlag}, !{ExcludeDynamicSectionsFlag}, "
-        + $"{MaxMcpOutputTokensEnv}=<integer>, {NonessentialTrafficEnv}=0|1";
-
-    /// <summary>The allowed names for <paramref name="provider"/>, as listed in error messages.</summary>
-    public static string AllowedNames(string? provider) =>
-        AgentProviders.Normalize(provider) == AgentProviders.Codex ? CodexAllowed : ClaudeAllowed;
+    /// <summary>The providers the field applies to: claude, codex, and gemini.</summary>
+    public static bool IsSupportedProvider(string? provider) =>
+        AgentProviders.Normalize(provider) is AgentProviders.Claude or AgentProviders.Codex or AgentProviders.Gemini;
 
     [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*$")]
     private static partial Regex EnvNamePattern();
 
+    [GeneratedRegex(@"^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")]
+    private static partial Regex CodexKeyPattern();
+
+    [GeneratedRegex(@"^-{1,2}[A-Za-z0-9][A-Za-z0-9_-]*$")]
+    private static partial Regex CliFlagPattern();
+
     /// <summary>
-    /// Parses and validates <paramref name="text"/> for an agent with <paramref name="provider"/> in
-    /// local (<paramref name="local"/>) or cloud mode. <c>null</c> or <c>""</c> is no extra. Blank
-    /// lines and lines starting with <c>#</c> are ignored. The first fault refuses the whole value.
+    /// Parses <paramref name="text"/> for an agent with <paramref name="provider"/>. <c>null</c> or
+    /// <c>""</c> is no extra. Blank lines and lines starting with <c>#</c> are ignored.
     /// </summary>
-    public static HarnessExtraParse Parse(string? text, string? provider, bool local)
+    public static HarnessExtraParse Parse(string? text, string? provider, bool local = false)
     {
+        _ = local;
         if (string.IsNullOrEmpty(text))
             return new([], null);
 
-        var native = IsNative(text);
         var normalized = AgentProviders.Normalize(provider);
-        var codex = normalized == AgentProviders.Codex;
-        if (native && !codex && text.StartsWith(CodexNativeMarker, StringComparison.Ordinal))
-            return Refuse(UnsupportedProviderCode, null, "The codex-native-v1 marker is for Codex only.");
-
-        if (!IsSupportedProvider(provider) || (!native && normalized == AgentProviders.Gemini))
+        if (!IsSupportedProvider(normalized))
             return Refuse(UnsupportedProviderCode, null,
-                $"{UnsupportedProviderCode}: harnessExtra legacy syntax applies only to claude and codex agents, not "
-                + $"'{AgentProviders.Normalize(provider)}'; clear it (send an empty string).");
+                $"{UnsupportedProviderCode}: harnessExtra applies to claude, codex, and gemini agents, not "
+                + $"'{normalized}'; clear it (send an empty string).");
+
+        if (text.Contains('\0'))
+            return Refuse(InvalidLineCode, null, "harnessExtra must not contain NUL bytes.");
 
         if (text.Length > MaxChars)
             return Refuse(TooLargeCode, null,
@@ -230,25 +129,26 @@ public static partial class HarnessExtra
         for (var i = 0; i < lineCount; i++)
         {
             var number = i + 1;
-            // Native fragments travel verbatim in a process environment, including comments.
-            if (native && lines[i].Contains('\0'))
-                return Refuse(InvalidLineCode, number, $"harnessExtra line {number}: NUL is not supported.");
             var line = lines[i].TrimEnd('\r').Trim();
-            if ((line is NativeMarker or CodexNativeMarker) && (i != 0 || !native))
-                return Refuse(InvalidLineCode, number, "The native harnessExtra marker must be the first line.");
             if (line.Length == 0 || line.StartsWith('#'))
                 continue;
 
-            var (parsed, reason) = native
-                ? codex ? ReadNativeCodexLine(number, line) : ReadNativeCliLine(number, line, normalized)
-                : codex ? ReadCodexLine(number, line, local) : ReadClaudeLine(number, line, local);
+            var (parsed, reason) = normalized switch
+            {
+                AgentProviders.Codex => ReadCodexLine(number, line),
+                AgentProviders.Claude => ReadCliOrEnvLine(number, line, allowRemove: true,
+                    HarnessExtraTarget.ClaudeFlag, HarnessExtraTarget.ClaudeEnv),
+                AgentProviders.Gemini => ReadCliOrEnvLine(number, line, allowRemove: false,
+                    HarnessExtraTarget.GeminiFlag, HarnessExtraTarget.GeminiEnv),
+                _ => (null, $"unsupported provider '{normalized}'."),
+            };
+
             if (parsed is null)
                 return Refuse(InvalidLineCode, number, $"harnessExtra line {number}: {reason}");
 
             if (seen.TryGetValue(parsed.Name, out var first))
                 return Refuse(InvalidLineCode, number,
-                    native ? $"harnessExtra line {number}: key already set on line {first}."
-                        : $"harnessExtra line {number}: '{parsed.Name}' is already set on line {first}.");
+                    $"harnessExtra line {number}: '{parsed.Name}' is already set on line {first}.");
             seen[parsed.Name] = number;
             accepted.Add(parsed);
         }
@@ -259,178 +159,151 @@ public static partial class HarnessExtra
     private static HarnessExtraParse Refuse(string code, int? line, string message) =>
         new([], new HarnessExtraFault(code, line, message));
 
-    private static (HarnessExtraLine? Line, string? Reason) ReadNativeCliLine(int number, string line, string provider)
-    {
-        var eq = line.IndexOf('=');
-        if (eq <= 0) return (null, "expected a known flag and scalar value.");
-        var rawName = line[..eq].Trim();
-        if (!NativeCliPolicy.Value[provider].TryGetValue(rawName, out var key) || key.Protected)
-            return (null, "native flag is protected or not classified.");
-
-        var raw = line[(eq + 1)..].Trim();
-        object? value = key.Arity switch
-        {
-            "positive-number" when Regex.IsMatch(raw, @"\A[0-9]+(?:\.[0-9]+)?\z")
-                && decimal.TryParse(raw, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var n) && n > 0 => n,
-            "enable-only" when raw == "true" => true,
-            _ => null,
-        };
-        return value is null ? (null, "native flag has an invalid or unsupported scalar value.")
-            : (new HarnessExtraLine(number, HarnessExtraTarget.NativeCli, key.Name, value), null);
-    }
-
-    private static (HarnessExtraLine? Line, string? Reason) ReadNativeCodexLine(int number, string line)
-    {
-        var eq = line.IndexOf('=');
-        if (eq <= 0) return (null, "expected a bare key and scalar value.");
-        var name = line[..eq].Trim();
-        if (!EnvNamePattern().IsMatch(name)) return (null, "expected a bare top-level key.");
-        if (!NativePolicy.Value.TryGetValue(name, out var policy))
-            return (null, "native key is protected or not classified.");
-
-        var raw = line[(eq + 1)..].Trim();
-        object? value = raw switch { "true" => true, "false" => false, _ => null };
-        if (value is null && long.TryParse(raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer))
-            value = integer;
-        if (value is null && raw.StartsWith('"'))
-        {
-            try { value = JsonSerializer.Deserialize<string>(raw); }
-            catch (JsonException) { return (null, "expected a quoted string, boolean or integer."); }
-        }
-        if (value is string str && (str.Any(char.IsControl) || str.Contains('$') || str.Contains('`')))
-            return (null, "control characters and substitutions are not supported.");
-        if (value is null)
-            return (null, "expected a quoted string, boolean or integer.");
-        if (!policy.Accepts(value))
-            return (null, "native value does not match the pinned Codex type or allowed values.");
-        return (new HarnessExtraLine(number, HarnessExtraTarget.CodexThread, name, value), null);
-    }
-
-    private static (HarnessExtraLine? Line, string? Reason) ReadCodexLine(int number, string line, bool local)
+    private static (HarnessExtraLine? Line, string? Reason) ReadCodexLine(int number, string line)
     {
         var eq = line.IndexOf('=');
         if (eq <= 0)
-            return (null, $"expected 'key = value'. Allowed keys: {CodexAllowed}.");
+            return (null, "expected 'key = value' (e.g. model_verbosity = \"low\").");
 
         var name = line[..eq].Trim();
         var raw = line[(eq + 1)..].Trim();
-        var key = CodexKeys.FirstOrDefault(k => k.Name == name);
-        if (key is null)
-            return (null, $"'{name}' is not an allowed setting for codex. Allowed keys: {CodexAllowed}.");
+        if (!CodexKeyPattern().IsMatch(name))
+            return (null, $"'{name}' is not a valid Codex key name (use letters, digits, '_', '-', and '.' for sections).");
 
-        var (value, fault) = key.Read(raw, local);
-        return value is null
-            ? (null, $"'{name}' {fault ?? "has an invalid value"}; allowed: {key.Allowed}.")
-            : (new HarnessExtraLine(number, key.Target, name, value), null);
+        if (raw.Length == 0)
+            return (null, $"'{name}' requires a value after '='.");
+
+        var (value, fault) = ReadCodexScalar(raw);
+        if (value is null)
+            return (null, $"'{name}' {fault}.");
+
+        var target = CodexRootKeys.Contains(name) ? HarnessExtraTarget.CodexRoot : HarnessExtraTarget.CodexThread;
+        return (new HarnessExtraLine(number, target, name, value), null);
     }
 
-    private static (HarnessExtraLine? Line, string? Reason) ReadClaudeLine(int number, string line, bool local)
+    private static (HarnessExtraLine? Line, string? Reason) ReadCliOrEnvLine(
+        int number, string line, bool allowRemove, HarnessExtraTarget flagTarget, HarnessExtraTarget envTarget)
     {
-        if (line.StartsWith('!'))
+        if (allowRemove && line.StartsWith('!'))
         {
             var flag = line[1..].Trim();
-            return flag == ExcludeDynamicSectionsFlag
+            return CliFlagPattern().IsMatch(flag)
                 ? (new HarnessExtraLine(number, HarnessExtraTarget.ClaudeFlagRemoved, flag, null), null)
-                : (null, $"'!{flag}' cannot be removed; only !{ExcludeDynamicSectionsFlag} is removable. Allowed: {ClaudeAllowed}.");
+                : (null, $"'!{flag}' is not a valid CLI flag name.");
         }
 
         if (line.StartsWith('-'))
         {
-            var tokens = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            var flag = tokens[0];
-            if (tokens.Length > 2)
-                return (null, $"'{flag}' takes at most one value token.");
-            var value = tokens.Length == 2 ? tokens[1] : null;
+            string flag;
+            string? value;
 
-            switch (flag)
+            var wsIdx = IndexOfWhitespace(line);
+            var eqIdx = line.IndexOf('=');
+            if (eqIdx > 0 && (wsIdx < 0 || eqIdx < wsIdx))
             {
-                case ToolsFlag:
-                    return ReadToolsValue(number, value, local);
-                case DisallowedToolsFlag:
-                    return value == "WebSearch"
-                        ? (new HarnessExtraLine(number, HarnessExtraTarget.ClaudeFlag, flag, value), null)
-                        : (null, $"'{DisallowedToolsFlag}' accepts only the value WebSearch.");
-                case DisableSlashCommandsFlag:
-                    // #467: opt-in per agent, any mode; the mode defaults never emit it.
-                    return value is null
-                        ? (new HarnessExtraLine(number, HarnessExtraTarget.ClaudeFlag, flag, null), null)
-                        : (null, $"'{DisableSlashCommandsFlag}' takes no value.");
-                default:
-                    return (null, $"'{flag}' is not an allowed setting for claude. Allowed: {ClaudeAllowed}.");
+                flag = line[..eqIdx].Trim();
+                var rawVal = line[(eqIdx + 1)..].Trim();
+                var (unquoted, fault) = UnquoteCliValue(rawVal);
+                if (fault is not null)
+                    return (null, $"'{flag}' {fault}.");
+                value = unquoted;
             }
+            else if (wsIdx > 0)
+            {
+                flag = line[..wsIdx].Trim();
+                var rawVal = line[wsIdx..].Trim();
+                var (unquoted, fault) = UnquoteCliValue(rawVal);
+                if (fault is not null)
+                    return (null, $"'{flag}' {fault}.");
+                value = unquoted;
+            }
+            else
+            {
+                flag = line;
+                value = null;
+            }
+
+            if (!CliFlagPattern().IsMatch(flag))
+                return (null, $"'{flag}' is not a valid CLI flag.");
+
+            return (new HarnessExtraLine(number, flagTarget, flag, value), null);
         }
 
         var eq = line.IndexOf('=');
         if (eq <= 0)
-            return (null, $"expected '--flag [value]', '!--flag' or 'NAME=value'. Allowed: {ClaudeAllowed}.");
+            return (null, allowRemove
+                ? "expected '--flag [value]', '!--flag', or 'NAME=value'."
+                : "expected '--flag [value]' or 'NAME=value'.");
 
         var name = line[..eq].Trim();
         var raw = line[(eq + 1)..].Trim();
         if (!EnvNamePattern().IsMatch(name))
-            return (null, $"'{name}' is not a valid environment variable name. Allowed: {ClaudeAllowed}.");
+            return (null, $"'{name}' is not a valid environment variable name.");
 
-        switch (name)
-        {
-            case MaxMcpOutputTokensEnv:
-            {
-                var (value, fault) = ReadInt(raw, MinTokenLimit, MaxTokenLimit);
-                return value is int tokens
-                    ? (new HarnessExtraLine(number, HarnessExtraTarget.ClaudeEnv, name,
-                        tokens.ToString(CultureInfo.InvariantCulture)), null)
-                    : (null, $"'{name}' {fault}; allowed: an integer {MinTokenLimit}-{MaxTokenLimit}.");
-            }
-            case NonessentialTrafficEnv:
-                return raw is "0" or "1"
-                    ? (new HarnessExtraLine(number, HarnessExtraTarget.ClaudeEnv, name, raw), null)
-                    : (null, $"'{name}' must be 0 or 1.");
-            default:
-                return (null, $"'{name}' is not an allowed setting for claude. Allowed: {ClaudeAllowed}.");
-        }
+        var (envVal, envFault) = UnquoteCliValue(raw);
+        if (envFault is not null)
+            return (null, $"'{name}' {envFault}.");
+
+        return (new HarnessExtraLine(number, envTarget, name, envVal ?? ""), null);
     }
 
-    private static (HarnessExtraLine? Line, string? Reason) ReadToolsValue(int number, string? value, bool local)
+    private static int IndexOfWhitespace(string s)
     {
-        if (string.IsNullOrEmpty(value))
-            return (null, $"'{ToolsFlag}' needs built-in tool names to keep, e.g. {ToolsFlag} Edit,Write; the kept set and the agent's AllowedTools built-ins are always kept.");
+        for (var i = 0; i < s.Length; i++)
+            if (char.IsWhiteSpace(s[i])) return i;
+        return -1;
+    }
 
-        var names = value.Split(',', StringSplitOptions.TrimEntries);
-        foreach (var name in names)
+    private static (string? Value, string? Fault) UnquoteCliValue(string raw)
+    {
+        if (raw.Length == 0)
+            return ("", null);
+
+        if (raw[0] == '"')
         {
-            if (!KnownBuiltInTools.Contains(name, StringComparer.Ordinal))
-                return (null, $"'{ToolsFlag}' takes known built-in tool names only; "
-                            + $"'{name}' is not one. Known: {string.Join(", ", KnownBuiltInTools)}.");
-            if (local && name == "WebSearch")
-                return (null, $"local mode removes WebSearch; '{ToolsFlag}' cannot add it back.");
+            if (raw.Length < 2 || raw[^1] != '"')
+                return (null, "has an unterminated double-quoted value");
+            return (UnescapeDoubleQuoted(raw[1..^1]), null);
         }
 
-        return (new HarnessExtraLine(number, HarnessExtraTarget.ClaudeFlag, ToolsFlag,
-            string.Join(',', names.Distinct(StringComparer.Ordinal))), null);
+        if (raw[0] == '\'')
+        {
+            if (raw.Length < 2 || raw[^1] != '\'')
+                return (null, "has an unterminated single-quoted value");
+            return (raw[1..^1], null);
+        }
+
+        return (raw, null);
     }
 
-    // ── value readers: TOML scalars, exact spelling ───────────────────────────────────────────────
-
-    private static (object? Value, string? Fault) ReadBool(string raw) => raw switch
+    private static (object? Value, string? Fault) ReadCodexScalar(string raw)
     {
-        "true" => (true, null),
-        "false" => (false, null),
-        _ => (null, "must be true or false"),
-    };
+        if (raw == "true") return (true, null);
+        if (raw == "false") return (false, null);
 
-    private static (object? Value, string? Fault) ReadInt(string raw, int min, int max)
-    {
-        if (raw.Length == 0 || raw.Length > 9 || !raw.All(char.IsAsciiDigit))
-            return (null, "must be an integer");
-        var value = int.Parse(raw, NumberStyles.None, CultureInfo.InvariantCulture);
-        return value < min || value > max ? (null, $"is {value}, outside {min}-{max}") : (value, null);
+        if (raw[0] == '"')
+        {
+            if (raw.Length < 2 || raw[^1] != '"')
+                return (null, "has an unterminated double-quoted string");
+            return (UnescapeDoubleQuoted(raw[1..^1]), null);
+        }
+
+        if (raw[0] == '\'')
+        {
+            if (raw.Length < 2 || raw[^1] != '\'')
+                return (null, "has an unterminated single-quoted string");
+            return (raw[1..^1], null);
+        }
+
+        if (int.TryParse(raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var intVal))
+            return (intVal, null);
+
+        if (long.TryParse(raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var longVal))
+            return (longVal, null);
+
+        return (raw, null);
     }
 
-    private static (object? Value, string? Fault) ReadEnum(string raw, IReadOnlyList<string> allowed)
-    {
-        if (raw.Length < 2 || raw[0] != '"' || raw[^1] != '"')
-            return (null, "must be a quoted string");
-        var value = raw[1..^1];
-        return allowed.Contains(value, StringComparer.Ordinal)
-            ? (value, null)
-            : (null, $"cannot be \"{value}\"");
-    }
+    private static string UnescapeDoubleQuoted(string inner) =>
+        inner.Replace("\\\"", "\"").Replace("\\\\", "\\");
 }

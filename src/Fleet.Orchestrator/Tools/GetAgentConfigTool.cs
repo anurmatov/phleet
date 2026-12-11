@@ -98,7 +98,6 @@ public sealed class GetAgentConfigTool(IServiceScopeFactory scopeFactory)
         // #460: stored verbatim; GET /api/agents/{name}/effective-harness shows the merged result.
         sb.AppendLine("### Harness extra");
         if (agent.HarnessExtra is null) sb.AppendLine("(none)");
-        else if (HarnessExtra.IsNative(agent.HarnessExtra)) sb.AppendLine("(native values masked)");
         else sb.AppendLine("```").AppendLine(agent.HarnessExtra.TrimEnd('\n')).AppendLine("```");
 
         return sb.ToString();

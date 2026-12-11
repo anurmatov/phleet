@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { EffectiveHarness } from '../types'
-import { claudeLines, codexLines, driftState, DRIFT_TEXT, shortSha, type EffectiveLine } from '../effectiveHarness'
+import { claudeLines, codexLines, driftState, DRIFT_TEXT, geminiLines, shortSha, type EffectiveLine } from '../effectiveHarness'
 import { apiFetch } from '../utils'
 import FieldHint from './FieldHint'
 
@@ -20,6 +20,7 @@ export function EffectiveHarnessBlock({ harness }: { harness: EffectiveHarness }
   const drift = driftState(harness)
   const codex = harness.codex ? codexLines(harness) : null
   const claude = harness.claude ? claudeLines(harness) : null
+  const gemini = harness.gemini ? geminiLines(harness) : null
   return <div className="effective-harness">
     <div className="effective-harness-meta">
       <span>mode <strong>{harness.mode}</strong></span>
@@ -34,6 +35,7 @@ export function EffectiveHarnessBlock({ harness }: { harness: EffectiveHarness }
     {(harness.extra.notes ?? []).map((n, i) => <FieldHint key={i}>{n}</FieldHint>)}
     {codex && <><Lines title="config.toml (root)" lines={codex.root} /><Lines title="thread config" lines={codex.thread} /></>}
     {claude && <><Lines title="arguments" lines={claude.args} /><Lines title="environment" lines={claude.env} /></>}
+    {gemini && <><Lines title="arguments" lines={gemini.args} /><Lines title="environment" lines={gemini.env} /></>}
   </div>
 }
 

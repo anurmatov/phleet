@@ -64,9 +64,25 @@ export function claudeLines(h: EffectiveHarness): { args: EffectiveLine[]; env: 
   return { args, env }
 }
 
+/** Gemini arguments and env, each override marked. */
+export function geminiLines(h: EffectiveHarness): { args: EffectiveLine[]; env: EffectiveLine[] } {
+  const replaced = new Set(h.extra.replaced)
+  const argv = h.gemini?.args ?? []
+  const args: EffectiveLine[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i]
+    const value = argv[i + 1] !== undefined && !argv[i + 1].startsWith('-') ? argv[++i] : null
+    args.push({ text: value === null ? flag : `${flag} ${value}`, override: replaced.has(flag) })
+  }
+  const env = (h.gemini?.env ?? []).map(e => ({ text: `${e.name}=${e.value}`, override: replaced.has(e.name) }))
+  return { args, env }
+}
+
 /** The textarea placeholder for a provider's harnessExtra lines. */
 export function harnessExtraPlaceholder(provider: string): string {
-  if (provider === 'gemini') return '# native-v1\n--disable-telemetry=true'
-  if (provider === 'codex') return '# native-v1\nmodel_verbosity = "low"'
-  return '# native-v1\n--max-budget-usd=1'
+  if (provider === 'codex')
+    return '# one key = value per line, e.g.\nmodel_verbosity = "low"\ntool_output_token_limit = 12000'
+  if (provider === 'gemini')
+    return '# one --flag [value] or NAME=value per line, e.g.\n--disable-telemetry\nMY_ENV_VAR=1'
+  return '# one --flag [value], !--flag, or NAME=value per line, e.g.\n--max-budget-usd 5\nMAX_MCP_OUTPUT_TOKENS=12000'
 }

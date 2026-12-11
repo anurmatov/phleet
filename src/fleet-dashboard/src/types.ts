@@ -300,11 +300,12 @@ export interface ConfigEdits {
 /** GET /api/agents/{name}/effective-harness (#460): the computed plan and the running agent's report. */
 export interface EffectiveHarness {
   agent: string
-  provider: 'claude' | 'codex'
+  provider: 'claude' | 'codex' | 'gemini'
   mode: 'cloud' | 'local'
   /** `model`: the id a Codex family alias resolves to, or null when the stored model is sent as is. */
   codex: { configToml: string; threadConfig: Record<string, string | number | boolean>; model?: string | null } | null
   claude: { args: string[]; env: { name: string; value: string }[] } | null
+  gemini?: { args: string[]; env: { name: string; value: string }[] } | null
   extra: { state: 'none' | 'applied' | 'ignored'; reason: string | null; replaced: string[]; notes?: string[] }
   planSha256: string
   computedPlanSha256: string

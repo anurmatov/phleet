@@ -42,24 +42,6 @@ public sealed class EffectiveHarnessEndpointTests : IAsyncLifetime
     private HttpClient _client = null!;
     private AgentRegistry _registry = null!;
 
-    [Fact]
-    public async Task Native_EffectivePreviewMasksValues()
-    {
-        await using var scope = _app.Services.CreateAsyncScope();
-        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-        db.Agents.Add(new Agent
-        {
-            Name = "agent1", DisplayName = "agent1", Role = "test", Model = "sol", Provider = "codex",
-            ContainerName = "agent1", HarnessExtra = "# codex-native-v1\nmodel_verbosity = \"high\"",
-        });
-        await db.SaveChangesAsync();
-        var response = await _client.GetStringAsync(Get);
-        Assert.DoesNotContain("\"high\"", response);
-        using var doc = JsonDocument.Parse(response);
-        Assert.Equal("***", doc.RootElement.GetProperty("codex").GetProperty("threadConfig").GetProperty("model_verbosity").GetString());
-        Assert.Equal("applied", doc.RootElement.GetProperty("extra").GetProperty("state").GetString());
-    }
-
     public async Task InitializeAsync()
     {
         _connection = new SqliteConnection("Data Source=:memory:");
@@ -271,16 +253,30 @@ public sealed class EffectiveHarnessEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AStoredValueTheAllowlistRefuses_IsServedAsIgnored_OnTheModeDefaults()
+    public async Task AStoredValueWithInvalidSyntax_IsServedAsIgnored_OnTheModeDefaults()
     {
-        await SeedAsync(NewAgent("codex-local", "web_search = \"live\""));
+        await SeedAsync(NewAgent("codex-local", "not valid syntax"));
 
         var served = await GetAsync();
 
         Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync(Get)).StatusCode);
         Assert.Equal("ignored", served.GetProperty("extra").GetProperty("state").GetString());
-        Assert.Contains("cannot enable web search in local mode", served.GetProperty("extra").GetProperty("reason").GetString());
+        Assert.Contains("expected 'key = value'", served.GetProperty("extra").GetProperty("reason").GetString());
         Assert.Equal("disabled", served.GetProperty("codex").GetProperty("threadConfig").GetProperty("web_search").GetString());
+    }
+
+    [Fact]
+    public async Task Gemini_ServesArgsAndEnv()
+    {
+        await SeedAsync(NewAgent("gemini", "--disable-telemetry\nAGY_CUSTOM=1"));
+
+        var served = await GetAsync();
+
+        Assert.Equal("gemini", served.GetProperty("provider").GetString());
+        Assert.Equal(["--disable-telemetry"], served.GetProperty("gemini").GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToArray());
+        var env = served.GetProperty("gemini").GetProperty("env").EnumerateArray()
+            .ToDictionary(e => e.GetProperty("name").GetString()!, e => e.GetProperty("value").GetString());
+        Assert.Equal("1", env["AGY_CUSTOM"]);
     }
 
     [Fact]
@@ -289,29 +285,16 @@ public sealed class EffectiveHarnessEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync(Get)).StatusCode);
     }
 
-    [Fact]
-    public async Task Pi_Is404UnsupportedProvider()
+    [Theory]
+    [InlineData("pi")]
+    public async Task UnknownProvider_Is404UnsupportedProvider(string config)
     {
-        await SeedAsync(NewAgent("pi"));
+        await SeedAsync(NewAgent(config));
 
         var response = await _client.GetAsync(Get);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal("unsupported_provider", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("reason").GetString());
-    }
-
-    [Theory]
-    [InlineData("gemini", "--disable-telemetry=true", "--disable-telemetry", "true")]
-    [InlineData("claude", "--max-budget-usd=77", "--max-budget-usd", "77")]
-    public async Task Native_CliPreviewMasksValues(string provider, string line, string name, string value)
-    {
-        var agent = NewAgent(provider == "claude" ? "claude-cloud" : provider);
-        agent.HarnessExtra = "# native-v1\n" + line;
-        await SeedAsync(agent);
-        using var doc = JsonDocument.Parse(await _client.GetStringAsync(Get));
-        var notes = doc.RootElement.GetProperty("extra").GetProperty("notes");
-        Assert.Contains(notes.EnumerateArray(), n => n.GetString() == name + " = ***");
-        Assert.DoesNotContain(name + " = " + value, notes.GetRawText());
     }
 
     // ── AC-X6: drift ───────────────────────────────────────────────────────────────────────────────

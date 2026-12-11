@@ -9,26 +9,6 @@ definition/scenario tests. CI, independent review and exact-head isolated
 operator acceptance remain separate gates. Nothing here activates a live
 definition or claims a deployment.
 
-## Native harness mixed-version release gate
-
-For manual and automated releases, verify the separately approved compatible orchestrator is
-running before reprovisioning any agent image that requires native plan state. Read the actual
-running orchestrator build and compare it to the approved compatible build for the release.
-For each target, obtain a successful read-only `preview_agent_provision` and verify
-`FLEET_NATIVE_HARNESS_PLAN_STATE` appears in its **desired** environment keys. Stop if either
-proof is absent, unknown or failed. A preview key alone is not enough: an old orchestrator can
-echo an Env Ref. This source check does not grant release authority.
-
-Empty or legacy rows still work with older agent images on the compatible orchestrator.
-Do not save tagged native values for an old image. Existing agents may retain their applied
-state during orchestrator outage, but do not reprovision through an incompatible orchestrator.
-
-Roll back agents first. Restore or clear each tagged value, reprovision to the previous compatible
-agent image through the existing approved path, and verify that no affected target still requires
-plan state. If any target's rollback is failed or uncertain, keep the compatible orchestrator in
-place. `python3 tests/native-harness-args/rollout-check.py` exercises synthetic read-only examples;
-it never changes deployment state.
-
 ## RequireAcceptance opt-in
 
 `UwePrImplementationWorkflow` and `UweDesignToPrWorkflow` default to `off`.

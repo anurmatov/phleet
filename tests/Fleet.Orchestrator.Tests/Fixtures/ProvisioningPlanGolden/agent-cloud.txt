@@ -16,7 +16,6 @@ env:
   CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
   Whisper__ServiceUrl=http://fleet-whisper:8080
   Tts__ServiceUrl=http://fleet-kokoro-tts:8880
-  FLEET_NATIVE_HARNESS_PLAN_STATE=none
 binds:
   ./workspaces/fleet-agent-cloud:/workspace
   ./workspaces/fleet-agent-cloud/.generated/projects:/app/projects:ro
@@ -61,8 +60,7 @@ POST /v1.41/containers/fleet-agent-cloud/start
     "GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
     "Whisper__ServiceUrl=http://fleet-whisper:8080",
-    "Tts__ServiceUrl=http://fleet-kokoro-tts:8880",
-    "FLEET_NATIVE_HARNESS_PLAN_STATE=none"
+    "Tts__ServiceUrl=http://fleet-kokoro-tts:8880"
   ],
   "ExposedPorts": {
     "8080/tcp": {}

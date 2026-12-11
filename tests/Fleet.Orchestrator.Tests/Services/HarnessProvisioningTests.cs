@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Fleet.Orchestrator.Data;
-using Fleet.Orchestrator.Services;
 using Fleet.Shared;
 using Microsoft.Extensions.Logging;
 
@@ -73,67 +72,14 @@ public sealed class HarnessProvisioningTests
     }
 
     [Fact]
-    public async Task NativeDraftIsOnlyInTheReservedEnvironmentSlot()
+    public async Task AStoredValueWithInvalidSyntax_LogsOnce_AndWritesTheModeDefaults()
     {
-        const string draft = "# codex-native-v1\nmodel_verbosity = \"low\"";
-        await using var h = await ProvisionAsync("codex", "sol", draft);
-        var appsettings = await File.ReadAllTextAsync(Path.Combine(h.GeneratedDir("fleet-agent1"), "appsettings.json"));
-        Assert.DoesNotContain("model_verbosity", appsettings);
-        Assert.DoesNotContain("model_verbosity", await File.ReadAllTextAsync(
-            Path.Combine(h.GeneratedDir("fleet-agent1"), HarnessDefaults.CodexRootTomlFileName)));
-        Assert.Contains(h.CreateBodies, b => b.Contains(HarnessExtra.NativeOverridesEnv + "=", StringComparison.Ordinal));
-
-        var spoof = HarnessExtra.NativeOverridesEnv.ToLowerInvariant();
-        var agent = new Agent
-        {
-            Name = "agent-a", DisplayName = "agent-a", Role = "test", ContainerName = "agent-a",
-            Model = "sol", Provider = "codex", ShortName = "agent-a", EnvRefs = [new AgentEnvRef { EnvKeyName = spoof }],
-        };
-        var secrets = SecretPlan.None with
-        {
-            Env = [HarnessExtra.NativeOverridesEnv + "=secret-spoof",
-                HarnessExtra.NativePlanStateEnv.ToLowerInvariant() + "=secret-spoof"],
-        };
-        var refs = new Dictionary<string, string> { [spoof] = "env-spoof" };
-        var env = ContainerSpecBuilder.BuildEnv(agent, refs, "", "", [], secrets);
-        Assert.DoesNotContain(env, e => e.StartsWith(spoof + "=", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(HarnessExtra.NativePlanStateEnv + "=none", Assert.Single(env,
-            e => e.StartsWith(HarnessExtra.NativePlanStateEnv + "=", StringComparison.OrdinalIgnoreCase)));
-        agent.HarnessExtra = draft;
-        env = ContainerSpecBuilder.BuildEnv(agent, refs, "", "", [], secrets);
-        Assert.Equal(HarnessExtra.NativeOverridesEnv + "=" + draft,
-            Assert.Single(env, e => e.StartsWith(spoof + "=", StringComparison.OrdinalIgnoreCase)));
-        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(draft)));
-        Assert.Equal($"{HarnessExtra.NativePlanStateEnv}=required:codex:{digest}", Assert.Single(env,
-            e => e.StartsWith(HarnessExtra.NativePlanStateEnv + "=", StringComparison.OrdinalIgnoreCase)));
-    }
-
-    [Theory]
-    [InlineData("chatgpt_base_url = \"https://rejected.example\"")]
-    [InlineData("# before\0after\nmodel_verbosity = \"high\"")]
-    public async Task MalformedSavedNativeDraftRefusesReprovisionBeforeContainerRemoval(string body)
-    {
-        await using var h = await ProvisionAsync("codex", "sol", null);
-        await h.SeedAsync(db =>
-        {
-            var row = db.Agents.Single();
-            row.HarnessExtra = "# codex-native-v1\n" + body;
-        });
-        var result = await h.Service.ReprovisionAsync("agent1");
-        Assert.False(result.Success);
-        Assert.Contains("Invalid saved Codex native", result.Message);
-        Assert.DoesNotContain(h.DockerRequests, r => r.Contains("DELETE", StringComparison.OrdinalIgnoreCase) || r.Contains("/stop", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public async Task AStoredValueTheAllowlistRefuses_LogsOnce_AndWritesTheModeDefaults()
-    {
-        await using var h = await ProvisionAsync("codex", "ollama/qwen3.8:27b", "web_search = \"live\"", "http://inference-host:11434");
+        await using var h = await ProvisionAsync("codex", "ollama/qwen3.8:27b", "not valid syntax", "http://inference-host:11434");
 
         var warnings = h.Logs.Entries.Where(e => e.Message.StartsWith("harnessExtra ignored", StringComparison.Ordinal)).ToList();
         Assert.Single(warnings);
         Assert.Equal(LogLevel.Warning, warnings[0].Level);
-        Assert.Contains("cannot enable web search in local mode", warnings[0].Message);
+        Assert.Contains("expected 'key = value'", warnings[0].Message);
         Assert.Contains("persistence = \"none\"",
             await File.ReadAllTextAsync(Path.Combine(h.GeneratedDir("fleet-agent1"), HarnessDefaults.CodexRootTomlFileName)));
     }

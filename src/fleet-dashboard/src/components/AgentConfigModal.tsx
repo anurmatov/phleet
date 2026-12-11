@@ -142,7 +142,6 @@ export default function AgentConfigModal({
   const provider = configEdits?.provider ?? configData?.provider ?? 'claude'
   const isClaude = provider === 'claude'
   const isCodex = provider === 'codex'
-  const hasHarness = isClaude || isCodex || provider === 'gemini'
   const hasLocalMode = isLocalHarness(provider)
   const isLocal = hasLocalMode && (configEdits?.localMode ?? false)
 
@@ -249,7 +248,7 @@ export default function AgentConfigModal({
                     <input type="checkbox" checked={configEdits.autoMemoryEnabled} onChange={e => onEditsChange({ autoMemoryEnabled: e.target.checked })} />
                   </div>
                   )}
-                  {hasHarness && <EffectiveHarnessView agentName={agentName} refreshKey={saveCount} />}
+                  {(isClaude || isCodex || provider === 'gemini') && <EffectiveHarnessView agentName={agentName} refreshKey={saveCount} />}
                 </SectionPanel>
                 <SectionPanel {...panel('instructions')}>
                   <div className="config-section-label">Instructions</div>
@@ -519,10 +518,10 @@ export default function AgentConfigModal({
                     </label>
                     <FieldHint>Grants the agent access to the host Docker daemon — required for agents that manage containers. Leave off unless the agent needs Docker access (grants host-root).</FieldHint>
                   </div>
-                  {hasHarness && (
+                  {(isClaude || isCodex || provider === 'gemini') && (
                   <div className="config-field">
                     <label className="config-label">Extra harness settings</label>
-                    <FieldHint>Start with <code># native-v1</code> for native tuning, one assignment per line. Protected settings are refused, and the preview masks native values. Do not enter secrets. <strong>Takes effect on reprovision.</strong></FieldHint>
+                    <FieldHint>Extra provider parameters passed straight through (one per line). Codex: <code>key = value</code>. Claude / Gemini: <code>--flag [value]</code>, <code>NAME=value</code> (Claude also supports <code>!--flag</code> to remove a default flag). <strong>Takes effect on reprovision.</strong></FieldHint>
                     <textarea className="config-textarea config-textarea-mono" value={configEdits.harnessExtra} onChange={e => onEditsChange({ harnessExtra: e.target.value })} placeholder={harnessExtraPlaceholder(provider)} rows={4} spellCheck={false} />
                     {harnessExtraError && <div className="config-feedback config-feedback-error">{harnessExtraError}</div>}
                   </div>

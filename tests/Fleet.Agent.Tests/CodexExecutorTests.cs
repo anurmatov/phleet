@@ -869,7 +869,7 @@ public partial class CodexExecutorTests
     {
         var executor = CreateExecutor(
             model: "ollama/gpt-oss:20b",
-            environmentReader: name => name == "CODEX_OSS_BASE_URL" ? "   " : null,
+            environmentReader: _ => "   ",
             processStarter: _ => null);
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(

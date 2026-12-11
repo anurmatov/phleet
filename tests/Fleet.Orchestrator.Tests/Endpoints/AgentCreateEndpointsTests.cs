@@ -162,9 +162,9 @@ public sealed class AgentCreateEndpointsTests : IAsyncLifetime
     // ── #460: harnessExtra on create, the same allowlist as the PUT, before any write ─────────────
 
     [Theory]
-    [InlineData("codex", "gpt-5.5", "notify = [\"sh\"]", "invalid_line")]
-    [InlineData("claude", "claude-opus-5-5", "--dangerously-skip-permissions", "invalid_line")]
-    [InlineData("gemini", "gemini-2.5-pro", "# anything", "unsupported_provider")]
+    [InlineData("codex", "gpt-5.5", "not a key value", "invalid_line")]
+    [InlineData("claude", "claude-opus-5-5", "not valid syntax", "invalid_line")]
+    [InlineData("gemini", "gemini-2.5-pro", "not valid syntax", "invalid_line")]
     public async Task HarnessExtra_ARefusedValue_Is400_AndNoRowIsWritten(string provider, string model, string extra, string code)
     {
         var response = await _client.PostAsJsonAsync("/api/agents",

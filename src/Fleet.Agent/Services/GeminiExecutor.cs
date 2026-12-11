@@ -93,7 +93,8 @@ public sealed class GeminiExecutor : IAgentExecutor
         IOptions<AgentOptions> config,
         PromptBuilder promptBuilder,
         ILogger<GeminiExecutor> logger,
-        UsageReporter? usage = null, AgentHarness? harness = null)
+        UsageReporter? usage = null,
+        AgentHarness? harness = null)
         : this(config, promptBuilder, logger, Process.Start, usage, harness)
     {
     }
@@ -103,7 +104,8 @@ public sealed class GeminiExecutor : IAgentExecutor
         PromptBuilder promptBuilder,
         ILogger<GeminiExecutor> logger,
         Func<ProcessStartInfo, Process?> processStarter,
-        UsageReporter? usage = null, AgentHarness? harness = null)
+        UsageReporter? usage = null,
+        AgentHarness? harness = null)
     {
         _config = config.Value;
         _promptBuilder = promptBuilder;
@@ -444,7 +446,16 @@ public sealed class GeminiExecutor : IAgentExecutor
         StartProcess();
 
         // 1. ACP initialize handshake
-        var initResult = await InitializeAsync(ct);
+        var initResult = await SendRequestAsync("initialize", new JsonObject
+        {
+            ["protocolVersion"] = 1,
+            ["clientCapabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject
+            {
+                ["name"] = ClientName,
+                ["version"] = ClientVersion,
+            },
+        }, ct);
 
         var version = initResult["protocolVersion"]?.GetValue<int>() ?? 0;
         if (version != 1)
@@ -541,23 +552,6 @@ public sealed class GeminiExecutor : IAgentExecutor
         }
     }
 
-    private async Task<JsonObject> InitializeAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await SendRequestAsync("initialize", new JsonObject
-            {
-                ["protocolVersion"] = 1,
-                ["clientCapabilities"] = new JsonObject(),
-                ["clientInfo"] = new JsonObject { ["name"] = ClientName, ["version"] = ClientVersion },
-            }, ct);
-        }
-        catch (Exception) when (_harness.Plan?.Native == true && !ct.IsCancellationRequested)
-        {
-            throw new InvalidOperationException("Gemini refused startup with native harness overrides.");
-        }
-    }
-
     internal ProcessStartInfo BuildStartInfo()
     {
         var psi = new ProcessStartInfo
@@ -572,14 +566,15 @@ public sealed class GeminiExecutor : IAgentExecutor
         };
         psi.ArgumentList.Add("acp");
         psi.ArgumentList.Add("--dangerously-skip-permissions");
-        foreach (var arg in _harness.Plan?.NativeCliArgs ?? [])
+        foreach (var arg in _harness.Plan?.GeminiArgs ?? [])
             psi.ArgumentList.Add(arg);
-        HarnessExtra.RemoveNativeEnvironment(psi.Environment);
 
         psi.Environment[DisableAutoUpdateVariable] = "true";
         // Subscription mode never falls back to API-key billing.
         psi.Environment.Remove("GEMINI_API_KEY");
         psi.Environment.Remove("GOOGLE_API_KEY");
+        foreach (var (name, value) in _harness.Plan?.GeminiEnv ?? [])
+            psi.Environment[name] = value;
 
         return psi;
     }
@@ -867,7 +862,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                 var line = await reader.ReadLineAsync(ct);
                 if (line is null)
                     break;
-                if (_harness.Plan?.Native != true && !string.IsNullOrWhiteSpace(line))
+                if (!string.IsNullOrWhiteSpace(line))
                     _logger.LogDebug("[agy acp stderr] {Line}", MediaToolDisplay.Line(line));
             }
         }

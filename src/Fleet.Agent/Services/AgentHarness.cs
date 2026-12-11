@@ -14,7 +14,8 @@ namespace Fleet.Agent.Services;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Gemini without native tuning keeps its existing behavior and reports no plan SHA.
+/// Null <see cref="Plan"/> for gemini: the defaults apply to claude and codex only, and its
+/// heartbeats carry no sha.
 /// </para>
 /// <para>
 /// The input mirrors the orchestrator's <c>HarnessInputFor</c>: the same mode rule, the context window
@@ -37,11 +38,12 @@ public sealed class AgentHarness
     {
         _logger = logger;
         _input = InputFor(options, readEnv);
-        if (_input is null || (_input.Provider == AgentProviders.Gemini && !HarnessExtra.IsNative(_input.HarnessExtra)))
+        if (_input is null || (AgentProviders.Normalize(_input.Provider) == AgentProviders.Gemini && string.IsNullOrWhiteSpace(_input.HarnessExtra)))
             return;
 
         Plan = HarnessDefaults.Build(_input);
-        // Preserve legacy fallback. InputFor refuses malformed native fragments before building the plan.
+        // The same validator the orchestrator ran at save: a value this image no longer accepts is
+        // skipped as a whole and the mode defaults apply.
         if (Plan.ExtraState == HarnessDefaults.ExtraIgnored)
             logger.LogWarning("harnessExtra ignored, mode defaults apply: {Reason}", Plan.ExtraReason);
         foreach (var note in Plan.Notes)
@@ -60,7 +62,7 @@ public sealed class AgentHarness
     /// </summary>
     public bool FallBackWithoutExtras()
     {
-        if (_input is null || Plan?.Native != false || Plan.ExtraState != HarnessDefaults.ExtraApplied
+        if (_input is null || Plan?.ExtraState != HarnessDefaults.ExtraApplied
             || Interlocked.Exchange(ref _fellBack, 1) == 1)
             return false;
 
@@ -73,7 +75,7 @@ public sealed class AgentHarness
     }
 
     /// <summary>
-    /// The <see cref="HarnessDefaults.Build"/> input for this agent's config, or null for an unknown provider.
+    /// The <see cref="HarnessDefaults.Build"/> input for this agent's config, or null for gemini.
     /// </summary>
     public static HarnessInput? InputFor(AgentOptions options, Func<string, string?> readEnv)
     {
@@ -82,21 +84,6 @@ public sealed class AgentHarness
 
         var provider = AgentProviders.Normalize(options.Provider);
         var claude = provider == AgentProviders.Claude;
-        var extra = HarnessExtra.IsNative(options.HarnessExtra) ? null : options.HarnessExtra;
-        var state = readEnv(HarnessExtra.NativePlanStateEnv);
-        if (state is null)
-            throw new InvalidOperationException($"native_harness_plan_state_missing: {HarnessExtra.NativePlanStateEnv}");
-
-        var native = readEnv(HarnessExtra.NativeOverridesEnv);
-        if (state != HarnessExtra.NativePlanNone || native is not null)
-        {
-            if (!HarnessExtra.IsNative(native)
-                || !string.Equals(state, HarnessExtra.NativePlanState(provider, native), StringComparison.Ordinal)
-                || HarnessExtra.Parse(native, provider, false).Fault is not null)
-                throw new InvalidOperationException("native_harness_plan_invalid: provisioned state or overrides are invalid.");
-            extra = native;
-        }
-
         // Claude: ClaudeLocalModel.IsEnabled, the executor's own switch. Codex: the orchestrator writes
         // Agent:CodexOssBaseUrl only in local mode; a legacy Env Ref agent is cloud on both sides.
         var local = claude
@@ -112,7 +99,7 @@ public sealed class AgentHarness
             Local = local,
             ContextWindow = window,
             AllowedTools = options.AllowedTools,
-            HarnessExtra = extra,
+            HarnessExtra = options.HarnessExtra,
             LocalBaseUrl = local && claude ? options.AnthropicBaseUrl : null,
             Model = options.Model,
             Effort = options.Effort,

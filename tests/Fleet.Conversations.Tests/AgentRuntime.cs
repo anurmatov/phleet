@@ -1,9 +1,7 @@
-using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Configuration;
 using Fleet.Agent;
 using Fleet.Agent.Abstractions;
 using Fleet.Agent.Services;
-using Fleet.Shared;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -32,15 +30,6 @@ namespace Fleet.Conversations.Tests;
 /// </remarks>
 internal sealed class AgentRuntime : IAsyncDisposable
 {
-    // This test process hosts only synthetic agents with no native tuning. Match the
-    // orchestrator's startup environment without changing the production host graph.
-    [ModuleInitializer]
-    internal static void ProvisionTestAssembly()
-    {
-        Environment.SetEnvironmentVariable(HarnessExtra.NativeOverridesEnv, null);
-        Environment.SetEnvironmentVariable(HarnessExtra.NativePlanStateEnv, HarnessExtra.NativePlanNone);
-    }
-
     private readonly IHost _host;
 
     private AgentRuntime(IHost host, string workDir)

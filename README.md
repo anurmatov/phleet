@@ -109,12 +109,6 @@ Each has its own page. Chat, push notifications, secret placeholders, primary-hu
 - **Human input requests**, exact questions an agent can put to you: [docs/human-input-requests.md](docs/human-input-requests.md).
 - **Usage feed and the Usage page**, token use and provider-reported cost per agent, model and hour: [Usage feed](#usage-feed) below.
 
-### Native harness tuning
-
-Start `harnessExtra` with `# native-v1`. See the
-[Codex, Claude Code and Gemini examples](docs/providers/harness-defaults.md#native-tuning-for-codex-claude-code-and-gemini).
-Do not put secrets in this field.
-
 ### Usage feed
 
 Off by default. When it is on, each agent sends one row for every provider turn that reached its own result, with metadata only and no message text. The orchestrator forwards each row to an external usage receiver, and the dashboard's **Usage** page reads the receiver's bounded summary back. The receiver contract is `POST /api/usage` (`{"rows":[row]}`) and `GET /api/usage?from=&to=&metric=` (at most 168 hours, the top 20 groups, hourly UTC buckets).

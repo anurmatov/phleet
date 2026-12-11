@@ -11,7 +11,6 @@ env:
   Whisper__ServiceUrl=http://fleet-whisper:8080
   Tts__ServiceUrl=http://fleet-kokoro-tts:8880
   CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
-  FLEET_NATIVE_HARNESS_PLAN_STATE=none
 binds:
   ./workspaces/fleet-agent-local:/workspace
   ./workspaces/fleet-agent-local/.generated/projects:/app/projects:ro
@@ -45,8 +44,7 @@ POST /v1.41/containers/fleet-agent-local/start
     "GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==",
     "Whisper__ServiceUrl=http://fleet-whisper:8080",
     "Tts__ServiceUrl=http://fleet-kokoro-tts:8880",
-    "CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072",
-    "FLEET_NATIVE_HARNESS_PLAN_STATE=none"
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072"
   ],
   "ExposedPorts": {
     "8080/tcp": {}

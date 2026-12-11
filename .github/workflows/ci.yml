@@ -28,7 +28,6 @@ jobs:
       antigravity_cli: ${{ steps.filter.outputs.antigravity_cli }}
       codex_schema: ${{ steps.filter.outputs.codex_schema }}
       agent_image: ${{ steps.filter.outputs.agent_image }}
-      agent_mcp_e2e: ${{ steps.filter.outputs.agent_mcp_e2e }}
       minio_init: ${{ steps.filter.outputs.minio_init }}
     steps:
       - name: Checkout
@@ -42,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           all_true() {
-            for k in dotnet dashboard dashboard_proxy comms orchestrator_migrations memory whisper antigravity_cli codex_schema agent_image agent_mcp_e2e minio_init; do
+            for k in dotnet dashboard dashboard_proxy comms orchestrator_migrations memory whisper antigravity_cli codex_schema agent_image minio_init; do
               echo "$k=true" >> "$GITHUB_OUTPUT"
             done
           }
@@ -75,7 +74,6 @@ jobs:
           echo "antigravity_cli=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.Agent/(Prepare/|Services/Gemini)|tests/antigravity-cli/)')" >> "$GITHUB_OUTPUT"
           echo "codex_schema=$(has '^(Dockerfile|src/Fleet\.Agent/Services/Codex|src/Fleet\.Shared/Harness|tests/codex-harness-keys/)')" >> "$GITHUB_OUTPUT"
           echo "agent_image=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.(Agent|Shared|Contracts|Protocol|Journal\.Client|Conversations\.Contracts|SecretProxy)|tests/(secret-proxy|antigravity-cli)/)')" >> "$GITHUB_OUTPUT"
-          echo "agent_mcp_e2e=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.Agent/(Prepare/|Services/(Claude|Codex))|src/Fleet\.Shared\.Mcp/|src/Fleet\.SecretProxy/|tests/secret-proxy/)')" >> "$GITHUB_OUTPUT"
           echo "minio_init=$(has '^(deploy/comms-minio-init/|scripts/check-minio-init-deps\.sh)')" >> "$GITHUB_OUTPUT"
 
   build-and-test:
@@ -1131,13 +1129,11 @@ jobs:
 
       # The existing fixture needs a real daemon and the production renderer, not a local skip.
       - name: Setup .NET for native MCP fixture
-        if: needs.changes.outputs.agent_mcp_e2e == 'true'
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
 
       - name: Native MCP identity headers (pinned Claude and Codex)
-        if: needs.changes.outputs.agent_mcp_e2e == 'true'
         timeout-minutes: 20
         run: PROXY_IMAGE=fleet:secrets-ci AGENT_IMAGE=fleet:agent-ci bash tests/secret-proxy/mcp-headers.sh
 

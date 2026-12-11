@@ -127,13 +127,17 @@ Off by default. When it is on, each agent sends one row for every provider turn 
 
 ## Send a staged file to Telegram
 
-`send_media` is off by default. An operator can grant `mcp__local-media__send_media` to one bot agent
-and set `Telegram__MediaSendChatId` through that agent's Env Refs, then reprovision to apply both.
-The pinned chat must also be on the agent's current Telegram allowlist. The provider sees the
-tool only after the agent binds its own loopback listener and verifies its private Docker tmpfs.
+`send_media` is off by default. An operator can grant `mcp__local-media__send_media` to a bot agent
+and reprovision to apply the grant. The provider sees the tool only after the agent binds its own
+loopback listener and verifies its private Docker tmpfs.
+
+**Before upgrading from a fixed pin:** review the agent's Telegram allowlist and remove the obsolete
+`Telegram__MediaSendChatId` Env Ref. The old pin is ignored and existing grants can reach every chat
+on that agent's live allowlist. For narrower access, use a bot agent with a narrower allowlist or
+leave the grant disabled.
 
 Stage a file in `/dev/shm/agent-media-outbox` in that agent's container, then call the tool with its
-basename, the chat ID as a decimal string, and `photo`, `video`, `audio`, or `document`.
+basename, a required allowlisted `chat_id` as a decimal string (positive for a DM, negative for a group), and `photo`, `video`, `audio`, or `document`.
 The limit is 8 MiB; the tool checks the file format and leaves the source in place.
 If it returns `delivery_unknown`, check the chat before considering another send.
 

@@ -62,7 +62,6 @@ internal sealed class LocalMediaListener : IHostedService, IAsyncDisposable
     public async Task StartAsync(CancellationToken ct)
     {
         if (!_privateShm || !_agent.AllowedTools.Contains(SendMediaTool.Grant, StringComparer.OrdinalIgnoreCase) ||
-            !SendMediaTool.TryChat(_telegram.MediaSendChatId, out var pin) ||
             string.IsNullOrWhiteSpace(_telegram.BotToken))
             return;
         try
@@ -70,7 +69,7 @@ internal sealed class LocalMediaListener : IHostedService, IAsyncDisposable
             _bot = _botFactory();
             if (_bot is null) return;
             _outbox = OutboxFile.Open(_child);
-            var tool = new SendMediaTool(pin, _allowlist, _outbox, _bot, _fileOpened);
+            var tool = new SendMediaTool(_allowlist, _outbox, _bot, _fileOpened);
 
             var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions());
             // Do not enable HTTP request or tool diagnostics: arguments can contain file names.

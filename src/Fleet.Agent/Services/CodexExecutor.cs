@@ -937,7 +937,7 @@ public sealed class CodexExecutor : IAgentExecutor
         _ = ProviderChildProcess.PumpStderr(stderr, line =>
         {
             if (!string.IsNullOrWhiteSpace(line))
-                _logger.LogWarning("[codex stderr] {Line}", MediaToolDisplay.Line(line));
+                _logger.LogWarning("[codex stderr] {Line}", line);
         }, token);
 
         _threadId = null;
@@ -1220,7 +1220,7 @@ public sealed class CodexExecutor : IAgentExecutor
                 }
                 catch (JsonException ex)
                 {
-                    _logger.LogWarning(ex, "CodexExecutor: malformed JSON-RPC line from app-server: {Line}", MediaToolDisplay.Line(line));
+                    _logger.LogWarning(ex, "CodexExecutor: malformed JSON-RPC line from app-server: {Line}", line);
                     return;
                 }
 
@@ -1613,16 +1613,8 @@ public sealed class CodexExecutor : IAgentExecutor
             }
 
             case "mcpToolCall":
-            {
-                // A multipart send_message shows a placeholder for its arguments, decided before
-                // anything (summary, log preview, progress) is built from them (#660).
-                var tool = StringOf(item["tool"]);
-                var arguments = item["arguments"]?.ToJsonString();
-                if (MediaToolDisplay.IsSharedSendMessage(StringOf(item["server"]), tool)
-                    && MediaToolDisplay.IsSensitiveArguments(arguments))
-                    arguments = MediaToolDisplay.Placeholder;
-                return new ToolCall(tool, $"Using {tool ?? "mcp tool"}", arguments);
-            }
+                return new ToolCall(
+                    StringOf(item["tool"]), $"Using {StringOf(item["tool"]) ?? "mcp tool"}", item["arguments"]?.ToJsonString());
 
             case "dynamicToolCall":
                 return new ToolCall(

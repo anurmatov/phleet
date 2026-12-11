@@ -125,19 +125,18 @@ Off by default. When it is on, each agent sends one row for every provider turn 
 - **Rotating the bearer:** set the new token on the receiver and `USAGE_AUTH_TOKEN` together (the Credentials page masks it), then recreate the orchestrator. Until both match, rows are dropped and the page answers `usage_unavailable`. Do not print the token anywhere.
 - **Turning it off:** set `USAGE_ENABLED=false`, recreate the orchestrator and reprovision the agents. The receiver, its schema and the stored rows are untouched.
 
-## Send a photo with text to Telegram
+## Send a photo or file to Telegram
 
-A bot agent with the exact `mcp__fleet-telegram__send_message` grant can send one PNG or JPEG photo
-with text as a single rich message: call `send_message` with ordered `parts` instead of `text`.
+An agent with the `mcp__fleet-telegram__send_message` grant can upload any image or file to internal
+MinIO (`mc cp /path/to/file fleet/share/{agent}/{file}`) and attach it via `file_url`:
 
 ```json
-{"chat_id":"123456789","parts":[{"type":"text","text":"Before"},{"type":"file","kind":"photo","file_b64":"<base64>"},{"type":"text","text":"After"}]}
+{"chat_id":"123456789","file_url":"share/acto/chart.png","text":"Latest metrics"}
 ```
 
-- One photo part (at most 262144 bytes decoded) and up to seven text parts (4096 characters in total), in order; no `text`, `parse_mode` or `reply_to_message_id`.
-- `chat_id` is a decimal string on the agent's live allowlist, checked with the orchestrator right before each send. A wildcard grant is not enough; there is no new grant.
-- The result is `{"ok":true,"message_id":N}`, `telegram_rejected`, or `delivery_unknown` (check the chat before sending again; nothing is resent automatically).
-- **Before upgrading:** every agent that already holds the `send_message` grant can now send photos to the chats it is allowed to reach. Review those grants and allowlists.
+- `file_url` accepts a MinIO key (`share/...` or `fleet/share/...`), an internal MinIO URL (`http://fleet-minio:9000/share/...`), or the configured `Minio:PublicUrl`. Arbitrary external URLs and redirects are rejected.
+- `file_type` is optional (`auto` default, `photo` up to 10 MiB, or `document` up to 50 MiB). Auto mode sends `.png`/`.jpg`/`.jpeg`/`.webp` up to 10 MiB as a photo and everything else as a document.
+- `text` is attached as the caption when it fits within Telegram's 1024-character caption limit; longer text is sent as a follow-up message.
 
 The older `send_media` tool and its `/dev/shm` outbox are removed. A leftover `mcp__local-media__send_media` grant does nothing and stale `local-media` server entries are dropped from every provider's MCP configuration.
 

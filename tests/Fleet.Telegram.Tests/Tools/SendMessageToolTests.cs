@@ -27,10 +27,7 @@ public class SendMessageToolTests
 {
     private static SendMessageTool CreateTool(
         FakeBotClient agentBot,
-        FakeBotClient? fallbackBot = null,
-        StubToolAccess? access = null,
-        AgentCaller? caller = null,
-        string? formattingMode = null)
+        FakeBotClient? fallbackBot = null)
     {
         const string agentToken = "tok:agent";
         var factory = new BotClientFactory(
@@ -50,18 +47,14 @@ public class SendMessageToolTests
 
         var httpContext = new DefaultHttpContext();
         // The identity middleware does this in the service; a tool test stands in for it.
-        AgentCallerHttp.Set(httpContext, caller ?? new AgentCaller("testagent", AgentCallerKind.Agent));
-        if (formattingMode is not null)
-            httpContext.Request.QueryString = new QueryString($"?formatting_mode={formattingMode}");
+        AgentCallerHttp.Set(httpContext, new AgentCaller("testagent", AgentCallerKind.Agent));
         var accessor = Substitute.For<IHttpContextAccessor>();
         accessor.HttpContext.Returns(httpContext);
 
         // Receipts off: these tests cover the Bot API calls, ToolSendReceiptTests the receipts.
         var sender = new TelegramSender(new ToolSendReceiptPublisher(null, NullLogger<ToolSendReceiptPublisher>.Instance));
 
-        // The orchestrator allows every check unless a test says otherwise (#660).
-        return new SendMessageTool(factory, accessor, sender, access ?? new StubToolAccess(),
-            NullLogger<SendMessageTool>.Instance);
+        return new SendMessageTool(factory, accessor, sender, NullLogger<SendMessageTool>.Instance);
     }
 
     // ── Empty message ─────────────────────────────────────────────────────────
@@ -242,225 +235,22 @@ public class SendMessageToolTests
         Assert.Equal(77, captured!.ReplyParameters!.MessageId);
     }
 
-    // ── Test 11b: a verified agent's 403 is a definite rejection (#660) ───────
-    //
-    // Was FallbackBot_UsedOn403_FlagPresent, asserting ok:true and fallback:true: the notifier resent what
-    // the agent's own bot was refused. A verified agent's call never uses the notifier now, so the same
-    // 403 is the call's answer and the notifier receives nothing.
+    // ── Test 11b: 403 fallback-bot path preserved ─────────────────────────────
 
     [Fact]
-    public async Task AgentBot403_IsADefiniteRejection_TheNotifierIsNotUsed()
+    public async Task FallbackBot_UsedOn403_FlagPresent()
     {
         var agent = new FakeBotClient(_ =>
             throw new ApiRequestException("Forbidden: bot was blocked by the user", 403));
-        var notifierRequests = 0;
         var fallback = new FakeBotClient(_ =>
-        {
-            notifierRequests++;
-            return new Message { Id = 55, Chat = new Chat { Id = 1 } };
-        });
+            new Message { Id = 55, Chat = new Chat { Id = 1 } });
 
         var tool = CreateTool(agent, fallback);
         var json = await tool.SendAsync("123", "plain message");
         var doc = JsonDocument.Parse(json).RootElement;
 
-        Assert.False(doc.GetProperty("ok").GetBoolean());
-        Assert.Contains("Forbidden", doc.GetProperty("error").GetString());
-        Assert.False(doc.TryGetProperty("fallback", out _));
-        Assert.False(doc.TryGetProperty("confirmed_message_ids", out _));
-        Assert.Equal(0, notifierRequests);
-    }
-
-    [Fact]
-    public async Task AnAgentWithoutItsOwnBot_SendsNothing_NotEvenThroughTheNotifier()
-    {
-        var notifierRequests = 0;
-        var notifier = new FakeBotClient(_ => { notifierRequests++; return new Message { Id = 55, Chat = new Chat { Id = 1 } }; });
-        var access = new StubToolAccess();
-
-        var tool = CreateTool(new FakeBotClient(), notifier, access, new AgentCaller("agent-without-bot", AgentCallerKind.Agent));
-        var json = await tool.SendAsync("123", "hello");
-
-        Assert.Equal("""{"ok":false,"error":"bot_unavailable"}""", json);
-        Assert.Equal(0, notifierRequests);
-        Assert.Empty(access.Checks);
-    }
-
-    // ── #660: the live check before every attempt ─────────────────────────────
-
-    [Fact]
-    public async Task EveryChunk_IsCheckedLive_ImmediatelyBeforeItIsSent()
-    {
-        var order = new List<string>();
-        var access = new StubToolAccess { OnCheck = (_, _) => order.Add("check") };
-        var bot = new FakeBotClient(req =>
-        {
-            order.Add("send");
-            return new Message { Id = 100 + order.Count(o => o == "send"), Chat = new Chat { Id = 123 } };
-        });
-
-        var tool = CreateTool(bot, access: access);
-        var json = await tool.SendAsync("123", new string('a', 4000) + "\n" + new string('b', 4000));
-
-        Assert.True(JsonDocument.Parse(json).RootElement.GetProperty("ok").GetBoolean());
-        Assert.Equal(new[] { "check", "send", "check", "send" }, order);
-        Assert.All(access.Checks, c => Assert.Equal(("testagent", 123L), c));
-    }
-
-    [Theory]
-    [InlineData(TelegramToolAccessVerdict.Denied, "access_denied")]
-    [InlineData(TelegramToolAccessVerdict.Failed, "access_unverified")]
-    public async Task ARefusedFirstCheck_SendsNothing(TelegramToolAccessVerdict verdict, string code)
-    {
-        var sends = 0;
-        var bot = new FakeBotClient(_ => { sends++; return new Message { Id = 1, Chat = new Chat { Id = 123 } }; });
-
-        var tool = CreateTool(bot, access: new StubToolAccess(verdict));
-        var json = await tool.SendAsync("123", "hello");
-
-        Assert.Equal($$"""{"ok":false,"error":"{{code}}"}""", json);
-        Assert.Equal(0, sends);
-    }
-
-    [Theory]
-    [InlineData(TelegramToolAccessVerdict.Denied, "access_denied")]
-    [InlineData(TelegramToolAccessVerdict.Failed, "access_unverified")]
-    public async Task RevocationAfterChunkOne_ReturnsItsId_SendsNoChunkTwo_ReplaysNothing(
-        TelegramToolAccessVerdict later, string code)
-    {
-        var sent = new List<string>();
-        var bot = new FakeBotClient(req =>
-        {
-            sent.Add(((SendMessageRequest)req).Text);
-            return new Message { Id = 700 + sent.Count, Chat = new Chat { Id = 123 } };
-        });
-
-        var tool = CreateTool(bot, access: new StubToolAccess(TelegramToolAccessVerdict.Allowed, later));
-        var json = await tool.SendAsync("123", new string('a', 4000) + "\n" + new string('b', 4000));
-
-        Assert.Equal($$"""{"ok":false,"error":"{{code}}","confirmed_message_ids":[701]}""", json);
-        Assert.Single(sent);
-    }
-
-    [Fact]
-    public async Task ALaterChunkRejected_ReturnsTheConfirmedIds_InOrder()
-    {
-        var sends = 0;
-        var bot = new FakeBotClient(req =>
-        {
-            if (++sends == 3) throw new ApiRequestException("Bad Request: synthetic failure", 400);
-            return new Message { Id = 800 + sends, Chat = new Chat { Id = 123 } };
-        });
-
-        var tool = CreateTool(bot);
-        var json = await tool.SendAsync("123",
-            new string('a', 4000) + "\n" + new string('b', 4000) + "\n" + new string('c', 4000));
-
-        Assert.Equal("""{"ok":false,"error":"Bad Request: synthetic failure","confirmed_message_ids":[801,802]}""", json);
-        Assert.Equal(3, sends);
-    }
-
-    [Fact]
-    public async Task TheReplyNotFoundResend_IsCheckedLiveToo()
-    {
-        var sends = 0;
-        var bot = new FakeBotClient(req =>
-        {
-            sends++;
-            if (((SendMessageRequest)req).ReplyParameters is not null)
-                throw new ApiRequestException("Bad Request: message to be replied not found", 400);
-            return new Message { Id = 9, Chat = new Chat { Id = 123 } };
-        });
-
-        // Allowed for the first attempt, refused for the standalone resend.
-        var tool = CreateTool(bot, access: new StubToolAccess(TelegramToolAccessVerdict.Allowed, TelegramToolAccessVerdict.Denied));
-        var json = await tool.SendAsync("123", "hello", reply_to_message_id: 5);
-
-        Assert.Equal("""{"ok":false,"error":"access_denied"}""", json);
-        Assert.Equal(1, sends);
-    }
-
-    [Fact]
-    public async Task TheFormatFallback_IsCheckedLiveToo()
-    {
-        var sends = 0;
-        var bot = new FakeBotClient(req =>
-        {
-            sends++;
-            if (((SendMessageRequest)req).ParseMode == ParseMode.Html)
-                throw new ApiRequestException("Bad Request: can't parse entities in the message", 400);
-            return new Message { Id = 9, Chat = new Chat { Id = 123 } };
-        });
-
-        var tool = CreateTool(bot, access: new StubToolAccess(TelegramToolAccessVerdict.Allowed, TelegramToolAccessVerdict.Failed));
-        var json = await tool.SendAsync("123", "**verdict**: success");
-
-        Assert.Equal("""{"ok":false,"error":"access_unverified"}""", json);
-        Assert.Equal(1, sends);
-    }
-
-    [Fact]
-    public async Task RichMode_ARejectedRichSend_FallsBackToHtml_AfterAnotherCheck()
-    {
-        var access = new StubToolAccess();
-        var bot = new FakeBotClient(req => req is SendRichMessageRequest
-            ? throw new ApiRequestException("Bad Request: rich messages are not available", 400)
-            : new Message { Id = 31, Chat = new Chat { Id = 123 } });
-
-        var tool = CreateTool(bot, access: access, formattingMode: "2");
-        var json = await tool.SendAsync("123", "**bold** move");
-
-        Assert.Equal("""{"ok":true,"message_id":31,"rich_fallback":true}""", json);
-        Assert.Equal(2, access.Checks.Count);
-    }
-
-    [Fact]
-    public async Task RichMode_AnAmbiguousRichFailure_IsNotResentInAnotherFormat()
-    {
-        var requests = new List<object>();
-        var bot = new FakeBotClient(req =>
-        {
-            requests.Add(req);
-            return new RequestException("Bot API Request timed out", new TaskCanceledException());
-        });
-
-        var tool = CreateTool(bot, formattingMode: "2");
-        var json = await tool.SendAsync("123", "**bold** move");
-
-        Assert.Equal("""{"ok":false,"error":"delivery_unknown"}""", json);
-        Assert.IsType<SendRichMessageRequest>(Assert.Single(requests));
-    }
-
-    [Fact]
-    public async Task AServiceCaller_KeepsTheNotifier_AndIsNotChecked()
-    {
-        var access = new StubToolAccess(TelegramToolAccessVerdict.Denied);
-        SendMessageRequest? captured = null;
-        var notifier = new FakeBotClient(req =>
-        {
-            captured = (SendMessageRequest)req;
-            return new Message { Id = 12, Chat = new Chat { Id = 123 } };
-        });
-
-        var tool = CreateTool(new FakeBotClient(), notifier, access, new AgentCaller("operator", AgentCallerKind.Service));
-        var json = await tool.SendAsync("123", "hello world");
-
-        Assert.Equal("""{"ok":true,"message_id":12}""", json);
-        Assert.Equal("hello world", captured!.Text);
-        Assert.Empty(access.Checks);
-    }
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("  ")]
-    public async Task WithoutParts_AMissingOrEmptyText_KeepsTodaysError(string? text)
-    {
-        var access = new StubToolAccess();
-        var tool = CreateTool(new FakeBotClient(), access: access);
-
-        Assert.Equal("""{"ok":false,"error":"empty message"}""", await tool.SendAsync("123", text));
-        Assert.Empty(access.Checks);
+        Assert.True(doc.GetProperty("ok").GetBoolean());
+        Assert.True(doc.GetProperty("fallback").GetBoolean());
     }
 
     // ── Test 11c: format_fallback distinct from fallback/reply_fallback ────────
@@ -549,34 +339,4 @@ internal sealed class FakeBotClient : ITelegramBotClient
 
     public Task DownloadFile(global::Telegram.Bot.Types.TGFile file, Stream destination,
         CancellationToken cancellationToken = default) => Task.CompletedTask;
-}
-
-/// <summary>
-/// The orchestrator's live answer (#660), scripted: the given verdicts in order, the last one repeating;
-/// none at all means every check is allowed. Records every check.
-/// </summary>
-internal sealed class StubToolAccess(params TelegramToolAccessVerdict[] verdicts) : ITelegramToolAccess
-{
-    private readonly List<(string Agent, long ChatId)> _checks = [];
-
-    public Action<string, long>? OnCheck { get; init; }
-
-    public IReadOnlyList<(string Agent, long ChatId)> Checks
-    {
-        get { lock (_checks) return _checks.ToList(); }
-    }
-
-    public Task<TelegramToolAccessVerdict> CheckAsync(string agent, long chatId, CancellationToken ct)
-    {
-        int index;
-        lock (_checks)
-        {
-            _checks.Add((agent, chatId));
-            index = _checks.Count - 1;
-        }
-        OnCheck?.Invoke(agent, chatId);
-        return Task.FromResult(verdicts.Length == 0
-            ? TelegramToolAccessVerdict.Allowed
-            : verdicts[Math.Min(index, verdicts.Length - 1)]);
-    }
 }

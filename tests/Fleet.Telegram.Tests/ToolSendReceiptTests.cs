@@ -191,53 +191,31 @@ public sealed class ToolSendReceiptTests
 
     // ── what is never reported (AC6, MUST NOT 3) ─────────────────────────────
 
-    /// <summary>
-    /// The notifier bot is not in the agent's conversation: its send publishes nothing. Since #660 only
-    /// <c>send_to_ceo</c> falls back to it; a verified agent's <c>send_message</c> 403 is the answer, and the
-    /// refused send publishes nothing either.
-    /// </summary>
+    /// <summary>The notifier bot is not in the agent's conversation: its send publishes nothing.</summary>
     [Fact]
     public async Task A_fallback_bot_send_publishes_no_receipt()
     {
-        var notifierSends = 0;
-        var notifier = new FakeBotClient(req =>
-        {
-            notifierSends++;
-            return Accepted((SendMessageRequest)req, 55, GroupChatId, ChatType.Supergroup);
-        });
+        var notifier = new FakeBotClient(req => Accepted((SendMessageRequest)req, 55, GroupChatId, ChatType.Supergroup));
         await using var rig = new Rig(
             new FakeBotClient(_ => throw new ApiRequestException("Forbidden: bot was kicked from the group chat", 403)),
             notifier, start: false);
 
-        var json = await rig.SendToCeo(GroupChatId).SendAsync("plain message");
+        var json = await rig.SendMessage().SendAsync(GroupChatId.ToString(), "plain message");
+
         Assert.True(Ok(json));
         Assert.True(Json(json).GetProperty("fallback").GetBoolean());
-        Assert.Equal(1, notifierSends);
-
-        Assert.False(Ok(await rig.SendMessage().SendAsync(GroupChatId.ToString(), "plain message")));
-        Assert.Equal(1, notifierSends);
-
         Assert.Equal(0, rig.Publisher.Pending);
         Assert.Equal(0, rig.Publisher.Counters.Dropped);
     }
 
     [Fact]
-    public async Task An_agent_without_its_own_bot_sends_nothing_with_send_message_and_publishes_no_receipt()
+    public async Task An_agent_without_its_own_bot_sends_through_the_notifier_and_publishes_no_receipt()
     {
-        var notifierSends = 0;
-        var notifier = new FakeBotClient(req =>
-        {
-            notifierSends++;
-            return Accepted((SendMessageRequest)req, 56, DmChatId, ChatType.Private);
-        });
+        var notifier = new FakeBotClient(req => Accepted((SendMessageRequest)req, 56, DmChatId, ChatType.Private));
         await using var rig = new Rig(new FakeBotClient(), notifier, agentHasOwnBot: false, start: false);
 
-        Assert.Equal("""{"ok":false,"error":"bot_unavailable"}""",
-            await rig.SendMessage().SendAsync(DmChatId.ToString(), "hello"));
-        Assert.Equal(0, notifierSends);
-
+        Assert.True(Ok(await rig.SendMessage().SendAsync(DmChatId.ToString(), "hello")));
         Assert.True(Ok(await rig.SendToCeo(DmChatId).SendAsync("hello")));
-        Assert.Equal(1, notifierSends);
 
         Assert.Equal(0, rig.Publisher.Pending);
     }
@@ -346,7 +324,7 @@ public sealed class ToolSendReceiptTests
 
         var factory = AgentFactory(new FakeBotClient(req => Accepted((SendMessageRequest)req, 1, DmChatId, ChatType.Private)));
         var tool = new SendMessageTool(factory, Accessor(), provider.GetRequiredService<TelegramSender>(),
-            new StubToolAccess(), NullLogger<SendMessageTool>.Instance);
+            NullLogger<SendMessageTool>.Instance);
 
         Assert.True(Ok(await tool.SendAsync(DmChatId.ToString(), "hello")));
         Assert.Equal(0, publisher.Pending);
@@ -539,7 +517,7 @@ public sealed class ToolSendReceiptTests
         public ToolSendReceiptPublisher Publisher { get; }
 
         public SendMessageTool SendMessage() =>
-            new(_factory, _accessor, _sender, new StubToolAccess(), NullLogger<SendMessageTool>.Instance);
+            new(_factory, _accessor, _sender, NullLogger<SendMessageTool>.Instance);
 
         public SendToCeoTool SendToCeo(long ceoChatId)
         {

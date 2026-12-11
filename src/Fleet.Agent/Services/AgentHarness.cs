@@ -38,7 +38,7 @@ public sealed class AgentHarness
     {
         _logger = logger;
         _input = InputFor(options, readEnv);
-        if (_input is null)
+        if (_input is null || (AgentProviders.Normalize(_input.Provider) == AgentProviders.Gemini && string.IsNullOrWhiteSpace(_input.HarnessExtra)))
             return;
 
         Plan = HarnessDefaults.Build(_input);

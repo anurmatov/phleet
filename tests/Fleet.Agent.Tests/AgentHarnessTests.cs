@@ -182,12 +182,13 @@ public sealed class AgentHarnessTests
     // ── AC-X6: the started sha on every heartbeat ──────────────────────────────────────────────────
 
     [Theory]
-    [InlineData("claude", true)]
-    [InlineData("codex", true)]
-    [InlineData("gemini", true)]
-    public async Task Heartbeat_CarriesThePlanSha_OnlyWhenThereIsAPlan(string provider, bool expected)
+    [InlineData("claude", null, true)]
+    [InlineData("codex", null, true)]
+    [InlineData("gemini", null, false)]
+    [InlineData("gemini", "--disable-telemetry", true)]
+    public async Task Heartbeat_CarriesThePlanSha_OnlyWhenThereIsAPlan(string provider, string? extra, bool expected)
     {
-        var options = Options(provider, o => o.ShortName = "agent1");
+        var options = Options(provider, o => { o.ShortName = "agent1"; o.HarnessExtra = extra; });
         var harness = Create(options).Harness;
         await using var executor = new MidTurnIsolationTests.ControlledExecutor(MidTurnInjectionStatus.Injected);
         var manager = MidTurnIsolationTests.Manager(provider, executor);

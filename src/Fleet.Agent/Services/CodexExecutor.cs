@@ -167,7 +167,7 @@ public sealed class CodexExecutor : IAgentExecutor
         _promptBuilder = promptBuilder;
         _logger = logger;
         _usage = usage;
-        _harness = harness ?? new AgentHarness(_config, environmentReader ?? Environment.GetEnvironmentVariable, logger);
+        _harness = harness ?? new AgentHarness(_config, Environment.GetEnvironmentVariable, logger);
         _normalizedAttachmentDir = Path.GetFullPath(telegramConfig.Value.AttachmentDir);
         _processStarter = processStarter;
 
@@ -771,6 +771,7 @@ public sealed class CodexExecutor : IAgentExecutor
             {
                 bool b => JsonValue.Create(b),
                 int i => JsonValue.Create(i),
+                long i => JsonValue.Create(i),
                 string str => JsonValue.Create(str),
                 _ => throw new ArgumentException($"Unsupported harness setting type {setting.Value.GetType().Name}."),
             };
@@ -844,6 +845,8 @@ public sealed class CodexExecutor : IAgentExecutor
         return inputs;
     }
 
+    private bool HasNativeOverrides => _harness.Plan?.Native == true;
+
     private async Task EnsureProcessReadyAsync(CancellationToken ct)
     {
         // Backstop only — the daemon and CLI hosts refuse to start on this fault, so in a
@@ -875,6 +878,12 @@ public sealed class CodexExecutor : IAgentExecutor
 
                 return;
             }
+            catch (RpcErrorException ex) when (HasNativeOverrides && !ex.IsAuthFailure
+                && ex.Method is "thread/start" or "thread/resume")
+            {
+                await StopInternalAsync();
+                throw;
+            }
             catch (Exception ex)
             {
                 lastError = ex;
@@ -892,6 +901,7 @@ public sealed class CodexExecutor : IAgentExecutor
     {
         var psi = ProviderChildProcess.CreateStartInfo(CodexBin, _config.WorkDir);
         psi.Arguments = "app-server --listen stdio://";
+        HarnessExtra.RemoveNativeEnvironment(psi.Environment);
 
         // D5.5, for every model: codex runs a root shell for the model, so a key in its
         // environment is one `env` call from the transcript. entrypoint.sh already unset these
@@ -933,9 +943,11 @@ public sealed class CodexExecutor : IAgentExecutor
         var writer = _notificationChannel.Writer;
         var token = _readerCts.Token;
         _ = Task.Run(() => ReadStdoutAsync(stdout, writer, pending, token));
+        // Codex may echo a rejected native config value in its diagnostics. Drain, but do
+        // not log raw app-server stderr when it has received a native plan.
         _ = ProviderChildProcess.PumpStderr(stderr, line =>
         {
-            if (!string.IsNullOrWhiteSpace(line))
+            if (!HasNativeOverrides && !string.IsNullOrWhiteSpace(line))
                 _logger.LogWarning("[codex stderr] {Line}", line);
         }, token);
 
@@ -1146,7 +1158,7 @@ public sealed class CodexExecutor : IAgentExecutor
             response = await SendRequestAsync(
                 "thread/resume", BuildThreadParams(baseInstructions, hostedEndpoint, threadId), ct);
         }
-        catch (RpcErrorException ex) when (!ex.IsAuthFailure)
+        catch (RpcErrorException ex) when (!ex.IsAuthFailure && (!HasNativeOverrides || ex.IsSessionError))
         {
             return $"thread/resume: {ex.Message}";
         }
@@ -1219,7 +1231,10 @@ public sealed class CodexExecutor : IAgentExecutor
                 }
                 catch (JsonException ex)
                 {
-                    _logger.LogWarning(ex, "CodexExecutor: malformed JSON-RPC line from app-server: {Line}", line);
+                    if (HasNativeOverrides)
+                        _logger.LogWarning("CodexExecutor: malformed JSON-RPC line from app-server");
+                    else
+                        _logger.LogWarning(ex, "CodexExecutor: malformed JSON-RPC line from app-server: {Line}", line);
                     return;
                 }
 
@@ -1293,6 +1308,16 @@ public sealed class CodexExecutor : IAgentExecutor
             // Full error logging and G6 classification happen in the caller catch blocks.
             if (rpcError.IsAuthFailure)
                 RequestRestart();
+            if (HasNativeOverrides && method is "thread/start" or "thread/resume")
+            {
+                // Keep only trusted classifications, not the app-server's text or data.
+                throw new RpcErrorException(method, rpcError.Code, "Codex refused the thread with native harness overrides.", null)
+                {
+                    ErrorCode = rpcError.IsAuthFailure ? "Auth" : rpcError.IsSessionError ? "NotFound" : null,
+                    StatusCode = rpcError.IsAuthFailure ? 401 : null,
+                    Action = rpcError.IsAuthFailure ? "relogin" : null,
+                };
+            }
             throw rpcError;
         }
 

@@ -207,11 +207,18 @@ on reprovision so Claude CLI compacts before the server's limit; cloud agents ne
 
 ### Harness defaults and `harnessExtra` (#460)
 
+The first line `# native-v1` selects the configured harness's native mode.
+`# codex-native-v1` remains a Codex-only alias. Provisioning owns both reserved startup slots:
+`FLEET_NATIVE_HARNESS_PLAN_STATE` and `FLEET_CODEX_NATIVE_OVERRIDES`. Neither comes from
+workspace settings or Env Refs. Keep the CLI and Codex manifest classifications in sync with
+the pins. The required CI job exercises the real print, app-server and ACP paths.
+
+
 `HarnessDefaults.Build` (`src/Fleet.Shared/`) is the only code that computes per-mode Codex and Claude
 Code settings (MUST NOT compute them anywhere else). The one per-agent override is `harnessExtra`
 (REST `harnessExtra` on `GET`/`PUT /api/agents/{name}/config` and `POST /api/agents`; MCP
 `harness_extra` on `update_agent_config` and `create_agent`; nullable `agents.harness_extra`, migration
-`AddAgentHarnessExtra`): claude and codex only, an **allowlist** with typed ranges in
+`AddAgentHarnessExtra`): claude and codex only, with a legacy **allowlist** and typed ranges in
 `HarnessExtra.cs`, checked on every write against the resulting provider and mode, `""` clears,
 applies on reprovision. No `--tools` by default (every built-in kept); a `harnessExtra` `--tools` line is
 the one explicit narrowing (kept set + AllowedTools built-ins + named). `GET

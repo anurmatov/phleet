@@ -223,7 +223,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
             while (attempt < 2)
             {
                 attempt++;
-                EnsureProcess();
+                await EnsureProcessAsync(ct);
 
                 // Built after the start, and again when a failed resume has turned this start into
                 // a new session: only then is it known whether the first-turn line belongs here.
@@ -1152,7 +1152,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
 
     // --- Process lifecycle ---
 
-    private void EnsureProcess()
+    private async Task EnsureProcessAsync(CancellationToken ct)
     {
         if (_process is not null && !_process.HasExited)
             return;
@@ -1173,11 +1173,20 @@ public sealed class ClaudeExecutor : IAgentExecutor
         var systemPromptFile = _promptBuilder.WriteSystemPromptFile();
         var resumeId = DecideSession(File.ReadAllText(systemPromptFile));
 
-        var args = BuildArgs(resumeId, systemPromptFile);
-        _logger.LogInformation("Starting persistent claude process: {Args}", args);
-
+        var args = BuildArgumentTokens(resumeId, systemPromptFile);
         var psi = ProviderChildProcess.CreateStartInfo("claude", _config.WorkDir);
-        psi.Arguments = args;
+        if (_harness.Plan?.Native == true)
+        {
+            _logger.LogInformation("Starting persistent claude process with native harness overrides");
+            foreach (var token in args) psi.ArgumentList.Add(token.Value);
+            foreach (var token in _harness.Plan.NativeCliArgs) psi.ArgumentList.Add(token);
+        }
+        else
+        {
+            psi.Arguments = FormatArgs(args);
+            _logger.LogInformation("Starting persistent claude process: {Args}", psi.Arguments);
+        }
+        HarnessExtra.RemoveNativeEnvironment(psi.Environment);
 
         // #460: the plan's env on the child only — the local-model entries (#340 D2) and the mode
         // defaults. Cloud adds only CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC.
@@ -1203,7 +1212,37 @@ public sealed class ClaudeExecutor : IAgentExecutor
 
         // Read stderr in background for logging (lives for process lifetime)
         _ = ProviderChildProcess.PumpStderr(
-            _process.StandardError, line => _logger.LogWarning("[claude stderr] {Line}", line));
+            _process.StandardError, line =>
+            {
+                if (_harness.Plan?.Native != true) _logger.LogWarning("[claude stderr] {Line}", line);
+            });
+
+        if (_harness.Plan?.Native == true)
+        {
+            // Ask the real stream-json CLI to acknowledge startup before sending a user prompt.
+            // A CLI that rejects its argv cannot acknowledge. Never include its diagnostics.
+            try
+            {
+                using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                startup.CancelAfter(TimeSpan.FromSeconds(30));
+                await WriteStdinLineAsync(
+                    """{"type":"control_request","request_id":"fleet-native-init","request":{"subtype":"initialize"}}""",
+                    startup.Token);
+                var response = await _process.StandardOutput.ReadLineAsync(startup.Token);
+                if (response is null) throw new InvalidOperationException();
+                using var doc = JsonDocument.Parse(response);
+                if (!doc.RootElement.TryGetProperty("response", out var ack)
+                    || ack.GetProperty("request_id").GetString() != "fleet-native-init"
+                    || ack.GetProperty("subtype").GetString() != "success")
+                    throw new InvalidOperationException();
+            }
+            catch
+            {
+                await KillProcessAsync();
+                ct.ThrowIfCancellationRequested();
+                throw new InvalidOperationException("Claude refused startup with native harness overrides.");
+            }
+        }
 
         // Start continuous stdout reader — all NDJSON events flow through the channel
         // so stale between-turn events never corrupt the next turn's read loop.
@@ -1467,56 +1506,45 @@ public sealed class ClaudeExecutor : IAgentExecutor
         }
     }
 
-    private string BuildArgs(string? resumeSessionId, string systemPromptFile)
+    private string BuildArgs(string? resumeSessionId, string systemPromptFile) =>
+        FormatArgs(BuildArgumentTokens(resumeSessionId, systemPromptFile));
+
+    private static string FormatArgs(IEnumerable<(string Value, bool Quote)> args) =>
+        string.Join(' ', args.Select(a => a.Quote ? $"\"{EscapeArg(a.Value)}\"" : a.Value));
+
+    private List<(string Value, bool Quote)> BuildArgumentTokens(string? resumeSessionId, string systemPromptFile)
     {
-        var sb = new StringBuilder();
-
-        sb.Append("-p ");
-
-        if (resumeSessionId is not null)
-            sb.Append($"--resume \"{EscapeArg(resumeSessionId)}\" ");
-
-        sb.Append("--input-format stream-json --output-format stream-json --verbose ");
-
-        if (_config.AllowedTools.Count > 0)
+        var args = new List<(string Value, bool Quote)>();
+        void Flag(string name, string? value = null, bool quote = false)
         {
-            var tools = string.Join(",", _config.AllowedTools);
-            sb.Append($"--allowedTools \"{tools}\" ");
+            args.Add((name, false));
+            if (value is not null) args.Add((value, quote));
         }
 
-        sb.Append($"--model {_config.Model} ");
-        sb.Append($"--max-turns {_config.MaxTurns} ");
-        sb.Append($"--permission-mode {_config.PermissionMode} ");
+        Flag("-p");
+        if (resumeSessionId is not null) Flag("--resume", resumeSessionId, quote: true);
+        Flag("--input-format", "stream-json");
+        Flag("--output-format", "stream-json");
+        Flag("--verbose");
+        if (_config.AllowedTools.Count > 0) Flag("--allowedTools", string.Join(",", _config.AllowedTools), quote: true);
+        Flag("--model", _config.Model);
+        Flag("--max-turns", _config.MaxTurns.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Flag("--permission-mode", _config.PermissionMode);
 
-        // #349: local mode owns its own effort vocabulary and default (null → xhigh, off → no
-        // flag). The cloud branch below stays byte-identical to today.
         var localMode = ClaudeLocalModel.IsEnabled(_config.Provider, _config.AnthropicBaseUrl);
-        var effortArgument = localMode
-            ? ClaudeLocalModel.EffortArgument(_config.Effort)
-            : (string.IsNullOrWhiteSpace(_config.Effort) ? null : _config.Effort);
-        if (effortArgument is not null)
-            sb.Append($"--effort {effortArgument} ");
+        var effort = localMode ? ClaudeLocalModel.EffortArgument(_config.Effort)
+            : string.IsNullOrWhiteSpace(_config.Effort) ? null : _config.Effort;
+        if (effort is not null) Flag("--effort", effort);
+        if (!string.IsNullOrWhiteSpace(_config.JsonSchema)) Flag("--json-schema", _config.JsonSchema, quote: true);
+        if (!string.IsNullOrWhiteSpace(_config.AgentsJson)) Flag("--agents", _config.AgentsJson, quote: true);
 
-        if (!string.IsNullOrWhiteSpace(_config.JsonSchema))
-            sb.Append($"--json-schema \"{EscapeArg(_config.JsonSchema)}\" ");
-
-        if (!string.IsNullOrWhiteSpace(_config.AgentsJson))
-            sb.Append($"--agents \"{EscapeArg(_config.AgentsJson)}\" ");
-
-        // Load MCP config from workspace if it exists, without the retired local-media server (#648)
         if (McpConfigPath() is { } mcpConfigPath)
-        {
-            sb.Append($"--mcp-config \"{EscapeArg(mcpConfigPath)}\" ");
-        }
+            Flag("--mcp-config", mcpConfigPath, quote: true);
 
-        sb.Append($"--append-system-prompt-file \"{EscapeArg(systemPromptFile)}\" ");
-
-        // #460: the harness plan's arguments, last. A flag's value is always its own quoted token,
-        // so a variadic flag (--tools, --disallowedTools) ends at the next flag.
+        Flag("--append-system-prompt-file", systemPromptFile, quote: true);
         foreach (var arg in _harness.Plan?.ClaudeArgs ?? [])
-            sb.Append(arg.StartsWith('-') ? $"{arg} " : $"\"{EscapeArg(arg)}\" ");
-
-        return sb.ToString().TrimEnd();
+            args.Add((arg, !arg.StartsWith('-')));
+        return args;
     }
 
     /// <summary>

@@ -116,8 +116,37 @@ models included (#465); a stored one opens in that custom input until someone pi
 
 ## `harnessExtra`
 
+### Native tuning for Codex, Claude Code and Gemini
+
+Start `harnessExtra` with `# native-v1`, then use a single assignment per line. Examples:
+
+| Harness | Example assignment | Delivery |
+|---|---|---|
+| Codex | `model_verbosity = "low"` | Typed thread config on start and resume, not root TOML |
+| Claude Code | `--max-budget-usd=1` | Discrete arguments in the existing print/stream-json process |
+| Gemini | `--disable-telemetry=true` | The credential-free ACP startup checks argv before any prompt |
+
+The Codex-only `# codex-native-v1` marker still works. Native mode cannot mix with legacy
+syntax. The existing write permissions and field limits apply. The checked-in policies classify
+pinned keys and aliases, refuse managed controls, and validate scalar forms. Gemini's
+telemetry option can turn it off but not on. Do not put secrets in this field.
+
+The authenticated dashboard editor sees the raw draft; the preview shows names, masked values
+and plan drift. A conflicting write means the saved provider, local URL or draft changed:
+read the latest configuration before resubmitting.
+
+The running image requires `FLEET_NATIVE_HARNESS_PLAN_STATE`. The compatible orchestrator
+provides `none` or `required:<provider>:<sha256>` for the exact saved fragment. Workspace
+settings and Env Refs cannot supply either startup slot. Missing, invalid or inconsistent state
+refuses startup before a provider is launched. Native failures do not retry with legacy defaults.
+
+Follow the [mixed-version release gate](../pr-acceptance.md#native-harness-mixed-version-release-gate)
+before any separately authorized reprovision or rollback.
+
+### Legacy override syntax
+
 One nullable `text` column (`agents.harness_extra`), at most 4,096 characters and 50 lines. Claude and
-codex only; gemini refuses a non-empty value with `unsupported_provider`.
+Codex accept legacy syntax; Gemini requires the native marker for a non-empty value.
 
 | surface | name |
 |---|---|
@@ -172,7 +201,7 @@ line that leaves out `Workflow`. While the effective built-ins still include `Wo
 line, or `Workflow` named on it or in `AllowedTools`), the plan carries a note saying so. It is a note,
 never a refusal.
 
-**At start.** The agent re-runs the same validator. A stored value that no longer passes (for example a
+**Legacy startup.** The agent re-runs the same validator. A legacy value that no longer passes (for example a
 newer image with a narrower allowlist) is skipped as a whole with one WARN, the agent starts on the mode
 defaults, and the view shows `ignored` with the reason. Provisioning logs the same WARN once. If the
 Claude CLI exits before its `system/init` while an extra is applied, the executor starts it once more on
@@ -185,7 +214,7 @@ Read-only, unauthenticated like `GET /api/agents/{name}/config`.
 
 | field | meaning |
 |---|---|
-| `provider`, `mode` | `claude`/`codex`, `cloud`/`local` |
+| `provider`, `mode` | `claude`/`codex`/`gemini`, `cloud`/`local` |
 | `codex.configToml` | the exact bytes of the generated `codex-root.toml` |
 | `codex.threadConfig` | the thread `config` entries, typed |
 | `claude.args`, `claude.env` | the appended arguments and the child env; `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` shown as `***` |

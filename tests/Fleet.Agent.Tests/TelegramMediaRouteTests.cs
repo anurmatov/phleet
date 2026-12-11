@@ -941,7 +941,7 @@ public sealed class TelegramMediaRouteTests : IDisposable
         var wrapped = Microsoft.Extensions.Options.Options.Create(options);
         var executor = new ClaudeExecutor(wrapped, NullLogger<ClaudeExecutor>.Instance,
             new PromptBuilder(wrapped, NullLogger<PromptBuilder>.Instance),
-            new AgentHarness(options, _ => null, NullLogger.Instance));
+            new AgentHarness(options, Environment.GetEnvironmentVariable, NullLogger.Instance));
 
         var args = executor.BuildArgsForTests();
 
@@ -973,7 +973,7 @@ public sealed class TelegramMediaRouteTests : IDisposable
         var wrapped = Microsoft.Extensions.Options.Options.Create(options);
         var executor = new ClaudeExecutor(wrapped, NullLogger<ClaudeExecutor>.Instance,
             new PromptBuilder(wrapped, NullLogger<PromptBuilder>.Instance),
-            new AgentHarness(options, _ => null, NullLogger.Instance));
+            new AgentHarness(options, Environment.GetEnvironmentVariable, NullLogger.Instance));
 
         var args = executor.BuildArgsForTests();
 

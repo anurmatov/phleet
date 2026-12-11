@@ -67,8 +67,9 @@ test('claude lines: flags with their values, a removed default shown, env overri
 })
 
 test('placeholders are provider-specific', () => {
-  assert.match(harnessExtraPlaceholder('codex'), /tool_output_token_limit = 12000/)
-  assert.match(harnessExtraPlaceholder('claude'), /--disallowedTools WebSearch/)
+  assert.equal(harnessExtraPlaceholder('codex'), '# native-v1\nmodel_verbosity = "low"')
+  assert.equal(harnessExtraPlaceholder('claude'), '# native-v1\n--max-budget-usd=1')
+  assert.equal(harnessExtraPlaceholder('gemini'), '# native-v1\n--disable-telemetry=true')
 })
 
 test('rendered block: masked credentials, overrides, both shas, the badge and the ignored reason', async () => {
@@ -99,4 +100,9 @@ test('rendered block: masked credentials, overrides, both shas, the badge and th
     assert.ok(ignored.includes('Extra harness settings ignored: harnessExtra line 1:'))
     assert.match(ignored, /extra <strong>ignored<\/strong>/)
   } finally { await server.close() }
+})
+
+test('native preview shows masked tuning, never the draft', () => {
+  const h = { ...codexCloud, codex: { ...codexCloud.codex!, threadConfig: { model_verbosity: '***' } } }
+  assert.deepEqual(codexLines(h).thread, [{ text: 'model_verbosity = "***"', override: false }])
 })

@@ -255,7 +255,7 @@ internal static class AgentConfigFiles
             && journal?.ReadToken is null
             && !codexLocal
             && !HasTelegramBot(agent)
-            && agent.HarnessExtra is null
+            && (agent.HarnessExtra is null || HarnessExtra.IsNative(agent.HarnessExtra))
             && chat is null
             && !mappedMcpHeaders)
             return json;
@@ -294,7 +294,7 @@ internal static class AgentConfigFiles
 
         // #460: written only when set, so every agent without the field keeps its bytes and an older
         // agent image ignores the unknown key.
-        if (agent.HarnessExtra is not null)
+        if (agent.HarnessExtra is not null && !HarnessExtra.IsNative(agent.HarnessExtra))
             node["Agent"]!.AsObject()["HarnessExtra"] = agent.HarnessExtra;
         if (journal?.IngestToken is not null)
         {

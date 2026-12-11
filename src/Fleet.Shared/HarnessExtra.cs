@@ -66,12 +66,28 @@ public static partial class HarnessExtra
     public const string NativePlanNone = "none";
     public const string NativeOverridesEnv = "FLEET_CODEX_NATIVE_OVERRIDES";
 
-    private static readonly Lazy<Dictionary<string, string>> NativePolicy = new(() =>
+    private sealed record CodexNativeValue(string Type, string[]? Values, long? Minimum, long? Maximum)
+    {
+        internal bool Accepts(object value) => Type switch
+        {
+            "boolean" => value is bool,
+            "integer" => value is long n
+                && (Minimum is null || n >= Minimum.Value) && (Maximum is null || n <= Maximum.Value),
+            "enum" => value is string s && Values?.Contains(s, StringComparer.Ordinal) == true,
+            _ => false,
+        };
+    }
+
+    private static readonly Lazy<Dictionary<string, CodexNativeValue>> NativePolicy = new(() =>
     {
         using var stream = typeof(HarnessExtra).Assembly.GetManifestResourceStream("Fleet.Shared.CodexNativeKeyPolicy.json")
             ?? throw new InvalidOperationException("Codex native key policy is missing.");
-        return JsonSerializer.Deserialize<Dictionary<string, string>>(stream)
+        var entries = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(stream)
             ?? throw new InvalidOperationException("Codex native key policy is invalid.");
+        var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        return entries.Where(e => e.Value.ValueKind == JsonValueKind.Object)
+            .ToDictionary(e => e.Key, e => e.Value.Deserialize<CodexNativeValue>(options)
+                ?? throw new InvalidOperationException("Codex native key policy is invalid."), StringComparer.Ordinal);
     });
 
     public static bool IsNative(string? text)
@@ -269,7 +285,7 @@ public static partial class HarnessExtra
         if (eq <= 0) return (null, "expected a bare key and scalar value.");
         var name = line[..eq].Trim();
         if (!EnvNamePattern().IsMatch(name)) return (null, "expected a bare top-level key.");
-        if (!NativePolicy.Value.TryGetValue(name, out var policy) || policy != "ordinary")
+        if (!NativePolicy.Value.TryGetValue(name, out var policy))
             return (null, "native key is protected or not classified.");
 
         var raw = line[(eq + 1)..].Trim();
@@ -283,8 +299,11 @@ public static partial class HarnessExtra
         }
         if (value is string str && (str.Any(char.IsControl) || str.Contains('$') || str.Contains('`')))
             return (null, "control characters and substitutions are not supported.");
-        return value is null ? (null, "expected a quoted string, boolean or integer.")
-            : (new HarnessExtraLine(number, HarnessExtraTarget.CodexThread, name, value), null);
+        if (value is null)
+            return (null, "expected a quoted string, boolean or integer.");
+        if (!policy.Accepts(value))
+            return (null, "native value does not match the pinned Codex type or allowed values.");
+        return (new HarnessExtraLine(number, HarnessExtraTarget.CodexThread, name, value), null);
     }
 
     private static (HarnessExtraLine? Line, string? Reason) ReadCodexLine(int number, string line, bool local)

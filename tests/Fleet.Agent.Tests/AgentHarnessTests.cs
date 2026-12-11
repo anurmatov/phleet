@@ -76,7 +76,7 @@ public sealed class AgentHarnessTests
     [Fact]
     public async Task Native_ThreadRefusalDoesNotRetryOrEchoTheValue()
     {
-        const string draftValue = "synthetic-invalid-tuning";
+        const string draftValue = "medium";
         const string draft = "# codex-native-v1\nmodel_verbosity = \"" + draftValue + "\"";
         const string rejection = "Codex refused the thread with native harness overrides.";
         var workspace = Directory.CreateTempSubdirectory("codex-native-");

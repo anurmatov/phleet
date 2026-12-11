@@ -52,12 +52,44 @@ def schema_keys(app_schema, native_schema, source_text):
     return set(app) | set(native) | set(fields) | set(aliases)
 
 
-def audit_policy(keys, policy):
+def scalar_constraint(schema, definitions):
+    # Only the scalar schema shapes covered by Fleet's grammar are allowed here.
+    fields = schema.keys() - {"description", "title", "default"}
+    if fields == {"$ref"} and schema["$ref"].startswith("#/definitions/"):
+        return scalar_constraint(definitions[schema["$ref"].split("/")[-1]], definitions)
+    if fields == {"allOf"} and len(schema["allOf"]) == 1:
+        return scalar_constraint(schema["allOf"][0], definitions)
+    if fields == {"oneOf"}:
+        variants = [scalar_constraint(item, definitions) for item in schema["oneOf"]]
+        if variants and all(v["type"] == "enum" for v in variants):
+            return {"type": "enum", "values": sorted({value for v in variants for value in v["values"]})}
+    if fields == {"type", "enum"} and schema["type"] == "string":
+        return {"type": "enum", "values": sorted(schema["enum"])}
+    if fields == {"type"} and schema["type"] == "boolean":
+        return {"type": "boolean"}
+    if schema.get("type") == "integer" and fields <= {"type", "format", "minimum", "maximum"}:
+        low, high = {
+            "int64": (-(2**63), 2**63 - 1),
+            "uint64": (0, 2**63 - 1),
+            "uint": (0, 2**63 - 1),
+            "uint8": (0, 255),
+        }[schema.get("format", "int64")]
+        low = max(low, schema.get("minimum", low))
+        high = min(high, schema.get("maximum", high))
+        return {"type": "integer", "minimum": int(low), "maximum": int(high)}
+    raise ValueError("unsupported native Codex scalar schema shape")
+
+
+def audit_policy(keys, policy, native_schema):
     missing = keys - policy.keys()
     if missing:
         raise ValueError(f"unclassified Codex keys: {', '.join(sorted(missing))}")
-    if any(value not in {"ordinary", "protected"} for value in policy.values()):
-        raise ValueError("invalid key classification")
+    for key, value in policy.items():
+        if value == "protected":
+            continue
+        expected = scalar_constraint(native_schema["properties"][key], native_schema["definitions"])
+        if value != expected:
+            raise ValueError(f"pinned scalar constraint changed for {key}")
     for key in ("chatgpt_base_url", "forced_chatgpt_workspace_id", "cli_auth_credentials_store",
                 "model", "model_provider", "openai_base_url", "approval_policy", "sandbox_mode", "profile", "features"):
         if policy.get(key) != "protected":
@@ -85,15 +117,25 @@ def check_policy():
             with urlopen(url, timeout=30) as response:
                 path.write_bytes(response.read())
         app, native, config = pinned_inputs(app_path, native_path, config_path)
-        audit_policy(schema_keys(app, native, config), manifest)
+        audit_policy(schema_keys(app, native, config), manifest, native)
         native["properties"]["phleet_unclassified_fixture"] = {"type": "string"}
         try:
-            audit_policy(schema_keys(app, native, config), manifest)
+            audit_policy(schema_keys(app, native, config), manifest, native)
         except ValueError as error:
             if "phleet_unclassified_fixture" not in str(error):
                 raise
         else:
             raise ValueError("policy test accepted an unclassified schema key")
+        del native["properties"]["phleet_unclassified_fixture"]
+        # A known name with a changed type must also fail the guard.
+        native["properties"]["model_verbosity"] = {"type": "boolean"}
+        try:
+            audit_policy(schema_keys(app, native, config), manifest, native)
+        except ValueError as error:
+            if "constraint changed for model_verbosity" not in str(error):
+                raise
+        else:
+            raise ValueError("policy test accepted a changed scalar constraint")
         try:
             pinned_inputs(app_path, Path(work) / "missing.schema.json", config_path)
         except FileNotFoundError:
@@ -173,6 +215,15 @@ for key in KEYS:
     if "error" not in reply or key.split(".")[0] not in message:
         fail(f"{key}: the pinned codex accepted a wrong-typed value, so it does not read this key")
     print(f"PASS {key}: read by the pinned codex ({message.splitlines()[0][:80]})")
+
+for invalid_verbosity in (True, "invalid-verbosity"):
+    codex = Codex()
+    try:
+        if "error" not in codex.thread_start({"model_verbosity": invalid_verbosity}):
+            fail("pinned Codex accepted an invalid model_verbosity")
+    finally:
+        codex.close()
+print("PASS pinned Codex rejects wrong-typed and unknown verbosity values")
 
 # ── 2. the local defaults remove the two tools from the model request ─────────
 

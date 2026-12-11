@@ -50,11 +50,11 @@ public sealed class EffectiveHarnessEndpointTests : IAsyncLifetime
         db.Agents.Add(new Agent
         {
             Name = "agent1", DisplayName = "agent1", Role = "test", Model = "sol", Provider = "codex",
-            ContainerName = "agent1", HarnessExtra = "# codex-native-v1\nmodel_verbosity = \"private-draft-value\"",
+            ContainerName = "agent1", HarnessExtra = "# codex-native-v1\nmodel_verbosity = \"high\"",
         });
         await db.SaveChangesAsync();
         var response = await _client.GetStringAsync(Get);
-        Assert.DoesNotContain("private-draft-value", response);
+        Assert.DoesNotContain("\"high\"", response);
         using var doc = JsonDocument.Parse(response);
         Assert.Equal("***", doc.RootElement.GetProperty("codex").GetProperty("threadConfig").GetProperty("model_verbosity").GetString());
         Assert.Equal("applied", doc.RootElement.GetProperty("extra").GetProperty("state").GetString());

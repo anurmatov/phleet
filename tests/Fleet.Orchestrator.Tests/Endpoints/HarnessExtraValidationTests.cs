@@ -168,6 +168,44 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
         Assert.DoesNotContain(valid, await new GetAgentConfigTool(Scopes).GetAgentConfigAsync("agent1"));
     }
 
+    [Theory]
+    [InlineData("model_verbosity = true")]
+    [InlineData("model_verbosity = \"invalid-verbosity\"")]
+    [InlineData("model_auto_compact_token_limit_scope = \"invalid-scope\"")]
+    [InlineData("hide_agent_reasoning = 1")]
+    [InlineData("tool_output_token_limit = -1")]
+    [InlineData("thread_unload_delay_secs = -1")]
+    [InlineData("model_post_turn_compact_threshold_percent = 101")]
+    public async Task Native_CodexRefusesInvalidPinnedValuesWithoutReplacingThePlan(string assignment)
+    {
+        const string saved = "# native-v1\nmodel_verbosity = \"low\"";
+        var attempted = "# native-v1\n" + assignment;
+        await SeedAsync("codex", "sol", extra: saved);
+
+        var rest = await BadRequestAsync(new { harnessExtra = attempted });
+        Assert.Equal(2, rest.GetProperty("line").GetInt32());
+        Assert.Contains("does not match", rest.GetProperty("error").GetString());
+        Assert.Equal(saved, (await StoredAsync()).HarnessExtra);
+
+        var mcp = Writers.UpdateConfigTool(Scopes, new NoopAclChangeNotifier());
+        var refusal = await mcp.UpdateAgentConfigAsync("agent1", harness_extra: attempted);
+        Assert.Contains("does not match", refusal);
+        Assert.DoesNotContain(assignment, refusal);
+        Assert.Equal(saved, (await StoredAsync()).HarnessExtra);
+    }
+
+    [Theory]
+    [InlineData("model_verbosity = \"high\"")]
+    [InlineData("model_auto_compact_token_limit_scope = \"body_after_prefix\"")]
+    [InlineData("model_reasoning_summary = \"none\"")]
+    [InlineData("hide_agent_reasoning = true")]
+    [InlineData("tool_output_token_limit = 12345")]
+    [InlineData("model_post_turn_compact_threshold_percent = 100")]
+    public void Native_CodexAcceptsPinnedScalarValues(string assignment)
+    {
+        Assert.Null(HarnessExtra.Parse("# native-v1\n" + assignment, "codex", false).Fault);
+    }
+
     [Fact]
     public async Task Native_CommentWithNulIsRefusedByBothWriters()
     {

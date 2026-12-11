@@ -38,7 +38,6 @@ internal static class ContainerSpecBuilder
 
         return new ContainerSpec(image, memBytes, env, binds, networks)
         {
-            PrivateMediaShm = AgentConfigFiles.HasLocalMediaGrant(agent),
             ExtraHosts = [.. secrets.ExtraHosts],
             SecretNetworkAddress = secrets.Address,
         };

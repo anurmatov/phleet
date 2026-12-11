@@ -231,6 +231,8 @@ app.UseFleetAccess();
 app.UseMcpAgentIdentity();
 // Authorization bootstrap is service-only and never depends on the maps it protects.
 app.UseServiceIdentity(AgentIdentityEndpoints.IsAuthorizationBootstrap);
+// The live send_message check (#660) is service-only too, before its handler reads the body or the database.
+app.UseServiceIdentity(TelegramToolAccessEndpoints.IsTelegramToolAccess);
 
 // MCP endpoint — explicitly mapped to /mcp so the auth middleware exemption matches
 app.MapMcp("/mcp");
@@ -254,6 +256,8 @@ app.MapAgentIdentityEndpoints();
 // REST: POST /api/agents/{name}/mcp-tools — the tools each saved MCP endpoint offers, asked now.
 app.MapAgentMcpToolsEndpoints();
 app.MapJournalCrossChatAuthorization();
+// POST /internal/telegram-tool-access — fleet-telegram's uncached send_message grant and allowlist check.
+app.MapTelegramToolAccess();
 app.MapCommsJournalEndpoints();
 
 // REST: the /api/output-styles surface (#317) — list, read, create, update and delete.

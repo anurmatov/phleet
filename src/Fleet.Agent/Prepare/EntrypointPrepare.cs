@@ -26,10 +26,9 @@ namespace Fleet.Agent.Prepare;
 /// (exit 1) a configuration it cannot read, an unknown provider (PV1) and a hosted provider without a
 /// usable key name; the script then exits 1 as well, where it used to fall back to <c>claude</c>.
 /// <see cref="ConfigVerb"/> writes the provider CLI's own configuration file: the Codex
-/// <c>config.toml</c> or the Antigravity CLI's <c>mcp_config.json</c> (gemini). A file it cannot build is a warning and
-/// exit 0, as it always was: the agent starts without those MCP tools. A gemini file it cannot
-/// write is exit 1: the CLI's home persists across starts, so the old file would keep removed MCP
-/// servers and their headers active.
+/// <c>config.toml</c> or the Antigravity CLI's <c>mcp_config.json</c> (gemini). A failed rewrite
+/// is exit 1: the CLI's home persists across starts, so an old file could keep removed MCP tools
+/// active.
 /// </para>
 /// <para>
 /// Neither verb may see a hosted-provider key. The script removes the reserved names from its
@@ -179,7 +178,7 @@ public static partial class EntrypointPrepare
             case AgentProviders.Claude:
                 return 0;
             case AgentProviders.Codex:
-                return WriteCodexConfig(agent, paths, stderr) || !CouldRetainLocalMedia(paths.CodexConfig) ? 0 : 1;
+                return WriteCodexConfig(agent, paths, stderr) ? 0 : 1;
             case AgentProviders.Gemini:
                 return WriteAntigravityMcpConfig(agent, paths, stdout, stderr) ? 0 : 1;
             default:
@@ -213,10 +212,7 @@ public static partial class EntrypointPrepare
             var mcpJson = ReadMcpJson(paths, ownedMedia);
             var text = CodexConfigToml.Build(root, mcpJson, agent.AllowedTools, agent.McpHeaderSupport, stderr.WriteLine);
             Directory.CreateDirectory(paths.CodexHome);
-            if (ownedMedia is null)
-                WriteOwnerOnly(paths.CodexConfig, text);
-            else
-                WriteMediaConfigAtomically(paths.CodexConfig, text);
+            WriteConfigAtomically(paths.CodexConfig, text);
             return true;
         }
         catch (Exception ex)
@@ -229,18 +225,6 @@ public static partial class EntrypointPrepare
     private static byte[]? ReadMcpJson(PreparePaths paths, Uri? ownedMedia) => LocalMediaProviderConfig.WithOwnedServer(
         File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson) ? File.ReadAllBytes(paths.McpJson) : null, ownedMedia);
 
-    private static bool CouldRetainLocalMedia(string path)
-    {
-        try
-        {
-            return File.ReadAllText(path).Contains(LocalMediaProviderConfig.Name, StringComparison.OrdinalIgnoreCase);
-        }
-        catch (FileNotFoundException) { return false; }
-        catch (DirectoryNotFoundException) { return false; }
-        catch (IOException) { return true; }
-        catch (UnauthorizedAccessException) { return true; }
-    }
-
     internal static void PublishLocalMedia(AgentOptions agent, PreparePaths paths, Uri address)
     {
         if (AgentProviders.Normalize(agent.Provider) == AgentProviders.Codex)
@@ -251,10 +235,10 @@ public static partial class EntrypointPrepare
         }
 
         var config = AntigravityMcpConfig.Build(ReadMcpJson(paths, address), agent.McpHeaderSupport, _ => { });
-        WriteMediaConfigAtomically(paths.AntigravityMcpConfig, config.Text);
+        WriteConfigAtomically(paths.AntigravityMcpConfig, config.Text);
     }
 
-    private static void WriteMediaConfigAtomically(string path, string text)
+    private static void WriteConfigAtomically(string path, string text)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N");
         try

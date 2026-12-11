@@ -57,11 +57,12 @@ def run(root, port):
     home.mkdir()
     (root / "app/appsettings.json").write_text(json.dumps({"Agent": {
         "Name": "agent1", "Role": "test", "WorkDir": str(root), "Provider": "codex",
-        "McpHeaderSupport": True, "AllowedTools": ["mcp__one__permitted", "mcp__other__ungranted"],
+        "McpHeaderSupport": True, "AllowedTools": ["mcp__one__permitted", "mcp__other__ungranted", "mcp__one__shadow__ungranted"],
     }}))
     (root / "app/codex-root.toml").write_text("check_for_update_on_startup = false\n")
     (root / "workspace/.mcp.json").write_text(json.dumps({"mcpServers": {
         "zero": {"url": f"http://127.0.0.1:{port}/zero"},
+        "one__shadow": {"url": f"http://127.0.0.1:{port}/shadow"},
         "one": {"url": f"http://127.0.0.1:{port}/one", "headers": {"X-Test-Grant": "synthetic"}},
     }}))
     env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
@@ -102,15 +103,16 @@ def run(root, port):
             servers = {server["name"]: list(server["tools"]) for server in status["result"]["data"]}
             assert servers.get("zero") == [], servers
             assert servers.get("one") == ["permitted"], servers
+            assert servers.get("one__shadow") == [], servers
 
             def invoke(id, server, tool):
                 return call(id, "mcpServer/tool/call", {"threadId": thread_id, "server": server,
                                                        "tool": tool, "arguments": {}})
 
-            for id, server in ((4, "zero"), (5, "one")):
+            for id, server in ((4, "zero"), (5, "one"), (6, "one__shadow")):
                 denied = invoke(id, server, "ungranted")
                 assert "error" in denied or denied.get("result", {}).get("isError") is True, denied
-            allowed = invoke(6, "one", "permitted")
+            allowed = invoke(7, "one", "permitted")
             assert "result" in allowed and not allowed["result"].get("isError"), allowed
             assert CALLS == [("/one", "permitted", "synthetic")], CALLS
         finally:

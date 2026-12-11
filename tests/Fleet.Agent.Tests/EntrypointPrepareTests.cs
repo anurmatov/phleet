@@ -248,7 +248,22 @@ public sealed class EntrypointPrepareTests : IDisposable
     }
 
     [Fact]
-    public void Config_Codex_WithUnusableMcpJson_WarnsAndWritesNothing()
+    public void Config_Codex_UpgradeWithBrokenInput_RefusesToStartWithAnUnfilteredTable()
+    {
+        const string previous = "[mcp_servers.legacy]\nurl = \"http://example.test/mcp\"\n";
+        Appsettings("""{"Agent":{"Provider":"codex"}}""");
+        Write("app/codex-root.toml", "");
+        Write("root/.codex/config.toml", previous);
+        Write("workspace/.mcp.json", "{not json");
+
+        var run = Prepare("config");
+
+        Assert.Equal(1, run.ExitCode);
+        Assert.Equal(previous, Read("root/.codex/config.toml"));
+    }
+
+    [Fact]
+    public void Config_Codex_WithUnusableMcpJson_RefusesAndWritesNothing()
     {
         Appsettings("""{"Agent":{"Provider":"codex"}}""");
         Write("app/codex-root.toml", "model = \"x\"\n");
@@ -256,7 +271,7 @@ public sealed class EntrypointPrepareTests : IDisposable
 
         var run = Prepare("config");
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.Equal(1, run.ExitCode);
         Assert.StartsWith("WARN: codex config.toml not written: ", run.Error);
         Assert.False(File.Exists(Path.Combine(_root, "root/.codex/config.toml")));
     }

@@ -78,6 +78,27 @@ public sealed class EntrypointMcpHeaderTests
     }
 
     [Fact]
+    public void Codex_OverlappingServerNames_RejectAmbiguousGrantForBothTables()
+    {
+        var mcp = Utf8("""
+            {"mcpServers":{"example":{"url":"http://example.test/first"},
+                           "example__sub":{"url":"http://example.test/second"}}}
+            """);
+        var toml = CodexConfigToml.Build("", mcp,
+            ["mcp__example__sub__ping", "mcp__example__safe"], true, _ => { });
+
+        Assert.Equal("""
+            [mcp_servers.example]
+            url = "http://example.test/first"
+            enabled_tools = ["safe"]
+
+            [mcp_servers.example__sub]
+            url = "http://example.test/second"
+            enabled_tools = []
+            """.ReplaceLineEndings("\n") + "\n\n", toml);
+    }
+
+    [Fact]
     public void FilesServerIsHeaderlessAndCodexToolIsEnabled()
     {
         var mcp = Utf8("{\"mcpServers\":{\"fleet-journal-files\":{\"url\":\"http://127.0.0.1:8091/journal-files/v1/mcp\"}}}");

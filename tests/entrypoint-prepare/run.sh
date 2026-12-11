@@ -202,7 +202,6 @@ golden codex-root-missing    codex-cloud.json          basic.json      missing  
 golden codex-root-directory  codex-cloud.json          basic.json      directory "$CODEX" '[mcp_servers.alpha]'
 golden codex-root-raw-bytes  codex-cloud.json          basic.json      raw       "$CODEX" '[mcp_servers.alpha]'
 golden codex-nothing         codex-cloud.json          -               missing   "$CODEX" -
-golden codex-mcp-unreadable  codex-cloud.json          broken.json     file      "$CODEX" 'stale = true'
 golden codex-local-ollama    codex-local-ollama.json   basic.json      file      "$CODEX" 'enabled_tools = ["memory_get"]'
 golden codex-local-lmstudio  codex-local-lmstudio.json basic.json      file      "$CODEX" 'enabled_tools = ["memory_search"]'
 golden codex-hosted-zai      codex-hosted-zai.json     basic.json      file      "$CODEX" 'enabled_tools = ["memory_get"]'

@@ -104,7 +104,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 # $1 = root file kind (file, missing, directory, unreadable), $2 = root text, $3 = .mcp.json text or
-# "" for none, $4 = McpHeaderSupport (true/false).
+# "" for none, $4 = McpHeaderSupport, $5 = expected exit (default 0), $6 = prior config.
 run_case() {
     chmod -R u+rwX "$ROOT" "$APP" "$WS" 2>/dev/null || true
     rm -rf "$ROOT" "$APP" "$WS"
@@ -117,13 +117,21 @@ run_case() {
         directory) mkdir "$APP/codex-root.toml" ;;
         unreadable) printf '%s' "$2" > "$APP/codex-root.toml"; chmod 000 "$APP/codex-root.toml" ;;
     esac
+    CONFIG="$ROOT/.codex/config.toml"
+    if [ -n "${6:-}" ]; then
+        mkdir -p "$(dirname "$CONFIG")"
+        printf '%s' "$6" > "$CONFIG"
+    fi
     if [ "$(id -u)" -eq 0 ]; then chown -R 65534:65534 "$ROOT"; fi
     local rc=0
     "${as_user[@]}" env -i PATH="$PATH" HOME="$WORK" LANG=C PROVIDER=codex HOSTED_PROVIDER=false \
         bash "$harness" > "$WORK/out" 2> "$WORK/err" || rc=$?
-    [ "$rc" -eq 0 ] || { cat "$WORK/err" >&2; fail_assert "the codex branch exited $rc"; }
-    grep -qx BRANCH-COMPLETED "$WORK/out" || fail_assert "the codex branch did not complete"
-    CONFIG="$ROOT/.codex/config.toml"
+    [ "$rc" -eq "${5:-0}" ] || { cat "$WORK/err" >&2; fail_assert "the codex branch exited $rc"; }
+    if [ "$rc" -eq 0 ]; then
+        grep -qx BRANCH-COMPLETED "$WORK/out" || fail_assert "the codex branch did not complete"
+    else
+        ! grep -qx BRANCH-COMPLETED "$WORK/out" || fail_assert "the codex branch continued after failure"
+    fi
 }
 
 # Parses $CONFIG; $1 = expected root text ("" = none), $2 = expected [mcp_servers] text.
@@ -177,7 +185,9 @@ for kind in missing directory unreadable; do
     echo "PASS codex-root.toml $kind: one WARN, [mcp_servers] byte-identical"
 done
 
-run_case file "$DEFAULT_ROOT" '{not json' false
+STALE='[mcp_servers.legacy]
+url = "http://example.test/mcp"'
+run_case file "$DEFAULT_ROOT" '{not json' false 1 "$STALE"
 grep -q '^WARN: codex config.toml not written: ' "$WORK/err" || fail_assert "no WARN when config.toml cannot be built"
-[ ! -e "$CONFIG" ] || fail_assert "a partial config.toml was written"
-echo "PASS unparseable .mcp.json: one 'config.toml not written' WARN, the branch continues"
+[ "$(cat "$CONFIG")" = "$STALE" ] || fail_assert "the stale config was unexpectedly modified"
+echo "PASS unparseable .mcp.json: startup refused before using a stale unfiltered config"

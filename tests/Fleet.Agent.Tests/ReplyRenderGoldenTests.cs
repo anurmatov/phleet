@@ -571,11 +571,12 @@ internal sealed class ReplyRig
     /// default <see cref="Media"/>, the fake route.
     /// </param>
     /// <param name="privateShm">Docker's private-IPC proof; false refuses every outbox read.</param>
+    /// <param name="journalSend">The journal's <c>SendEnabled</c>, under which records also carry Telegram file ids.</param>
     public static ReplyRig Build(
         string root, FormattingMode mode = FormattingMode.PlainText, bool prefix = false, bool showStats = false,
         bool journal = true, IEnumerable<long>? extraAllowedGroups = null,
         Action<TelegramOptions>? configureTelegram = null, HttpMessageHandler? mediaHandler = null,
-        bool privateShm = true, ILogger<AgentTransport>? logger = null)
+        bool privateShm = true, ILogger<AgentTransport>? logger = null, bool journalSend = false)
     {
         var agentOpts = Options.Create(new AgentOptions
         {
@@ -639,7 +640,7 @@ internal sealed class ReplyRig
         {
             spool = new JournalSpool(Path.Combine(root, "spool"));
             capture = new JournalCapture(spool, counters, allowlist,
-                Options.Create(new JournalOptions { IngestToken = Token }),
+                Options.Create(new JournalOptions { IngestToken = Token, SendEnabled = journalSend }),
                 NullLogger<JournalCapture>.Instance);
         }
 

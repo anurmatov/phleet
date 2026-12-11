@@ -53,100 +53,19 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     /// <summary>True when the journal was injected (a token is set). For the registration tests.</summary>
     internal bool JournalEnabled => _journal is not null;
 
-    /// <summary>A separate request policy for outbox uploads, using this agent's own bot credential.</summary>
-    internal sealed class LocalMediaBot : IDisposable
-    {
-        private readonly Uri _baseAddress;
-        private readonly HttpClient _http;
+    // Reply media (#648): markers are sent through the shared Telegram service, never this agent's
+    // SDK client. Null in a host that registers neither: every marker is then service_unconfigured.
+    private readonly TelegramMediaClient? _media;
+    private readonly TelegramMediaOutbox? _outbox;
 
-        private LocalMediaBot(string token, HttpMessageHandler handler)
-        {
-            _baseAddress = new Uri($"https://api.telegram.org/bot{token}/");
-            _http = new HttpClient(handler) { MaxResponseContentBufferSize = 64 * 1024 };
-        }
+    /// <summary>The notice for an upload the service may or may not have made. It is never retried.</summary>
+    internal const string MediaUnknownNotice = "Media delivery could not be confirmed; not retried.";
 
-        internal static LocalMediaBot? Create(string token, HttpMessageHandler? testHandler = null)
-        {
-            // Reject path delimiters, escaping and malformed tokens before constructing a request.
-            if (!Regex.IsMatch(token, @"\A[1-9][0-9]{0,18}:[A-Za-z0-9_-]{20,128}\z",
-                    RegexOptions.CultureInvariant | RegexOptions.NonBacktracking) ||
-                !long.TryParse(token.AsSpan(0, token.IndexOf(':')), NumberStyles.None, CultureInfo.InvariantCulture, out _))
-                return null;
-            return new LocalMediaBot(token, testHandler ?? new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = false,
-                UseCookies = false,
-                PooledConnectionLifetime = TimeSpan.Zero,
-            });
-        }
+    /// <summary>The notice for media refused before or by the service: the outcome code and nothing else.</summary>
+    internal static string MediaRefusedNotice(string outcome) => $"[media not sent: {outcome}]";
 
-        internal async Task<(string Outcome, long? Id)> SendAsync(long chat, string kind, string name, byte[] bytes,
-            string contentType, CancellationToken ct)
-        {
-            var method = kind switch
-            {
-                "photo" => "sendPhoto",
-                "video" => "sendVideo",
-                "audio" => "sendAudio",
-                "document" => "sendDocument",
-                _ => throw new ArgumentOutOfRangeException(nameof(kind)),
-            };
-
-            try
-            {
-                using var form = new MultipartFormDataContent();
-                form.Add(new StringContent(chat.ToString(CultureInfo.InvariantCulture)), "chat_id");
-                var file = new ByteArrayContent(bytes);
-                file.Headers.ContentType = new MediaTypeHeaderValue(contentType);
-                form.Add(file, kind, name);
-                using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseAddress, method))
-                {
-                    Content = form,
-                    Version = System.Net.HttpVersion.Version11,
-                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-                };
-                request.Headers.ConnectionClose = true;
-                if (ct.IsCancellationRequested) return ("cancelled", null);
-
-                // No retry, redirect, fallback, receipt or raw response logging.
-                using var response = await _http.SendAsync(request, ct);
-                using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct),
-                    new JsonDocumentOptions { AllowDuplicateProperties = false });
-                var root = json.RootElement;
-                if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("ok", out var ok))
-                    return ("delivery_unknown", null);
-                if (ok.ValueKind == JsonValueKind.False && !root.TryGetProperty("result", out _) &&
-                    root.TryGetProperty("error_code", out var code) && code.ValueKind == JsonValueKind.Number &&
-                    code.TryGetInt32(out var error) && error is >= 400 and <= 599 &&
-                    (response.IsSuccessStatusCode || (int)response.StatusCode == error))
-                    return ("telegram_rejected", null);
-                if (response.IsSuccessStatusCode && ok.ValueKind == JsonValueKind.True && !root.TryGetProperty("error_code", out _) &&
-                    root.TryGetProperty("result", out var result) && result.ValueKind == JsonValueKind.Object &&
-                    result.TryGetProperty("message_id", out var id) && id.ValueKind == JsonValueKind.Number &&
-                    id.TryGetInt64(out var messageId) && messageId > 0 &&
-                    result.TryGetProperty("chat", out var sentChat) && sentChat.ValueKind == JsonValueKind.Object &&
-                    sentChat.TryGetProperty("id", out var chatId) && chatId.ValueKind == JsonValueKind.Number &&
-                    chatId.TryGetInt64(out var actualChat) && actualChat == chat &&
-                    result.TryGetProperty(kind, out var media) &&
-                    (kind == "photo"
-                        ? media.ValueKind == JsonValueKind.Array && media.GetArrayLength() > 0 && media.EnumerateArray().All(HasFile)
-                        : HasFile(media)))
-                    return ("sent", messageId);
-            }
-            catch (Exception e) when (e is HttpRequestException or IOException or OperationCanceledException or JsonException)
-            {
-                // A request may have reached Telegram even without a usable response.
-            }
-            return ("delivery_unknown", null);
-        }
-
-        private static bool HasFile(JsonElement item) => item.ValueKind == JsonValueKind.Object &&
-            item.TryGetProperty("file_id", out var id) && id.ValueKind == JsonValueKind.String &&
-            !string.IsNullOrEmpty(id.GetString());
-
-        public void Dispose() => _http.Dispose();
-    }
+    /// <summary>The notice for a marked file that is not there: the one the renderer has always sent.</summary>
+    internal const string MediaMissingHint = "[image from agent — view in their direct chat]";
 
     /// <summary>This agent's own bot id, or null without a bot. The tool-send receipt check (#394).</summary>
     internal long? BotId => _bot?.BotId;
@@ -203,9 +122,13 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         RichFallbackCounter? richFallbackCounter = null,
         SinkSuppressionCounter? sinkCounter = null,
         JournalCapture? journal = null,
-        TurnBindingPublisher? turnBindings = null)
+        TurnBindingPublisher? turnBindings = null,
+        TelegramMediaClient? media = null,
+        TelegramMediaOutbox? mediaOutbox = null)
     {
         _journal = journal;
+        _media = media;
+        _outbox = mediaOutbox;
         _agentConfig = agentConfig.Value;
         _telegramConfig = telegramConfig.Value;
         _relay = relay;
@@ -311,7 +234,6 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             => throw new InvalidOperationException("Cannot download documents: no Telegram bot client is configured.");
     }
 
-    private static readonly Regex ImageMarkerRegex = new(@"\[IMAGE:(.+?)\]", RegexOptions.Compiled);
     private static readonly Regex ReplyToTokenRegex = new(@"\[reply_to:\s*(-?\d+)\]", RegexOptions.Compiled);
 
     // ── document download helpers (internal for testability) ─────────────────
@@ -418,12 +340,14 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         // Extract and strip [reply_to: N] token from agent output (Feature 3b).
         (text, var replyToMessageId) = ExtractReplyToToken(text, _logger);
 
-        // Split on [IMAGE:...] markers; odd-indexed segments are file paths
-        var parts = ImageMarkerRegex.Split(text);
+        // Split on [IMAGE:...] and [FILE:...] markers (#648); odd-indexed parts are markers. The
+        // caption each marker takes is decided once, by the rule the relay callback redacts with.
+        var layout = MediaMarkers.Split(text);
+        var parts = Parts(layout);
 
         // The journal's view of each part (#394): the same part of the body alone. A part the body
         // does not reach holds only footer, and nothing of it is journaled.
-        string[] journalParts = journal is null ? [] : ImageMarkerRegex.Split(ExtractReplyToToken(journalText).text);
+        string[] journalParts = journal is null ? [] : Parts(MediaMarkers.Split(ExtractReplyToToken(journalText).text));
         string JournalPart(int index) => index < journalParts.Length ? journalParts[index] : "";
 
         bool replyUsed = false;
@@ -431,29 +355,25 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         {
             if (i % 2 == 1)
             {
-                // This is a captured file path — the surrounding text parts are caption candidates
-                var filePath = parts[i].Trim();
-                var caption = (i - 1 >= 0 ? parts[i - 1].Trim() : null) is { Length: > 0 } before ? before : null;
-                if (caption is null && i + 1 < parts.Length && parts[i + 1].Trim() is { Length: > 0 } after)
-                    caption = after;
+                // A marker: the text before it, or else the text after it, is its caption unless it
+                // names its own chat_id.
+                var slot = layout.Markers[i / 2];
+                var caption = slot.Caption;
 
-                // The journal captions the photo from the same part of the body: a caption that was
+                // The journal captions the media from the same part of the body: a caption that was
                 // only the stats line journals as none.
-                var captionPart = caption is null ? -1 : i - 1 >= 0 && parts[i - 1].Trim() == caption ? i - 1 : i + 1;
+                var captionPart = slot.CaptionText < 0 ? -1 : slot.CaptionText * 2;
                 var journalCaption = captionPart >= 0 && JournalPart(captionPart).Trim() is { Length: > 0 } body ? body : null;
 
-                await SendPhotoCoreAsync(chatId, filePath, caption, journalCaption, journal, ct);
-                // Photos consume the reply slot even though SendPhotoAsync doesn't pass replyParams.
-                // Edge case: [reply_to: N][IMAGE:...] will silently drop the reply thread on the photo.
-                // Acceptable for now — photo+reply threading is a rare combination.
+                await SendMediaCoreAsync(chatId, MediaMarkers.Parse(slot.IsFile, slot.Content, OutboxPrefix),
+                    caption, journalCaption, journal, ct);
+                // Media consume the reply slot even though they carry no replyParams.
+                // Edge case: [reply_to: N][IMAGE:...] will silently drop the reply thread on the media.
+                // Acceptable for now — media+reply threading is a rare combination.
                 replyUsed = true;
 
-                // Skip the adjacent text segment used as caption so it's not sent again
-                if (caption is not null)
-                {
-                    if (i - 1 >= 0 && parts[i - 1].Trim() == caption) parts[i - 1] = "";
-                    else if (i + 1 < parts.Length && parts[i + 1].Trim() == caption) { parts[i + 1] = ""; i++; }
-                }
+                // Skip the text after the marker when it was the caption, so it's not sent again
+                if (captionPart == i + 1) i++;
             }
             else
             {
@@ -555,6 +475,19 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             }
         }
     }
+
+    /// <summary>A cut text as one array: text k at index 2k, marker k's content at 2k + 1.</summary>
+    private static string[] Parts(MediaMarkers.Layout layout)
+    {
+        var parts = new string[layout.Texts.Count * 2 - 1];
+        for (var k = 0; k < layout.Texts.Count; k++)
+            parts[2 * k] = layout.Texts[k];
+        for (var k = 0; k < layout.Markers.Count; k++)
+            parts[2 * k + 1] = layout.Markers[k].Content;
+        return parts;
+    }
+
+    private string OutboxPrefix => _outbox?.Prefix ?? TelegramMediaOutbox.ContainerPrefix;
 
     private static List<string> NonEmpty(IEnumerable<string> chunks) => chunks.Where(c => c.Length > 0).ToList();
 
@@ -810,9 +743,9 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     /// Path T's journal pieces before balancing (#394). <paramref name="bodyHtml"/> gets the same
     /// &lt;br&gt; normalisation and the same hard 4,000-character cuts as the full text Telegram
     /// got. Hard cuts are prefix-stable and the footer comes last, so piece k is exactly the body
-    /// part of sent chunk k. Every character inside an <c>[IMAGE:…]</c> or <c>[reply_to: N]</c>
-    /// match on the whole body is removed: Path T sends both as literal text, and an image marker
-    /// holds a local path. Never throws; a failure leaves the reply unjournaled.
+    /// part of sent chunk k. Every character inside an <c>[IMAGE:…]</c>, <c>[FILE:…]</c> or
+    /// <c>[reply_to: N]</c> match on the whole body is removed: Path T sends them as literal text, and
+    /// a media marker names a file. Never throws; a failure leaves the reply unjournaled.
     /// </summary>
     internal List<string> ToolBlockJournalPieces(string bodyHtml)
     {
@@ -820,7 +753,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         {
             var body = ReplaceBreaks(bodyHtml);
             var masked = new bool[body.Length];
-            foreach (Match marker in ImageMarkerRegex.Matches(body).Concat(ReplyToTokenRegex.Matches(body)))
+            foreach (Match marker in MediaMarkers.Matches(body).Concat(ReplyToTokenRegex.Matches(body)))
                 Array.Fill(masked, true, marker.Index, marker.Length);
 
             var pieces = new List<string>();
@@ -847,12 +780,23 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     public Task SendPhotoAsync(long chatId, string filePath, string? caption, CancellationToken ct = default)
         => SendPhotoAsync(chatId, filePath, caption, OutboundOrigin.Human, ct);
 
-    // Not journaled (#394). A photo is journaled only as part of a reply, from its [IMAGE:] marker.
+    // Not journaled (#394). Media are journaled only as part of a reply, from a marker. The file is
+    // named as an [IMAGE:] marker names it (#648): a staged basename or the outbox path, nothing else.
     public Task SendPhotoAsync(long chatId, string filePath, string? caption, OutboundOrigin origin, CancellationToken ct = default)
-        => SendPhotoCoreAsync(chatId, filePath, caption, journalCaption: null, journal: null, ct);
+    {
+        var request = MediaMarkers.Parse(isFile: false, filePath, OutboxPrefix);
+        return SendMediaCoreAsync(chatId, request, request.Explicit || caption is not { Length: > 0 } ? null : caption,
+            journalCaption: null, journal: null, ct);
+    }
 
+    /// <summary>
+    /// One media marker (#648): at most one request to the shared Telegram service, which uploads
+    /// with this agent's own bot. This agent's SDK client never sends media, and nothing is retried.
+    /// Every notice goes to <paramref name="chatId"/>, the turn's chat, through the text send the
+    /// photo notices always used; it names an outcome code, never a path, file name or response.
+    /// </summary>
     /// <param name="journalCaption">The caption as the reply body has it, without the footer (#394).</param>
-    private async Task SendPhotoCoreAsync(long chatId, string filePath, string? caption, string? journalCaption,
+    private async Task SendMediaCoreAsync(long chatId, MediaMarkers.Request request, string? caption, string? journalCaption,
         JournalCapture.OutboundBatch? journal, CancellationToken ct)
     {
         if (chatId == 0) return;
@@ -862,33 +806,98 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         if (Services.ConversationRegistry.IsReservedKey(chatId)) return;
         if (_bot is null) return;
 
-        if (!File.Exists(filePath))
+        if (request.Fault is { } fault)
         {
-            // Not journaled (#394): the hint stands in for a photo this agent could not send.
-            _logger.LogWarning("Photo file not found (likely from remote agent): {FilePath}", filePath);
-            var agentHint = "[image from agent — view in their direct chat]";
-            var message = caption is { Length: > 0 } ? $"{caption}\n{agentHint}" : agentHint;
-            await _bot.SendMessage(chatId, message, cancellationToken: ct);
+            await MediaNoticeAsync(chatId, MediaRefusedNotice(fault), fault, ct);
             return;
         }
 
+        // Configuration before the file: an agent not provisioned for media says so, whatever it marked.
+        if (_media?.Endpoint() is null)
+        {
+            await MediaNoticeAsync(chatId, MediaRefusedNotice(TelegramMediaClient.ServiceUnconfigured),
+                TelegramMediaClient.ServiceUnconfigured, ct);
+            return;
+        }
+
+        var read = _outbox?.Read(request.FileName!, ct) ?? OutboxRead.Refused;
+        if (read.Status == OutboxReadStatus.Missing)
+        {
+            // Not journaled (#394): the hint stands in for media this agent could not send.
+            var message = caption is { Length: > 0 } ? $"{caption}\n{MediaMissingHint}" : MediaMissingHint;
+            await MediaNoticeAsync(chatId, message, "file_missing", ct);
+            return;
+        }
+        if (read.Bytes is not { } bytes)
+        {
+            await MediaNoticeAsync(chatId, MediaRefusedNotice(TelegramMediaClient.InvalidMedia),
+                TelegramMediaClient.InvalidMedia, ct);
+            return;
+        }
+        if (ct.IsCancellationRequested) return;
+
+        // The bound chat unless the marker named one; a malformed chat_id never gets this far.
+        var target = request.ChatId ?? chatId;
+        var result = await _media.SendAsync(target, request.Kind!, request.FileName!, bytes, caption, ct);
+        if (result.Outcome == TelegramMediaClient.Sent)
+        {
+            // Journaled as the photo path always was, and only in the turn's own chat: media sent to
+            // another chat is never recorded under this one.
+            if (target == chatId)
+                JournalMedia(journal, chatId, request, bytes, result, journalCaption);
+            return;
+        }
+
+        await MediaNoticeAsync(chatId,
+            result.Outcome == TelegramMediaClient.DeliveryUnknown ? MediaUnknownNotice : MediaRefusedNotice(result.Outcome),
+            result.Outcome, ct);
+    }
+
+    /// <summary>A media notice in the turn's chat. Not journaled (#394); a notice that fails is only logged.</summary>
+    private async Task MediaNoticeAsync(long chatId, string notice, string outcome, CancellationToken ct)
+    {
+        // The outcome code only: never a path, file name, caption or response.
+        _logger.LogWarning("Reply media not sent ({Outcome})", outcome);
         try
         {
-            var bytes = await File.ReadAllBytesAsync(filePath, ct);
-            using var stream = new MemoryStream(bytes);
-            var inputFile = InputFile.FromStream(stream, Path.GetFileName(filePath));
-            var sent = await _bot.SendPhoto(chatId, inputFile, caption: caption, cancellationToken: ct);
-            // The bytes Telegram received, copied now: a workspace file can be overwritten later.
-            JournalSent(journal, chatId, sent, journalCaption, JournalTextFormat.Plain, new JournalMediaItem(
-                JournalAttachmentKind.Photo, InferMimeType(ExtractSafeExtension(filePath, ".jpg")), bytes.LongLength,
-                Path.GetFileName(filePath), sent.Photo?.LastOrDefault()?.FileUniqueId, Bytes: bytes, FileId: sent.Photo?.LastOrDefault()?.FileId));
+            await _bot!.SendMessage(chatId, notice, cancellationToken: ct);
         }
         catch (Exception ex)
         {
-            // Not journaled (#394): the notice names a local path.
-            _logger.LogWarning(ex, "Failed to send photo {FilePath}", filePath);
-            await _bot.SendMessage(chatId, $"[photo: {filePath} — send failed]", cancellationToken: ct);
+            _logger.LogWarning("Reply media notice not delivered ({Error})", ex.GetType().Name);
         }
+    }
+
+    /// <summary>
+    /// Journals media the service confirmed in this turn's chat with the fields the photo path
+    /// journaled: what the route returned about the message, and the snapshot bytes it uploaded.
+    /// </summary>
+    private void JournalMedia(JournalCapture.OutboundBatch? journal, long chatId, MediaMarkers.Request request,
+        byte[] bytes, TelegramMediaResult result, string? journalCaption)
+    {
+        if (journal is null || _bot is null || result.MessageId > int.MaxValue) return;
+        var sent = new Message
+        {
+            Id = (int)result.MessageId,
+            Date = DateTimeOffset.FromUnixTimeSeconds(result.Date).UtcDateTime,
+            // The route does not echo the chat; its type follows from the id, as Telegram assigns them.
+            Chat = new Chat
+            {
+                Id = chatId,
+                Type = chatId > 0 ? ChatType.Private : chatId > -1_000_000_000_000 ? ChatType.Group : ChatType.Supergroup,
+            },
+            From = _botUsername.Length > 0 ? new User { Id = _bot.BotId, IsBot = true, Username = _botUsername } : null,
+        };
+        var kind = request.Kind switch
+        {
+            MediaMarkers.Photo => JournalAttachmentKind.Photo,
+            MediaMarkers.Video => JournalAttachmentKind.Video,
+            MediaMarkers.Audio => JournalAttachmentKind.Audio,
+            _ => JournalAttachmentKind.Document,
+        };
+        JournalSent(journal, chatId, sent, journalCaption, JournalTextFormat.Plain, new JournalMediaItem(
+            kind, InferMimeType(ExtractSafeExtension(request.FileName, ".jpg")), bytes.LongLength,
+            request.FileName, result.FileUniqueId, Bytes: bytes, FileId: result.FileId));
     }
 
     public async Task SendTypingAsync(long chatId, CancellationToken ct = default)

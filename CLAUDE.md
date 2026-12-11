@@ -432,24 +432,31 @@ When bumping a provider CLI, change every active install pin in the same commit,
 `TurnRun` builds the footer from tool-use events; Gemini returns usage stats, not a separate tool list.
 Neither setting disables structured tool progress: Gemini uses the supplied nonblank name or `tool`, never the ACP title.
 
-## Local Telegram media
+## Telegram media attachments (reply markers)
 
-The explicit `mcp__local-media__send_media` grant does not write an endpoint to the generated
-`.mcp.json`. Only a successful agent-owned bind of `127.0.0.1:8092` publishes the server to the
-provider. Pre-start preparation removes stale entries. Reserve the name; do not discover it
-remotely, attach headers, or share the journal listener. The agent needs its own bot. Every call
-requires a decimal-string `chat_id` checked against the live user or group allowlist before file
-access and again before upload. `Telegram:MediaSendChatId` and its Env Ref are removed. Existing
-grants can now reach the full allowlist, so review it before upgrading and remove the obsolete ref.
-Docker provisioning requests private IPC and attests it only without overlapping `/dev/shm`
-binds. The agent requires that proof and verifies the opened tmpfs and outbox before registration.
-A missing proof, busy socket or failed check leaves the tool off.
+Reply markers (#648): `[IMAGE:<ref>]` (photo: png/jpg/jpeg) and `[FILE:<ref>]` (mp4 video, mp3
+audio, pdf/png/jpg/jpeg document), each with one optional terminal ` chat_id=<decimal>`. `<ref>` is a
+basename or exactly `/dev/shm/agent-media-outbox/<basename>`; anything else is refused before any
+request. A bound marker keeps the adjacent-text caption rule; an explicit `chat_id` has no caption
+and a malformed one never falls back to the bound chat. Headless turns and reserved keys process no
+marker. `MediaMarkers.Split` is the one segmentation and caption rule: the renderer sends with it
+and the relay callback drops every marker and every caption it took (`ProtocolSanitizer.RelayText`).
 
-Open the outbox and file by descriptor with `openat2`, then check and upload the same bounded
-snapshot. Never reopen the filename, follow links, or repair an existing outbox entry. One call at a
-time, 30 seconds, no retries or fallback; an unusable send response is `delivery_unknown`.
-Run `SendMediaMcpTests` on Linux with a separate tmpfs mounted at `/dev/shm` and `LocalMediaProvisioningTests`
-for the generated endpoint and reservation rules.
+`TelegramMediaOutbox` reads one bounded snapshot by descriptor (`openat2`, no symlink, hard link or
+mount crossing, verified private tmpfs, never reopened), only with Docker's private-IPC proof and an
+own bot. `TelegramMediaClient` posts it once to `fleet-telegram` `POST /v1/media` (45 s, no redirect,
+cookie or retry) only when `Telegram:MediaServiceUrl` names the origin in the read-only anchor
+`/app/telegram-media-origin`, read independently of configuration; otherwise `service_unconfigured`.
+The service checks the destination with the orchestrator (`/internal/telegram-media/destination`,
+uncached) and uploads once with the agent's bot. Notices go to the turn's chat and carry only the
+outcome code (`[media not sent: <outcome>]`, or `Media delivery could not be confirmed; not
+retried.`). Only a confirmed send to the turn's own chat is journaled.
+
+The `send_media` tool, its `127.0.0.1:8092` listener and `LocalMediaBot` are gone; `prepare config`
+still strips any `local-media` entry from provider input and the orchestrator keeps the name
+reserved. Rollout: orchestrator, `fleet-telegram`, then agents; update the live DB base
+instructions before reprovisioning agents (seeding does not replace them). Tests:
+`TelegramMediaRouteTests` on Linux with a separate tmpfs at `/dev/shm`.
 
 ## Telegram Reply Metadata
 

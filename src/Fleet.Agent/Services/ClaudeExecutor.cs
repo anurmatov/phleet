@@ -1,4 +1,3 @@
-using Fleet.Agent.Services.LocalMedia;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -183,16 +182,14 @@ public sealed class ClaudeExecutor : IAgentExecutor
         doc.MimeType == "application/pdf" && doc.FilePath is not null;
 
     private readonly PromptBuilder _promptBuilder;
-    private readonly LocalMediaProviderConfig? _localMedia;
 
     public ClaudeExecutor(
         IOptions<AgentOptions> config, ILogger<ClaudeExecutor> logger, PromptBuilder promptBuilder,
-        AgentHarness? harness = null, UsageReporter? usage = null, LocalMediaProviderConfig? localMedia = null)
+        AgentHarness? harness = null, UsageReporter? usage = null)
     {
         _config = config.Value;
         _logger = logger;
         _promptBuilder = promptBuilder;
-        _localMedia = localMedia;
         _usage = usage;
         _harness = harness ?? new AgentHarness(_config, Environment.GetEnvironmentVariable, logger);
         _sessionFile = new ProviderSessionFile(
@@ -1457,7 +1454,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
             sb.Append($"--agents \"{EscapeArg(_config.AgentsJson)}\" ");
 
         // Load MCP config from workspace if it exists
-        var mcpConfigPath = _localMedia?.ClaudePath ?? Path.Combine(_config.WorkDir, ".mcp.json");
+        var mcpConfigPath = Path.Combine(_config.WorkDir, ".mcp.json");
         if (File.Exists(mcpConfigPath))
         {
             sb.Append($"--mcp-config \"{EscapeArg(mcpConfigPath)}\" ");

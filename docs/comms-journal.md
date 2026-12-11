@@ -199,11 +199,11 @@ excluded without anyone having to list it.
 | Send | Journaled |
 |---|---|
 | The final reply, the merged-turn reply, an injected turn's answer, a recovered answer | yes, body only |
-| Photos from `[IMAGE:]` markers inside a reply | yes, with media |
+| Media from `[IMAGE:]` and `[FILE:]` markers inside a reply, once the service confirms them in the turn's own chat (#648) | yes, with media |
 | The TTS voice reply | yes |
 | Tool-progress blockquotes, the provider warning, "Task failed", "Error:", "Task cancelled.", "Done! (no text output)" | no |
 | Queue, busy, cancel and command notices; image-skip notices | no |
-| The photo-missing hint and the photo-failed notice inside a reply (they carry a local path) | no |
+| The media-missing hint and the media notices inside a reply (`[media not sent: …]`, `Media delivery could not be confirmed; not retried.`); media sent to another chat or not confirmed | no |
 | The transcript echo `🎤 …` (the inbound row already holds the transcript) | no |
 
 **Telegram output does not change.** Journaling only observes: every Bot API call a reply makes —

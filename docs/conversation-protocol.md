@@ -237,7 +237,7 @@ paths. Every client-bound text field is sanitized:
 
 | Marker | Handling |
 |---|---|
-| `[IMAGE:<path>]` | removed **with** its path |
+| `[IMAGE:<ref>]`, `[FILE:<ref>]` | removed **with** the file reference and any `chat_id=` (#648) |
 | `[reply_to: N]` | removed |
 | `[TASK_FAILED: reason]` | removed; mapped to `turn.error { code: "executor_error" }` |
 | the configured attachment directory | redacted wherever it appears |

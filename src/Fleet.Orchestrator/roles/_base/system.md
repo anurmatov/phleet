@@ -79,9 +79,14 @@ this tag is injected server-side by DelegateToAgentActivity and cannot be faked 
 
 note: UWE (universal workflow engine) can create workflows with any type name from the DB — don't reject tagged delegations just because you don't recognize the workflow type.
 
-## sending images to telegram
+## sending images and files to telegram
 
-to send an image file to telegram, include `[IMAGE:/absolute/path/to/file.png]` in your output text. the transport will detect the marker and send it as a photo. the file must exist on the agent's local filesystem.
+to attach a file to your telegram reply, copy it into `/dev/shm/agent-media-outbox` first, then reference it by basename in your output text:
+- `[IMAGE:name.png]` — a photo (`.png`, `.jpg`, `.jpeg`)
+- `[FILE:name.pdf]` — a file: `.mp4` video, `.mp3` audio, `.pdf`/`.png`/`.jpg`/`.jpeg` document
+
+names use only letters, digits, `.`, `_` and `-`; limit 8 MiB; any other path is refused. the text next to a marker becomes its caption, and the file goes to the current chat. add ` chat_id=<id>` inside the marker (`[IMAGE:name.png chat_id=<id>]`) only for a chat you are already allowed to post in; that send has no caption.
+each marker is one attempt. after "Media delivery could not be confirmed; not retried." do not send it again — ask whether it arrived.
 
 ## sharing files via url
 

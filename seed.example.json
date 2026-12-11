@@ -1454,7 +1454,7 @@
       "name": "UwePrImplementationWorkflow",
       "namespace": "fleet",
       "taskQueue": "fleet",
-      "description": "Exact-head PR delivery with attested review (up to 50 consensus rounds per review), complete CI, preapproved independent acceptance, five-fix batches, 60 delivery passes, bound human gates, owned CI and merge holds, pinned merges issued at most once per approval and cancellation-safe cleanup. Technical failure or exhaustion ends the run Failed after the waiter wake; human rejection, stop and gate timeout do not. Seeds do not activate live definitions. RequireAcceptance (optional true|false, default false).",
+      "description": "Exact-head PR delivery with attested review (up to 50 consensus rounds per review), complete CI, preapproved independent acceptance, five-fix batches, 60 delivery passes, bound human gates, owned CI and merge holds, pinned merges issued at most once per approval and cancellation-safe cleanup. Technical failure or exhaustion ends the run Failed after the waiter wake; human rejection, stop and gate timeout do not. Seeds do not activate live definitions. RequireAcceptance (optional true|false, default false). Optional: Autonomous (true|false, default false) and DownstreamRepo/DownstreamInstruction \u2014 when DownstreamRepo is set and the PR merges, wakes CTO via FireAndForgetTaskWorkflow to open the downstream bump PR.",
       "definition": {
         "name": "root",
         "type": "sequence",
@@ -9903,6 +9903,40 @@
             }
           },
           {
+            "name": "downstream_delivery_on_merge",
+            "type": "branch",
+            "on": "{{vars.outer_done | extract: '(APPROVED)' | default: ''}}|{{input.DownstreamRepo | default: ''}}",
+            "cases": {
+              "|": {
+                "type": "noop"
+              },
+              "APPROVED|": {
+                "type": "noop"
+              }
+            },
+            "default": {
+              "name": "downstream_approved_only",
+              "type": "branch",
+              "on": "{{vars.outer_done | extract: '(APPROVED)' | default: ''}}",
+              "cases": {
+                "APPROVED": {
+                  "name": "trigger_downstream_delivery",
+                  "type": "fire_and_forget",
+                  "workflowType": "FireAndForgetTaskWorkflow",
+                  "taskQueue": "fleet",
+                  "args": {
+                    "TargetAgent": "{{config.CtoAgent}}",
+                    "TaskDescription": "[post-merge continuation]\nPR {{vars.pr_url}} for issue #{{input.IssueNumber | default: 'N/A'}} in {{input.Repo}} is merged.\nAct on it now: open the downstream delivery PR in {{input.DownstreamRepo}} (e.g., bump the submodule pin to the newly merged commit and start its review/merge workflow). {{input.DownstreamInstruction | default: ''}}"
+                  },
+                  "ignoreFailure": true
+                }
+              },
+              "default": {
+                "type": "noop"
+              }
+            }
+          },
+          {
             "name": "map_terminal_decision",
             "type": "branch",
             "on": "{{vars.outer_done | extract: '(APPROVED|REJECTED|FAILED|TIMEOUT|STOPPED)' | default: ''}}",
@@ -11710,202 +11744,6 @@
             "type": "set_variable",
             "vars": {
               "_result": "{\"Namespace\":\"fleet\",\"WorkflowId\":\"{{workflow.id}}\",\"RunId\":\"{{workflow.runId}}\",\"Request\":{{input}},\"Response\":{{vars.human_input_response}},\"Delivery\":\"{{vars.input_delivery}}\"}"
-            }
-          }
-        ]
-      }
-    },
-    {
-      "name": "UweAutonomousPrWorkflow",
-      "namespace": "fleet",
-      "taskQueue": "fleet",
-      "description": "Autonomous PR implementation, consensus review, CI verification, verified merge, and doc maintenance \u2014 zero human approval gates. Runs UwePrImplementationWorkflow with Autonomous=true. Optional DownstreamRepo (e.g. phenomenal-fleet/fleet) automatically wakes the CTO to open the downstream bump PR immediately after merge.",
-      "definition": {
-        "name": "root",
-        "type": "sequence",
-        "steps": [
-          {
-            "name": "init_attrs",
-            "type": "set_attribute",
-            "attributes": {
-              "Repo": "{{input.Repo}}",
-              "Phase": "autonomous-pr"
-            },
-            "ignoreFailure": true
-          },
-          {
-            "name": "run_autonomous_impl",
-            "type": "child_workflow",
-            "workflowType": "UwePrImplementationWorkflow",
-            "taskQueue": "fleet",
-            "outputVar": "impl_result",
-            "args": {
-              "Repo": "{{input.Repo}}",
-              "IssueNumber": "{{input.IssueNumber | default: ''}}",
-              "TaskDescription": "{{input.TaskDescription | default: ''}}",
-              "BranchName": "{{input.BranchName | default: ''}}",
-              "TargetAgent": "{{input.TargetAgent}}",
-              "ConsensusAgents": "{{input.ConsensusAgents}}",
-              "RequireAcceptance": "{{input.RequireAcceptance | default: 'false'}}",
-              "Autonomous": true
-            }
-          },
-          {
-            "name": "downstream_branch",
-            "type": "branch",
-            "on": "{{input.DownstreamRepo | default: ''}}",
-            "cases": {
-              "": {
-                "name": "notify_autonomous_pr_done",
-                "type": "delegate",
-                "target": "{{config.CtoAgent}}",
-                "instruction": "Post to Telegram group (1-2 plain sentences): Autonomous PR delivery completed for issue #{{input.IssueNumber | default: 'N/A'}} in {{input.Repo}}.",
-                "ignoreFailure": true,
-                "timeoutMinutes": 5
-              }
-            },
-            "default": {
-              "name": "execute_downstream_delivery",
-              "type": "delegate",
-              "target": "{{config.CtoAgent}}",
-              "instruction": "[autonomous delivery continuation]\nPR for issue #{{input.IssueNumber | default: 'N/A'}} in {{input.Repo}} is merged.\nAct on it now: open the downstream delivery PR in {{input.DownstreamRepo}} (e.g., bump the submodule pin to the newly merged commit and start its review/merge workflow). {{input.DownstreamInstruction | default: ''}}",
-              "timeoutMinutes": 45
-            }
-          },
-          {
-            "name": "set_done_result",
-            "type": "set_variable",
-            "vars": {
-              "_result": "COMPLETED"
-            }
-          }
-        ]
-      }
-    },
-    {
-      "name": "UweAutonomousDeliveryWorkflow",
-      "namespace": "fleet",
-      "taskQueue": "fleet",
-      "description": "End-to-end autonomous delivery pipeline: UweDesignWorkflow (Autonomous=true, unless SkipDesign=true with ExistingIssueNumber) -> UwePrImplementationWorkflow (Autonomous=true) -> optional DownstreamRepo bump PR via CTO continuation. Zero human approval gates; quality is enforced by multi-agent consensus review and green CI.",
-      "definition": {
-        "name": "root",
-        "type": "sequence",
-        "steps": [
-          {
-            "name": "init_attrs",
-            "type": "set_attribute",
-            "attributes": {
-              "Repo": "{{input.Repo}}",
-              "Phase": "autonomous-design"
-            },
-            "ignoreFailure": true
-          },
-          {
-            "name": "maybe_run_design",
-            "type": "branch",
-            "on": "{{input.SkipDesign | default: 'false'}}",
-            "cases": {
-              "true": {
-                "name": "use_existing_issue",
-                "type": "set_variable",
-                "vars": {
-                  "issue_number": "{{input.ExistingIssueNumber | default: ''}}"
-                }
-              }
-            },
-            "default": {
-              "name": "run_autonomous_design",
-              "type": "sequence",
-              "steps": [
-                {
-                  "name": "design_phase",
-                  "type": "child_workflow",
-                  "workflowType": "UweDesignWorkflow",
-                  "taskQueue": "fleet",
-                  "outputVar": "design_result",
-                  "args": {
-                    "Repo": "{{input.Repo}}",
-                    "Description": "{{input.Description}}",
-                    "TargetAgent": "{{input.DesignAgent}}",
-                    "ConsensusAgents": "{{input.ConsensusAgents}}",
-                    "MaxConsensusRounds": "{{input.MaxConsensusRounds | default: '3'}}",
-                    "ExistingIssueNumber": "{{input.ExistingIssueNumber | default: ''}}",
-                    "Autonomous": true
-                  }
-                },
-                {
-                  "name": "capture_issue_number",
-                  "type": "set_variable",
-                  "vars": {
-                    "issue_number": "{{vars.design_result | extract: 'IssueNumber[^0-9]*([0-9]+)'}}"
-                  }
-                }
-              ]
-            }
-          },
-          {
-            "name": "require_issue_number",
-            "type": "branch",
-            "on": "{{vars.issue_number | default: ''}}",
-            "cases": {
-              "": {
-                "name": "fail_missing_issue",
-                "type": "fail",
-                "message": "UweAutonomousDeliveryWorkflow aborted: no valid issue number from design phase or ExistingIssueNumber."
-              }
-            }
-          },
-          {
-            "name": "set_impl_attrs",
-            "type": "set_attribute",
-            "attributes": {
-              "Phase": "autonomous-implementation",
-              "IssueNumber": "{{vars.issue_number}}"
-            },
-            "ignoreFailure": true
-          },
-          {
-            "name": "run_autonomous_impl",
-            "type": "child_workflow",
-            "workflowType": "UwePrImplementationWorkflow",
-            "taskQueue": "fleet",
-            "outputVar": "impl_result",
-            "args": {
-              "Repo": "{{input.Repo}}",
-              "IssueNumber": "{{vars.issue_number}}",
-              "TargetAgent": "{{input.ImplementAgent}}",
-              "ConsensusAgents": "{{input.ConsensusAgents}}",
-              "RequireAcceptance": "{{input.RequireAcceptance | default: 'false'}}",
-              "Autonomous": true
-            }
-          },
-          {
-            "name": "downstream_branch",
-            "type": "branch",
-            "on": "{{input.DownstreamRepo | default: ''}}",
-            "cases": {
-              "": {
-                "name": "notify_delivery_complete",
-                "type": "delegate",
-                "target": "{{config.CtoAgent}}",
-                "instruction": "Post to Telegram group (1-2 plain sentences): Autonomous delivery completed for issue #{{vars.issue_number}} in {{input.Repo}} (design, implementation, consensus review, CI, and merge complete).",
-                "ignoreFailure": true,
-                "timeoutMinutes": 5
-              }
-            },
-            "default": {
-              "name": "execute_downstream_delivery",
-              "type": "delegate",
-              "target": "{{config.CtoAgent}}",
-              "instruction": "[autonomous delivery continuation]\nIssue #{{vars.issue_number}} in {{input.Repo}} completed autonomous design, implementation, and merge.\nAct on it now: open the downstream delivery PR in {{input.DownstreamRepo}} (e.g., bump the submodule pin to the newly merged commit and start its review/merge workflow). {{input.DownstreamInstruction | default: ''}}",
-              "timeoutMinutes": 45
-            }
-          },
-          {
-            "name": "set_done_result",
-            "type": "set_variable",
-            "vars": {
-              "_result": "COMPLETED:{{vars.issue_number}}"
             }
           }
         ]

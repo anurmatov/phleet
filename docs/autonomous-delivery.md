@@ -19,21 +19,25 @@ Policy is enforced deterministically in `Fleet.Temporal` (`TemporalWorkflowTools
 - **CEO approvals (`approved`):** On human-gated runs, `approved` remains dashboard-only unless
   autonomous mode is active.
 
-## 2. Autonomous Workflows & Mid-Flight `go-autonomous`
+## 2. Parameterized Autonomous Mode (`Autonomous: true`) & Mid-Flight `go-autonomous`
 
-Rather than minting SHA-pinned per-epic grant charters, Phleet provides two simple autonomy paths:
+Rather than minting SHA-pinned per-epic grant charters or duplicating workflow definitions, the
+existing canonical delivery workflows (`UweDesignWorkflow`, `UweDesignToPrWorkflow`,
+`UwePrImplementationWorkflow`, `UweDocMaintenanceWorkflow`) support autonomy directly:
 
-1. **Separate autonomous workflows (for hands-free delivery):**
-   - `UweAutonomousPrWorkflow`: Runs `UwePrImplementationWorkflow` with `Autonomous: true` (quality
-     still gated by multi-agent consensus review and green CI) and, when `DownstreamRepo` is set,
-     immediately wakes the CTO to open the downstream bump PR (e.g., `phleet -> fleet`).
-   - `UweAutonomousDeliveryWorkflow`: End-to-end `Design -> Implement -> Review -> CI -> Merge ->
-     DownstreamRepo` with `Autonomous: true` (supports `SkipDesign: "true"` with
-     `ExistingIssueNumber`).
-2. **Mid-flight `go-autonomous` signal (on any human-gated delivery workflow):**
-   - Click **Go Autonomous** in the dashboard on a running `UweDesignWorkflow`,
-     `UweDesignToPrWorkflow`, `UwePrImplementationWorkflow`, or `UweDocMaintenanceWorkflow` — OR
-     have the configured CTO send `temporal_signal_workflow(workflow_id, "go-autonomous")`.
+1. **Start autonomous (`Autonomous: true` input parameter):**
+   - Pass `"Autonomous": true` when starting `UweDesignWorkflow`, `UweDesignToPrWorkflow`,
+     `UwePrImplementationWorkflow`, or `UweDocMaintenanceWorkflow` (exposed automatically in
+     `/api/workflow-types` for both the dashboard Start modal and `temporal_list_workflow_types`).
+   - Quality is still enforced by multi-agent consensus review and green CI; delivery approval
+     gates auto-resolve without pausing for a human, and `Autonomous: true` automatically
+     propagates to child and fire-and-forget workflows.
+   - Pass optional `"DownstreamRepo"` (e.g. `"phenomenal-fleet/fleet"`) and
+     `"DownstreamInstruction"` on `UweDesignToPrWorkflow` or `UwePrImplementationWorkflow` to
+     automatically wake the CTO right after merge to open the downstream bump PR.
+2. **Switch mid-flight (`go-autonomous` signal):**
+   - Click **Go Autonomous** in the dashboard on any running delivery workflow — OR have the
+     configured CTO send `temporal_signal_workflow(workflow_id, "go-autonomous")`.
    - Immediately resolves any currently parked delivery gate (`design-approval`, `merge-approval`,
      `doc-review`, `human-review`, `acceptance-decision`), propagates `go-autonomous` to active
      child workflows, and passes `Autonomous: true` to any downstream child/fire-and-forget
@@ -79,10 +83,10 @@ crawling, epic grant rituals) with four concise rules:
    `merge-approval`, and `doc-review`, and resolve `human-review` / `escalation-decision`
    operationally without asking the CEO to click dashboard buttons. Trust the MCP bridge as the
    single source of truth for permissions.
-2. **Choose the right workflow mode:** Use `UweAutonomousPrWorkflow` or
-   `UweAutonomousDeliveryWorkflow` for routine fixes/features where consensus + green CI suffice;
-   use `UweDesignToPrWorkflow` / `UwePrImplementationWorkflow` when CEO review is warranted, and
-   send `go-autonomous` if the CEO says *"ship it autonomously from here"*.
+2. **Choose autonomous vs human-gated per run:** Pass `"Autonomous": true` on
+   `UweDesignToPrWorkflow` / `UwePrImplementationWorkflow` for routine fixes/features where
+   consensus + green CI suffice; leave it off when CEO review is warranted, and send
+   `go-autonomous` mid-flight if the CEO says *"ship it autonomously from here"*.
 3. **Never leave a multi-step commitment in chat:** Whenever a follow-up depends on a running
    workflow (e.g., opening a `fleet` bump PR after a `phleet` PR merges), either pass
    `DownstreamRepo` or start `ContinuationWorkflow` in the same turn so Temporal wakes you

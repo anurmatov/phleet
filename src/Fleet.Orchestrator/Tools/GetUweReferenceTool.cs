@@ -342,10 +342,11 @@ public sealed class GetUweReferenceTool
         - Uses `TemporalBridge:GitHubToken` (or `GITHUB_TOKEN`) and automatically retries transient 5xx/429/network errors up to 5 times.
 
         ### Autonomous Mode & Mid-Flight `go-autonomous`
-        - Start any UWE delivery workflow with `"Autonomous": true` in its input (or use `UweAutonomousPrWorkflow` / `UweAutonomousDeliveryWorkflow`) to auto-resolve delivery gates (`design-approval`, `merge-approval`, `doc-review`, `human-review`, `acceptance-decision`) without pausing for a human.
+        - Start any UWE delivery workflow (`UweDesignWorkflow`, `UweDesignToPrWorkflow`, `UwePrImplementationWorkflow`, `UweDocMaintenanceWorkflow`) with `"Autonomous": true` in its input to auto-resolve delivery gates (`design-approval`, `merge-approval`, `doc-review`, `human-review`, `acceptance-decision`) without pausing for a human.
         - Send the `go-autonomous` signal mid-flight (from the dashboard "Go Autonomous" button or by the configured CTO agent via `temporal_signal_workflow`) to wake any currently parked delivery gate and switch the rest of the run (and child workflows) into autonomous mode.
+        - Pass optional `"DownstreamRepo"` (e.g. `"phenomenal-fleet/fleet"`) and `"DownstreamInstruction"` on `UweDesignToPrWorkflow` or `UwePrImplementationWorkflow` to automatically wake the CTO after merge to open the downstream bump PR.
         - `request-input` (`UweHumanInputWorkflow`), `advisory-review`, and `request-approval` are NEVER auto-approved by autonomous mode. Agent-authored `signal_workflow` steps are blocked from emitting `go-autonomous`.
-        - Use compiled `ContinuationWorkflow` (`WatchWorkflowId`, `OnCompletedInstruction`, optional `OnFailedInstruction`) to durably bind follow-up actions (such as opening a downstream `fleet` bump PR after a `phleet` PR merges) so multi-step commitments never stall between chat turns.
+        - Use compiled `ContinuationWorkflow` (`WatchWorkflowId`, `OnCompletedInstruction`, optional `OnFailedInstruction`) to durably bind arbitrary ad-hoc follow-up actions to any running workflow so multi-step commitments never stall between chat turns.
 
         ### 17. sleep
         Pauses the workflow for a fixed duration using a durable Temporal timer (Workflow.DelayAsync).

@@ -90,22 +90,6 @@ public static class SignalRegistry
                 ], ValidPhases: ["escalation"]),
                 GoAutonomousSignal,
             ],
-            ["UweAutonomousPrWorkflow"] =
-            [
-                new SignalDef(GateSignal.EscalationDecision, "escalation", [
-                    new SignalButton("Retry",    """{"Decision":"retry"}"""),
-                    new SignalButton("Continue", """{"Decision":"continue"}"""),
-                    new SignalButton("Skip",     """{"Decision":"skip"}"""),
-                ], ValidPhases: ["escalation"]),
-            ],
-            ["UweAutonomousDeliveryWorkflow"] =
-            [
-                new SignalDef(GateSignal.EscalationDecision, "escalation", [
-                    new SignalButton("Retry",    """{"Decision":"retry"}"""),
-                    new SignalButton("Continue", """{"Decision":"continue"}"""),
-                    new SignalButton("Skip",     """{"Decision":"skip"}"""),
-                ], ValidPhases: ["escalation"]),
-            ],
         };
 
     public static IReadOnlyDictionary<string, SignalDef[]> All => _registry;

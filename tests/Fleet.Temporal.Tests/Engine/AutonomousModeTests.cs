@@ -301,9 +301,9 @@ public sealed class AutonomousModeTests
     }
 
     [Theory]
-    [InlineData("UweAutonomousPrWorkflow")]
-    [InlineData("UweAutonomousDeliveryWorkflow")]
+    [InlineData("UweDesignWorkflow")]
     [InlineData("UweDesignToPrWorkflow")]
-    public void AutonomousSeedWorkflows_ParseAndValidateCleanly(string name) =>
+    [InlineData("UwePrImplementationWorkflow")]
+    public void CanonicalDeliverySeeds_ParseAndValidateCleanly(string name) =>
         SeedHarness.Parse(name);
 }

@@ -98,17 +98,19 @@ public sealed class ReplyRenderGoldenTests : IDisposable
     }
 
     [Fact]
-    public async Task Path_t_rows_send_the_image_marker_as_literal_text_and_no_photo()
+    public async Task Path_t_rows_send_the_image_as_media_once_and_no_marker_text()
     {
         if (Recording) return;
-        foreach (var row in GoldenRow.All.Where(r => r.Footer == GoldenFooter.StatsAndTools && r.Body is GoldenBody.TrailingImage or GoldenBody.LeadingImage))
+        var rows = GoldenRow.All.Where(r => r.Footer == GoldenFooter.StatsAndTools && r.Body is GoldenBody.TrailingImage or GoldenBody.LeadingImage).ToList();
+        Assert.NotEmpty(rows);
+        foreach (var row in rows)
         {
             var fixture = JsonNode.Parse(await File.ReadAllTextAsync(FixturePath(row.Id)))!;
             var calls = fixture["calls"]!.AsArray();
 
-            Assert.DoesNotContain(calls, c => c!["method"]!.GetValue<string>() == "sendPhoto");
-            Assert.Contains(calls, c => c!["method"]!.GetValue<string>() == "sendMessage"
-                && c["text"]!.GetValue<string>().Contains("[IMAGE:/workspace/example/chart.png]", StringComparison.Ordinal));
+            // One upload through the media route (#648), and the tool-block text carries no marker.
+            Assert.Single(calls, c => c!["method"]!.GetValue<string>() == "sendPhoto");
+            Assert.DoesNotContain(calls, c => c!["text"]?.GetValue<string>().Contains("[IMAGE:", StringComparison.Ordinal) == true);
         }
     }
 
@@ -162,15 +164,29 @@ public sealed class ReplyRenderGoldenTests : IDisposable
 
         if (row.Footer == GoldenFooter.StatsAndTools)
         {
-            // Path T: the pieces before balancing concatenate to B with the markers removed, and
-            // each record is its piece balanced.
-            var b = (row.Prefix ? "<b>Agent1:</b>\n" : "") + System.Net.WebUtility.HtmlEncode(row.Content(run.ImageDirectory));
+            // Path T: a media marker goes out as media first (#648), journaled with its caption; the
+            // rest of the body loses the markers and the captions they took. Its pieces before
+            // balancing concatenate to B, and each text record is its piece balanced.
+            var content = row.Content(run.ImageDirectory);
+            var marked = MediaMarkers.Contains(content);
+            var b = (row.Prefix ? "<b>Agent1:</b>\n" : "") +
+                System.Net.WebUtility.HtmlEncode(marked ? MediaMarkers.RedactForRelay(content, rendered: true) : content);
             var pieces = run.Rig.Transport.ToolBlockJournalPieces(b);
             Assert.Equal(WithoutMarkers(b), string.Concat(pieces));
+            var textRecords = records.Where(r => r["textFormat"]?.GetValue<string>() == "html").ToList();
             Assert.Equal(
                 pieces.Where(p => !string.IsNullOrWhiteSpace(p)).Select(AgentTransport.BalanceBlockquotesInChunk),
-                records.Select(r => r["text"]!.GetValue<string>()));
-            Assert.All(records, r => Assert.Equal("html", r["textFormat"]!.GetValue<string>()));
+                textRecords.Select(r => r["text"]!.GetValue<string>()));
+            var mediaRecords = records.Except(textRecords).ToList();
+            if (marked)
+            {
+                var media = Assert.Single(mediaRecords);
+                Assert.Equal(MediaMarkers.Split(content).Markers.Single().Caption ?? "", media["text"]?.GetValue<string>() ?? "");
+            }
+            else
+            {
+                Assert.Empty(mediaRecords);
+            }
         }
         else if (row.Mode != FormattingMode.Rich || row.Failure == GoldenFailure.SendRichMessage)
         {

@@ -950,6 +950,42 @@ public sealed class TelegramMediaRouteTests : IDisposable
     }
 
     [Fact]
+    public void Claude_loads_no_local_media_server_with_a_stale_grant_and_a_stale_entry()
+    {
+        var work = Path.Combine(_root, "claude-stale");
+        Directory.CreateDirectory(work);
+        var workspaceFile = Path.Combine(work, ".mcp.json");
+        File.WriteAllText(workspaceFile,
+            """{"mcpServers":{"Local-Media":{"type":"http","url":"http://127.0.0.1:8092/local-media/v1/mcp"},"memory-example":{"type":"http","url":"https://example.test/mcp"}}}""");
+        var options = new AgentOptions { Name = "agent1", Role = "developer", WorkDir = work, Provider = "claude", Model = "claude-model-x",
+            AllowedTools = ["mcp__local-media__send_media", "mcp__memory-example__search"] };
+        var wrapped = Microsoft.Extensions.Options.Options.Create(options);
+        var executor = new ClaudeExecutor(wrapped, NullLogger<ClaudeExecutor>.Instance,
+            new PromptBuilder(wrapped, NullLogger<PromptBuilder>.Instance),
+            new AgentHarness(options, _ => null, NullLogger.Instance));
+
+        var args = executor.BuildArgsForTests();
+
+        var loaded = executor.McpConfigPath()!;
+        Assert.NotEqual(workspaceFile, loaded);
+        Assert.Contains($"--mcp-config \"{loaded}\"", args);
+        Assert.Equal(2, args.Split("--mcp-config").Length);
+        var content = File.ReadAllText(loaded);
+        Assert.Contains("memory-example", content);
+        Assert.DoesNotContain("local-media", content, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(":8092", content);
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(loaded));
+        // The read-only generated file itself is left as provisioning wrote it.
+        Assert.Contains("Local-Media", File.ReadAllText(workspaceFile));
+
+        // A file that cannot be checked is not loaded at all.
+        File.WriteAllText(workspaceFile, "{");
+        Assert.Null(executor.McpConfigPath());
+        Assert.DoesNotContain("--mcp-config", executor.BuildArgsForTests());
+    }
+
+    [Fact]
     public async Task A_stale_grant_starts_no_local_media_listener()
     {
         // Nothing of the retired tool is left to register.

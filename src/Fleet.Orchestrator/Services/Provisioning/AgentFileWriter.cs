@@ -24,7 +24,8 @@ internal sealed class AgentFileWriter(ILogger logger)
         // refuses the reference outright when the row is missing.
         await WriteOutputStyleFileAsync(agent, generatedDir, files.Style);
 
-        await File.WriteAllTextAsync(Path.Combine(generatedDir, "appsettings.json"), files.Appsettings);
+        // Owner-only like .mcp.json: appsettings.json carries the agent's media bearer (#648).
+        await WriteOwnerOnlyAsync(Path.Combine(generatedDir, "appsettings.json"), files.Appsettings);
         await WriteOwnerOnlyAsync(Path.Combine(generatedDir, ".mcp.json"), files.McpJson);
         await File.WriteAllTextAsync(Path.Combine(generatedDir, "settings.json"),    files.SettingsJson);
 
@@ -38,7 +39,8 @@ internal sealed class AgentFileWriter(ILogger logger)
 
     /// <summary>
     /// Writes <paramref name="text"/> to a file only its owner can read or write (0600), made so before
-    /// a byte of it is written: <c>.mcp.json</c> can carry header values (#593) and the journal token.
+    /// a byte of it is written: <c>.mcp.json</c> can carry header values (#593) and the journal token,
+    /// and <c>appsettings.json</c> the media bearer (#648).
     /// The owner is this process's user, which is the agent container's user (both run as root), and
     /// the file reaches the agent through a read-only bind mount.
     /// </summary>

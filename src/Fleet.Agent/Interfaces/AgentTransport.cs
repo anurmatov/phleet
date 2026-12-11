@@ -307,7 +307,13 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         try
         {
             if (reply.HasToolBlock)
+            {
+                // #648: a tool-block reply sends its media markers as media first, then the rest of
+                // its body with the footer as the one Path T text. Without a marker, exactly as before.
+                if (MediaMarkers.Contains(reply.Content))
+                    reply = await SendToolBlockMediaAsync(chatId, reply, journal, ct);
                 await SendHtmlTextCoreAsync(chatId, reply.ComposeHtml(), reply.HtmlBody(), journal, ct);
+            }
             else
                 await SendTextCoreAsync(chatId, reply.ComposeText(), reply.Content, journal, ct);
         }
@@ -315,6 +321,23 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         {
             journal?.Flush();
         }
+    }
+
+    /// <summary>
+    /// Path T's media (#648): each marker of the body goes out as media with the caption the
+    /// renderer's rule gives it, and the reply that remains drops the markers and those captions,
+    /// exactly as the relay callback does. A turn with no Telegram chat sends nothing here: each media
+    /// send and the Path T text keep their own early returns for it.
+    /// </summary>
+    private async Task<AgentReply> SendToolBlockMediaAsync(long chatId, AgentReply reply,
+        JournalCapture.OutboundBatch? journal, CancellationToken ct)
+    {
+        var layout = MediaMarkers.Split(ExtractReplyToToken(reply.Content).text);
+        // Content is the body alone (the footer is kept apart), so a caption is its own journal caption.
+        foreach (var slot in layout.Markers)
+            await SendMediaCoreAsync(chatId, MediaMarkers.Parse(slot.IsFile, slot.Content, OutboxPrefix),
+                slot.Caption, slot.Caption, journal, ct);
+        return reply with { Content = MediaMarkers.RedactForRelay(reply.Content, rendered: true) };
     }
 
     /// <summary>The transport renders a reply itself, so it can journal the body apart from the footer.</summary>

@@ -1417,6 +1417,45 @@ public sealed class ClaudeExecutor : IAgentExecutor
 
     // --- Argument building ---
 
+    /// <summary>
+    /// The MCP config Claude loads: the workspace <c>.mcp.json</c> as it is, or, when it names the
+    /// retired <c>local-media</c> server (#648), an owner-only copy without it. A file that cannot be
+    /// filtered is not loaded at all, so a stale server is never offered to the CLI.
+    /// </summary>
+    internal string? McpConfigPath()
+    {
+        var path = Path.Combine(_config.WorkDir, ".mcp.json");
+        if (!File.Exists(path)) return null;
+        try
+        {
+            var input = File.ReadAllBytes(path);
+            var filtered = Prepare.EntrypointPrepare.WithoutLocalMedia(input);
+            if (ReferenceEquals(filtered, input)) return path;
+
+            var copy = Path.Combine(Path.GetTempPath(), $"fleet-claude-mcp-{Environment.ProcessId}.json");
+            var temporary = copy + "." + Guid.NewGuid().ToString("N");
+            try
+            {
+                Prepare.EntrypointPrepare.WriteOwnerOnly(temporary, new UTF8Encoding(false).GetString(filtered!));
+                File.Move(temporary, copy, overwrite: true);
+            }
+            finally
+            {
+                try { File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            _logger.LogWarning("Removed the retired local-media server from the MCP config Claude loads");
+            return copy;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("MCP config not loaded: it could not be checked for the retired local-media server ({Error})",
+                ex.GetType().Name);
+            return null;
+        }
+    }
+
     private string BuildArgs(string? resumeSessionId, string systemPromptFile)
     {
         var sb = new StringBuilder();
@@ -1453,9 +1492,8 @@ public sealed class ClaudeExecutor : IAgentExecutor
         if (!string.IsNullOrWhiteSpace(_config.AgentsJson))
             sb.Append($"--agents \"{EscapeArg(_config.AgentsJson)}\" ");
 
-        // Load MCP config from workspace if it exists
-        var mcpConfigPath = Path.Combine(_config.WorkDir, ".mcp.json");
-        if (File.Exists(mcpConfigPath))
+        // Load MCP config from workspace if it exists, without the retired local-media server (#648)
+        if (McpConfigPath() is { } mcpConfigPath)
         {
             sb.Append($"--mcp-config \"{EscapeArg(mcpConfigPath)}\" ");
         }

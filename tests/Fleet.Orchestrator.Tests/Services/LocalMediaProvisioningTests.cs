@@ -103,6 +103,28 @@ public sealed class LocalMediaProvisioningTests
         Assert.Single(Binds(body), b => b.Split(':')[1] == AnchorTarget || AnchorTarget.StartsWith(b.Split(':')[1].TrimEnd('/') + "/", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheAppsettingsCarryingTheBearer_AreOwnerOnly_NewOrUpgradedFrom0644(bool existedAs0644)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        await using var harness = await StartAsync(NewAgent("claude", bot: true));
+        var path = Path.Combine(harness.GeneratedDir(Container), "appsettings.json");
+        if (existedAs0644)
+        {
+            Directory.CreateDirectory(harness.GeneratedDir(Container));
+            File.WriteAllText(path, "{}");
+            File.SetUnixFileMode(path, (UnixFileMode)0b110_100_100);   // 0644, as an older orchestrator left it
+        }
+
+        Assert.True((await harness.Service.ProvisionAsync("agent1")).Success);
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        // The bearer is in it, and the owner (the writing process, the agent container's user) reads it.
+        Assert.False(string.IsNullOrEmpty(Appsettings(harness)["Telegram"]!["MediaServiceToken"]!.GetValue<string>()));
+    }
+
     [Fact]
     public async Task AnAgentWithoutABot_GetsNeitherKey_NoAnchor_AndNoPrivateIpc_EvenWithTheRetiredGrant()
     {

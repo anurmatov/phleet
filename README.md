@@ -150,8 +150,8 @@ update the live base instructions in the database to the outbox and marker guida
 seeding does not replace existing instructions. If you set a custom `AgentIdentity:TrustedOrigins`,
 include that URL, or bot agents refuse to provision. Roll back in reverse order.
 
-A reply that shows the stats tool list (`Agent:ShowStats` with a tool call in the turn) still sends
-markers as literal text and uploads nothing, as it did before this change.
+A reply that shows the stats tool list sends its media first, then the rest of the text with the
+tool list; the caption text is not repeated.
 
 ## Telegram tool display
 

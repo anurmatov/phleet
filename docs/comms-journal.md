@@ -216,7 +216,7 @@ Which footer a reply has picks its render path:
 
 | Path | When | Telegram | Journal text |
 |---|---|---|---|
-| **T** | a tool block is present, any `FormattingMode` | `prefix + HtmlEncode(body) + stats + toolBlock` in hard 4,000-character HTML chunks. `[IMAGE:]` and `[reply_to:]` are sent as literal text and no photo goes out (existing behaviour) | chunk *k* of `prefix + HtmlEncode(body)`, cut the same way, with every `[IMAGE:…]` and `[reply_to: N]` removed, then blockquote-balanced. A chunk that is only footer, or empty after removing markers, is not journaled |
+| **T** | a tool block is present, any `FormattingMode` | `prefix + HtmlEncode(body) + stats + toolBlock` in hard 4,000-character HTML chunks. a body with `[IMAGE:]`/`[FILE:]` markers first sends each as media (#648) and then drops the markers and their captions; otherwise `[reply_to:]` is sent as literal text (existing behaviour) | chunk *k* of `prefix + HtmlEncode(body)`, cut the same way, with every `[IMAGE:…]` and `[reply_to: N]` removed, then blockquote-balanced. A chunk that is only footer, or empty after removing markers, is not journaled |
 | **S** | no tool block (a stats line or nothing) | the normal path: `[reply_to:]`, `[IMAGE:]` split, per-mode rendering and the rich → HTML → plain fallbacks | each part as sent, except the last `[IMAGE:]` part, which alone carries the stats line: it is rendered again without it through the stage that actually sent it and zipped by index. Surplus body pieces go on the last zipped message. A photo whose caption held the stats line is journaled with the body-only caption (null when empty) |
 
 A split reply is one `sendGroup`, and `parts` counts journaled messages only.

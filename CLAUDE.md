@@ -458,7 +458,7 @@ reserved. Rollout: orchestrator, `fleet-telegram`, then agents; update the live 
 instructions before reprovisioning agents (seeding does not replace them). A custom
 `AgentIdentity:TrustedOrigins` must include `Provisioning:TelegramMediaUrl` (default
 `http://fleet-telegram:3800`), or bot agents refuse to provision with `agent_identity_origin_untrusted`.
-A reply with a tool block (Path T) still sends markers as literal text and uploads nothing, as before. Tests:
+A reply with a tool block (Path T) sends its markers as media first, then the body less markers and captions. Tests:
 `TelegramMediaRouteTests` on Linux with a separate tmpfs at `/dev/shm`.
 
 ## Telegram Reply Metadata

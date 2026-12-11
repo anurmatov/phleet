@@ -42,8 +42,31 @@ public sealed class BotClientFactory
         _logger = logger;
         _createClient = createClient ?? (t => new TelegramBotClient(t));
         _createSingleAttemptClient = createClient
-            ?? (t => new TelegramBotClient(SingleAttempt(new TelegramBotClientOptions(t))));
+            ?? (t => new TelegramBotClient(SingleAttempt(new TelegramBotClientOptions(t)), SingleAttemptHttp));
     }
+
+    /// <summary>
+    /// Real SDK clients for a Bot API at <paramref name="botApiBaseUrl"/> over the network, built exactly as the
+    /// default constructor builds them: SDK defaults for ordinary sends, and for single-attempt ones no SDK
+    /// retry and no HTTP redirect (<see cref="SingleAttemptHttp"/>).
+    /// </summary>
+    public BotClientFactory(ILogger<BotClientFactory> logger, string botApiBaseUrl)
+    {
+        _logger = logger;
+        _createClient = t => new TelegramBotClient(new TelegramBotClientOptions(t, botApiBaseUrl));
+        _createSingleAttemptClient = t =>
+            new TelegramBotClient(SingleAttempt(new TelegramBotClientOptions(t, botApiBaseUrl)), SingleAttemptHttp);
+    }
+
+    /// <summary>
+    /// The HTTP client every single-attempt send uses (#660): it never follows a redirect, so one call is one
+    /// request to the Bot API address and nothing is sent anywhere else.
+    /// </summary>
+    internal static readonly HttpClient SingleAttemptHttp = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+    });
 
     /// <summary>
     /// Real SDK clients for a Bot API at <paramref name="botApiBaseUrl"/> reached through
@@ -172,15 +195,9 @@ public sealed class BotClientFactory
     }
 
     /// <summary>
-    /// The agent's own bot, or null when it has none: <b>never</b> the notifier. What a verified agent's
-    /// <c>send_message</c> sends with (#660); a call without its own bot sends nothing.
-    /// </summary>
-    public ITelegramBotClient? GetOwnClient(string? agentName) =>
-        OwnToken(agentName) is { } token ? _clientsByToken.GetOrAdd(token, _createClient) : null;
-
-    /// <summary>
-    /// <see cref="GetOwnClient"/> with the SDK's automatic 429 resend turned off (<see cref="SingleAttempt"/>):
-    /// one call is at most one HTTP request. For a send whose outcome must never be replayed.
+    /// The agent's own bot, or null when it has none: <b>never</b> the notifier, with the SDK's automatic 429 resend turned off (<see cref="SingleAttempt"/>) and,
+    /// outside tests, no HTTP redirect: one call is at most one HTTP request. Every send of a verified agent's
+    /// <c>send_message</c> uses it (#660), so no send happens without the live check before it.
     /// </summary>
     public ITelegramBotClient? GetOwnSingleAttemptClient(string? agentName) =>
         OwnToken(agentName) is { } token ? _singleAttemptClientsByToken.GetOrAdd(token, _createSingleAttemptClient) : null;

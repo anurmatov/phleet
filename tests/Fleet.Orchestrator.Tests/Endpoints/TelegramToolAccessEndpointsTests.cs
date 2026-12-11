@@ -1098,9 +1098,11 @@ public sealed partial class TelegramToolAccessEndpointsTests
                     {
                         var form = await ReadMultipartAsync(seen);
                         var chat = long.Parse(form.Single(p => p.Name == "chat_id").Text, System.Globalization.CultureInfo.InvariantCulture);
+                        // Echoes each paragraph's requested text, as Telegram does for a sent rich message.
                         var blocks = Blocks(form).Select(b => b.GetProperty("type").GetString() == "photo"
                             ? """{"type":"photo","photo":[{"file_id":"AgAD-synthetic","file_unique_id":"u-synthetic","width":1,"height":1}]}"""
-                            : """{"type":"paragraph","text":"synthetic"}""");
+                            : $$"""{"type":"paragraph","text":{{JsonSerializer.Serialize(
+                                b.GetProperty("text") is { ValueKind: JsonValueKind.String } t ? t.GetString() : b.GetProperty("text").GetProperty("text").GetString())}}}""");
                         var rich = $$"""{"blocks":[{{string.Join(",", blocks)}}]}""";
                         return Json(HttpStatusCode.OK, $$$"""
                             {"ok":true,"result":{"message_id":17,"date":1767225600,"chat":{{{Chat(chat)}}},"rich_message":{{{rich}}}}}

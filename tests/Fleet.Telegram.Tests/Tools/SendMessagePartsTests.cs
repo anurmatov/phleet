@@ -140,11 +140,11 @@ public sealed class SendMessagePartsTests
     }
 
     /// <summary>
-    /// The control for the test above: the same 429 to an ordinary text send is resent by the SDK after
-    /// retry_after, as before. Only the rich-media request is single-attempt.
+    /// A verified agent's text send is single-attempt too (#660): the SDK would resend a 429 after
+    /// retry_after without the live check in between, so it must not.
     /// </summary>
     [Fact]
-    public async Task A429_ToAnOrdinaryTextSend_IsStillResentByTheSdk()
+    public async Task A429_ToAVerifiedTextSend_IsNotResentByTheSdk()
     {
         Assert.Equal(3, new TelegramBotClientOptions(Rig.AgentBotToken).RetryCount);
         Assert.Equal(60, new TelegramBotClientOptions(Rig.AgentBotToken).RetryThreshold);
@@ -153,9 +153,88 @@ public sealed class SendMessagePartsTests
         rig.BotApi.Respond = (request, n) => n == 1 ? BotApi.TooManyRequests(retryAfter: 1) : BotApi.Accept(request, n);
         await using var client = await rig.ConnectAsync(Agent);
 
-        Assert.Equal("""{"ok":true,"message_id":102}""", await CallAsync(client, "send_message", $$"""{"chat_id":"{{Chat}}","text":"hello"}"""));
-        Assert.Equal(2, rig.BotApi.Requests.Count);
+        var json = await CallAsync(client, "send_message", $$"""{"chat_id":"{{Chat}}","text":"hello"}""");
+        await Task.Delay(TimeSpan.FromSeconds(1.5)); // past retry_after: an SDK resend would have happened
+
+        Assert.Contains("\"ok\":false", json);
+        Assert.Single(rig.BotApi.Requests);
         Assert.Single(rig.Orchestrator.Checks);
+    }
+
+    /// <summary>
+    /// After a 429 the rich text path may fall back, but only through a new live check: revoked access
+    /// there means no second request (#660).
+    /// </summary>
+    [Fact]
+    public async Task RevocationAfterA429_PreventsAnyFurtherRequest()
+    {
+        await using var rig = await Rig.StartAsync();
+        rig.Orchestrator.Answer = (_, _, n) => Results.Json(new { allowed = n == 1 });
+        rig.BotApi.Respond = (_, _) => BotApi.TooManyRequests(retryAfter: 1);
+        await using var client = await rig.ConnectAsync(Agent, formattingMode: 2);
+
+        var json = await CallAsync(client, "send_message", $$"""{"chat_id":"{{Chat}}","text":"hello **there**"}""");
+        await Task.Delay(TimeSpan.FromSeconds(1.5));
+
+        Assert.Equal("""{"ok":false,"error":"access_denied"}""", json);
+        var only = Assert.Single(rig.BotApi.Requests);
+        Assert.Equal("sendRichMessage", only.Method);
+        Assert.Equal(2, rig.Orchestrator.Checks.Count);
+    }
+
+    /// <summary>
+    /// The production single-attempt client follows no redirect (#660): a Bot API answer that points
+    /// elsewhere ends the call, and nothing reaches the other address.
+    /// </summary>
+    [Fact]
+    public async Task TheSingleAttemptClient_FollowsNoRedirect()
+    {
+        await using var target = await LoopbackServer.StartAsync(_ => Results.Json(new { ok = true, result = true }));
+        await using var botApi = await LoopbackServer.StartAsync(context =>
+            Results.Redirect(target.Url.TrimEnd('/') + context.Request.Path + context.Request.QueryString, permanent: false, preserveMethod: true));
+        var factory = new BotClientFactory(NullLogger<BotClientFactory>.Instance, botApi.Url);
+        factory.ApplyAgentTokens(new Dictionary<string, string> { [Agent] = Rig.AgentBotToken });
+
+        var bot = factory.GetOwnSingleAttemptClient(Agent)!;
+        await Assert.ThrowsAnyAsync<Exception>(() => bot.SendMessage(Chat, "hello"));
+
+        Assert.Equal(1, botApi.Requests);
+        Assert.Equal(0, target.Requests);
+    }
+
+    /// <summary>A loopback HTTP server that answers every request with <c>answer</c> and counts them.</summary>
+    private sealed class LoopbackServer : IAsyncDisposable
+    {
+        private readonly WebApplication _app;
+        private int _requests;
+
+        private LoopbackServer(WebApplication app) => _app = app;
+
+        public int Requests => Volatile.Read(ref _requests);
+
+        public string Url => _app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
+
+        public static async Task<LoopbackServer> StartAsync(Func<HttpContext, IResult> answer)
+        {
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { ContentRootPath = Path.GetTempPath() });
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.Logging.ClearProviders();
+            var app = builder.Build();
+            var server = new LoopbackServer(app);
+            app.Run(async context =>
+            {
+                Interlocked.Increment(ref server._requests);
+                await answer(context).ExecuteAsync(context);
+            });
+            await app.StartAsync();
+            return server;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _app.StopAsync();
+            await _app.DisposeAsync();
+        }
     }
 
     [Fact]
@@ -176,6 +255,8 @@ public sealed class SendMessagePartsTests
     [InlineData("zero_id")]
     [InlineData("not_json")]
     [InlineData("ok_false_200")]
+    [InlineData("changed_text")]
+    [InlineData("swapped_text")]
     public async Task AnUnusableResponse_IsDeliveryUnknown(string kind)
     {
         await using var rig = await Rig.StartAsync();
@@ -186,6 +267,9 @@ public sealed class SendMessagePartsTests
             "wrong_order" => BotApi.Json(HttpStatusCode.OK, BotApi.RichResult(17, Chat, "photo", "paragraph", "paragraph")),
             "zero_id" => BotApi.Json(HttpStatusCode.OK, BotApi.RichResult(0, Chat, "paragraph", "photo", "paragraph")),
             "not_json" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>gateway</html>") },
+            // The right blocks in the right order, but not the requested paragraphs: not proof of this message.
+            "changed_text" => BotApi.Json(HttpStatusCode.OK, BotApi.RichResult(17, Chat, ["paragraph", "photo", "paragraph"], ["synthetic", null, "synthetic"])),
+            "swapped_text" => BotApi.Json(HttpStatusCode.OK, BotApi.RichResult(17, Chat, ["paragraph", "photo", "paragraph"], ["second", null, $"first {TextSentinel}"])),
             _ => BotApi.Json(HttpStatusCode.OK, """{"ok":false,"error_code":400,"description":"Bad Request: odd"}"""),
         };
         await using var client = await rig.ConnectAsync(Agent);
@@ -747,7 +831,7 @@ public sealed class SendMessagePartsTests
             return rig;
         }
 
-        public Task<McpClient> ConnectAsync(string? agent = null, string? service = null)
+        public Task<McpClient> ConnectAsync(string? agent = null, string? service = null, int? formattingMode = null)
         {
             var token = agent is not null
                 ? AgentIdentityTokens.Mint(Key, AgentIdentityTokens.PurposeAgent, agent)
@@ -757,7 +841,7 @@ public sealed class SendMessagePartsTests
             return McpClient.CreateAsync(new HttpClientTransport(
                 new HttpClientTransportOptions
                 {
-                    Endpoint = Url,
+                    Endpoint = formattingMode is { } mode ? new Uri($"{Url}?formatting_mode={mode}") : Url,
                     TransportMode = HttpTransportMode.StreamableHttp,
                     AdditionalHeaders = new Dictionary<string, string> { ["Authorization"] = $"Bearer {token}" },
                 },
@@ -894,21 +978,29 @@ public sealed class SendMessagePartsTests
                 """),
         };
 
-        /// <summary>Echoes the blocks the request asked for, as Telegram describes a sent rich message.</summary>
+        /// <summary>Echoes the blocks the request asked for, paragraph text included, as Telegram describes a sent rich message.</summary>
         private static HttpResponseMessage AcceptRich(BotApiRequest request)
         {
             var form = Multipart.ReadAsync(request).GetAwaiter().GetResult();
             var chat = long.Parse(form.Single(p => p.Name == "chat_id").Text);
-            var types = JsonDocument.Parse(form.Single(p => p.Name == "rich_message").Text).RootElement
-                .GetProperty("blocks").EnumerateArray().Select(b => b.GetProperty("type").GetString()!).ToArray();
-            return Json(HttpStatusCode.OK, RichResult(17, chat, types));
+            var blocks = JsonDocument.Parse(form.Single(p => p.Name == "rich_message").Text).RootElement
+                .GetProperty("blocks").EnumerateArray().ToList();
+            var types = blocks.Select(b => b.GetProperty("type").GetString()!).ToArray();
+            var texts = blocks.Select(b => b.TryGetProperty("text", out var t)
+                ? t.ValueKind == JsonValueKind.String ? t.GetString() : t.GetProperty("text").GetString()
+                : null).ToArray();
+            return Json(HttpStatusCode.OK, RichResult(17, chat, types, texts));
         }
 
-        public static string RichResult(int messageId, long chat, params string[] blockTypes)
+        public static string RichResult(int messageId, long chat, params string[] blockTypes) =>
+            RichResult(messageId, chat, blockTypes, blockTypes.Select(_ => (string?)"synthetic").ToArray());
+
+        /// <param name="texts">Each paragraph's returned text, by block position.</param>
+        public static string RichResult(int messageId, long chat, string[] blockTypes, string?[] texts)
         {
-            var blocks = blockTypes.Select(t => t == "photo"
+            var blocks = blockTypes.Select((t, i) => t == "photo"
                 ? """{"type":"photo","photo":[{"file_id":"AgAD-synthetic","file_unique_id":"u-synthetic","width":1,"height":1}]}"""
-                : """{"type":"paragraph","text":"synthetic"}""");
+                : $$"""{"type":"paragraph","text":{{JsonSerializer.Serialize(texts[i] ?? "")}}}""");
             var rich = blockTypes.Length == 0 ? "" : $$""","rich_message":{"blocks":[{{string.Join(",", blocks)}}]}""";
             return $$$"""{"ok":true,"result":{"message_id":{{{messageId}}},"date":1767225600,"chat":{"id":{{{chat}}},"type":"private"}{{{rich}}}}}""";
         }

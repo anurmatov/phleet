@@ -134,7 +134,8 @@ public sealed class RichMessageParts
 
     /// <summary>
     /// Whether <paramref name="sent"/> is this message: a positive id, the same chat, and exactly the
-    /// expected blocks in order (a paragraph per text part, a photo with at least one size for the file).
+    /// expected blocks in order (a paragraph with the requested text per text part, a photo with at least
+    /// one size for the file). Any other answer is not proof of this message.
     /// </summary>
     public bool IsDeliveredAs(Message? sent, long chatId)
     {
@@ -145,7 +146,7 @@ public sealed class RichMessageParts
         {
             var expected = Parts[i] switch
             {
-                RichTextPart => blocks[i] is RichBlockParagraph,
+                RichTextPart text => blocks[i] is RichBlockParagraph paragraph && SameText(PlainText(paragraph.Text), text.Text),
                 RichPhotoPart => blocks[i] is RichBlockPhoto { Photo: { Length: > 0 } },
                 _ => false,
             };
@@ -153,6 +154,33 @@ public sealed class RichMessageParts
         }
         return true;
     }
+
+    /// <summary>
+    /// The visible text of a returned paragraph. Telegram may wrap parts it recognises (links, e-mail
+    /// addresses, phone numbers, hashtags, cashtags, commands, mentions, card numbers) in entities, so
+    /// those wrappers and arrays are read through; any other node is not plain text and reads as null.
+    /// </summary>
+    internal static string? PlainText(RichText? rich) => rich switch
+    {
+        RichTextText t => t.Text,
+        RichTextArray { Array: { } items } => items.Select(PlainText).ToList() is var texts && texts.All(x => x is not null)
+            ? string.Concat(texts)
+            : null,
+        RichTextUrl x => PlainText(x.Text),
+        RichTextEmailAddress x => PlainText(x.Text),
+        RichTextPhoneNumber x => PlainText(x.Text),
+        RichTextHashtag x => PlainText(x.Text),
+        RichTextCashtag x => PlainText(x.Text),
+        RichTextBotCommand x => PlainText(x.Text),
+        RichTextMention x => PlainText(x.Text),
+        RichTextBankCardNumber x => PlainText(x.Text),
+        _ => null,
+    };
+
+    /// <summary>The same text, allowing only the line-ending and edge-whitespace normalisation Telegram applies.</summary>
+    private static bool SameText(string? returned, string requested) =>
+        returned is not null &&
+        string.Equals(returned.Replace("\r\n", "\n").Trim(), requested.Replace("\r\n", "\n").Trim(), StringComparison.Ordinal);
 
     private static bool TryGetType(JsonElement element, [NotNullWhen(true)] out string? type)
     {

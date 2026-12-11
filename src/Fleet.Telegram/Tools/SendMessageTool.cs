@@ -74,7 +74,8 @@ public sealed class SendMessageTool(
         bool isAgentBot;
         if (verifiedAgent)
         {
-            client = factory.GetOwnClient(agent_name);
+            // Single attempt: no SDK 429 resend and no redirect, so every request follows its own live check.
+            client = factory.GetOwnSingleAttemptClient(agent_name);
             isAgentBot = client is not null;
             if (client is null)
                 return JsonSerializer.Serialize(new { ok = false, error = BotUnavailable });

@@ -30,26 +30,50 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
     [Theory]
     [InlineData("FireAndForgetTaskWorkflow")]
     [InlineData("TaskDelegationWorkflow")]
-    public async Task Agent_CreatesAndDeletesItsOwnSchedule(string workflowType)
+    public async Task Agent_CreatesAndDeletesItsOwnSchedule_InItsOwnIdSpace(string workflowType)
     {
         var id = NewId();
 
         var created = await Tool(Agent1).CreateScheduleAsync(id, workflowType, Cron, Input("agent1"));
 
         Assert.Equal("created", Status(created));
-        Assert.Equal("agent1", await OwnerOf(id));
+        Assert.Equal($"agent:agent1:{id}", CreatedId(created));
+        Assert.False(await Exists(id));
+        Assert.Equal("agent1", await OwnerOf(CreatedId(created)));
 
-        var deleted = await Tool(Agent1).DeleteScheduleAsync(id);
+        var deleted = await Tool(Agent1).DeleteScheduleAsync(CreatedId(created));
 
         Assert.Equal("deleted", Status(deleted));
-        Assert.False(await Exists(id));
+        Assert.False(await Exists(CreatedId(created)));
+    }
+
+    [Fact]
+    public async Task Agent_PassingItsOwnScopedId_IsNotScopedTwice()
+    {
+        var id = Scoped("agent1", NewId());
+
+        var created = await Tool(Agent1).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent1"));
+
+        Assert.Equal(id, CreatedId(created));
+        await Cleanup(id);
+    }
+
+    [Fact]
+    public async Task Agent_CannotCreateInAnotherAgentsIdSpace()
+    {
+        var target = Scoped("agent2", NewId());
+
+        var created = await Tool(Agent1, manageAll: true).CreateScheduleAsync(target, "FireAndForgetTaskWorkflow", Cron, Input("agent1"));
+
+        Assert.Equal(Scoped("agent1", target), CreatedId(created));
+        Assert.False(await Exists(target));
+        await Cleanup(CreatedId(created));
     }
 
     [Fact]
     public async Task Agent_CannotDeleteAnotherAgentsSchedule()
     {
-        var id = NewId();
-        await Tool(Agent1).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent1"));
+        var id = CreatedId(await Tool(Agent1).CreateScheduleAsync(NewId(), "FireAndForgetTaskWorkflow", Cron, Input("agent1")));
 
         var result = await Tool(Agent2).DeleteScheduleAsync(id);
 
@@ -61,12 +85,11 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
     [Fact]
     public async Task Agent_CannotSpoofTheOwner()
     {
-        var id = NewId();
         var input = "{\"TargetAgent\":\"agent1\",\"FleetScheduleOwner\":\"agent2\",\"Owner\":\"agent2\"}";
 
-        var created = await Tool(Agent1).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, input, note: "owner: agent2");
+        var created = await Tool(Agent1).CreateScheduleAsync(NewId(), "FireAndForgetTaskWorkflow", Cron, input, note: "owner: agent2");
+        var id = CreatedId(created);
 
-        Assert.Equal("created", Status(created));
         Assert.Equal("agent1", await OwnerOf(id));
         Assert.StartsWith("Error:", await Tool(Agent2).DeleteScheduleAsync(id));
         Assert.True(await Exists(id));
@@ -89,7 +112,7 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
         var result = await Tool(Agent1).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, input);
 
         Assert.StartsWith("Error:", result);
-        Assert.False(await Exists(id));
+        Assert.False(await Exists(Scoped("agent1", id)));
     }
 
     [Theory]
@@ -103,29 +126,25 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
         var result = await Tool(Agent1).CreateScheduleAsync(id, workflowType, Cron, Input("agent1"));
 
         Assert.StartsWith("Error:", result);
-        Assert.False(await Exists(id));
+        Assert.False(await Exists(Scoped("agent1", id)));
     }
 
-    [Fact]
-    public async Task Agent_CannotDeleteALegacyUnownedSchedule()
-    {
-        var id = NewId();
-        await CreateDirect(id, memo: null);
-
-        var result = await Tool(Agent1).DeleteScheduleAsync(id);
-
-        Assert.StartsWith("Error:", result);
-        Assert.True(await Exists(id));
-        await Cleanup(id);
-    }
-
+    /// <summary>
+    /// Owner-only delete needs both the caller's id space and the trusted memo: a legacy schedule,
+    /// an in-scope id with no or a malformed memo, and an out-of-scope id whose memo names the
+    /// caller all stay operator-managed.
+    /// </summary>
     [Theory]
-    [InlineData(42)]
-    [InlineData("")]
-    [InlineData("  ")]
-    public async Task Agent_CannotDeleteAScheduleWithAMalformedOwner(object owner)
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(true, 42)]
+    [InlineData(true, "")]
+    [InlineData(true, "  ")]
+    [InlineData(true, "agent2")]
+    [InlineData(false, "agent1")]
+    public async Task Agent_CannotDeleteWithoutItsScopeAndATrustedOwner(bool inScope, object? owner)
     {
-        var id = NewId();
+        var id = inScope ? Scoped("agent1", NewId()) : NewId();
         await CreateDirect(id, memo: owner);
 
         var result = await Tool(Agent1).DeleteScheduleAsync(id);
@@ -138,23 +157,22 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
     [Fact]
     public async Task Agent_DeleteOfAMissingSchedule_FailsWithoutMutation()
     {
-        var result = await Tool(Agent1).DeleteScheduleAsync(NewId());
+        var result = await Tool(Agent1).DeleteScheduleAsync(Scoped("agent1", NewId()));
 
         Assert.StartsWith("Error", result);
     }
 
     [Fact]
-    public async Task Operator_CreatesAnyScheduleUnownedAndDeletesAnySchedule()
+    public async Task Operator_CreatesOutsideTheAgentIdSpaceAndDeletesAnySchedule()
     {
         var operatorId = NewId();
         var legacyId = NewId();
-        var agentId = NewId();
         await CreateDirect(legacyId, memo: null);
-        await Tool(Agent1).CreateScheduleAsync(agentId, "TaskDelegationWorkflow", Cron, Input("agent1"));
+        var agentId = CreatedId(await Tool(Agent1).CreateScheduleAsync(NewId(), "TaskDelegationWorkflow", Cron, Input("agent1")));
 
         var created = await Tool(Operator).CreateScheduleAsync(operatorId, "UwePrImplementationWorkflow", Cron, "{\"TargetAgent\":\"agent2\"}");
 
-        Assert.Equal("created", Status(created));
+        Assert.Equal(operatorId, CreatedId(created));
         Assert.Null(await OwnerOf(operatorId));
         Assert.StartsWith("Error:", await Tool(Agent1).DeleteScheduleAsync(operatorId));
         foreach (var id in new[] { operatorId, legacyId, agentId })
@@ -164,11 +182,23 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
         }
     }
 
+    [Theory]
+    [InlineData("agent:agent1:nightly")]
+    [InlineData("AGENT:agent1:nightly")]
+    [InlineData("agent:anything")]
+    public async Task Operator_CannotCreateInTheAgentIdSpace(string id)
+    {
+        var result = await Tool(Operator).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent1"));
+
+        Assert.StartsWith("Error:", result);
+        Assert.False(await Exists(id));
+    }
+
     [Fact]
     public async Task UnresolvedCaller_CannotCreateOrDelete()
     {
-        var id = NewId();
-        await CreateDirect(id, memo: null);
+        var id = Scoped("agent1", NewId());
+        await CreateDirect(id, memo: "agent1");
 
         Assert.StartsWith("Error:", await Tool(AgentCaller.None).CreateScheduleAsync(NewId(), "FireAndForgetTaskWorkflow", Cron, Input("agent1")));
         Assert.StartsWith("Error:", await Tool(AgentCaller.None).DeleteScheduleAsync(id));
@@ -177,24 +207,22 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
     }
 
     [Fact]
-    public async Task OptedInAgent_CreatesAnyTypeAndTarget_RecordedAsItsOwn()
+    public async Task OptedInAgent_CreatesAnyTypeAndTarget_InItsOwnIdSpace()
     {
-        var id = NewId();
-
         var created = await Tool(Agent1, manageAll: true)
-            .CreateScheduleAsync(id, "UwePrImplementationWorkflow", Cron, "{\"TargetAgent\":\"agent2\"}");
+            .CreateScheduleAsync(NewId(), "UwePrImplementationWorkflow", Cron, "{\"TargetAgent\":\"agent2\"}");
 
         Assert.Equal("created", Status(created));
-        Assert.Equal("agent1", await OwnerOf(id));
-        await Cleanup(id);
+        Assert.StartsWith("agent:agent1:", CreatedId(created));
+        Assert.Equal("agent1", await OwnerOf(CreatedId(created)));
+        await Cleanup(CreatedId(created));
     }
 
     [Fact]
     public async Task OptedInAgent_DeletesOtherOwnersAndUnownedSchedules()
     {
-        var otherOwner = NewId();
+        var otherOwner = CreatedId(await Tool(Agent2).CreateScheduleAsync(NewId(), "FireAndForgetTaskWorkflow", Cron, Input("agent2")));
         var legacy = NewId();
-        await Tool(Agent2).CreateScheduleAsync(otherOwner, "FireAndForgetTaskWorkflow", Cron, Input("agent2"));
         await CreateDirect(legacy, memo: null);
 
         foreach (var id in new[] { otherOwner, legacy })
@@ -207,16 +235,15 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
     [Fact]
     public async Task OptedOutAgent_IsHeldToOwnerAndSelfTarget_AndTheSwitchIsReadForTheCaller()
     {
-        var other = NewId();
-        var created = NewId();
-        await Tool(Agent2).CreateScheduleAsync(other, "FireAndForgetTaskWorkflow", Cron, Input("agent2"));
+        var other = CreatedId(await Tool(Agent2).CreateScheduleAsync(NewId(), "FireAndForgetTaskWorkflow", Cron, Input("agent2")));
+        var refused = NewId();
         var lookup = Lookup(manageAll: false);
         var tool = Tool(Agent1, lookup, Factory(fixture.Client));
 
-        Assert.StartsWith("Error:", await tool.CreateScheduleAsync(created, "FireAndForgetTaskWorkflow", Cron, Input("agent2")));
+        Assert.StartsWith("Error:", await tool.CreateScheduleAsync(refused, "FireAndForgetTaskWorkflow", Cron, Input("agent2")));
         Assert.StartsWith("Error:", await tool.DeleteScheduleAsync(other));
 
-        Assert.False(await Exists(created));
+        Assert.False(await Exists(Scoped("agent1", refused)));
         Assert.True(await Exists(other));
         await lookup.Received(2).ManagesAllSchedulesAsync("agent1", Arg.Any<CancellationToken>());
         await Cleanup(other);
@@ -225,12 +252,11 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
     [Fact]
     public async Task OwnSchedule_NeverAsksForTheSwitch()
     {
-        var id = NewId();
         var lookup = Lookup(manageAll: false);
         var tool = Tool(Agent1, lookup, Factory(fixture.Client));
 
-        Assert.Equal("created", Status(await tool.CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent1"))));
-        Assert.Equal("deleted", Status(await tool.DeleteScheduleAsync(id)));
+        var created = await tool.CreateScheduleAsync(NewId(), "FireAndForgetTaskWorkflow", Cron, Input("agent1"));
+        Assert.Equal("deleted", Status(await tool.DeleteScheduleAsync(CreatedId(created))));
         await lookup.DidNotReceiveWithAnyArgs().ManagesAllSchedulesAsync(default!, default);
     }
 
@@ -255,21 +281,22 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
     }
 
     /// <summary>
-    /// Finding 2 on PR #671: between a delete's owner check and the delete, the id is freed and
-    /// another agent re-creates it. The replacement must survive the first owner's delete.
+    /// The owner-check window (#671): after agent1's delete has checked its schedule, the instance
+    /// goes and every other bridge create path asks for the same id. None may land on it, so the
+    /// delete that follows can only find nothing. The REST path is covered in the orchestrator's
+    /// ScheduleReservedIdTests.
     /// </summary>
     [Fact]
-    public async Task Delete_DoesNotRemoveAReplacementCreatedAfterTheOwnerCheck()
+    public async Task Delete_AfterTheOwnerCheck_NoOtherCallerCanReplaceTheId()
     {
-        var id = NewId();
-        await Tool(Agent1).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent1"));
-        Task<string>? replacement = null;
+        var id = CreatedId(await Tool(Agent1).CreateScheduleAsync(NewId(), "FireAndForgetTaskWorkflow", Cron, Input("agent1")));
+        var attempts = new List<string>();
         var interceptor = new AfterDescribe(async () =>
         {
-            // The checked instance goes (a parallel call, an operator), then another agent asks for the id.
             await fixture.Client.GetScheduleHandle(id).DeleteAsync();
-            replacement = Tool(Agent2).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent2"));
-            await Task.WhenAny(replacement, Task.Delay(TimeSpan.FromSeconds(2)));
+            attempts.Add(await Tool(Operator).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent1")));
+            // The most privileged agent path: an opted-in agent.
+            attempts.Add(await Tool(Agent2, manageAll: true).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent2")));
         });
         var intercepted = new TemporalClient(fixture.Client.Connection,
             new TemporalClientOptions { Namespace = fixture.Client.Options.Namespace, Interceptors = [interceptor] });
@@ -277,10 +304,12 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
         var deleted = await Tool(Agent1, client: intercepted).DeleteScheduleAsync(id);
 
         Assert.StartsWith("Error", deleted);
-        Assert.Equal("created", Status(await replacement!));
-        Assert.True(await Exists(id));
-        Assert.Equal("agent2", await OwnerOf(id));
-        await Cleanup(id);
+        Assert.Equal(2, attempts.Count);
+        Assert.StartsWith("Error:", attempts[0]);
+        Assert.Equal(Scoped("agent2", id), CreatedId(attempts[1]));
+        Assert.False(await Exists(id));
+        Assert.True(await Exists(Scoped("agent2", id)));
+        await Cleanup(Scoped("agent2", id));
     }
 
     private sealed class AfterDescribe(Func<Task> action) : Temporalio.Client.Interceptors.IClientInterceptor
@@ -382,4 +411,9 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
 
     private static string? Status(string result) =>
         JsonDocument.Parse(result).RootElement.GetProperty("status").GetString();
+
+    private static string CreatedId(string result) =>
+        JsonDocument.Parse(result).RootElement.GetProperty("scheduleId").GetString()!;
+
+    private static string Scoped(string owner, string id) => AgentSchedules.IdFor(owner, id);
 }

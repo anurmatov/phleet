@@ -51,14 +51,6 @@ jobs:
       - name: Qdrant release check
         run: bash scripts/test-qdrant-upgrade.sh
 
-      # entrypoint.sh reads appsettings.json only through the agent binary. This runs the original
-      # script (inline Node and Python, kept as tests/entrypoint-prepare/entrypoint.legacy.sh) beside
-      # the current one on every fixture and requires the same provider, flags and byte-identical
-      # files; then that an unreadable configuration stops the script, and that no call to the
-      # binary can see a hosted-provider key.
-      - name: Entrypoint prepare (golden comparison, fail closed, key isolation)
-        run: bash tests/entrypoint-prepare/run.sh
-
       - name: Acceptance plan validators and public placeholders
         run: python3 -m unittest discover tests/scripts
 

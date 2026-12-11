@@ -7,7 +7,7 @@ using ModelContextProtocol.Server;
 
 namespace Fleet.Agent.Services.LocalMedia;
 
-internal sealed class SendMediaTool(long pin, AllowlistHolder allowlist, OutboxFile? outbox,
+internal sealed class SendMediaTool(AllowlistHolder allowlist, OutboxFile? outbox,
     AgentTransport.LocalMediaBot? bot, Action? fileOpened = null)
 {
     internal const string Grant = "mcp__local-media__send_media";
@@ -18,7 +18,7 @@ internal sealed class SendMediaTool(long pin, AllowlistHolder allowlist, OutboxF
     internal static readonly Tool Definition = new()
     {
         Name = Name,
-        Description = "Send one staged file to the operator-pinned Telegram chat. Never retry if delivery is unknown.",
+        Description = "Send one staged file to an allowlisted Telegram chat. Supply its chat_id on every call. Never retry if delivery is unknown.",
         InputSchema = JsonSerializer.Deserialize<JsonElement>("""
             {"type":"object","required":["file_name","chat_id","kind"],"additionalProperties":false,
              "properties":{"file_name":{"type":"string","maxLength":128},"chat_id":{"type":"string"},
@@ -27,7 +27,7 @@ internal sealed class SendMediaTool(long pin, AllowlistHolder allowlist, OutboxF
         Annotations = new ToolAnnotations { ReadOnlyHint = false, DestructiveHint = true, IdempotentHint = false, OpenWorldHint = true },
     };
 
-    internal static bool TryChat(string? input, out long chat)
+    private static bool TryChat(string? input, out long chat)
     {
         chat = 0;
         if (string.IsNullOrEmpty(input)) return false;
@@ -38,8 +38,8 @@ internal sealed class SendMediaTool(long pin, AllowlistHolder allowlist, OutboxF
             chat != 0 && !ConversationRegistry.IsReservedKey(chat);
     }
 
-    private bool Allowed(long chat) => chat == pin &&
-        (chat > 0 ? allowlist.IsUserAllowed(chat) : allowlist.IsGroupAllowed(chat));
+    private bool Allowed(long chat) =>
+        chat > 0 ? allowlist.IsUserAllowed(chat) : allowlist.IsGroupAllowed(chat);
 
     internal async ValueTask<CallToolResult> InvokeAsync(RequestContext<CallToolRequestParams> request, CancellationToken ct)
     {

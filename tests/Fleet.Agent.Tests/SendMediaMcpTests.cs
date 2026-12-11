@@ -9,6 +9,7 @@ using Fleet.Agent.Interfaces;
 using Fleet.Agent.Prepare;
 using Fleet.Agent.Services;
 using Fleet.Agent.Services.LocalMedia;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -18,6 +19,7 @@ public sealed class SendMediaMcpTests : IDisposable
 {
     private const string BotToken = "123456789:abcdefghijklmnopqrstuvwxyzABCDE123456";
     private const string Chat = "-10005";
+    private const string DirectChat = "7003";
     private readonly string _child = "send-media-test-" + Guid.NewGuid().ToString("N");
     private string Outbox => "/dev/shm/" + _child;
     private readonly FakeBot _bot = new();
@@ -52,14 +54,65 @@ public sealed class SendMediaMcpTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, true, Chat)]
-    [InlineData(true, false, Chat)]
-    [InlineData(true, true, null)]
-    [InlineData(true, true, "invalid")]
-    [InlineData(true, true, "72057594037927936")]
-    public async Task Startup_MissingPrerequisite_LeavesEndpointOff(bool grant, bool bot, string? pin)
+    [InlineData(null)]
+    [InlineData(Chat)]
+    [InlineData("invalid-former-pin")]
+    public async Task Mcp_RequiredDestination_SelectsEitherAllowedChatEvenWithStalePin(string? formerPin)
     {
-        var (listener, _) = MakeListener(grant, bot, pin);
+        var (listener, _) = MakeListener(formerPin: formerPin);
+        await using var owned = listener;
+        await listener.StartAsync(default);
+        var address = Assert.IsType<Uri>(listener.Address);
+        File.WriteAllBytes(Path.Combine(Outbox, "a.png"), Png);
+
+        var group = await Send(address, "a.png", Chat, "photo");
+        var direct = await Send(address, "a.png", DirectChat, "photo");
+
+        Assert.Equal("sent", group.GetProperty("outcome").GetString());
+        Assert.Equal(607, group.GetProperty("message_id").GetInt32());
+        Assert.Equal("sent", direct.GetProperty("outcome").GetString());
+        Assert.Equal(608, direct.GetProperty("message_id").GetInt32());
+        Assert.Collection(_bot.Uploads,
+            upload => Assert.Equal(($"/bot{BotToken}/sendPhoto", Chat), (upload.Path, upload.Chat)),
+            upload => Assert.Equal(($"/bot{BotToken}/sendPhoto", DirectChat), (upload.Path, upload.Chat)));
+    }
+
+    [Fact]
+    public async Task Mcp_MissingDestination_ReturnsInvalidArgumentWithoutUpload()
+    {
+        var (listener, _) = MakeListener();
+        await using var owned = listener;
+        await listener.StartAsync(default);
+        var address = Assert.IsType<Uri>(listener.Address);
+        File.WriteAllBytes(Path.Combine(Outbox, "a.png"), Png);
+        var reply = await Rpc(address, "tools/call", new { name = "send_media", arguments = new { file_name = "a.png", kind = "photo" } });
+        Assert.True(reply.GetProperty("isError").GetBoolean());
+        using var outcome = JsonDocument.Parse(reply.GetProperty("content")[0].GetProperty("text").GetString()!);
+        Assert.Equal("invalid_argument", outcome.RootElement.GetProperty("outcome").GetString());
+        Assert.Empty(_bot.Uploads);
+    }
+
+    [Fact]
+    public async Task Mcp_DestinationRevokedAfterOpen_ReturnsChatDeniedWithoutUpload()
+    {
+        AllowlistHolder? live = null;
+        var (listener, allowlist) = MakeListener(opened: () => live!.Apply(new([], [7003], [], [])));
+        live = allowlist;
+        await using var owned = listener;
+        await listener.StartAsync(default);
+        File.WriteAllBytes(Path.Combine(Outbox, "a.png"), Png);
+
+        await Refused(Assert.IsType<Uri>(listener.Address), "a.png", DirectChat, "photo", "chat_denied");
+        Assert.False(allowlist.IsUserAllowed(7003));
+        Assert.Empty(_bot.Uploads);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task Startup_MissingPrerequisite_LeavesEndpointOff(bool grant, bool bot)
+    {
+        var (listener, _) = MakeListener(grant, bot);
         await using var owned = listener;
         await listener.StartAsync(default);
         Assert.Null(listener.Address);
@@ -154,9 +207,10 @@ public sealed class SendMediaMcpTests : IDisposable
         File.ReadAllText(provider == "codex" ? paths.CodexConfig : paths.AntigravityMcpConfig);
 
     [Fact]
-    public async Task Mcp_AllowlistRemovalAndDifferentDestination_DoNotUpload()
+    public async Task Mcp_AllowlistRemovalAndUnauthorizedDestination_DoNotUpload()
     {
-        var (listener, allowlist) = MakeListener();
+        var opens = 0;
+        var (listener, allowlist) = MakeListener(opened: () => opens++);
         await using var owned = listener;
         await listener.StartAsync(default);
         var address = Assert.IsType<Uri>(listener.Address);
@@ -164,6 +218,7 @@ public sealed class SendMediaMcpTests : IDisposable
         await Refused(address, "a.png", "-10006", "photo", "chat_denied");
         allowlist.Apply(new([], [], [], [-10005]));
         await Refused(address, "a.png", Chat, "photo", "chat_denied");
+        Assert.Equal(0, opens);
         Assert.Empty(_bot.Uploads);
     }
 
@@ -185,7 +240,7 @@ public sealed class SendMediaMcpTests : IDisposable
             if (symlink) Assert.Equal(outside, new DirectoryInfo(Outbox).LinkTarget);
             else Assert.True(File.GetUnixFileMode(Outbox).HasFlag(UnixFileMode.OtherRead));
             using var bot = AgentTransport.LocalMediaBot.Create(BotToken, _bot);
-            var direct = new SendMediaTool(-10005, allowlist, null, bot);
+            var direct = new SendMediaTool(allowlist, null, bot);
             Assert.True((await direct.SendAsync("a.png", Chat, "photo", default)).IsError);
             Assert.Empty(_bot.Uploads);
         }
@@ -217,6 +272,8 @@ public sealed class SendMediaMcpTests : IDisposable
             await Refused(address, name, Chat, "photo", "file_refused");
         await Refused(address, "original.png", Chat, "album", "invalid_argument");
         await Refused(address, "original.png", "0", "photo", "invalid_argument");
+        await Refused(address, "original.png", "72057594037927936", "photo", "invalid_argument");
+        await Refused(address, "original.png", "@example", "photo", "invalid_argument");
         var extra = await Rpc(address, "tools/call", new { name = "send_media",
             arguments = new { file_name = "original.png", chat_id = Chat, kind = "photo", caption = "not accepted" } });
         Assert.True(extra.GetProperty("isError").GetBoolean());
@@ -306,10 +363,19 @@ public sealed class SendMediaMcpTests : IDisposable
         Assert.Empty(_bot.Uploads);
     }
 
-    private (LocalMediaListener, AllowlistHolder) MakeListener(bool grant = true, bool bot = true, string? pin = Chat,
+    private (LocalMediaListener, AllowlistHolder) MakeListener(bool grant = true, bool bot = true, string? formerPin = null,
         Action? opened = null, bool privateShm = true, int port = 0, Action<Uri>? publish = null)
     {
-        var telegram = new TelegramOptions { BotToken = bot ? BotToken : "", MediaSendChatId = pin, AllowedGroupIds = [-10005, -10006] };
+        var settings = new Dictionary<string, string?>
+        {
+            ["Telegram:BotToken"] = bot ? BotToken : "",
+            ["Telegram:AllowedGroupIds:0"] = Chat,
+            ["Telegram:AllowedUserIds:0"] = DirectChat,
+        };
+        if (formerPin is not null)
+            settings["Telegram:MediaSendChatId"] = formerPin;
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+        var telegram = configuration.GetSection("Telegram").Get<TelegramOptions>()!;
         var agent = new AgentOptions { Name = "agent1", Role = "test", WorkDir = "/tmp", AllowedTools = grant ? [SendMediaTool.Grant] : [] };
         var allowlist = new AllowlistHolder(Options.Create(telegram));
         return (new(agent, telegram, allowlist, NullLoggerFactory.Instance,
@@ -410,7 +476,7 @@ public sealed class SendMediaMcpTests : IDisposable
             var file = new { file_id = "synthetic" };
             var result = new Dictionary<string, object>
             {
-                ["message_id"] = Mode == "zero_id" ? 0 : 607,
+                ["message_id"] = Mode == "zero_id" ? 0 : 606 + Uploads.Count,
                 ["chat"] = new { id = Mode == "wrong_chat" ? -10006 : long.Parse(chat, System.Globalization.CultureInfo.InvariantCulture) },
                 [media] = media == "photo" ? new[] { file } : file,
             };

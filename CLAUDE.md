@@ -437,8 +437,10 @@ Neither setting disables structured tool progress: Gemini uses the supplied nonb
 The explicit `mcp__local-media__send_media` grant does not write an endpoint to the generated
 `.mcp.json`. Only a successful agent-owned bind of `127.0.0.1:8092` publishes the server to the
 provider. Pre-start preparation removes stale entries. Reserve the name; do not discover it
-remotely, attach headers, or share the journal listener. The agent also needs its own bot and
-the `Telegram__MediaSendChatId` Env Ref. Each call checks the live allowlist and pinned ID.
+remotely, attach headers, or share the journal listener. The agent needs its own bot. Every call
+requires a decimal-string `chat_id` checked against the live user or group allowlist before file
+access and again before upload. `Telegram:MediaSendChatId` and its Env Ref are removed. Existing
+grants can now reach the full allowlist, so review it before upgrading and remove the obsolete ref.
 Docker provisioning requests private IPC and attests it only without overlapping `/dev/shm`
 binds. The agent requires that proof and verifies the opened tmpfs and outbox before registration.
 A missing proof, busy socket or failed check leaves the tool off.

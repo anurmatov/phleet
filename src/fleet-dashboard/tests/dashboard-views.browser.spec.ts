@@ -41,7 +41,6 @@ const VIEWS: { hash: string; shows: (page: Page) => Locator }[] = [
   { hash: 'repositories', shows: p => p.getByText('fleet-repo').first() },
   { hash: 'credentials', shows: p => p.locator('.cred-view .view-title', { hasText: 'Credentials' }) },
   { hash: 'memory', shows: p => p.locator('.app-main--memory') },
-  { hash: 'epic-grants', shows: p => p.locator('.view-page-title', { hasText: 'Epic grants' }) },
   { hash: 'alerts', shows: p => p.getByText('No active alerts.') },
   { hash: 'usage', shows: p => p.locator('.view-page-title', { hasText: 'Usage' }) },
 ]

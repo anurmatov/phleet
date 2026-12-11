@@ -18,6 +18,35 @@ public static class GateSignal
     /// <summary>Operational routing, not an approval: agents are expected to send these two.</summary>
     public const string HumanReview = "human-review";
     public const string EscalationDecision = "escalation-decision";
+
+    /// <summary>
+    /// Mid-flight autonomy switch: switches a running workflow (and any child workflows it starts)
+    /// into autonomous mode so delivery approval gates resolve automatically without waiting on a human.
+    /// May be sent from the dashboard by a human or via MCP by the configured CTO agent; worker agents
+    /// and agent-authored <c>signal_workflow</c> steps are blocked from emitting it.
+    /// </summary>
+    public const string GoAutonomous = "go-autonomous";
+
+    private static readonly HashSet<string> AutoApprovableDeliveryGates = new(StringComparer.OrdinalIgnoreCase)
+    {
+        DesignApproval,
+        MergeApproval,
+        DocReview,
+        HumanReview,
+        AcceptanceDecision,
+    };
+
+    /// <summary>True when <paramref name="signalName"/> is the mid-flight autonomous switch.</summary>
+    public static bool IsGoAutonomous(string? signalName) =>
+        signalName is not null && string.Equals(signalName.Trim(), GoAutonomous, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when a gate waiting on <paramref name="signalName"/> auto-resolves once autonomous mode
+    /// is active. Deliberately excludes <see cref="RequestInput"/>, <see cref="AdvisoryReview"/>,
+    /// <see cref="RequestApproval"/> and <see cref="EscalationDecision"/>.
+    /// </summary>
+    public static bool IsAutoApprovableInAutonomousMode(string? signalName) =>
+        signalName is not null && AutoApprovableDeliveryGates.Contains(signalName.Trim());
 }
 
 /// <summary>

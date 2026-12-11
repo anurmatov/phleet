@@ -42,4 +42,11 @@ public sealed class TemporalBridgeOptions
     /// Set via TEMPORALBRIDGE__ORCHESTRATORAUTHTOKEN env var (same value as ORCHESTRATOR_AUTH_TOKEN).
     /// </summary>
     public string OrchestratorAuthToken { get; set; } = "";
+
+    /// <summary>
+    /// Optional GitHub token used by <see cref="Activities.GitHubPrActivity"/> for deterministic
+    /// PR status, CI check, issue hash, and head-pinned merge operations. Falls back to the
+    /// <c>GITHUB_TOKEN</c> environment variable when unset.
+    /// </summary>
+    public string GitHubToken { get; set; } = "";
 }

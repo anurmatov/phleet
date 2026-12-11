@@ -185,7 +185,7 @@ public sealed class WorkflowWaiterIndexTests
     public async Task FailureBackoff_ExpiresAfterOneMinute_AndNeverLogsInputOrExceptionText()
     {
         var time = new ManualTime();
-        var logs = new EpicGrants.CapturingLogger<WorkflowWaiterIndex>();
+        var logs = new Helpers.CapturingLogger<WorkflowWaiterIndex>();
         var index = new WorkflowWaiterIndex(logs) { Time = time };
         var rpc = new HistoryRpc
         {

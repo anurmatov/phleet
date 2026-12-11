@@ -25,7 +25,6 @@ if (TemporalConnect.DescribeStartupFault(builder.Configuration) is { } temporalT
 // Configuration
 builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection(RabbitMqOptions.Section));
 builder.Services.Configure<TemporalOptions>(builder.Configuration.GetSection(TemporalOptions.Section));
-builder.Services.Configure<EpicGrantOptions>(builder.Configuration.GetSection(EpicGrantOptions.Section));
 
 // Database
 var connectionString = builder.Configuration.GetConnectionString("OrchestratorDb");
@@ -119,16 +118,7 @@ builder.Services.AddSingleton<WorkflowWaiterIndex>();
 builder.Services.AddSingleton<IWorkflowSignalClient>(sp => sp.GetRequiredService<TemporalClientRegistry>());
 builder.Services.AddHostedService<TemporalPollerService>();
 
-// Epic grants (#436): opt-in, run-scoped delegated gate approvals. Off unless EpicGrants:Enabled.
 builder.Services.TryAddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<IEpicGrantTemporal, TemporalEpicGrantClient>();
-builder.Services.AddHttpClient<RepoVisibilityReader>(c => c.Timeout = RepoVisibilityReader.Timeout);
-builder.Services.AddScoped<EpicGrantService>();
-builder.Services.Configure<EpicDriverWatcherOptions>(builder.Configuration.GetSection(EpicDriverWatcherOptions.Section));
-builder.Services.AddSingleton<IEpicDriverTemporal>(sp => sp.GetRequiredService<TemporalClientRegistry>());
-builder.Services.AddSingleton<EpicRunLinkage>();
-builder.Services.AddSingleton<EpicDriverStateService>();
-builder.Services.AddHostedService<EpicDriverWatcherService>();
 
 // Push notifications to the first-party iOS app (off by default).
 builder.Services.AddPushNotifications(builder.Configuration);
@@ -161,10 +151,6 @@ builder.Services
     .AddAgentToolAuthorization(OrchestratorMcp.ServerName);
 
 var app = builder.Build();
-
-var epicGrantOptions = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<EpicGrantOptions>>().Value;
-if (epicGrantOptions.DisableMisconfiguredAutonomy())
-    app.Logger.LogWarning("epic_autonomy_misconfigured");
 
 // When the Temporal token says when it expires, say it once: it takes every Temporal call down when it does.
 TemporalConnect.LogTokenExpiry(app.Logger, app.Configuration, TimeProvider.System.GetUtcNow());
@@ -211,12 +197,6 @@ if (!string.IsNullOrEmpty(connectionString))
         Console.Error.WriteLine($"Fleet.Orchestrator startup aborted, exiting 1: {ex.Message}");
         Environment.Exit(1);
     }
-
-    // Epic grants (#436): report the switch once at startup, so `epic_grants_misconfigured`
-    // (Enabled with MaxDays <= 0) is visible before the first decision is refused.
-    using var epicGrantScope = app.Services.CreateScope();
-    var epicGrants = epicGrantScope.ServiceProvider.GetRequiredService<EpicGrantService>();
-    app.Logger.LogInformation("Epic grants are {State}", epicGrants.IsEnabled ? "enabled" : "disabled");
 }
 
 // Sign-in needs its one user before the first request. The owner's Telegram id follows the
@@ -307,10 +287,7 @@ app.MapAuthEndpoints();
 // orchestrator serves rather than a copy of them.
 app.MapProjectContextEndpoints();
 
-// REST: the /api/epic-grants surface (#436) — list, detail, validate, create, revoke, and the
-// bridge-only decisions route. Mapped from Endpoints/EpicGrantEndpoints.cs.
-app.MapEpicGrantEndpoints();
-app.MapEpicDriverEndpoints();
+// REST: workflow signals
 
 // REST: Temporal workflows — list, cancel, terminate, restart, history, types and start.
 app.MapWorkflowEndpoints();

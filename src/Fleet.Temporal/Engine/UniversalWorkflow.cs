@@ -131,6 +131,10 @@ public class UniversalWorkflow
 
     private readonly Dictionary<string, object?> _variables = new();
     private readonly Dictionary<string, TaskCompletionSource<JsonElement>> _signalWaiters = new();
+    private readonly HashSet<string> _activeChildWorkflowIds = new(StringComparer.Ordinal);
+    private bool _autonomousMode;
+    private string? _activeGateSignal;
+    private string? _activeGateBindTo;
 
     /// <summary>
     /// Signals accepted while no waiter was registered. At most one entry per signal name —
@@ -211,11 +215,13 @@ public class UniversalWorkflow
         // The workflow's own identity as a template scope (#280 D-8). All three values are
         // replay-stable. A definition needs this to hand a gated run the id to signal back, and
         // before this scope existed the only alternative was an agent remembering it.
+        _autonomousMode = ReadAutonomousFlag(input);
         _variables["workflow"] = new Dictionary<string, object?>
         {
-            ["id"]    = Workflow.Info.WorkflowId,
-            ["runId"] = Workflow.Info.RunId,
-            ["type"]  = Workflow.Info.WorkflowType,
+            ["id"]         = Workflow.Info.WorkflowId,
+            ["runId"]      = Workflow.Info.RunId,
+            ["type"]       = Workflow.Info.WorkflowType,
+            ["autonomous"] = _autonomousMode ? "true" : "false",
         };
 
         _template = new TemplateEngine(_variables);
@@ -266,7 +272,7 @@ public class UniversalWorkflow
     /// only CONSUMING an entry is patch-gated (#280 D-2, D-3).
     /// </summary>
     [WorkflowSignal(Dynamic = true)]
-    public Task HandleSignalAsync(string signalName, IRawValue[] args)
+    public async Task HandleSignalAsync(string signalName, IRawValue[] args)
     {
         // Incremented for EVERY arrival, before the deliver-vs-buffer decision, so the ordinal
         // orders arrivals rather than buffer writes (#280 D-2, MUST NOT 9).
@@ -276,11 +282,95 @@ public class UniversalWorkflow
             ? Workflow.PayloadConverter.ToValue<JsonElement>(args[0])
             : default;
 
+        if (GateSignal.IsGoAutonomous(signalName))
+        {
+            await ActivateAutonomousModeAsync(payload);
+            return;
+        }
+
         if (_signalWaiters.TryGetValue(signalName, out var tcs) && tcs.TrySetResult(payload))
-            return Task.CompletedTask;
+            return;
 
         BufferSignal(signalName, payload, seq);
-        return Task.CompletedTask;
+    }
+
+    private async Task ActivateAutonomousModeAsync(JsonElement payload)
+    {
+        _autonomousMode = true;
+        if (_variables.TryGetValue("workflow", out var wfObj) && wfObj is Dictionary<string, object?> wfDict)
+            wfDict["autonomous"] = "true";
+
+        Workflow.Logger.LogInformation(
+            "Autonomous mode enabled on workflow {WorkflowId}", Workflow.Info.WorkflowId);
+
+        if (_activeGateSignal is { } activeGate
+            && GateSignal.IsAutoApprovableInAutonomousMode(activeGate)
+            && _signalWaiters.TryGetValue(activeGate, out var activeTcs))
+        {
+            var synthetic = BuildAutonomousGatePayload(activeGate, _activeGateBindTo);
+            activeTcs.TrySetResult(synthetic);
+        }
+
+        if (_activeChildWorkflowIds.Count > 0)
+        {
+            var signalArgs = payload.ValueKind == JsonValueKind.Undefined
+                ? Array.Empty<object?>()
+                : new object?[] { payload };
+            foreach (var childId in _activeChildWorkflowIds.ToArray())
+            {
+                try
+                {
+                    await Workflow.GetExternalWorkflowHandle(childId)
+                        .SignalAsync(GateSignal.GoAutonomous, signalArgs);
+                }
+                catch (Exception ex)
+                {
+                    Workflow.Logger.LogWarning(
+                        "Failed to propagate go-autonomous to child {ChildId}: {Error}",
+                        childId, ex.GetType().Name);
+                }
+            }
+        }
+    }
+
+    private static bool ReadAutonomousFlag(JsonElement input)
+    {
+        if (input.ValueKind != JsonValueKind.Object) return false;
+        foreach (var prop in input.EnumerateObject())
+        {
+            if (!string.Equals(prop.Name, "Autonomous", StringComparison.OrdinalIgnoreCase))
+                continue;
+            return prop.Value.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.String => string.Equals(prop.Value.GetString()?.Trim(), "true", StringComparison.OrdinalIgnoreCase),
+                _ => false,
+            };
+        }
+        return false;
+    }
+
+    private static JsonElement BuildAutonomousGatePayload(string signalName, string? bindTo)
+    {
+        var decision = string.Equals(signalName.Trim(), GateSignal.AcceptanceDecision, StringComparison.OrdinalIgnoreCase)
+            ? "continue"
+            : "approved";
+
+        if (!string.IsNullOrWhiteSpace(bindTo))
+        {
+            return JsonSerializer.SerializeToElement(new
+            {
+                Decision = decision,
+                Autonomous = true,
+                Ref = bindTo,
+            });
+        }
+
+        return JsonSerializer.SerializeToElement(new
+        {
+            Decision = decision,
+            Autonomous = true,
+        });
     }
 
     /// <summary>
@@ -362,6 +452,7 @@ public class UniversalWorkflow
                 SleepStep s                                            => await ExecuteSleepAsync(s),
                 SignalWorkflowStep s                                   => await ExecuteSignalWorkflowAsync(s),
                 FailStep s                                             => await ExecuteFailAsync(s),
+                GitHubPrStep s                                         => await ExecuteGitHubPrAsync(s),
                 _                                                      => throw new InvalidOperationException(
                                                                               $"Unknown step type: {step.GetType().Name}")
             };
@@ -837,6 +928,18 @@ public class UniversalWorkflow
         // none of the guarded branches below.
         var guard = step.DelegatedGuard is null ? null : RenderGuard(step.DelegatedGuard, signalName, visitId);
 
+        // Autonomous mode fast path: delivery gates auto-resolve without parking or paging a human.
+        if (_autonomousMode && GateSignal.IsAutoApprovableInAutonomousMode(signalName))
+        {
+            Workflow.Logger.LogInformation(
+                "Autonomous mode active — auto-approving gate '{Signal}' without waiting for human",
+                signalName);
+            var autonomousPayload = BuildAutonomousGatePayload(signalName, bindTo);
+            WriteBindMatch(step, bindTo, autonomousPayload, engineTimeout: false);
+            if (step.OutputVar != null) SetVar(step.OutputVar, autonomousPayload);
+            return autonomousPayload;
+        }
+
         // Buffer fast path, at the head: a wakeup that arrived while this workflow was mid-tick
         // is already here, so there is nothing to park on. Deliberately BEFORE the Phase upsert
         // and the notification — a park that never happens must not announce itself as parked or
@@ -872,7 +975,11 @@ public class UniversalWorkflow
         // Register signal waiter
         var tcs = new TaskCompletionSource<JsonElement>();
         RegisterSignalWaiter(signalName, tcs);
+        _activeGateSignal = signalName;
+        _activeGateBindTo = bindTo;
 
+        try
+        {
         // Initial notification before waiting
         if (step.NotifyStep != null)
         {
@@ -961,6 +1068,15 @@ public class UniversalWorkflow
         WriteBindMatch(step, bindTo, payload, engineTimeout: false);
         if (step.OutputVar != null) SetVar(step.OutputVar, payload);
         return payload;
+        }
+        finally
+        {
+            if (string.Equals(_activeGateSignal, signalName, StringComparison.Ordinal))
+            {
+                _activeGateSignal = null;
+                _activeGateBindTo = null;
+            }
+        }
     }
 
     /// <summary>
@@ -1200,12 +1316,12 @@ public class UniversalWorkflow
         // approver-only gate is wrong whether or not it currently has somewhere to send it, and
         // finding that out only once a waiter id happens to be present is the kind of latent
         // authorization hole that ships.
-        if (CeoGateSignals.IsReserved(signalName))
+        if (CeoGateSignals.IsReserved(signalName) || GateSignal.IsGoAutonomous(signalName))
         {
             throw new ApplicationFailureException(
                 $"signal_workflow step '{step.Name ?? "(unnamed)"}' attempted to send '{signalName}', " +
-                $"which is an approver-only gate. These signals resolve a human approval and may only " +
-                $"be sent from the dashboard: {CeoGateSignals.Joined}. " +
+                $"which is an approver-only gate or autonomous control signal. These signals may not " +
+                $"be emitted by workflow definitions: {CeoGateSignals.Joined}, {GateSignal.GoAutonomous}. " +
                 "This is refused regardless of ignoreFailure.",
                 errorType: ReservedSignalErrorType,
                 nonRetryable: true);
@@ -1264,7 +1380,14 @@ public class UniversalWorkflow
             return childResult;
         }
 
-        var result = await Workflow.ExecuteChildWorkflowAsync<object?>(
+        if (_autonomousMode && ShouldPropagateAutonomous(workflowType))
+        {
+            args ??= new Dictionary<string, object?>();
+            if (!args.Keys.Any(k => string.Equals(k, "Autonomous", StringComparison.OrdinalIgnoreCase)))
+                args["Autonomous"] = true;
+        }
+
+        var childHandle = await Workflow.StartChildWorkflowAsync(
             workflowType,
             args is not null ? [args] : [],
             new ChildWorkflowOptions
@@ -1273,6 +1396,17 @@ public class UniversalWorkflow
                 ExecutionTimeout = step.ExecutionTimeoutMinutes is { } minutes
                     ? TimeSpan.FromMinutes(minutes) : null,
             });
+
+        object? result;
+        _activeChildWorkflowIds.Add(childHandle.Id);
+        try
+        {
+            result = await childHandle.GetResultAsync<object?>();
+        }
+        finally
+        {
+            _activeChildWorkflowIds.Remove(childHandle.Id);
+        }
 
         if (step.OutputVar != null) SetVar(step.OutputVar, result);
         return result;
@@ -1285,6 +1419,12 @@ public class UniversalWorkflow
             throw new ApplicationFailureException("Human input requires an awaited same-namespace child.",
                 errorType: ReservedSignalErrorType, nonRetryable: true);
         var args = ResolveArgs(step.Args);
+        if (_autonomousMode && ShouldPropagateAutonomous(workflowType))
+        {
+            args ??= new Dictionary<string, object?>();
+            if (!args.Keys.Any(k => string.Equals(k, "Autonomous", StringComparison.OrdinalIgnoreCase)))
+                args["Autonomous"] = true;
+        }
         var ns = step.Namespace ?? Workflow.Info.Namespace;
         var tq = step.TaskQueue ?? Workflow.Info.TaskQueue;
 
@@ -1301,6 +1441,10 @@ public class UniversalWorkflow
         if (step.OutputVar != null) SetVar(step.OutputVar, handle.Id);
         return handle.Id;
     }
+
+    private static bool ShouldPropagateAutonomous(string workflowType) =>
+        !string.Equals(workflowType, "ConsensusReviewWorkflow", StringComparison.OrdinalIgnoreCase)
+        && !HumanInputRequestContract.IsWorkflowType(workflowType);
 
     private async Task<object?> ExecuteCrossNamespaceStartAsync(CrossNamespaceStartStep step)
     {
@@ -1459,6 +1603,74 @@ public class UniversalWorkflow
             {
                 StartToCloseTimeout = TimeSpan.FromSeconds(step.TimeoutSeconds + 5)
             });
+
+        if (step.OutputVar != null) SetVar(step.OutputVar, result);
+        return result;
+    }
+
+    private async Task<object?> ExecuteGitHubPrAsync(GitHubPrStep step)
+    {
+        var action = step.Action.Trim().ToLowerInvariant();
+        var repo = _template.ResolveString(step.Repo);
+
+        var options = new ActivityOptions
+        {
+            StartToCloseTimeout = TimeSpan.FromSeconds(45),
+            RetryPolicy = new()
+            {
+                InitialInterval = TimeSpan.FromSeconds(5),
+                BackoffCoefficient = 2.0f,
+                MaximumInterval = TimeSpan.FromSeconds(60),
+                MaximumAttempts = 5,
+            },
+        };
+
+        object? result;
+        switch (action)
+        {
+            case "check_status":
+            {
+                var prNumStr = _template.ResolveString(step.PrNumber ?? "");
+                if (!int.TryParse(prNumStr.Trim(), out var prNumber) || prNumber <= 0)
+                    throw new ApplicationFailureException($"github_pr step '{step.Name ?? "(unnamed)"}': invalid prNumber '{prNumStr}'.", nonRetryable: true);
+
+                var snapshot = await Workflow.ExecuteActivityAsync<GitHubPrStatusSnapshot>(
+                    GitHubPrActivity.CheckPrStatusActivityName,
+                    [new GitHubPrRef(repo, prNumber)],
+                    options);
+                result = JsonSerializer.SerializeToElement(snapshot);
+                break;
+            }
+            case "merge":
+            {
+                var prNumStr = _template.ResolveString(step.PrNumber ?? "");
+                if (!int.TryParse(prNumStr.Trim(), out var prNumber) || prNumber <= 0)
+                    throw new ApplicationFailureException($"github_pr step '{step.Name ?? "(unnamed)"}': invalid prNumber '{prNumStr}'.", nonRetryable: true);
+                var headSha = _template.ResolveString(step.ExpectedHeadSha ?? "");
+                var commitTitle = step.CommitTitle is null ? null : _template.ResolveString(step.CommitTitle);
+
+                var merge = await Workflow.ExecuteActivityAsync<GitHubMergeResult>(
+                    GitHubPrActivity.MergePrActivityName,
+                    [new GitHubMergePrInput(repo, prNumber, headSha, step.MergeMethod, commitTitle)],
+                    options);
+                result = JsonSerializer.SerializeToElement(merge);
+                break;
+            }
+            case "issue_hash":
+            {
+                var issueNumStr = _template.ResolveString(step.IssueNumber ?? "");
+                if (!int.TryParse(issueNumStr.Trim(), out var issueNumber) || issueNumber <= 0)
+                    throw new ApplicationFailureException($"github_pr step '{step.Name ?? "(unnamed)"}': invalid issueNumber '{issueNumStr}'.", nonRetryable: true);
+
+                result = await Workflow.ExecuteActivityAsync<string>(
+                    GitHubPrActivity.GetIssueHashActivityName,
+                    [new GitHubIssueRef(repo, issueNumber)],
+                    options);
+                break;
+            }
+            default:
+                throw new ApplicationFailureException($"github_pr step '{step.Name ?? "(unnamed)"}': unsupported action '{step.Action}'.", nonRetryable: true);
+        }
 
         if (step.OutputVar != null) SetVar(step.OutputVar, result);
         return result;

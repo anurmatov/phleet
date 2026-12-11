@@ -183,7 +183,6 @@ export const routes: Record<string, unknown> = {
   '/api/prompt-size-policy': { unit: 'utf8Bytes', instruction: { limitBytes: 10000, limitKey: 'k' }, projectContext: { limitBytes: 10000, limitKey: 'k' } },
   '/api/chat/agents': { available: true, agents: [{ agentName: 'agent1', displayName: 'Agent 1' }, { agentName: 'agent2', displayName: 'Agent 2' }] },
   '/api/auth/devices': devices,
-  '/api/epic-grants': [],
   '/api/credential-files': [
     { id: 1, name: 'deploy-key', type: 'ssh', fileName: 'id_ed25519', sizeBytes: 411, createdAt: minutesAgo(9000),
       mounts: [{ id: 1, agentName: 'agent2', mountPath: '/root/.ssh/id_ed25519', mode: '0400' }] },
@@ -386,7 +385,7 @@ const releaseDetail = {
 /** Every page of the dashboard, by the hash that opens it. */
 export const pages = [
   'agents', 'workflows', 'chat', 'instructions', 'project-contexts', 'output-styles', 'repositories',
-  'credentials', 'memory', 'wf-definitions', 'schedules', 'namespaces', 'epic-grants', 'alerts',
+  'credentials', 'memory', 'wf-definitions', 'schedules', 'namespaces', 'alerts',
 ] as const
 
 /** A state worth seeing that a page does not open in: a row opened, a dialog up. */

@@ -30,10 +30,6 @@ Get /api/config/values
 Get /api/credential-files
 Get /api/credential-files/{id:int}/download
 Get /api/credentials/connections
-Get /api/epic-drivers/{workflowId}/state
-Get /api/epic-grants
-Get /api/epic-grants/{id}
-Get /api/epic-grants/{id}/admission
 Get /api/instructions
 Get /api/instructions/{name}
 Get /api/memory
@@ -89,10 +85,6 @@ Post /api/auth/token
 Post /api/config/reload
 Post /api/credential-files
 Post /api/credential-files/{id:int}/mount
-Post /api/epic-grants
-Post /api/epic-grants/validate
-Post /api/epic-grants/{id}/decisions
-Post /api/epic-grants/{id}/revoke
 Post /api/instructions
 Post /api/instructions/{name}/rollback/{targetVersion:int}
 Post /api/instructions/{name}/toggle-active

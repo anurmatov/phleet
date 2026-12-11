@@ -145,6 +145,24 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Native_CommentWithNulIsRefusedByBothWriters()
+    {
+        const string saved = "# codex-native-v1\nmodel_verbosity = \"low\"";
+        const string malformed = "# codex-native-v1\n# before\0after\nmodel_verbosity = \"high\"";
+        await SeedAsync("codex", "sol", extra: saved);
+
+        var rest = await BadRequestAsync(new { harnessExtra = malformed });
+        Assert.Equal(2, rest.GetProperty("line").GetInt32());
+        Assert.Contains("NUL", rest.GetRawText());
+        Assert.DoesNotContain("before", rest.GetRawText());
+        var mcp = Writers.UpdateConfigTool(Scopes, new NoopAclChangeNotifier());
+        var refusal = await mcp.UpdateAgentConfigAsync("agent1", harness_extra: malformed);
+        Assert.Contains("NUL", refusal);
+        Assert.DoesNotContain("before", refusal);
+        Assert.Equal(saved, (await StoredAsync()).HarnessExtra);
+    }
+
+    [Fact]
     public async Task Native_OnlySignedInDashboardGetsTheRawDraft()
     {
         const string draft = "# codex-native-v1\nmodel_verbosity = \"low\"";

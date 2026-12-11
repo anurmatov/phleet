@@ -188,6 +188,9 @@ public static partial class HarnessExtra
         for (var i = 0; i < lineCount; i++)
         {
             var number = i + 1;
+            // Native fragments travel verbatim in a process environment, including comments.
+            if (native && lines[i].Contains('\0'))
+                return Refuse(InvalidLineCode, number, $"harnessExtra line {number}: NUL is not supported.");
             var line = lines[i].TrimEnd('\r').Trim();
             if (line == NativeMarker && (i != 0 || !native))
                 return Refuse(InvalidLineCode, number, "The native harnessExtra marker must be the first line.");

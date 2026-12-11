@@ -99,14 +99,16 @@ public sealed class HarnessProvisioningTests
             Assert.Single(env, e => e.StartsWith(spoof + "=", StringComparison.OrdinalIgnoreCase)));
     }
 
-    [Fact]
-    public async Task MalformedSavedNativeDraftRefusesReprovisionBeforeContainerRemoval()
+    [Theory]
+    [InlineData("chatgpt_base_url = \"https://rejected.example\"")]
+    [InlineData("# before\0after\nmodel_verbosity = \"high\"")]
+    public async Task MalformedSavedNativeDraftRefusesReprovisionBeforeContainerRemoval(string body)
     {
         await using var h = await ProvisionAsync("codex", "sol", null);
         await h.SeedAsync(db =>
         {
             var row = db.Agents.Single();
-            row.HarnessExtra = "# codex-native-v1\nchatgpt_base_url = \"https://rejected.example\"";
+            row.HarnessExtra = "# codex-native-v1\n" + body;
         });
         var result = await h.Service.ReprovisionAsync("agent1");
         Assert.False(result.Success);

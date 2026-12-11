@@ -257,12 +257,19 @@ if sent[:1] != ["sol"]:
 else:
     print("PASS the pinned codex sends a bare alias unchanged, so HarnessDefaults maps it")
 # Use the actual write adapters and thread builder; only the model request crosses into the stub.
-class RefusedOrigin(Stub):
-    requests = 0
+class RefusedOrigin(BaseHTTPRequestHandler):
+    requests = []
 
-    def do_POST(self):
-        RefusedOrigin.requests += 1
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        # Count before dispatch so even unrecognized methods are observed.
+        RefusedOrigin.requests.append(self.command)
         self.send_error(400)
+        return False
+
+    def log_message(self, *args):
+        pass
 
 
 with ThreadingHTTPServer(("127.0.0.1", 0), RefusedOrigin) as refused, \
@@ -288,15 +295,17 @@ with ThreadingHTTPServer(("127.0.0.1", 0), RefusedOrigin) as refused, \
         thread = codex.wait(id=2)
         if "error" in thread:
             fail("pinned app-server refused the production-generated native plan")
+        if thread.get("result", {}).get("sandbox", {}).get("type") != "workspaceWrite":
+            fail("pinned app-server did not report the workspaceWrite sandbox")
         codex.send({"id": 3, "method": "turn/start", "params": {"threadId": thread["result"]["thread"]["id"],
                    "input": [{"type": "text", "text": "hi", "text_elements": []}]}})
         codex.wait(method="turn/completed")
         if not Stub.bodies or Stub.bodies[0].get("text", {}).get("verbosity") != "low":
             fail("the original model endpoint did not receive text.verbosity=low")
-        if RefusedOrigin.requests != 0:
-            fail("the refused origin received a request")
     finally:
         codex.close()
         refused.shutdown()
-    print("PASS preserved native plan sent text.verbosity=low only to the original endpoint")
+    if RefusedOrigin.requests:
+        fail("the refused origin received a request")
+    print("PASS pinned app-server reported workspaceWrite and sent text.verbosity=low only to the original endpoint")
 server.shutdown()

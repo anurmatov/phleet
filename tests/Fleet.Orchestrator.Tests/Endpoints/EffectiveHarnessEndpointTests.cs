@@ -289,17 +289,29 @@ public sealed class EffectiveHarnessEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await _client.GetAsync(Get)).StatusCode);
     }
 
-    [Theory]
-    [InlineData("pi")]
-    [InlineData("gemini")]
-    public async Task PiAndGemini_Are404UnsupportedProvider(string config)
+    [Fact]
+    public async Task Pi_Is404UnsupportedProvider()
     {
-        await SeedAsync(NewAgent(config));
+        await SeedAsync(NewAgent("pi"));
 
         var response = await _client.GetAsync(Get);
 
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Equal("unsupported_provider", (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("reason").GetString());
+    }
+
+    [Theory]
+    [InlineData("gemini", "--disable-telemetry=true", "--disable-telemetry", "true")]
+    [InlineData("claude", "--max-budget-usd=77", "--max-budget-usd", "77")]
+    public async Task Native_CliPreviewMasksValues(string provider, string line, string name, string value)
+    {
+        var agent = NewAgent(provider == "claude" ? "claude-cloud" : provider);
+        agent.HarnessExtra = "# native-v1\n" + line;
+        await SeedAsync(agent);
+        using var doc = JsonDocument.Parse(await _client.GetStringAsync(Get));
+        var notes = doc.RootElement.GetProperty("extra").GetProperty("notes");
+        Assert.Contains(notes.EnumerateArray(), n => n.GetString() == name + " = ***");
+        Assert.DoesNotContain(name + " = " + value, notes.GetRawText());
     }
 
     // ── AC-X6: drift ───────────────────────────────────────────────────────────────────────────────

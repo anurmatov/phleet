@@ -142,6 +142,7 @@ export default function AgentConfigModal({
   const provider = configEdits?.provider ?? configData?.provider ?? 'claude'
   const isClaude = provider === 'claude'
   const isCodex = provider === 'codex'
+  const hasHarness = isClaude || isCodex || provider === 'gemini'
   const hasLocalMode = isLocalHarness(provider)
   const isLocal = hasLocalMode && (configEdits?.localMode ?? false)
 
@@ -248,7 +249,7 @@ export default function AgentConfigModal({
                     <input type="checkbox" checked={configEdits.autoMemoryEnabled} onChange={e => onEditsChange({ autoMemoryEnabled: e.target.checked })} />
                   </div>
                   )}
-                  {(isClaude || isCodex) && <EffectiveHarnessView agentName={agentName} refreshKey={saveCount} />}
+                  {hasHarness && <EffectiveHarnessView agentName={agentName} refreshKey={saveCount} />}
                 </SectionPanel>
                 <SectionPanel {...panel('instructions')}>
                   <div className="config-section-label">Instructions</div>
@@ -518,10 +519,10 @@ export default function AgentConfigModal({
                     </label>
                     <FieldHint>Grants the agent access to the host Docker daemon — required for agents that manage containers. Leave off unless the agent needs Docker access (grants host-root).</FieldHint>
                   </div>
-                  {(isClaude || isCodex) && (
+                  {hasHarness && (
                   <div className="config-field">
-                    <label className="config-label">Extra harness settings <span className="config-provider-badge">Claude + Codex</span></label>
-                    <FieldHint>Overrides the per-mode harness defaults shown in Model &amp; runtime → Effective settings. Allowlisted settings only, one per line; anything else is refused on save with the line and the reason. <strong>Takes effect on reprovision.</strong> See <code>docs/providers/harness-defaults.md</code>.</FieldHint>
+                    <label className="config-label">Extra harness settings</label>
+                    <FieldHint>Start with <code># native-v1</code> for native tuning, one assignment per line. Protected settings are refused, and the preview masks native values. Do not enter secrets. <strong>Takes effect on reprovision.</strong></FieldHint>
                     <textarea className="config-textarea config-textarea-mono" value={configEdits.harnessExtra} onChange={e => onEditsChange({ harnessExtra: e.target.value })} placeholder={harnessExtraPlaceholder(provider)} rows={4} spellCheck={false} />
                     {harnessExtraError && <div className="config-feedback config-feedback-error">{harnessExtraError}</div>}
                   </div>

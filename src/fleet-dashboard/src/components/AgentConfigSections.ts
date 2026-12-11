@@ -21,7 +21,7 @@ export interface ConfigSection {
 const CLAUDE = ['claude'] as const
 const CODEX = ['codex'] as const
 const LOCAL_HARNESSES = ['claude', 'codex'] as const
-const HARNESS_EXTRA = ['claude', 'codex'] as const
+const HARNESS_EXTRA = ['claude', 'codex', 'gemini'] as const
 
 export const CONFIG_SECTIONS: readonly ConfigSection[] = [
   { id: 'general', label: 'General', fields: [{ key: 'isEnabled' }, { key: 'shortName' }, { key: 'chatEnabled' }] },

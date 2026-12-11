@@ -144,6 +144,30 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
         Assert.DoesNotContain("model_verbosity", mcpRead);
     }
 
+    [Theory]
+    [InlineData("claude", "--max-budget-usd=1.25", "--permission-mode=\"bypassPermissions\"")]
+    [InlineData("claude", "--max-budget-usd=1.25", "--output-format=\"text\"")]
+    [InlineData("claude", "--max-budget-usd=1.25", "--include-partial-messages=true")]
+    [InlineData("claude", "--max-budget-usd=1.25", "--input-format=\"text\"")]
+    [InlineData("claude", "--max-budget-usd=1.25", "--replay-user-messages=false")]
+    [InlineData("claude", "--max-budget-usd=1.25", "--verbose=false")]
+    [InlineData("gemini", "--disable-telemetry=true", "--cloud_code_endpoint=\"https://rejected.example\"")]
+    [InlineData("gemini", "--disable-telemetry=true", "--disable-telemetry=false")]
+    [InlineData("gemini", "--disable-telemetry=true", "--disable_telemetry=true\n--disable-telemetry=true")]
+    public async Task Native_CliWritersShareValidation(string provider, string valid, string invalid)
+    {
+        const string marker = "# native-v1\n";
+        await SeedAsync(provider, "synthetic");
+        var mcp = Writers.UpdateConfigTool(Scopes, new NoopAclChangeNotifier());
+        Assert.Contains("→ (set)", await mcp.UpdateAgentConfigAsync("agent1", harness_extra: marker + valid));
+        Assert.Equal(HttpStatusCode.OK, (await _client.PutAsJsonAsync(Put, new { harnessExtra = marker + valid + "\n" })).StatusCode);
+        Assert.Contains("Invalid harness_extra", await mcp.UpdateAgentConfigAsync("agent1", harness_extra: marker + invalid));
+        await BadRequestAsync(new { harnessExtra = marker + invalid });
+        Assert.Equal(marker + valid + "\n", (await StoredAsync()).HarnessExtra);
+        Assert.DoesNotContain(valid, await _client.GetStringAsync(Put));
+        Assert.DoesNotContain(valid, await new GetAgentConfigTool(Scopes).GetAgentConfigAsync("agent1"));
+    }
+
     [Fact]
     public async Task Native_CommentWithNulIsRefusedByBothWriters()
     {
@@ -183,7 +207,7 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
     [Fact]
     public async Task Native_ProductionPinnedPlan()
     {
-        const string draft = "# codex-native-v1\nmodel_verbosity = \"low\"";
+        const string draft = "# native-v1\nmodel_verbosity = \"low\"";
         const string sandbox = "workspace-write";
         var url = Environment.GetEnvironmentVariable("CODEX_HARNESS_PROBE_ORIGIN") ?? "http://127.0.0.1:43210";
         var refusedOrigin = Environment.GetEnvironmentVariable("CODEX_HARNESS_PROBE_REFUSED_ORIGIN") ?? "https://rejected.example";
@@ -195,7 +219,7 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
         Assert.Contains("(set) → (set)", await mcp.UpdateAgentConfigAsync("agent1", harness_extra: draft + "\n"));
         foreach (var (key, value) in new[] { ("chatgpt_base_url", refusedOrigin), ("sandbox_mode", "danger-full-access") })
         {
-            var fragment = $"# codex-native-v1\n{key} = \"{value}\"";
+            var fragment = $"# native-v1\n{key} = \"{value}\"";
             var rest = await BadRequestAsync(new { harnessExtra = fragment });
             var mcpResult = await mcp.UpdateAgentConfigAsync("agent1", harness_extra: fragment);
             Assert.Contains("protected", rest.GetRawText());
@@ -215,7 +239,12 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
             Provider = stored.Provider, Model = stored.Model, WorkDir = Path.GetTempPath(),
             CodexSandboxMode = stored.CodexSandboxMode, ContextWindow = stored.ContextWindow,
         };
-        var harness = new AgentHarness(options, key => key == HarnessExtra.NativeOverridesEnv ? stored.HarnessExtra : null,
+        var harness = new AgentHarness(options, key => key switch
+        {
+            HarnessExtra.NativeOverridesEnv => stored.HarnessExtra,
+            HarnessExtra.NativePlanStateEnv => HarnessExtra.NativePlanState(stored.Provider, stored.HarnessExtra),
+            _ => null,
+        },
             NullLogger<AgentHarness>.Instance);
         var computed = HarnessDefaults.Build(ContainerProvisioningService.HarnessInputFor(stored));
         Assert.Equal(computed.PlanSha256, harness.Plan!.PlanSha256);
@@ -439,7 +468,7 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
         var body = await BadRequestAsync(new { harnessExtra = "MAX_MCP_OUTPUT_TOKENS=2000" });
 
         Assert.Equal(HarnessExtra.UnsupportedProviderCode, body.GetProperty("code").GetString());
-        Assert.StartsWith("unsupported_provider: harnessExtra applies only to claude and codex agents",
+        Assert.StartsWith("unsupported_provider: harnessExtra legacy syntax applies only to claude and codex agents",
             body.GetProperty("error").GetString());
         Assert.Null((await StoredAsync()).HarnessExtra);
     }

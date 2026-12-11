@@ -207,12 +207,12 @@ on reprovision so Claude CLI compacts before the server's limit; cloud agents ne
 
 ### Harness defaults and `harnessExtra` (#460)
 
-An exact first line `# codex-native-v1` opts a Codex agent into scalar thread tuning, not root
-TOML or CLI flags. The saved row is the sole source for `FLEET_CODEX_NATIVE_OVERRIDES`;
-do not deliver that slot from Env Refs, secrets or generated appsettings. Keep the protected
-manifest in sync with the pinned schemas and compatibility names. The Codex schema-drift
-job validates the policy and sends the production plan to a local Responses stub. Native
-values are visible only to the authenticated dashboard editor; the preview masks them.
+The first line `# native-v1` selects the configured harness's native mode.
+`# codex-native-v1` remains a Codex-only alias. Provisioning owns both reserved startup slots:
+`FLEET_NATIVE_HARNESS_PLAN_STATE` and `FLEET_CODEX_NATIVE_OVERRIDES`. Neither comes from
+workspace settings or Env Refs. Keep the CLI and Codex manifest classifications in sync with
+the pins. The required CI job exercises the real print, app-server and ACP paths.
+
 
 `HarnessDefaults.Build` (`src/Fleet.Shared/`) is the only code that computes per-mode Codex and Claude
 Code settings (MUST NOT compute them anywhere else). The one per-agent override is `harnessExtra`

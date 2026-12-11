@@ -89,14 +89,23 @@ public sealed class HarnessProvisioningTests
             Name = "agent-a", DisplayName = "agent-a", Role = "test", ContainerName = "agent-a",
             Model = "sol", Provider = "codex", ShortName = "agent-a", EnvRefs = [new AgentEnvRef { EnvKeyName = spoof }],
         };
-        var secrets = SecretPlan.None with { Env = [HarnessExtra.NativeOverridesEnv + "=secret-spoof"] };
+        var secrets = SecretPlan.None with
+        {
+            Env = [HarnessExtra.NativeOverridesEnv + "=secret-spoof",
+                HarnessExtra.NativePlanStateEnv.ToLowerInvariant() + "=secret-spoof"],
+        };
         var refs = new Dictionary<string, string> { [spoof] = "env-spoof" };
         var env = ContainerSpecBuilder.BuildEnv(agent, refs, "", "", [], secrets);
         Assert.DoesNotContain(env, e => e.StartsWith(spoof + "=", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(HarnessExtra.NativePlanStateEnv + "=none", Assert.Single(env,
+            e => e.StartsWith(HarnessExtra.NativePlanStateEnv + "=", StringComparison.OrdinalIgnoreCase)));
         agent.HarnessExtra = draft;
         env = ContainerSpecBuilder.BuildEnv(agent, refs, "", "", [], secrets);
         Assert.Equal(HarnessExtra.NativeOverridesEnv + "=" + draft,
             Assert.Single(env, e => e.StartsWith(spoof + "=", StringComparison.OrdinalIgnoreCase)));
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(draft)));
+        Assert.Equal($"{HarnessExtra.NativePlanStateEnv}=required:codex:{digest}", Assert.Single(env,
+            e => e.StartsWith(HarnessExtra.NativePlanStateEnv + "=", StringComparison.OrdinalIgnoreCase)));
     }
 
     [Theory]

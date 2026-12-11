@@ -162,7 +162,7 @@ public sealed class KeptConversationPromptTests
         var prompts = new PromptBuilder(options, NullLogger<PromptBuilder>.Instance);
 
         IAgentExecutor claude = new ClaudeExecutor(options, NullLogger<ClaudeExecutor>.Instance, prompts,
-            new AgentHarness(options.Value, _ => null, NullLogger.Instance));
+            new AgentHarness(options.Value, Environment.GetEnvironmentVariable, NullLogger.Instance));
         IAgentExecutor codex = new CodexExecutor(options, Options.Create(new TelegramOptions()), prompts,
             NullLogger<CodexExecutor>.Instance, _ => null, _ => null);
         IAgentExecutor gemini = new GeminiExecutor(options, prompts, NullLogger<GeminiExecutor>.Instance);

@@ -167,7 +167,7 @@ public sealed class CodexExecutor : IAgentExecutor
         _promptBuilder = promptBuilder;
         _logger = logger;
         _usage = usage;
-        _harness = harness ?? new AgentHarness(_config, environmentReader ?? Environment.GetEnvironmentVariable, logger);
+        _harness = harness ?? new AgentHarness(_config, Environment.GetEnvironmentVariable, logger);
         _normalizedAttachmentDir = Path.GetFullPath(telegramConfig.Value.AttachmentDir);
         _processStarter = processStarter;
 
@@ -845,7 +845,7 @@ public sealed class CodexExecutor : IAgentExecutor
         return inputs;
     }
 
-    private bool HasNativeOverrides => _harness.Plan?.NativeKeys.Count > 0;
+    private bool HasNativeOverrides => _harness.Plan?.Native == true;
 
     private async Task EnsureProcessReadyAsync(CancellationToken ct)
     {
@@ -901,7 +901,7 @@ public sealed class CodexExecutor : IAgentExecutor
     {
         var psi = ProviderChildProcess.CreateStartInfo(CodexBin, _config.WorkDir);
         psi.Arguments = "app-server --listen stdio://";
-        psi.Environment.Remove(HarnessExtra.NativeOverridesEnv);
+        HarnessExtra.RemoveNativeEnvironment(psi.Environment);
 
         // D5.5, for every model: codex runs a root shell for the model, so a key in its
         // environment is one `env` call from the transcript. entrypoint.sh already unset these

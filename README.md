@@ -109,10 +109,10 @@ Each has its own page. Chat, push notifications, secret placeholders, primary-hu
 - **Human input requests**, exact questions an agent can put to you: [docs/human-input-requests.md](docs/human-input-requests.md).
 - **Usage feed and the Usage page**, token use and provider-reported cost per agent, model and hour: [Usage feed](#usage-feed) below.
 
-### Codex tuning
+### Native harness tuning
 
-Set `harnessExtra` to `# codex-native-v1` on the first line and add a scalar setting such as
-`model_verbosity = "low"`. See [native tuning and rollback](docs/providers/harness-defaults.md#native-codex-tuning).
+Start `harnessExtra` with `# native-v1`. See the
+[Codex, Claude Code and Gemini examples](docs/providers/harness-defaults.md#native-tuning-for-codex-claude-code-and-gemini).
 Do not put secrets in this field.
 
 ### Usage feed

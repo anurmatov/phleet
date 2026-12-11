@@ -67,8 +67,9 @@ test('claude lines: flags with their values, a removed default shown, env overri
 })
 
 test('placeholders are provider-specific', () => {
-  assert.equal(harnessExtraPlaceholder('codex'), '# codex-native-v1\nmodel_verbosity = "low"')
-  assert.match(harnessExtraPlaceholder('claude'), /--disallowedTools WebSearch/)
+  assert.equal(harnessExtraPlaceholder('codex'), '# native-v1\nmodel_verbosity = "low"')
+  assert.equal(harnessExtraPlaceholder('claude'), '# native-v1\n--max-budget-usd=1')
+  assert.equal(harnessExtraPlaceholder('gemini'), '# native-v1\n--disable-telemetry=true')
 })
 
 test('rendered block: masked credentials, overrides, both shas, the badge and the ignored reason', async () => {

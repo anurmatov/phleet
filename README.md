@@ -131,21 +131,21 @@ Off by default. When it is on, each agent sends one row for every provider turn 
 - **Rotating the bearer:** set the new token on the receiver and `USAGE_AUTH_TOKEN` together (the Credentials page masks it), then recreate the orchestrator. Until both match, rows are dropped and the page answers `usage_unavailable`. Do not print the token anywhere.
 - **Turning it off:** set `USAGE_ENABLED=false`, recreate the orchestrator and reprovision the agents. The receiver, its schema and the stored rows are untouched.
 
-## Send a staged file to Telegram
+## Send a photo with text to Telegram
 
-`send_media` is off by default. An operator can grant `mcp__local-media__send_media` to a bot agent
-and reprovision to apply the grant. The provider sees the tool only after the agent binds its own
-loopback listener and verifies its private Docker tmpfs.
+A bot agent with the exact `mcp__fleet-telegram__send_message` grant can send one PNG or JPEG photo
+with text as a single rich message: call `send_message` with ordered `parts` instead of `text`.
 
-**Before upgrading from a fixed pin:** review the agent's Telegram allowlist and remove the obsolete
-`Telegram__MediaSendChatId` Env Ref. The old pin is ignored and existing grants can reach every chat
-on that agent's live allowlist. For narrower access, use a bot agent with a narrower allowlist or
-leave the grant disabled.
+```json
+{"chat_id":"123456789","parts":[{"type":"text","text":"Before"},{"type":"file","kind":"photo","file_b64":"<base64>"},{"type":"text","text":"After"}]}
+```
 
-Stage a file in `/dev/shm/agent-media-outbox` in that agent's container, then call the tool with its
-basename, a required allowlisted `chat_id` as a decimal string (positive for a DM, negative for a group), and `photo`, `video`, `audio`, or `document`.
-The limit is 8 MiB; the tool checks the file format and leaves the source in place.
-If it returns `delivery_unknown`, check the chat before considering another send.
+- One photo part (at most 262144 bytes decoded) and up to seven text parts (4096 characters in total), in order; no `text`, `parse_mode` or `reply_to_message_id`.
+- `chat_id` is a decimal string on the agent's live allowlist, checked with the orchestrator right before each send. A wildcard grant is not enough; there is no new grant.
+- The result is `{"ok":true,"message_id":N}`, `telegram_rejected`, or `delivery_unknown` (check the chat before sending again; nothing is resent automatically).
+- **Before upgrading:** every agent that already holds the `send_message` grant can now send photos to the chats it is allowed to reach. Review those grants and allowlists.
+
+The older `send_media` tool and its `/dev/shm` outbox are removed. A leftover `mcp__local-media__send_media` grant does nothing and stale `local-media` server entries are dropped from every provider's MCP configuration.
 
 ## Telegram tool display
 

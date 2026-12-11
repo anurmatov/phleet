@@ -1,4 +1,3 @@
-using Fleet.Agent.Services.LocalMedia;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -7,6 +6,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Models;
+using Fleet.Agent.Prepare;
 using Fleet.Shared;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -183,16 +183,18 @@ public sealed class ClaudeExecutor : IAgentExecutor
         doc.MimeType == "application/pdf" && doc.FilePath is not null;
 
     private readonly PromptBuilder _promptBuilder;
-    private readonly LocalMediaProviderConfig? _localMedia;
+
+    // #660: where a copy of the workspace .mcp.json without the retired local-media server is
+    // written when the workspace file still names it. Replaced at each start, removed on dispose.
+    private readonly string _mcpConfigCopy = Path.Combine(Path.GetTempPath(), $"fleet-claude-mcp-{Guid.NewGuid():N}.json");
 
     public ClaudeExecutor(
         IOptions<AgentOptions> config, ILogger<ClaudeExecutor> logger, PromptBuilder promptBuilder,
-        AgentHarness? harness = null, UsageReporter? usage = null, LocalMediaProviderConfig? localMedia = null)
+        AgentHarness? harness = null, UsageReporter? usage = null)
     {
         _config = config.Value;
         _logger = logger;
         _promptBuilder = promptBuilder;
-        _localMedia = localMedia;
         _usage = usage;
         _harness = harness ?? new AgentHarness(_config, Environment.GetEnvironmentVariable, logger);
         _sessionFile = new ProviderSessionFile(
@@ -886,6 +888,9 @@ public sealed class ClaudeExecutor : IAgentExecutor
         await KillProcessAsync();
         _sendLock.Dispose();
         _stdinWriteLock.Dispose();
+        try { File.Delete(_mcpConfigCopy); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     internal async Task<string> BuildUserMessageJsonAsync(
@@ -1114,7 +1119,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
                 }
                 catch (JsonException ex)
                 {
-                    _logger.LogDebug("Skipping non-JSON stdout line: {Line} ({Error})", line, ex.Message);
+                    _logger.LogDebug("Skipping non-JSON stdout line: {Line} ({Error})", MediaToolDisplay.Line(line), ex.Message);
                     return ValueTask.CompletedTask;
                 }
 
@@ -1217,7 +1222,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
         _ = ProviderChildProcess.PumpStderr(
             _process.StandardError, line =>
             {
-                if (_harness.Plan?.Native != true) _logger.LogWarning("[claude stderr] {Line}", line);
+                if (_harness.Plan?.Native != true) _logger.LogWarning("[claude stderr] {Line}", MediaToolDisplay.Line(line));
             });
 
         if (_harness.Plan?.Native == true)
@@ -1492,14 +1497,43 @@ public sealed class ClaudeExecutor : IAgentExecutor
         if (!string.IsNullOrWhiteSpace(_config.AgentsJson)) Flag("--agents", _config.AgentsJson, quote: true);
 
         // Load MCP config from workspace if it exists
-        var mcpConfigPath = _localMedia?.ClaudePath ?? Path.Combine(_config.WorkDir, ".mcp.json");
-        if (File.Exists(mcpConfigPath))
+        if (McpConfigPath() is { } mcpConfigPath)
             Flag("--mcp-config", mcpConfigPath, quote: true);
 
         Flag("--append-system-prompt-file", systemPromptFile, quote: true);
         foreach (var arg in _harness.Plan?.ClaudeArgs ?? [])
             args.Add((arg, !arg.StartsWith('-')));
         return args;
+    }
+
+    /// <summary>
+    /// The MCP configuration the claude child loads, or null for none. The workspace
+    /// <c>.mcp.json</c> as it is when it names no retired <c>local-media</c> server (in any case,
+    /// #660); otherwise an owner-only (0600) copy without that server, written as a new file and
+    /// renamed into place. A file that cannot be read, parsed or copied is not loaded at all: it
+    /// could still carry the stale server.
+    /// </summary>
+    private string? McpConfigPath()
+    {
+        var declared = Path.Combine(_config.WorkDir, ".mcp.json");
+        if (!File.Exists(declared))
+            return null;
+        try
+        {
+            var input = File.ReadAllBytes(declared);
+            var output = EntrypointPrepare.WithoutRetiredLocalMedia(input)!;
+            if (ReferenceEquals(output, input))
+                return declared;
+            EntrypointPrepare.WriteConfigAtomically(_mcpConfigCopy, Encoding.UTF8.GetString(output));
+            return _mcpConfigCopy;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                "{Path} could not be checked for the retired local-media MCP server ({Error}); claude starts without MCP servers",
+                declared, ex.GetType().Name);
+            return null;
+        }
     }
 
     /// <summary>
@@ -1804,14 +1838,18 @@ public sealed class ClaudeExecutor : IAgentExecutor
             foreach (var toolUse in toolUses)
             {
                 // The arguments in full: what is shown of them is cut where it is shown
-                // (AgentOptions.ToolArgsTruncateLength). Only the log line is cut here.
+                // (AgentOptions.ToolArgsTruncateLength). Only the log line is cut here. A
+                // multipart send_message shows a placeholder instead, decided before either (#660).
                 var argsJson = toolUse.Input is not null ? JsonSerializer.Serialize(toolUse.Input, ToolArgsJson) : "{}";
+                var redacted = MediaToolDisplay.IsSharedSendMessage(toolUse.Name) && MediaToolDisplay.IsSensitiveArguments(argsJson);
+                if (redacted)
+                    argsJson = MediaToolDisplay.Placeholder;
                 self._logger.LogInformation("Tool call: {ToolName}({Args})", toolUse.Name ?? "unknown", TruncateText(argsJson, 500));
 
                 calls.Add(new AgentProgress
                 {
                     IsSignificant = true,
-                    Summary = DescribeToolUse(toolUse.Name ?? "unknown", toolUse.Input),
+                    Summary = DescribeToolUse(toolUse.Name ?? "unknown", redacted ? null : toolUse.Input),
                     EventType = evt.Type,
                     ToolName = toolUse.Name,
                     ToolArgs = argsJson,

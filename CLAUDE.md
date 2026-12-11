@@ -439,24 +439,22 @@ When bumping a provider CLI, change every active install pin in the same commit,
 `TurnRun` builds the footer from tool-use events; Gemini returns usage stats, not a separate tool list.
 Neither setting disables structured tool progress: Gemini uses the supplied nonblank name or `tool`, never the ACP title.
 
-## Local Telegram media
+## Telegram photos in `send_message` (#660)
 
-The explicit `mcp__local-media__send_media` grant does not write an endpoint to the generated
-`.mcp.json`. Only a successful agent-owned bind of `127.0.0.1:8092` publishes the server to the
-provider. Pre-start preparation removes stale entries. Reserve the name; do not discover it
-remotely, attach headers, or share the journal listener. The agent needs its own bot. Every call
-requires a decimal-string `chat_id` checked against the live user or group allowlist before file
-access and again before upload. `Telegram:MediaSendChatId` and its Env Ref are removed. Existing
-grants can now reach the full allowlist, so review it before upgrading and remove the obsolete ref.
-Docker provisioning requests private IPC and attests it only without overlapping `/dev/shm`
-binds. The agent requires that proof and verifies the opened tmpfs and outbox before registration.
-A missing proof, busy socket or failed check leaves the tool off.
+The shared `fleet-telegram` `send_message` takes optional ordered `parts` in place of `text`: one
+call, one `{"type":"file","kind":"photo","file_b64":"…"}` (PNG or JPEG, at most 262144 decoded
+bytes) and up to seven `{"type":"text","text":"…"}` (4096 UTF-16 units in total), a decimal-string
+`chat_id`, no `text`, `parse_mode` or `reply_to_message_id`. It needs the agent's own bot, the exact
+enabled `mcp__fleet-telegram__send_message` grant (wildcards do not count) and the chat on the
+agent's live allowlist, checked with the orchestrator right before the send. The result is one rich
+message (`message_id`), `telegram_rejected` or `delivery_unknown`; nothing is resent. Executors show a
+`send_message` call with `parts`, or with arguments that cannot be parsed, as
+`{"arguments":"[redacted]"}` in logs, tool lines and the final tool block (`MediaToolDisplay`).
 
-Open the outbox and file by descriptor with `openat2`, then check and upload the same bounded
-snapshot. Never reopen the filename, follow links, or repair an existing outbox entry. One call at a
-time, 30 seconds, no retries or fallback; an unusable send response is `delivery_unknown`.
-Run `SendMediaMcpTests` on Linux with a separate tmpfs mounted at `/dev/shm` and `LocalMediaProvisioningTests`
-for the generated endpoint and reservation rules.
+The agent-local `send_media` tool (listener on `127.0.0.1:8092`, outbox, private IPC) is retired.
+`local-media` stays a reserved MCP server name: `prepare config` (Codex, Gemini) and `ClaudeExecutor`
+(an owner-only copy of `.mcp.json`) drop it in any case, and a stale `mcp__local-media__send_media`
+grant does nothing, `send_message` access included.
 
 ## Telegram Reply Metadata
 
@@ -617,8 +615,8 @@ south token act on another agent's conversation; put a credential in a URL.
 All four MCP servers require valid `AgentIdentity:Key` at startup and signed `fa1` identity on
 selected MCP requests (`docs/agent-identity.md`). There is no enforcement flag or unsigned caller.
 `Fleet.Shared.Mcp` owns middleware, per-request caller resolution and tool-grant filtering.
-`UseServiceIdentity` protects memory internal routes and the orchestrator's exact two authorization
-bootstrap maps before database access. Bootstrap consumers use their own service-purpose bearer,
+`UseServiceIdentity` protects memory internal routes, the orchestrator's exact two authorization
+bootstrap maps and its fleet-telegram-only `POST /internal/telegram-tool-access` before database access. Bootstrap consumers use their own service-purpose bearer,
 validated fixed HTTP(S) destinations, no redirects/cookies and a 5-second bound. Grant snapshots
 expire after 10 minutes, polling every 30 seconds with a 5-second miss throttle; populated project
 ACL snapshots retain their existing no-outage-expiry policy. Missing grants fail closed.

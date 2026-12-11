@@ -196,8 +196,8 @@ public sealed class RichMessageParts
 }
 
 /// <summary>
-/// Structural PNG and JPEG checks, copied from the retired agent-local <c>MediaFormat</c>
-/// (<c>src/Fleet.Agent/Services/LocalMedia/OutboxFile.cs</c>): the signature, a sane header with
+/// Structural PNG and JPEG checks, copied from the retired agent-local <c>MediaFormat</c> (#644,
+/// removed in #660): the signature, a sane header with
 /// dimensions Telegram accepts for a photo, well-formed chunks or segments, and image data.
 /// </summary>
 internal static class PhotoFormat

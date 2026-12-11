@@ -125,33 +125,21 @@ Off by default. When it is on, each agent sends one row for every provider turn 
 - **Rotating the bearer:** set the new token on the receiver and `USAGE_AUTH_TOKEN` together (the Credentials page masks it), then recreate the orchestrator. Until both match, rows are dropped and the page answers `usage_unavailable`. Do not print the token anywhere.
 - **Turning it off:** set `USAGE_ENABLED=false`, recreate the orchestrator and reprovision the agents. The receiver, its schema and the stored rows are untouched.
 
-## Telegram media attachments
+## Send a staged file to Telegram
 
-A bot agent attaches a file to its reply with a marker. It stages the file in
-`/dev/shm/agent-media-outbox` and writes `[IMAGE:name.png]` (a photo: PNG or JPEG) or
-`[FILE:name.pdf]` (MP4 video, MP3 audio, or a PDF, PNG or JPEG document), at most 8 MiB. Any other
-path is refused. The media go to the turn's chat with the adjacent text as caption, or, with a
-` chat_id=<id>` suffix, to another chat already on that agent's allowlist, without a caption. There
-is no tool or grant; the retired `send_media` tool is not served, even with a stale grant.
+`send_media` is off by default. An operator can grant `mcp__local-media__send_media` to a bot agent
+and reprovision to apply the grant. The provider sees the tool only after the agent binds its own
+loopback listener and verifies its private Docker tmpfs.
 
-The agent posts each marker once to `fleet-telegram` (`POST /v1/media`, its own identity bearer,
-45 s, no retry). The service checks the destination against the orchestrator's live allowlist,
-validates the file and uploads it once with the agent's own bot. A refusal shows in the chat as
-`[media not sent: <outcome>]`; an upload that may have happened shows as
-`Media delivery could not be confirmed; not retried.` and must not be resent blindly.
-`service_unconfigured` means the agent has not been reprovisioned since the upgrade, and
-`service_unavailable` that `fleet-telegram` does not have the route yet.
+**Before upgrading from a fixed pin:** review the agent's Telegram allowlist and remove the obsolete
+`Telegram__MediaSendChatId` Env Ref. The old pin is ignored and existing grants can reach every chat
+on that agent's live allowlist. For narrower access, use a bot agent with a narrower allowlist or
+leave the grant disabled.
 
-**Rollout:** orchestrator, then `fleet-telegram`, then agents. Reprovisioning a bot agent writes
-`Telegram.MediaServiceUrl` (from `Provisioning:TelegramMediaUrl`, default
-`http://fleet-telegram:3800`), its token and a read-only origin anchor. Before reprovisioning,
-update the live base instructions in the database to the outbox and marker guidance in
-[`src/Fleet.Orchestrator/roles/_base/system.md`](src/Fleet.Orchestrator/roles/_base/system.md):
-seeding does not replace existing instructions. If you set a custom `AgentIdentity:TrustedOrigins`,
-include that URL, or bot agents refuse to provision. Roll back in reverse order.
-
-A reply that shows the stats tool list sends its media first, then the rest of the text with the
-tool list; the caption text is not repeated.
+Stage a file in `/dev/shm/agent-media-outbox` in that agent's container, then call the tool with its
+basename, a required allowlisted `chat_id` as a decimal string (positive for a DM, negative for a group), and `photo`, `video`, `audio`, or `document`.
+The limit is 8 MiB; the tool checks the file format and leaves the source in place.
+If it returns `delivery_unknown`, check the chat before considering another send.
 
 ## Telegram tool display
 

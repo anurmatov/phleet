@@ -18,10 +18,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Fleet.Temporal\Fleet.Temporal.csproj" />
-    <!-- #648 AC2 (Workflows/ScheduledMediaRelayTests): a scheduled delegation answered by the real
-         agent runtime, whose media go through the real fleet-telegram route. -->
-    <ProjectReference Include="..\..\src\Fleet.Agent\Fleet.Agent.csproj" />
-    <ProjectReference Include="..\..\src\Fleet.Telegram\Fleet.Telegram.csproj" />
   </ItemGroup>
 
   <ItemGroup>

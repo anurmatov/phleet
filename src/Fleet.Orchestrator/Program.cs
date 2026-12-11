@@ -231,9 +231,6 @@ app.UseFleetAccess();
 app.UseMcpAgentIdentity();
 // Authorization bootstrap is service-only and never depends on the maps it protects.
 app.UseServiceIdentity(AgentIdentityEndpoints.IsAuthorizationBootstrap);
-// The Telegram media destination check (#648): a verified service token on this one path; the
-// handler then serves only fleet-telegram. MCP authorization is untouched.
-app.UseServiceIdentity(TelegramMediaDestinationEndpoints.IsDestinationCheck);
 
 // MCP endpoint — explicitly mapped to /mcp so the auth middleware exemption matches
 app.MapMcp("/mcp");
@@ -257,8 +254,6 @@ app.MapAgentIdentityEndpoints();
 // REST: POST /api/agents/{name}/mcp-tools — the tools each saved MCP endpoint offers, asked now.
 app.MapAgentMcpToolsEndpoints();
 app.MapJournalCrossChatAuthorization();
-// POST /internal/telegram-media/destination — may this agent send media to this chat, read live.
-app.MapTelegramMediaDestination();
 app.MapCommsJournalEndpoints();
 
 // REST: the /api/output-styles surface (#317) — list, read, create, update and delete.

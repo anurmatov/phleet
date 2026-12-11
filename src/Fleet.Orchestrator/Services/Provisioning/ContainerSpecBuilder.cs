@@ -18,14 +18,9 @@ internal static class ContainerSpecBuilder
     /// <summary>The whole spec for one agent, from values already read from configuration and <c>.env</c>.</summary>
     /// <param name="defaultImage">The image of an agent whose row names none (<see cref="ProvisioningOptions.AgentImage"/>).</param>
     /// <param name="usageEnabled">The orchestrator's usage integration is enabled and valid (<see cref="UsageReadiness"/>).</param>
-    /// <param name="telegramMedia">
-    /// #648: Telegram media is configured for this agent (an own bot, an approved URL and an established
-    /// protected anchor). Adds the anchor's read-only bind and requests private IPC for the outbox.
-    /// </param>
     internal static ContainerSpec Build(
         Agent agent, Dictionary<string, string> envValues, IReadOnlyCollection<SecretBinding> bindings, SecretPlan secrets,
-        string baseDir, string whisperServiceUrl, string kokoroServiceUrl, string defaultImage, bool usageEnabled = false,
-        bool telegramMedia = false)
+        string baseDir, string whisperServiceUrl, string kokoroServiceUrl, string defaultImage, bool usageEnabled = false)
     {
         var env      = BuildEnv(agent, envValues, whisperServiceUrl, kokoroServiceUrl, bindings, secrets, usageEnabled);
         var binds    = BuildBinds(agent, baseDir);
@@ -41,32 +36,13 @@ internal static class ContainerSpecBuilder
         if (secrets.Address is not null && !networks.Contains(SecretProxyNetwork.NetworkName, StringComparer.Ordinal))
             networks.Add(SecretProxyNetwork.NetworkName);
 
-        // #648: the operator-owned origin, outside every agent-writable mount; written before create.
-        if (telegramMedia)
-            binds.Add(TelegramMediaOriginBind(agent.ContainerName));
-
         return new ContainerSpec(image, memBytes, env, binds, networks)
         {
-            // The media renderer's outbox, for exactly the agents media is configured for. The
-            // retired send_media grant decides nothing here (its name stays reserved elsewhere).
-            PrivateMediaShm = telegramMedia,
+            PrivateMediaShm = AgentConfigFiles.HasLocalMediaGrant(agent),
             ExtraHosts = [.. secrets.ExtraHosts],
             SecretNetworkAddress = secrets.Address,
         };
     }
-
-    /// <summary>The fleet base directory's operator-owned subdirectory no agent bind may reach (#648).</summary>
-    internal const string ProtectedConfigDirectory = "protected-agent-config";
-
-    /// <summary>The protected anchor's file name, under <c>protected-agent-config/&lt;container&gt;/</c>.</summary>
-    internal const string TelegramMediaOriginFileName = "telegram-media-origin";
-
-    /// <summary>Where the agent reads the approved media origin, independently of its configuration.</summary>
-    internal const string TelegramMediaOriginContainerPath = "/app/telegram-media-origin";
-
-    /// <summary>The read-only bind of the protected anchor, in the same <c>./</c> style as the other binds.</summary>
-    internal static string TelegramMediaOriginBind(string containerName) =>
-        $"./{ProtectedConfigDirectory}/{containerName}/{TelegramMediaOriginFileName}:{TelegramMediaOriginContainerPath}:ro";
 
     /// <summary>The <c>.env</c> key that signs agent identities (<c>FLEET_AGENT_IDENTITY_KEY</c>).</summary>
     public const string AgentIdentityKeyName = "FLEET_AGENT_IDENTITY_KEY";

@@ -10,7 +10,6 @@ using Fleet.Agent.Services;
 using Fleet.Agent.Tests.Harness;
 using Fleet.Journal.Client;
 using Fleet.Shared;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -98,19 +97,17 @@ public sealed class ReplyRenderGoldenTests : IDisposable
     }
 
     [Fact]
-    public async Task Path_t_rows_send_the_image_as_media_once_and_no_marker_text()
+    public async Task Path_t_rows_send_the_image_marker_as_literal_text_and_no_photo()
     {
         if (Recording) return;
-        var rows = GoldenRow.All.Where(r => r.Footer == GoldenFooter.StatsAndTools && r.Body is GoldenBody.TrailingImage or GoldenBody.LeadingImage).ToList();
-        Assert.NotEmpty(rows);
-        foreach (var row in rows)
+        foreach (var row in GoldenRow.All.Where(r => r.Footer == GoldenFooter.StatsAndTools && r.Body is GoldenBody.TrailingImage or GoldenBody.LeadingImage))
         {
             var fixture = JsonNode.Parse(await File.ReadAllTextAsync(FixturePath(row.Id)))!;
             var calls = fixture["calls"]!.AsArray();
 
-            // One upload through the media route (#648), and the tool-block text carries no marker.
-            Assert.Single(calls, c => c!["method"]!.GetValue<string>() == "sendPhoto");
-            Assert.DoesNotContain(calls, c => c!["text"]?.GetValue<string>().Contains("[IMAGE:", StringComparison.Ordinal) == true);
+            Assert.DoesNotContain(calls, c => c!["method"]!.GetValue<string>() == "sendPhoto");
+            Assert.Contains(calls, c => c!["method"]!.GetValue<string>() == "sendMessage"
+                && c["text"]!.GetValue<string>().Contains("[IMAGE:/workspace/example/chart.png]", StringComparison.Ordinal));
         }
     }
 
@@ -164,29 +161,15 @@ public sealed class ReplyRenderGoldenTests : IDisposable
 
         if (row.Footer == GoldenFooter.StatsAndTools)
         {
-            // Path T: a media marker goes out as media first (#648), journaled with its caption; the
-            // rest of the body loses the markers and the captions they took. Its pieces before
-            // balancing concatenate to B, and each text record is its piece balanced.
-            var content = row.Content(run.ImageDirectory);
-            var marked = MediaMarkers.Contains(content);
-            var b = (row.Prefix ? "<b>Agent1:</b>\n" : "") +
-                System.Net.WebUtility.HtmlEncode(marked ? MediaMarkers.RedactForRelay(content, rendered: true) : content);
+            // Path T: the pieces before balancing concatenate to B with the markers removed, and
+            // each record is its piece balanced.
+            var b = (row.Prefix ? "<b>Agent1:</b>\n" : "") + System.Net.WebUtility.HtmlEncode(row.Content(run.ImageDirectory));
             var pieces = run.Rig.Transport.ToolBlockJournalPieces(b);
             Assert.Equal(WithoutMarkers(b), string.Concat(pieces));
-            var textRecords = records.Where(r => r["textFormat"]?.GetValue<string>() == "html").ToList();
             Assert.Equal(
                 pieces.Where(p => !string.IsNullOrWhiteSpace(p)).Select(AgentTransport.BalanceBlockquotesInChunk),
-                textRecords.Select(r => r["text"]!.GetValue<string>()));
-            var mediaRecords = records.Except(textRecords).ToList();
-            if (marked)
-            {
-                var media = Assert.Single(mediaRecords);
-                Assert.Equal(MediaMarkers.Split(content).Markers.Single().Caption ?? "", media["text"]?.GetValue<string>() ?? "");
-            }
-            else
-            {
-                Assert.Empty(mediaRecords);
-            }
+                records.Select(r => r["text"]!.GetValue<string>()));
+            Assert.All(records, r => Assert.Equal("html", r["textFormat"]!.GetValue<string>()));
         }
         else if (row.Mode != FormattingMode.Rich || row.Failure == GoldenFailure.SendRichMessage)
         {
@@ -478,15 +461,13 @@ internal sealed class ReplyRun
 
     public static async Task<ReplyRun> ExecuteAsync(GoldenRow row, string root, bool journal)
     {
+        var images = Path.Combine(root, "img");
+        Directory.CreateDirectory(images);
+        await File.WriteAllBytesAsync(Path.Combine(images, GoldenRow.ImageName), [0x89, 0x50, 0x4E, 0x47]);
+
         var rig = ReplyRig.Build(root, row.Mode, row.Prefix, showStats: row.Footer != GoldenFooter.None, journal: journal);
         rig.Bot.FailRich = row.Failure == GoldenFailure.SendRichMessage;
         rig.Bot.FailParseEntities = row.Failure == GoldenFailure.ParseEntities;
-
-        // #648: the image is staged in the rig's private outbox and marked by its outbox path, the
-        // one path a marker may name. The fixtures show that directory as the placeholder.
-        var images = rig.OutboxDirectory;
-        if (row.Body is GoldenBody.TrailingImage or GoldenBody.LeadingImage or GoldenBody.ImageOnly)
-            rig.StageMedia(GoldenRow.ImageName, [0x89, 0x50, 0x4E, 0x47]);
 
         var steps = new List<AgentProgress>();
         if (row.Footer == GoldenFooter.StatsAndTools)
@@ -498,14 +479,7 @@ internal sealed class ReplyRun
             Stats = row.Footer == GoldenFooter.None ? null : GoldenRow.Stats(),
         });
 
-        try
-        {
-            await rig.RunTurnAsync(GoldenRow.Chat, steps);
-        }
-        finally
-        {
-            rig.DeleteOutbox();
-        }
+        await rig.RunTurnAsync(GoldenRow.Chat, steps);
 
         return new ReplyRun
         {
@@ -553,46 +527,14 @@ internal sealed class ReplyRig
     public required JournalCounters Counters { get; init; }
     public required IOptions<AgentOptions> AgentOptions { get; init; }
 
-    /// <summary>The fake <c>fleet-telegram</c> media route (#648). Its uploads are the bot's media calls.</summary>
-    public required FakeMediaRoute Media { get; init; }
-
-    /// <summary>This rig's private outbox, a unique directory on the verified <c>/dev/shm</c> tmpfs.</summary>
-    public required TelegramMediaOutbox Outbox { get; init; }
-
-    /// <summary><c>/dev/shm/&lt;child&gt;</c>, without the trailing slash.</summary>
-    public required string OutboxDirectory { get; init; }
-
-    /// <summary>The origin anchor the media client reads, standing in for <c>/app/telegram-media-origin</c>.</summary>
-    public required string AnchorPath { get; init; }
-
-    /// <summary>Writes <paramref name="name"/> into this rig's outbox, creating it as the agent does.</summary>
-    public string StageMedia(string name, byte[] bytes)
-    {
-        Assert.True(Outbox.TryPrepare(), "the outbox needs Linux with a separate tmpfs at /dev/shm");
-        var path = Path.Combine(OutboxDirectory, name);
-        File.WriteAllBytes(path, bytes);
-        return path;
-    }
-
-    public void DeleteOutbox() => MediaOutboxes.Delete(OutboxDirectory);
-
     public static AgentProgress ToolStep(string name, string args) => new()
     {
         Summary = $"Using {name}", EventType = "tool_use", IsSignificant = true, ToolName = name, ToolArgs = args,
     };
 
-    /// <param name="configureTelegram">Changes the agent's Telegram options, e.g. the media keys, after the defaults.</param>
-    /// <param name="mediaHandler">
-    /// Stands in for the network to <c>fleet-telegram</c>, e.g. a real route's test-server handler;
-    /// default <see cref="Media"/>, the fake route.
-    /// </param>
-    /// <param name="privateShm">Docker's private-IPC proof; false refuses every outbox read.</param>
-    /// <param name="journalSend">The journal's <c>SendEnabled</c>, under which records also carry Telegram file ids.</param>
     public static ReplyRig Build(
         string root, FormattingMode mode = FormattingMode.PlainText, bool prefix = false, bool showStats = false,
-        bool journal = true, IEnumerable<long>? extraAllowedGroups = null,
-        Action<TelegramOptions>? configureTelegram = null, HttpMessageHandler? mediaHandler = null,
-        bool privateShm = true, ILogger<AgentTransport>? logger = null, bool journalSend = false)
+        bool journal = true, IEnumerable<long>? extraAllowedGroups = null)
     {
         var agentOpts = Options.Create(new AgentOptions
         {
@@ -610,28 +552,7 @@ internal sealed class ReplyRig
             AllowedGroupIds = [.. extraAllowedGroups ?? []],
             PersistAttachments = false,
             AttachmentDir = Path.Combine(root, "attachments"),
-            MediaServiceUrl = FakeMediaRoute.Origin,
-            MediaServiceToken = FakeMediaRoute.Token,
         });
-
-        // Reply media (#648): provisioned as a bot agent with media is, against a fake route that
-        // records each upload as the Bot API call fleet-telegram would make with this agent's bot.
-        Directory.CreateDirectory(root);
-        var anchor = Path.Combine(root, "telegram-media-origin");
-        File.WriteAllText(anchor, FakeMediaRoute.Origin);
-        var bot = new GoldenBot(5001);
-        var route = new FakeMediaRoute();
-        route.Respond = (upload, _) =>
-        {
-            var id = bot.RecordMedia(upload, ok: !bot.FailPhoto);
-            return Task.FromResult(bot.FailPhoto
-                ? FakeMediaRoute.Json(System.Net.HttpStatusCode.BadGateway, """{"outcome":"telegram_rejected"}""")
-                : FakeMediaRoute.Sent(id, GoldenBot.SentAt));
-        };
-        var outboxDirectory = MediaOutboxes.Create("reply-rig");
-        var outbox = new TelegramMediaOutbox(enabled: privateShm, Path.GetFileName(outboxDirectory));
-        configureTelegram?.Invoke(telegramOpts.Value);
-        var media = new TelegramMediaClient(telegramOpts.Value, anchor, mediaHandler ?? route);
         var rabbitOpts = Options.Create(new RabbitMqOptions());
 
         // Every service that sends goes through the holder the transport attaches to, as in
@@ -656,14 +577,15 @@ internal sealed class ReplyRig
         {
             spool = new JournalSpool(Path.Combine(root, "spool"));
             capture = new JournalCapture(spool, counters, allowlist,
-                Options.Create(new JournalOptions { IngestToken = Token, SendEnabled = journalSend }),
+                Options.Create(new JournalOptions { IngestToken = Token }),
                 NullLogger<JournalCapture>.Instance);
         }
 
         var transport = new AgentTransport(
             agentOpts, telegramOpts, allowlist, relay, taskMgr, group, router, commands, voice, tts,
-            Substitute.For<IFleetConnectionState>(), logger ?? NullLogger<AgentTransport>.Instance, holder,
-            journal: capture, media: media, mediaOutbox: outbox);
+            Substitute.For<IFleetConnectionState>(), NullLogger<AgentTransport>.Instance, holder,
+            journal: capture);
+        var bot = new GoldenBot(5001);
         transport.BotForTesting = bot;
         transport.RouterHookForTesting = _ => Task.CompletedTask;
 
@@ -675,10 +597,6 @@ internal sealed class ReplyRig
             Spool = spool,
             Counters = counters,
             AgentOptions = agentOpts,
-            Media = route,
-            Outbox = outbox,
-            OutboxDirectory = outboxDirectory,
-            AnchorPath = anchor,
         };
     }
 
@@ -736,7 +654,7 @@ internal sealed record BotCall(
                 node["text"] = Text;
                 node["parseMode"] = ParseName(ParseMode);
                 break;
-            case "sendPhoto" or "sendVideo" or "sendAudio" or "sendDocument":
+            case "sendPhoto":
                 node["caption"] = Caption;
                 node["parseMode"] = ParseName(ParseMode);
                 node["file"] = FileName;
@@ -769,34 +687,8 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
     /// <summary>Every HTML sendMessage is refused with a parse-entities error, forcing the plain fallback.</summary>
     public bool FailParseEntities { get; set; }
 
-    /// <summary>Every media upload through the route is rejected (<c>telegram_rejected</c>), forcing the media notice.</summary>
+    /// <summary>Every sendPhoto fails, forcing the photo-failed notice.</summary>
     public bool FailPhoto { get; set; }
-
-    /// <summary>The date every sent message carries, as the route returns it (unix seconds).</summary>
-    public static readonly long SentAt = new DateTimeOffset(2026, 9, 30, 10, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
-
-    /// <summary>
-    /// Records a route upload (#648) as the Bot API call <c>fleet-telegram</c> makes with this bot,
-    /// in the fixture's own shape, and returns the message id an accepted one gets.
-    /// </summary>
-    public long RecordMedia(MediaUpload upload, bool ok)
-    {
-        var method = upload.Kind switch
-        {
-            "photo" => "sendPhoto",
-            "video" => "sendVideo",
-            "audio" => "sendAudio",
-            _ => "sendDocument",
-        };
-        if (!ok)
-        {
-            Record(new BotCall(method, upload.ChatId, null, upload.Caption, ParseMode.None, null, null, upload.FileName, false));
-            return 0;
-        }
-        var message = Sent(upload.ChatId, null);
-        Record(new BotCall(method, upload.ChatId, null, upload.Caption, ParseMode.None, null, null, upload.FileName, true) { SentId = message.Id });
-        return message.Id;
-    }
 
     public IReadOnlyList<BotCall> Calls
     {
@@ -877,10 +769,21 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
                 break;
             }
 
-            case SendPhotoRequest or SendVideoRequest or SendAudioRequest or SendDocumentRequest:
-                // #648: media go through the shared Telegram service, never this agent's SDK client.
-                Record(new BotCall("sdk:" + request.MethodName, 0, null, null, ParseMode.None, null, null, null, false));
-                throw new InvalidOperationException("the agent's own SDK client must not send media");
+            case SendPhotoRequest p:
+            {
+                var chat = p.ChatId.Identifier ?? 0;
+                var file = p.Photo is InputFileStream stream ? stream.FileName : p.Photo?.ToString();
+                if (FailPhoto)
+                {
+                    Record(new BotCall("sendPhoto", chat, null, p.Caption, p.ParseMode, p.ReplyParameters?.MessageId, null, file, false));
+                    throw new ApiRequestException("Bad Request: wrong file", 400);
+                }
+                var message = Sent(chat, p.ReplyParameters?.MessageId);
+                Record(new BotCall("sendPhoto", chat, null, p.Caption, p.ParseMode, p.ReplyParameters?.MessageId, null, file, true) { SentId = message.Id });
+                message.Photo = [new PhotoSize { FileId = "out", FileUniqueId = "out-uq", Width = 1, Height = 1 }];
+                result = message;
+                break;
+            }
 
             default:
                 throw new InvalidOperationException($"unexpected {request.GetType().Name}");

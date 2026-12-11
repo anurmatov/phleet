@@ -9,10 +9,7 @@ public record ContainerSpec(
     List<string> Binds,
     List<string> Networks)
 {
-    /// <summary>
-    /// Request a Docker-owned private IPC mount for the media renderer's outbox: true exactly when
-    /// Telegram media is configured for the agent (#648).
-    /// </summary>
+    /// <summary>Request a Docker-owned private IPC mount for an opted-in media agent.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool PrivateMediaShm { get; init; }
 
@@ -82,10 +79,6 @@ internal sealed record PreparedProvision(
 /// <summary>The contents of the agent's <c>.generated/</c> directory, before any of it is written.</summary>
 /// <param name="Style">The agent's resolved output style row, or null. Whether it becomes a file is <see cref="AgentConfigFiles.HasStyleFile"/>.</param>
 /// <param name="Instructions">The <c>roles/</c> files, or null when the agent has no instructions.</param>
-/// <param name="TelegramMediaOrigin">
-/// #648: the approved media service URL when media is configured, else null. Written to the
-/// protected anchor outside the workspace, never read back from <paramref name="Appsettings"/>.
-/// </param>
 internal sealed record GeneratedFiles(
     string Appsettings,
     string McpJson,
@@ -93,20 +86,7 @@ internal sealed record GeneratedFiles(
     string? CodexRootToml,
     OutputStyle? Style,
     IReadOnlyList<RenderedInstruction>? Instructions,
-    ProjectContextPlan ProjectContexts,
-    string? TelegramMediaOrigin = null)
-{
-    /// <summary>The same files with media unconfigured: neither key, no anchor.</summary>
-    internal GeneratedFiles WithoutTelegramMedia() => TelegramMediaOrigin is null
-        ? this
-        : this with { Appsettings = AgentConfigFiles.WithoutTelegramMedia(Appsettings), TelegramMediaOrigin = null };
-}
-
-/// <summary>
-/// #648: what a bot agent with media configured is given in its generated appsettings — the
-/// approved service URL and its own identity token, the value its MCP <c>Authorization</c> carries.
-/// </summary>
-internal sealed record TelegramMediaProvisioning(string ServiceUrl, string ServiceToken);
+    ProjectContextPlan ProjectContexts);
 
 /// <summary>One instruction's <c>roles/{Directory}/system.md</c>.</summary>
 internal sealed record RenderedInstruction(string Directory, string Content);

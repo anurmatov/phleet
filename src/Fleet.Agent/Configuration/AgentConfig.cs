@@ -167,17 +167,6 @@ public sealed class TelegramOptions
     public const string Section = "Telegram";
 
     public string BotToken { get; set; } = string.Empty;
-
-    /// <summary>
-    /// The shared Telegram service reply media go through (#648), written by provisioning only for an
-    /// agent with its own bot. Used only when it names the origin of the read-only anchor file
-    /// (<c>/app/telegram-media-origin</c>); absent or different, media are <c>service_unconfigured</c>.
-    /// </summary>
-    public string? MediaServiceUrl { get; set; }
-
-    /// <summary>This agent's own identity bearer for <see cref="MediaServiceUrl"/> (#648). Never logged.</summary>
-    public string? MediaServiceToken { get; set; }
-
     public long PrimaryHumanUserId { get; set; }
     public List<long> AllowedUserIds { get; set; } = [];
     public List<long> AllowedGroupIds { get; set; } = [];

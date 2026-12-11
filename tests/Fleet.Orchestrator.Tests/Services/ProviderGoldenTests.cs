@@ -9,9 +9,7 @@ namespace Fleet.Orchestrator.Tests.Services;
 /// it was. Claude cloud (also with an empty provider), claude local, codex cloud, codex local,
 /// and hosted codex each go through <see cref="Fleet.Orchestrator.Services.ContainerProvisioningService.ProvisionAsync"/>,
 /// and the generated <c>appsettings.json</c>, <c>settings.json</c>, <c>.mcp.json</c> (as
-/// <c>mcp.json</c>), the container environment and the binds must equal the fixtures, apart from
-/// what later changes add on purpose (the codex root bind, #460; Telegram media, #648), which is
-/// checked and removed before comparing.
+/// <c>mcp.json</c>), the container environment and the binds must equal the fixtures.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -170,38 +168,9 @@ public class ProviderGoldenTests
         foreach (var file in Files)
         {
             var expected = await File.ReadAllTextAsync(Path.Combine(FixtureDir(config), file));
-            var actual = file switch
-            {
-                "binds.txt" => WithoutTelegramMediaBind(WithoutCodexRootBind(config, generated[file])),
-                "appsettings.json" => WithoutTelegramMediaKeys(generated[file], generated["mcp.json"]),
-                _ => generated[file],
-            };
+            var actual = file == "binds.txt" ? WithoutCodexRootBind(config, generated[file]) : generated[file];
             Assert.True(expected == actual, $"{config}/{file} differs from the merge base:\n{generated[file]}");
         }
-    }
-
-    /// <summary>
-    /// #648: every scenario holds a Telegram bot ref, so each gains exactly one read-only bind of the
-    /// protected media origin. Removed here, like the codex root bind, so the fixtures stay the merge base.
-    /// </summary>
-    private static string WithoutTelegramMediaBind(string binds)
-    {
-        var line = ContainerSpecBuilder.TelegramMediaOriginBind(ContainerName) + "\n";
-        Assert.Equal(1, (binds.Length - binds.Replace(line, "").Length) / line.Length);
-        return binds.Replace(line, "");
-    }
-
-    /// <summary>
-    /// #648: and gains exactly the two media keys under <c>Telegram</c>: the default media URL and
-    /// the identity token its MCP headers carry. Checked, then removed, so the rest is compared as it was.
-    /// </summary>
-    private static string WithoutTelegramMediaKeys(string appsettings, string mcpJson)
-    {
-        var telegram = System.Text.Json.Nodes.JsonNode.Parse(appsettings)!["Telegram"]!;
-        Assert.Equal(AgentConfigFiles.DefaultTelegramMediaUrl, telegram["MediaServiceUrl"]!.GetValue<string>());
-        var bearer = System.Text.Json.Nodes.JsonNode.Parse(mcpJson)!["mcpServers"]!["fleet-memory"]!["headers"]!["Authorization"]!.GetValue<string>();
-        Assert.Equal(bearer, "Bearer " + telegram["MediaServiceToken"]!.GetValue<string>());
-        return AgentConfigFiles.WithoutTelegramMedia(appsettings);
     }
 
     /// <summary>

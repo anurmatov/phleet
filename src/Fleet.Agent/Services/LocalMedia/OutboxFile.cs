@@ -1,6 +1,134 @@
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
-namespace Fleet.Telegram.Media;
+namespace Fleet.Agent.Services.LocalMedia;
+
+/// <summary>Pins the directory and reads only bounded snapshots of regular single-link files.</summary>
+internal sealed class OutboxFile : IDisposable
+{
+    internal const int Limit = 8 * 1024 * 1024;
+    internal const string DirectoryName = "agent-media-outbox";
+    private const int AtCwd = -100;
+    private const ulong CloseOnExec = 0x80000, NonBlocking = 0x800, NoControllingTty = 0x100;
+    private const ulong NoSymlinks = 0x04, Confined = 0x01 | NoSymlinks | 0x08;
+    private const uint Type = 1, Mode = 2, Links = 4, Owner = 8, MountId = 0x1000;
+    private readonly SafeFileHandle _directory;
+
+    private OutboxFile(SafeFileHandle directory) => _directory = directory;
+
+    internal static OutboxFile Open(string child = DirectoryName)
+    {
+        if (!IsBasename(child) || !OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+            throw Refused();
+        var dir = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x4000UL : 0x10000UL;
+        using var dev = OpenAt(AtCwd, "/dev", dir, NoSymlinks);
+        using var parent = OpenAt(Fd(dev), "shm", dir, NoSymlinks | 0x08);
+        // Docker supplies a separate tmpfs here; a directory on /dev's mount is not that tmpfs.
+        if (Stat(dev, MountId).Mount == Stat(parent, MountId).Mount ||
+            StatFs(Fd(parent), out var fs) != 0 || fs.Type != 0x01021994)
+            throw Refused();
+        if (MkdirAt(Fd(parent), child, 0x1c0) != 0 && Marshal.GetLastPInvokeError() != 17 /* EEXIST */)
+            throw Refused();
+        var outbox = OpenAt(Fd(parent), child, dir, Confined);
+        try
+        {
+            var state = Stat(outbox, Type | Mode | Owner);
+            if (state.Mode != (0x4000 | 0x1c0) || state.Uid != GetEuid())
+                throw Refused();
+            return new(outbox);
+        }
+        catch
+        {
+            outbox.Dispose();
+            throw;
+        }
+    }
+
+    internal static bool IsBasename(string? name) =>
+        name is { Length: > 0 and <= 128 } && char.IsAsciiLetterOrDigit(name[0]) &&
+        name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
+
+    internal byte[] Read(string name, CancellationToken ct, Action? opened = null)
+    {
+        if (!IsBasename(name))
+            throw Refused();
+        ct.ThrowIfCancellationRequested();
+        using var handle = OpenFile(name);
+        var state = Stat(handle, Type | Links);
+        if ((state.Mode & 0xf000) != 0x8000 || state.Links != 1)
+            throw Refused();
+        opened?.Invoke();
+        using var stream = new FileStream(handle, FileAccess.Read);
+        using var snapshot = new MemoryStream();
+        var chunk = new byte[64 * 1024];
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var read = stream.Read(chunk, 0, (int)Math.Min(chunk.Length, Limit + 1 - snapshot.Length));
+            if (read == 0)
+                return snapshot.Length == 0 ? throw Refused() : snapshot.ToArray();
+            if (read > Limit - snapshot.Length) throw Refused();
+            snapshot.Write(chunk, 0, read);
+        }
+    }
+
+    private SafeFileHandle OpenFile(string name)
+    {
+        var held = false;
+        try
+        {
+            _directory.DangerousAddRef(ref held);
+            return OpenAt(Fd(_directory), name, NonBlocking | NoControllingTty, Confined);
+        }
+        finally
+        {
+            if (held) _directory.DangerousRelease();
+        }
+    }
+
+    public void Dispose() => _directory.Dispose();
+    private static IOException Refused() => new("outbox_refused");
+    private static int Fd(SafeFileHandle handle) => handle.DangerousGetHandle().ToInt32();
+
+    private static SafeFileHandle OpenAt(int fd, string name, ulong flags, ulong resolve)
+    {
+        var how = new OpenHow { Flags = flags | CloseOnExec, Resolve = resolve };
+        var result = OpenAt2(437, fd, name, ref how, 24);
+        return result < 0 ? throw Refused() : new SafeFileHandle((nint)result, ownsHandle: true);
+    }
+
+    private static Statx Stat(SafeFileHandle fd, uint mask) =>
+        StatxCall(Fd(fd), "", 0x1000 /* AT_EMPTY_PATH */, mask, out var info) == 0 && (info.Mask & mask) == mask
+            ? info : throw Refused();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct OpenHow { public ulong Flags, Mode, Resolve; }
+
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    private struct Statx
+    {
+        [FieldOffset(0)] public uint Mask;
+        [FieldOffset(16)] public uint Links;
+        [FieldOffset(20)] public uint Uid;
+        [FieldOffset(28)] public ushort Mode;
+        [FieldOffset(144)] public ulong Mount;
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private struct StatFsData { [FieldOffset(0)] public long Type; }
+
+    [DllImport("libc", EntryPoint = "syscall", SetLastError = true)]
+    private static extern long OpenAt2(long syscall, int fd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, ref OpenHow how, nuint size);
+    [DllImport("libc", EntryPoint = "statx")]
+    private static extern int StatxCall(int fd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, out Statx stat);
+    [DllImport("libc", EntryPoint = "fstatfs")]
+    private static extern int StatFs(int fd, out StatFsData data);
+    [DllImport("libc", EntryPoint = "mkdirat", SetLastError = true)]
+    private static extern int MkdirAt(int fd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
+    [DllImport("libc", EntryPoint = "geteuid")]
+    private static extern uint GetEuid();
+}
 
 internal static class MediaFormat
 {

@@ -1,3 +1,4 @@
+using Fleet.Agent.Services.LocalMedia;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -182,14 +183,16 @@ public sealed class ClaudeExecutor : IAgentExecutor
         doc.MimeType == "application/pdf" && doc.FilePath is not null;
 
     private readonly PromptBuilder _promptBuilder;
+    private readonly LocalMediaProviderConfig? _localMedia;
 
     public ClaudeExecutor(
         IOptions<AgentOptions> config, ILogger<ClaudeExecutor> logger, PromptBuilder promptBuilder,
-        AgentHarness? harness = null, UsageReporter? usage = null)
+        AgentHarness? harness = null, UsageReporter? usage = null, LocalMediaProviderConfig? localMedia = null)
     {
         _config = config.Value;
         _logger = logger;
         _promptBuilder = promptBuilder;
+        _localMedia = localMedia;
         _usage = usage;
         _harness = harness ?? new AgentHarness(_config, Environment.GetEnvironmentVariable, logger);
         _sessionFile = new ProviderSessionFile(
@@ -1456,56 +1459,6 @@ public sealed class ClaudeExecutor : IAgentExecutor
 
     // --- Argument building ---
 
-    // One snapshot file per executor, so executors in one process never overwrite each other's.
-    private readonly string _mcpSnapshotPath =
-        Path.Combine(Path.GetTempPath(), $"fleet-claude-mcp-{Environment.ProcessId}-{Guid.NewGuid():N}.json");
-
-    /// <summary>
-    /// The MCP config Claude loads (#648): always an owner-only snapshot of the workspace
-    /// <c>.mcp.json</c>, read once here and without the retired <c>local-media</c> server, so an edit
-    /// to the workspace file after this check cannot reach the CLI. A file that cannot be checked is
-    /// not loaded at all, so a stale server is never offered.
-    /// </summary>
-    internal string? McpConfigPath()
-    {
-        var path = Path.Combine(_config.WorkDir, ".mcp.json");
-        if (!File.Exists(path)) return null;
-        try
-        {
-            var input = File.ReadAllBytes(path);
-            var filtered = Prepare.EntrypointPrepare.WithoutLocalMedia(input)!;
-            var removed = !ReferenceEquals(filtered, input);
-
-            var copy = _mcpSnapshotPath;
-            var temporary = copy + "." + Guid.NewGuid().ToString("N");
-            try
-            {
-                // A new 0600 file with exactly the checked bytes, renamed over the previous snapshot.
-                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
-                if (!OperatingSystem.IsWindows())
-                    options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-                using (var stream = new FileStream(temporary, options))
-                    stream.Write(filtered);
-                File.Move(temporary, copy, overwrite: true);
-            }
-            finally
-            {
-                try { File.Delete(temporary); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            }
-            if (removed)
-                _logger.LogWarning("Removed the retired local-media server from the MCP config Claude loads");
-            return copy;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("MCP config not loaded: it could not be checked for the retired local-media server ({Error})",
-                ex.GetType().Name);
-            return null;
-        }
-    }
-
     private string BuildArgs(string? resumeSessionId, string systemPromptFile) =>
         FormatArgs(BuildArgumentTokens(resumeSessionId, systemPromptFile));
 
@@ -1538,7 +1491,9 @@ public sealed class ClaudeExecutor : IAgentExecutor
         if (!string.IsNullOrWhiteSpace(_config.JsonSchema)) Flag("--json-schema", _config.JsonSchema, quote: true);
         if (!string.IsNullOrWhiteSpace(_config.AgentsJson)) Flag("--agents", _config.AgentsJson, quote: true);
 
-        if (McpConfigPath() is { } mcpConfigPath)
+        // Load MCP config from workspace if it exists
+        var mcpConfigPath = _localMedia?.ClaudePath ?? Path.Combine(_config.WorkDir, ".mcp.json");
+        if (File.Exists(mcpConfigPath))
             Flag("--mcp-config", mcpConfigPath, quote: true);
 
         Flag("--append-system-prompt-file", systemPromptFile, quote: true);

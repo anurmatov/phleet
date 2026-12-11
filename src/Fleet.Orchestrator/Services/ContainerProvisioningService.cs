@@ -64,15 +64,12 @@ public sealed class ContainerProvisioningService(
         var (secretPlan, secretFault) = SecretGrantPlanner.Plan(
             agent, bindings, _secretSettings, secretState?.CaPresent ?? false, () => SecretPlaceholders.PreviewValue);
 
-        var mediaUrl = TelegramMediaUrlFor(agent, envValues, bindings, secretPlan ?? SecretPlan.None, out var mediaUnavailable);
-        var desired = BuildDesiredSpec(agent, envValues, bindings, secretPlan ?? SecretPlan.None, telegramMedia: mediaUrl is not null);
+        var desired = BuildDesiredSpec(agent, envValues, bindings, secretPlan ?? SecretPlan.None);
         var (actual, resolvedContainerName) = await InspectActualAsync(agent.ContainerName, ct);
         var diffs   = actual is null
             ? ["container not found — not running"]
             : ContainerSpecDiff.ComputeDiff(desired, actual);
         if (ProvisioningFaults.DescribeIdentityFault(agent, config) is { } identityFault) diffs = [.. diffs, identityFault];
-        if (AgentConfigFiles.DescribeTelegramMediaOriginFault(agent, config) is { } mediaOriginFault) diffs = [.. diffs, mediaOriginFault];
-        if (mediaUnavailable is not null) diffs = [.. diffs, mediaUnavailable];
         if (secretFault is not null) diffs = [.. diffs, secretFault];
         // #593: the fault only; resolved header values never leave provisioning.
         else if (AgentConfigFiles.ResolveMcpHeaders(agent, envValues, bindings, secretPlan!).Fault is { } headerFault)
@@ -91,39 +88,13 @@ public sealed class ContainerProvisioningService(
     // ── spec generation ────────────────────────────────────────────────────────
 
     private ContainerSpec BuildDesiredSpec(
-        Agent agent, Dictionary<string, string> envValues, IReadOnlyCollection<SecretBinding> bindings, SecretPlan secrets,
-        bool telegramMedia = false)
+        Agent agent, Dictionary<string, string> envValues, IReadOnlyCollection<SecretBinding> bindings, SecretPlan secrets)
     {
         var options = Options;
         return ContainerSpecBuilder.Build(
             agent, envValues, bindings, secrets, options.RequireBaseDir(),
             options.WhisperServiceUrl, options.KokoroServiceUrl, options.AgentImage,
-            usageEnabled: UsageOptions.From(config).IsReady, telegramMedia: telegramMedia);
-    }
-
-    /// <summary>
-    /// #648: the approved media URL when Telegram media is configured for this agent — its own bot,
-    /// an approved <c>Provisioning:TelegramMediaUrl</c>, and a protected anchor that none of the
-    /// container's other binds can reach or shadow — else null. Reads only. When only the anchor
-    /// boundary is missing, <paramref name="unavailable"/> says why; provisioning goes on without media.
-    /// </summary>
-    private string? TelegramMediaUrlFor(
-        Agent agent, Dictionary<string, string> envValues, IReadOnlyCollection<SecretBinding> bindings, SecretPlan secrets,
-        out string? unavailable)
-    {
-        unavailable = null;
-        if (AgentConfigFiles.ApprovedTelegramMediaUrl(agent, config) is not { } url)
-            return null;
-
-        var baseDir = Options.RequireBaseDir();
-        var otherBinds = BuildDesiredSpec(agent, envValues, bindings, secrets).Binds
-            .Select(b => ContainerSpecBuilder.ExpandBindPath(b, baseDir));
-        if (AgentFileWriter.DescribeTelegramMediaAnchorConflict(baseDir, agent.ContainerName, otherBinds) is { } conflict)
-        {
-            unavailable = $"telegram_media_unconfigured:{conflict}";
-            return null;
-        }
-        return url;
+            usageEnabled: UsageOptions.From(config).IsReady);
     }
 
     // ── live provisioning ──────────────────────────────────────────────────────
@@ -201,9 +172,6 @@ public sealed class ContainerProvisioningService(
             return Refuse(providerFault);
         if (ProvisioningFaults.DescribeIdentityFault(agent, config) is { } identityFault)
             return Refuse(identityFault);
-        // #648: a bot agent's media identity goes only to a trusted origin; refused like the MCP ones.
-        if (AgentConfigFiles.DescribeTelegramMediaOriginFault(agent, config) is { } mediaOriginFault)
-            return Refuse(mediaOriginFault);
         if (_policy.DescribeJournalProvisioningFault(agent) is { } journalFault)
             return Refuse(journalFault);
 
@@ -252,17 +220,11 @@ public sealed class ContainerProvisioningService(
         var projectContexts = await _renderer.ResolveProjectContextsAsync(agent);
         var style = await _renderer.ResolveOutputStyleAsync(agent);
 
-        // #648: decided from the container's binds before anything is rendered, so the keys, the
-        // anchor bind and private IPC all follow one answer. A missing boundary never refuses.
-        var telegramMediaUrl = TelegramMediaUrlFor(agent, envValues, secretBindings, secretPlan, out var mediaUnavailable);
-        if (mediaUnavailable is not null)
-            logger.LogWarning("Telegram media left unconfigured for '{Agent}': {Reason}", agentName, mediaUnavailable);
-
         GeneratedFiles files;
         try
         {
             files = _renderer.RenderGeneratedFiles(
-                agent, ctoAgentName ?? "", style, projectContexts, instructionVersionOverrides, mappedHeaders, telegramMediaUrl);
+                agent, ctoAgentName ?? "", style, projectContexts, instructionVersionOverrides, mappedHeaders);
         }
         catch (InvalidOperationException ex)
         {
@@ -292,8 +254,7 @@ public sealed class ContainerProvisioningService(
                 agent.ContextWindow, agentName);
         }
 
-        var spec      = BuildDesiredSpec(agent, envValues, secretBindings, secretPlan,
-            telegramMedia: files.TelegramMediaOrigin is not null);
+        var spec      = BuildDesiredSpec(agent, envValues, secretBindings, secretPlan);
 
         // Apply image override if provided (e.g. CI uses a PR-specific image tag)
         if (!string.IsNullOrEmpty(imageOverride))
@@ -319,23 +280,6 @@ public sealed class ContainerProvisioningService(
 
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-
-        // #648: the protected anchor first, before the files the agent reads and before the container.
-        // If it cannot be written after all, the agent is provisioned without media: neither key, no
-        // anchor bind, no private IPC.
-        if (files.TelegramMediaOrigin is { } mediaOrigin)
-        {
-            var anchorBind = ContainerSpecBuilder.TelegramMediaOriginBind(agent.ContainerName);
-            var expandedAnchorBind = ContainerSpecBuilder.ExpandBindPath(anchorBind, baseDir);
-            var otherBinds = expandedBinds.Where(b => b != expandedAnchorBind).ToList();
-            if (await _writer.WriteTelegramMediaOriginAsync(agent, baseDir, otherBinds, mediaOrigin) is { } anchorFault)
-            {
-                logger.LogWarning("Telegram media left unconfigured for '{Agent}': telegram_media_unconfigured:{Reason}", agentName, anchorFault);
-                files = files.WithoutTelegramMedia();
-                expandedBinds = otherBinds;
-                spec = spec with { Binds = spec.Binds.Where(b => b != anchorBind).ToList(), PrivateMediaShm = false };
-            }
-        }
 
         await _writer.WriteConfigFilesAsync(agent, baseDir, files);
         await _writer.WriteInstructionFilesAsync(agent, baseDir, files);

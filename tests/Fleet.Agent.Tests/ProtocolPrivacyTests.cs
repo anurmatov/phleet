@@ -30,27 +30,6 @@ public class ProtocolPrivacyTests
         Assert.Contains("done", result);
     }
 
-    /// <summary>
-    /// #648: <c>[FILE:…]</c> names a file exactly as <c>[IMAGE:…]</c> does, so it goes the same way,
-    /// reference, outbox path and <c>chat_id</c> suffix included, in any case.
-    /// </summary>
-    [Theory]
-    [InlineData("here it is [FILE:report.pdf] done")]
-    [InlineData("here it is [FILE:/dev/shm/agent-media-outbox/report.pdf] done")]
-    [InlineData("here it is [FILE:report.pdf chat_id=-1001000000001] done")]
-    [InlineData("here it is [file:report.pdf] done")]
-    [InlineData("here it is [IMAGE:chart.png chat_id=7003] done")]
-    public void FileMarker_IsRemovedLikeTheImageMarker(string text)
-    {
-        var result = ProtocolSanitizer.Sanitize(text);
-
-        Assert.Equal("here it is  done", result);
-        Assert.DoesNotContain("FILE", result, StringComparison.OrdinalIgnoreCase);
-        Assert.DoesNotContain("report", result);
-        Assert.DoesNotContain("chat_id", result);
-        Assert.DoesNotContain("/dev/shm", result);
-    }
-
     [Fact]
     public void ReplyToMarker_IsRemoved()
     {
@@ -69,16 +48,14 @@ public class ProtocolPrivacyTests
         Assert.DoesNotContain("cannot merge own PR", result);
     }
 
-    /// <summary>AC49: every marker in one string, none of them surviving.</summary>
+    /// <summary>AC49: all three markers in one string, none of them surviving.</summary>
     [Fact]
     public void AllThreeMarkers_AreRemovedFromOneString()
     {
-        const string text = "[reply_to: 42] result [IMAGE:/some/local/path.png] and [TASK_FAILED: nope] [FILE:clip.mp4]";
+        const string text = "[reply_to: 42] result [IMAGE:/some/local/path.png] and [TASK_FAILED: nope]";
 
         var result = ProtocolSanitizer.Sanitize(text);
 
-        Assert.DoesNotContain("FILE", result);
-        Assert.DoesNotContain("clip.mp4", result);
         Assert.DoesNotContain("IMAGE", result);
         Assert.DoesNotContain("reply_to", result);
         Assert.DoesNotContain("TASK_FAILED", result);

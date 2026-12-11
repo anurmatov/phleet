@@ -57,6 +57,48 @@ public sealed class EntrypointMcpHeaderTests
     }
 
     [Fact]
+    public void Codex_ZeroMatchingGrants_EmitsAnExplicitEmptyFilter()
+    {
+        var mcp = Utf8("""
+            {"mcpServers":{"zero":{"url":"http://example.test/zero"},
+                           "one":{"url":"http://example.test/one","headers":{"X-Example":"synthetic"}}}}
+            """);
+        var toml = CodexConfigToml.Build("", mcp, ["mcp__one__ping", "mcp__other__pong"], true, _ => { });
+
+        Assert.Equal("""
+            [mcp_servers.zero]
+            url = "http://example.test/zero"
+            enabled_tools = []
+
+            [mcp_servers.one]
+            url = "http://example.test/one"
+            http_headers = { "X-Example" = "synthetic" }
+            enabled_tools = ["ping"]
+            """.ReplaceLineEndings("\n") + "\n\n", toml);
+    }
+
+    [Fact]
+    public void Codex_OverlappingServerNames_RejectAmbiguousGrantForBothTables()
+    {
+        var mcp = Utf8("""
+            {"mcpServers":{"example":{"url":"http://example.test/first"},
+                           "example__sub":{"url":"http://example.test/second"}}}
+            """);
+        var toml = CodexConfigToml.Build("", mcp,
+            ["mcp__example__sub__ping", "mcp__example__safe"], true, _ => { });
+
+        Assert.Equal("""
+            [mcp_servers.example]
+            url = "http://example.test/first"
+            enabled_tools = ["safe"]
+
+            [mcp_servers.example__sub]
+            url = "http://example.test/second"
+            enabled_tools = []
+            """.ReplaceLineEndings("\n") + "\n\n", toml);
+    }
+
+    [Fact]
     public void FilesServerIsHeaderlessAndCodexToolIsEnabled()
     {
         var mcp = Utf8("{\"mcpServers\":{\"fleet-journal-files\":{\"url\":\"http://127.0.0.1:8091/journal-files/v1/mcp\"}}}");

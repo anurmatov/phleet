@@ -145,7 +145,7 @@ if [ "$PROVIDER" = "codex" ]; then
     # Written even without .mcp.json, so a stale file from an earlier start never survives.
     mkdir -p /root/.codex
     fleet_prepare config || {
-        echo "ERROR: cannot rule out a stale local-media endpoint; not starting." >&2
+        echo "ERROR: Codex configuration could not be replaced; not starting." >&2
         exit 1
     }
 elif [ "$PROVIDER" = "gemini" ]; then

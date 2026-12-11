@@ -232,7 +232,7 @@ public sealed class EntrypointPrepareTests : IDisposable
 
         Assert.Equal(0, run.ExitCode);
         Assert.Equal($"WARN: codex-root.toml unavailable: {reason}", run.Error.TrimEnd());
-        Assert.Equal("[mcp_servers.alpha]\nurl = \"http://alpha:3100\"\n\n", Read("root/.codex/config.toml"));
+        Assert.Equal("[mcp_servers.alpha]\nurl = \"http://alpha:3100\"\nenabled_tools = []\n\n", Read("root/.codex/config.toml"));
     }
 
     [Fact]
@@ -248,7 +248,22 @@ public sealed class EntrypointPrepareTests : IDisposable
     }
 
     [Fact]
-    public void Config_Codex_WithUnusableMcpJson_WarnsAndWritesNothing()
+    public void Config_Codex_UpgradeWithBrokenInput_RefusesToStartWithAnUnfilteredTable()
+    {
+        const string previous = "[mcp_servers.legacy]\nurl = \"http://example.test/mcp\"\n";
+        Appsettings("""{"Agent":{"Provider":"codex"}}""");
+        Write("app/codex-root.toml", "");
+        Write("root/.codex/config.toml", previous);
+        Write("workspace/.mcp.json", "{not json");
+
+        var run = Prepare("config");
+
+        Assert.Equal(1, run.ExitCode);
+        Assert.Equal(previous, Read("root/.codex/config.toml"));
+    }
+
+    [Fact]
+    public void Config_Codex_WithUnusableMcpJson_RefusesAndWritesNothing()
     {
         Appsettings("""{"Agent":{"Provider":"codex"}}""");
         Write("app/codex-root.toml", "model = \"x\"\n");
@@ -256,7 +271,7 @@ public sealed class EntrypointPrepareTests : IDisposable
 
         var run = Prepare("config");
 
-        Assert.Equal(0, run.ExitCode);
+        Assert.Equal(1, run.ExitCode);
         Assert.StartsWith("WARN: codex config.toml not written: ", run.Error);
         Assert.False(File.Exists(Path.Combine(_root, "root/.codex/config.toml")));
     }
@@ -400,7 +415,7 @@ public sealed class EntrypointPrepareTests : IDisposable
     // ── the exact text ───────────────────────────────────────────────────────
 
     [Fact]
-    public void Codex_OddValues_AreWrittenAsTheNodeProgramWroteThem()
+    public void Codex_OddValues_PreserveLegacyFormattingAndDenyZeroGrants()
     {
         var mcp = File.ReadAllBytes(RepoPaths.Resolve("tests/entrypoint-prepare/fixtures/mcp/odd.json"));
         string[] allowed =
@@ -417,6 +432,7 @@ public sealed class EntrypointPrepareTests : IDisposable
         var expected = """
             [mcp_servers.2]
             url = "http://two:2"
+            enabled_tools = []
 
             [mcp_servers.10]
             url = "http://ten:10"
@@ -425,6 +441,7 @@ public sealed class EntrypointPrepareTests : IDisposable
             [mcp_servers.zeta]
             url = "http://zeta:1/mcp?q=ünï&x="y""
             http_headers = { "X-Quote" = "a\"b\\c", "X-Unicode" = "héllo ✓ 😀", "X-Control" = "tab\there\u0001", "X-Number" = "42", "X-Bool" = "true", "X-Null" = "null", "X-Float" = "1.5", "X-Big" = "1e+21", "X-Small" = "1e-7", "X-List" = "a,,2" }
+            enabled_tools = []
 
             [mcp_servers.ünï.code]
             url = "http://unicode:3"
@@ -436,9 +453,11 @@ public sealed class EntrypointPrepareTests : IDisposable
 
             [mcp_servers.empty-headers]
             url = "http://empty:5"
+            enabled_tools = []
 
             [mcp_servers.null-headers]
             url = "http://null:6"
+            enabled_tools = []
 
             [mcp_servers.alpha]
             url = "http://alpha:3100?agent=last"

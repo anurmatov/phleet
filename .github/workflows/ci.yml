@@ -697,6 +697,15 @@ jobs:
       - name: Harness config keys read by the pinned codex
         run: python3 tests/codex-harness-keys/run.py
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Generated MCP grants enforced by the pinned Codex
+        run: |
+          dotnet build src/Fleet.Agent/Fleet.Agent.csproj -c Release
+          python3 tests/entrypoint-codex/tool-grants.py src/Fleet.Agent/bin/Release/net10.0/Fleet.Agent.dll
+
       - name: Install jq
         run: sudo apt-get install -y jq
 

@@ -1,34 +1,65 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Text.Json;
 using Fleet.Shared;
+using Fleet.Telegram.Media;
 using Fleet.Telegram.Services;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
+using Telegram.Bot;
+using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Fleet.Shared.Mcp;
 
 namespace Fleet.Telegram.Tools;
 
+/// <remarks>
+/// <para>
+/// A verified agent's call (#660) sends only with that agent's own bot, never the notifier, and asks the
+/// orchestrator (<see cref="ITelegramToolAccess"/>) immediately before every Bot API send attempt: each
+/// chunk, each definite-rejection fallback, and the one request of a <c>parts</c> call. A refusal or a
+/// failed check stops the call; what was already accepted is returned as <c>confirmed_message_ids</c> and is
+/// never sent again. A call made as a service or operator keeps the behaviour it had before.
+/// </para>
+/// <para>
+/// MUST NOT log or echo a <c>parts</c> argument: not its text, its base64 or its bytes.
+/// </para>
+/// </remarks>
 [McpServerToolType]
 public sealed class SendMessageTool(
     BotClientFactory factory,
     IHttpContextAccessor httpContextAccessor,
     TelegramSender sender,
+    ITelegramToolAccess access,
     ILogger<SendMessageTool> logger)
 {
     public const string ToolName = "send_message";
 
+    /// <summary>Error codes of a verified agent's call. Each one means nothing more was sent.</summary>
+    public const string BotUnavailable = "bot_unavailable";
+    public const string InvalidParts = "invalid_parts";
+    public const string AccessDenied = "access_denied";
+    public const string AccessUnverified = "access_unverified";
+
     [McpServerTool(Name = ToolName)]
-    [Description("Post a text message to a Telegram chat. Supports a permissive Markdown-like subset (**bold**, `inline code`, fenced code blocks, [label](url) links) — automatically escaped and rendered as Telegram HTML. Returns {\"ok\":true,\"message_id\":N} on success, with optional flags: \"fallback\":true (notifier bot used), \"reply_fallback\":true (reply target not found, sent standalone), \"format_fallback\":true (formatting rejected by API, resent as plain text), \"rich_fallback\":true (sendRichMessage failed, fell back to LegacyHtml or PlainText).")]
+    [Description("Post a text message to a Telegram chat. Supports a permissive Markdown-like subset (**bold**, `inline code`, fenced code blocks, [label](url) links) — automatically escaped and rendered as Telegram HTML. Returns {\"ok\":true,\"message_id\":N} on success, with optional flags: \"fallback\":true (notifier bot used), \"reply_fallback\":true (reply target not found, sent standalone), \"format_fallback\":true (formatting rejected by API, resent as plain text), \"rich_fallback\":true (sendRichMessage failed, fell back to LegacyHtml or PlainText). "
+        + "To send text and one photo as ONE message, pass parts instead of text (no parse_mode or reply_to_message_id; chat_id as a decimal string): an ordered array of 1-8 objects, exactly one {\"type\":\"file\",\"kind\":\"photo\",\"file_b64\":\"<standard padded base64 of a PNG or JPEG, at most 262144 bytes>\"} and up to seven {\"type\":\"text\",\"text\":\"...\"} (each a literal paragraph, at most 4096 characters in total). No URLs, paths or file ids. Returns {\"ok\":true,\"message_id\":N} or {\"ok\":false,\"error\":\"invalid_parts|bot_unavailable|access_denied|access_unverified|telegram_rejected|delivery_unknown\"}. Never resend after delivery_unknown: the message may have arrived.")]
     public async Task<string> SendAsync(
         [Description("Telegram chat ID as integer or string (e.g. -1001234567890 or \"-1001234567890\" for a group, positive integer for a DM)")] string chat_id,
-        [Description("Message text. Supports **bold**, `inline code`, fenced code blocks, and [label](url) links. List syntax (- item, 1. item) is not supported by Telegram and renders as literal text.")] string text,
+        [Description("Message text. Supports **bold**, `inline code`, fenced code blocks, and [label](url) links. List syntax (- item, 1. item) is not supported by Telegram and renders as literal text. Omit when parts is given.")] string? text = null,
         [Description("Parse mode override. Omit or empty for auto-detect (converts recognized Markdown subset to HTML). \"PLAIN\" disables all formatting. Legacy values HTML/MARKDOWN/MARKDOWNV2 are accepted but treated as auto-detect.")] string parse_mode = "",
         [Description("Optional message ID to reply to. When supplied, the message is sent as a threaded reply. If the target message is not found, the message is sent standalone with a reply_fallback flag in the response.")] int? reply_to_message_id = null,
+        [Description("Optional ordered text and photo parts sent together as one rich message, instead of text. See the tool description for the exact shape.")] JsonElement? parts = null,
         CancellationToken cancellationToken = default)
     {
+        // A JSON null is no parts at all (some clients fill omitted optional arguments with null), so such a
+        // text call keeps its behaviour. Any other value makes this a parts call, validated strictly.
+        if (parts is { ValueKind: not JsonValueKind.Null } rich)
+            return await SendPartsAsync(chat_id, text, parse_mode, reply_to_message_id, rich, cancellationToken);
+
         var agent_name = AgentCallerHttp.AgentNameOf(httpContextAccessor) ?? "";
+        var verifiedAgent = agent_name.Length > 0;
         var formattingModeRaw = httpContextAccessor.HttpContext?.Request.Query["formatting_mode"].FirstOrDefault() ?? "1";
         byte.TryParse(formattingModeRaw, out var formattingModeByte);
         var formattingMode = (Fleet.Shared.FormattingMode)Math.Clamp((int)formattingModeByte, 0, 2);
@@ -38,12 +69,25 @@ public sealed class SendMessageTool(
         if (chat_id != null && (chat_id.StartsWith('"') || chat_id.EndsWith('"')))
             logger.LogWarning("chat_id was passed as a quoted string '{ChatId}' — coerced to long {Parsed}", chat_id, chatIdLong);
 
-        var client = factory.GetClient(agent_name, out var isAgentBot);
-        if (client is null)
+        // A verified agent sends with its own bot or not at all (#660); anyone else as before.
+        ITelegramBotClient? client;
+        bool isAgentBot;
+        if (verifiedAgent)
         {
-            const string err = "No bot client available — notifier bot token not configured";
-            logger.LogError(err);
-            return JsonSerializer.Serialize(new { ok = false, error = err });
+            client = factory.GetOwnClient(agent_name);
+            isAgentBot = client is not null;
+            if (client is null)
+                return JsonSerializer.Serialize(new { ok = false, error = BotUnavailable });
+        }
+        else
+        {
+            client = factory.GetClient(agent_name, out isAgentBot);
+            if (client is null)
+            {
+                const string err = "No bot client available — notifier bot token not configured";
+                logger.LogError(err);
+                return JsonSerializer.Serialize(new { ok = false, error = err });
+            }
         }
 
         // Empty/whitespace messages are rejected by Telegram
@@ -53,6 +97,7 @@ public sealed class SendMessageTool(
         // What the agent's own bot gets accepted is reported back to the agent as one receipt when
         // this call ends (#394). requestedAt is taken here, before the first Bot API call.
         using var call = sender.BeginCall(ToolName, agent_name, client, isAgentBot);
+        var scope = new SendScope(call, verifiedAgent ? access : null, agent_name, chatIdLong);
 
         bool forcePlain = parse_mode?.Trim().Equals("PLAIN", StringComparison.OrdinalIgnoreCase) == true;
 
@@ -60,7 +105,7 @@ public sealed class SendMessageTool(
         if (formattingMode == Fleet.Shared.FormattingMode.Rich && !forcePlain)
         {
             return await SendRichWithFallbackAsync(
-                call, chatIdLong, text, agent_name, reply_to_message_id, cancellationToken);
+                scope, chatIdLong, text, agent_name, reply_to_message_id, cancellationToken);
         }
 
         List<string> chunks;
@@ -115,7 +160,7 @@ public sealed class SendMessageTool(
             if (string.IsNullOrEmpty(chunk)) continue;
 
             var replyId = !replyConsumed ? reply_to_message_id : null;
-            var result = await TrySendAsync(call, chatIdLong, chunk, pm, agent_name, replyId, cancellationToken);
+            var result = await TrySendAsync(scope, chatIdLong, chunk, pm, agent_name, replyId, cancellationToken);
 
             if (!result.ok && result.parseEntitiesError && usingHtml)
             {
@@ -136,10 +181,10 @@ public sealed class SendMessageTool(
                 {
                     if (string.IsNullOrEmpty(plainChunk)) continue;
                     var pr = !replyConsumed ? reply_to_message_id : null;
-                    var plainResult = await TrySendAsync(call, chatIdLong, plainChunk, null, agent_name, pr, cancellationToken);
+                    var plainResult = await TrySendAsync(scope, chatIdLong, plainChunk, null, agent_name, pr, cancellationToken);
                     if (plainResult.ok) replyConsumed = true; // only mark consumed on success
                     if (!plainResult.ok)
-                        return JsonSerializer.Serialize(new { ok = false, error = plainResult.error });
+                        return scope.Fail(plainResult.error);
                     lastMessageId = plainResult.messageId;
                     if (plainResult.fallback) usedFallback = true;
                     if (plainResult.replyFallback) usedReplyFallback = true;
@@ -149,7 +194,7 @@ public sealed class SendMessageTool(
             }
 
             if (!result.ok)
-                return JsonSerializer.Serialize(new { ok = false, error = result.error });
+                return scope.Fail(result.error);
 
             // Only mark reply consumed after a successful send
             replyConsumed = true;
@@ -178,7 +223,7 @@ public sealed class SendMessageTool(
     }
 
     private async Task<string> SendRichWithFallbackAsync(
-        ToolSendCall call, long chatId, string text,
+        SendScope scope, long chatId, string text,
         string agentName, int? replyToMessageId, CancellationToken ct)
     {
         int lastMessageId = 0;
@@ -191,12 +236,12 @@ public sealed class SendMessageTool(
             : null;
 
         // ── Try sendRichMessage ─────────────────────────────────────────────
+        // The blocks are built before the live check, so a formatter fault (nothing sent) still falls
+        // back as before; only the send itself is a Bot API attempt.
+        InputRichMessage? richMsg = null;
         try
         {
-            var blocks = TelegramRichFormatter.ConvertToRichBlocks(text);
-            var richMsg = new InputRichMessage { Blocks = blocks };
-            var m = await sender.SendRichAsync(call, chatId, richMsg, text, replyParams, ct);
-            return JsonSerializer.Serialize(new { ok = true, message_id = m.Id });
+            richMsg = new InputRichMessage { Blocks = TelegramRichFormatter.ConvertToRichBlocks(text) };
         }
         catch (Exception ex)
         {
@@ -204,6 +249,33 @@ public sealed class SendMessageTool(
                 "sendRichMessage failed for agent {Agent} chat {Chat} (failureType=rich_to_html) — falling back to LegacyHtml",
                 agentName, chatId);
             richFallback = true;
+        }
+
+        if (richMsg is not null)
+        {
+            if (await scope.RefusedAsync(ct) is { } refused)
+                return scope.Fail(refused);
+
+            try
+            {
+                var m = await sender.SendRichAsync(scope.Call, chatId, richMsg, text, replyParams, ct);
+                scope.Confirm(m.Id);
+                return JsonSerializer.Serialize(new { ok = true, message_id = m.Id });
+            }
+            catch (Exception ex) when (scope.MayFallBackAfter(ex))
+            {
+                logger.LogWarning(ex,
+                    "sendRichMessage failed for agent {Agent} chat {Chat} (failureType=rich_to_html) — falling back to LegacyHtml",
+                    agentName, chatId);
+                richFallback = true;
+            }
+            catch (Exception ex)
+            {
+                // A verified agent's send that may have arrived is never sent again in another format.
+                logger.LogWarning(ex,
+                    "sendRichMessage outcome unknown for agent {Agent} chat {Chat} — not resent", agentName, chatId);
+                return scope.Fail(RichMediaSend.DeliveryUnknown);
+            }
         }
 
         // ── LegacyHtml fallback ─────────────────────────────────────────────
@@ -216,9 +288,9 @@ public sealed class SendMessageTool(
             {
                 if (string.IsNullOrEmpty(chunk)) continue;
                 var rp = !replyConsumed ? replyToMessageId : null;
-                var result = await TrySendAsync(call, chatId, chunk, ParseMode.Html, agentName, rp, ct);
+                var result = await TrySendAsync(scope, chatId, chunk, ParseMode.Html, agentName, rp, ct);
                 if (!result.ok)
-                    return JsonSerializer.Serialize(new { ok = false, error = result.error });
+                    return scope.Fail(result.error);
                 replyConsumed = true;
                 lastMessageId = result.messageId;
                 if (result.fallback) usedFallback = true;
@@ -242,9 +314,9 @@ public sealed class SendMessageTool(
             {
                 var slice = text.Substring(offset, Math.Min(maxChunk, text.Length - offset));
                 var rp = !replyConsumed ? replyToMessageId : null;
-                var result = await TrySendAsync(call, chatId, slice, null, agentName, rp, ct);
+                var result = await TrySendAsync(scope, chatId, slice, null, agentName, rp, ct);
                 if (!result.ok)
-                    return JsonSerializer.Serialize(new { ok = false, error = result.error });
+                    return scope.Fail(result.error);
                 replyConsumed = true;
                 lastMessageId = result.messageId;
                 if (result.fallback) usedFallback = true;
@@ -265,7 +337,7 @@ public sealed class SendMessageTool(
     }
 
     private async Task<(bool ok, int messageId, string error, bool fallback, bool replyFallback, bool parseEntitiesError)> TrySendAsync(
-        ToolSendCall call,
+        SendScope scope,
         long chatId,
         string text,
         ParseMode? parseMode,
@@ -277,23 +349,31 @@ public sealed class SendMessageTool(
             ? new ReplyParameters { MessageId = replyToMessageId.Value }
             : null;
 
+        // A verified agent's every Bot API attempt is checked live first (#660).
+        if (await scope.RefusedAsync(ct) is { } refused)
+            return (false, 0, refused, false, false, false);
+
         try
         {
-            var msg = await sender.SendTextAsync(call, chatId, text, parseMode, replyParams, ct);
+            var msg = await sender.SendTextAsync(scope.Call, chatId, text, parseMode, replyParams, ct);
+            scope.Confirm(msg.Id);
             return (true, msg.Id, string.Empty, false, false, false);
         }
-        catch (Exception ex) when (IsParseEntitiesError(ex))
+        catch (Exception ex) when (IsParseEntitiesError(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning(ex, "Bot API parse-entities error for chat {ChatId}", chatId);
             return (false, 0, ex.Message, false, false, true);
         }
-        catch (Exception ex) when (IsReplyNotFound(ex))
+        catch (Exception ex) when (IsReplyNotFound(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning("Reply target {ReplyId} not found in chat {ChatId} — sending as standalone",
                 replyToMessageId, chatId);
+            if (await scope.RefusedAsync(ct) is { } refusedResend)
+                return (false, 0, refusedResend, false, true, false);
             try
             {
-                var msg = await sender.SendTextAsync(call, chatId, text, parseMode, replyParameters: null, ct);
+                var msg = await sender.SendTextAsync(scope.Call, chatId, text, parseMode, replyParameters: null, ct);
+                scope.Confirm(msg.Id);
                 return (true, msg.Id, string.Empty, false, true, false);
             }
             catch (Exception fbEx)
@@ -302,8 +382,10 @@ public sealed class SendMessageTool(
                 return (false, 0, fbEx.Message, false, true, false);
             }
         }
-        catch (Exception ex) when (Is403(ex))
+        // Never for a verified agent: its bot's 403 is a definite rejection, not a reason to use another bot.
+        catch (Exception ex) when (Is403(ex) && !scope.VerifiedAgent)
         {
+            var call = scope.Call;
             var fallback = factory.GetFallbackClient();
             if (fallback is not null && fallback != call.Client)
             {
@@ -331,6 +413,104 @@ public sealed class SendMessageTool(
             logger.LogError(ex, "Failed to send message to chat {ChatId}", chatId);
             return (false, 0, ex.Message, false, false, false);
         }
+    }
+
+    /// <summary>
+    /// A <c>parts</c> call (#660): one rich message of ordered paragraphs and one photo, or nothing. In
+    /// order: the caller is a verified agent with its own bot; the whole call is valid; the orchestrator
+    /// allows this agent this chat right now; then exactly one <c>sendRichMessage</c>. No receipt, chunking,
+    /// format fallback, notifier or second request, whatever the outcome.
+    /// </summary>
+    private async Task<string> SendPartsAsync(
+        string? chatId, string? text, string? parseMode, int? replyToMessageId, JsonElement parts, CancellationToken ct)
+    {
+        var agent = AgentCallerHttp.AgentNameOf(httpContextAccessor);
+        var bot = agent is null ? null : factory.GetOwnSingleAttemptClient(agent);
+        if (agent is null || bot is null)
+            return Error(BotUnavailable);
+
+        if (!TryChatId(chatId, out var chat)
+            || !string.IsNullOrEmpty(text) || !string.IsNullOrEmpty(parseMode) || replyToMessageId is not null
+            || !RichMessageParts.TryParse(parts, out var parsed))
+            return Error(InvalidParts);
+
+        switch (await access.CheckAsync(agent, chat, ct))
+        {
+            case TelegramToolAccessVerdict.Allowed:
+                break;
+            case TelegramToolAccessVerdict.Denied:
+                return Error(AccessDenied);
+            default:
+                return Error(AccessUnverified);
+        }
+
+        var sent = await sender.SendRichMediaUnrecordedAsync(bot, chat, parsed, ct);
+
+        // Counts and codes only: never a part's text, base64 or bytes.
+        logger.LogInformation(
+            "send_message parts: agent={Agent} chat={ChatId} parts={Parts} outcome={Outcome} error_code={ErrorCode}",
+            agent, chat, parsed.Parts.Count, sent.Outcome, sent.ErrorCode);
+
+        return sent is { Outcome: RichMediaSend.Sent, MessageId: { } id }
+            ? JsonSerializer.Serialize(new { ok = true, message_id = id })
+            : Error(sent.Outcome);
+    }
+
+    private static string Error(string code) => JsonSerializer.Serialize(new { ok = false, error = code });
+
+    /// <summary>A signed decimal string: an optional '-', ASCII digits, a nonzero 64-bit value. Nothing else.</summary>
+    private static bool TryChatId(string? value, out long chatId)
+    {
+        chatId = 0;
+        if (string.IsNullOrEmpty(value)) return false;
+        var digits = value.AsSpan(value[0] == '-' ? 1 : 0);
+        if (digits.IsEmpty) return false;
+        foreach (var c in digits)
+            if (!char.IsAsciiDigit(c)) return false;
+        return long.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out chatId) && chatId != 0;
+    }
+
+    /// <summary>
+    /// One text call's Bot API attempts: its receipt, the live check a verified agent's every attempt passes
+    /// first, and the message ids accepted so far, in order.
+    /// </summary>
+    private sealed class SendScope(ToolSendCall call, ITelegramToolAccess? access, string agent, long chatId)
+    {
+        private readonly List<int> _confirmed = [];
+
+        public ToolSendCall Call => call;
+
+        /// <summary>A verified agent: checked live, own bot only, fallbacks only after a definite rejection.</summary>
+        public bool VerifiedAgent => access is not null;
+
+        /// <summary>Null to go ahead; otherwise the code that stops the call. Asked before each attempt, never cached.</summary>
+        public async Task<string?> RefusedAsync(CancellationToken ct)
+        {
+            if (access is null) return null;
+            return await access.CheckAsync(agent, chatId, ct) switch
+            {
+                TelegramToolAccessVerdict.Allowed => null,
+                TelegramToolAccessVerdict.Denied => AccessDenied,
+                _ => AccessUnverified,
+            };
+        }
+
+        public void Confirm(int messageId) => _confirmed.Add(messageId);
+
+        /// <summary>
+        /// Whether a fallback send may follow <paramref name="ex"/>. For a verified agent only when the Bot API
+        /// answered with an error (the message was definitely not sent); a transport fault or timeout may have
+        /// delivered it, and it is not sent again. Anyone else: as before.
+        /// </summary>
+        public bool MayFallBackAfter(Exception ex) => access is null || ex is ApiRequestException;
+
+        /// <summary>
+        /// The failure answer. A verified agent whose earlier chunks were accepted also gets their ids, in
+        /// order, so it can tell what arrived without anything being sent again.
+        /// </summary>
+        public string Fail(string error) => VerifiedAgent && _confirmed.Count > 0
+            ? JsonSerializer.Serialize(new { ok = false, error, confirmed_message_ids = _confirmed })
+            : JsonSerializer.Serialize(new { ok = false, error });
     }
 
     private static bool Is403(Exception ex) =>

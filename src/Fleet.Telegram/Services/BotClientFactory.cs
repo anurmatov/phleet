@@ -23,15 +23,51 @@ public sealed class BotClientFactory
     private readonly ConcurrentDictionary<string, ITelegramBotClient> _clientsByToken =
         new(StringComparer.Ordinal);
 
+    // bot token → the same bot with SDK retries off, for sends that must be made at most once (#660)
+    private readonly ConcurrentDictionary<string, ITelegramBotClient> _singleAttemptClientsByToken =
+        new(StringComparer.Ordinal);
+
     private volatile ITelegramBotClient? _notifierClient;
     private readonly ILogger<BotClientFactory> _logger;
     private readonly Func<string, ITelegramBotClient> _createClient;
+    private readonly Func<string, ITelegramBotClient> _createSingleAttemptClient;
 
+    /// <param name="createClient">
+    /// A test's stand-in for the SDK client. It serves the single-attempt lookups too: a fake has no SDK
+    /// retry policy to turn off.
+    /// </param>
     public BotClientFactory(ILogger<BotClientFactory> logger,
         Func<string, ITelegramBotClient>? createClient = null)
     {
         _logger = logger;
         _createClient = createClient ?? (t => new TelegramBotClient(t));
+        _createSingleAttemptClient = createClient
+            ?? (t => new TelegramBotClient(SingleAttempt(new TelegramBotClientOptions(t))));
+    }
+
+    /// <summary>
+    /// Real SDK clients for a Bot API at <paramref name="botApiBaseUrl"/> reached through
+    /// <paramref name="botApiHttp"/> (a local Bot API server, or a test's fake Bot API), built with the same
+    /// retry policies as the default constructor: SDK defaults for ordinary sends, none for single-attempt ones.
+    /// </summary>
+    public BotClientFactory(ILogger<BotClientFactory> logger, string botApiBaseUrl, HttpClient botApiHttp)
+    {
+        _logger = logger;
+        _createClient = t => new TelegramBotClient(new TelegramBotClientOptions(t, botApiBaseUrl), botApiHttp);
+        _createSingleAttemptClient = t =>
+            new TelegramBotClient(SingleAttempt(new TelegramBotClientOptions(t, botApiBaseUrl)), botApiHttp);
+    }
+
+    /// <summary>
+    /// Turns off the SDK's automatic resend of a request answered 429 (Telegram.Bot 22.10.2.1 defaults:
+    /// <c>RetryCount</c> 3, <c>RetryThreshold</c> 60 s): <c>SendRequest</c> then makes exactly one HTTP request
+    /// and throws the API error. Either value alone disables it; both are set.
+    /// </summary>
+    internal static TelegramBotClientOptions SingleAttempt(TelegramBotClientOptions options)
+    {
+        options.RetryCount = 0;
+        options.RetryThreshold = 0;
+        return options;
     }
 
     /// <summary>
@@ -63,6 +99,9 @@ public sealed class BotClientFactory
         foreach (var token in _clientsByToken.Keys.ToList())
             if (!incoming.Contains(token))
                 _clientsByToken.TryRemove(token, out _);
+        foreach (var token in _singleAttemptClientsByToken.Keys.ToList())
+            if (!incoming.Contains(token))
+                _singleAttemptClientsByToken.TryRemove(token, out _);
 
         // Swap agent→token dict wholesale
         lock (_tokensByAgentLock)
@@ -130,6 +169,34 @@ public sealed class BotClientFactory
 
         isAgentBot = true;
         return _clientsByToken.GetOrAdd(token, _createClient);
+    }
+
+    /// <summary>
+    /// The agent's own bot, or null when it has none: <b>never</b> the notifier. What a verified agent's
+    /// <c>send_message</c> sends with (#660); a call without its own bot sends nothing.
+    /// </summary>
+    public ITelegramBotClient? GetOwnClient(string? agentName) =>
+        OwnToken(agentName) is { } token ? _clientsByToken.GetOrAdd(token, _createClient) : null;
+
+    /// <summary>
+    /// <see cref="GetOwnClient"/> with the SDK's automatic 429 resend turned off (<see cref="SingleAttempt"/>):
+    /// one call is at most one HTTP request. For a send whose outcome must never be replayed.
+    /// </summary>
+    public ITelegramBotClient? GetOwnSingleAttemptClient(string? agentName) =>
+        OwnToken(agentName) is { } token ? _singleAttemptClientsByToken.GetOrAdd(token, _createSingleAttemptClient) : null;
+
+    private string? OwnToken(string? agentName)
+    {
+        if (string.IsNullOrWhiteSpace(agentName)) return null;
+
+        Dictionary<string, string> snapshot;
+        lock (_tokensByAgentLock) snapshot = _tokensByAgent;
+        if (snapshot.TryGetValue(agentName, out var token)) return token;
+
+        _logger.LogWarning(
+            "No dedicated Telegram bot configured for agent '{Agent}' — nothing is sent (reason={Reason})",
+            agentName, "no_bot_token_configured");
+        return null;
     }
 
     /// <summary>Returns the fallback notifier bot client directly.</summary>

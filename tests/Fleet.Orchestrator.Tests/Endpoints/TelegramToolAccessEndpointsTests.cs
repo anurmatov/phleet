@@ -1,6 +1,10 @@
+extern alias FleetTelegram;
+
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
 using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Endpoints;
@@ -10,12 +14,23 @@ using Fleet.Shared;
 using Fleet.Shared.Mcp;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
+using BotClientFactory = FleetTelegram::Fleet.Telegram.Services.BotClientFactory;
+using PeerConfigHostedService = FleetTelegram::Fleet.Telegram.Services.PeerConfigHostedService;
+using TelegramMcpApp = FleetTelegram::Fleet.Telegram.TelegramMcpApp;
+using TelegramToolAccessClient = FleetTelegram::Fleet.Telegram.Services.TelegramToolAccessClient;
 
 namespace Fleet.Orchestrator.Tests.Endpoints;
 
@@ -25,10 +40,9 @@ namespace Fleet.Orchestrator.Tests.Endpoints;
 /// </summary>
 /// <remarks>
 /// The MCP-level integration across fleet-telegram (send_message against this route and a fake Bot
-/// API) is added separately; it can run fleet-telegram's access client against
-/// <see cref="TelegramToolAccessHost.CreateHandler"/>, seeded with <see cref="TelegramToolAccessHost.SeedAgentAsync"/>.
+/// API) is <see cref="OverMcp"/>.
 /// </remarks>
-public sealed class TelegramToolAccessEndpointsTests : IAsyncLifetime
+public sealed partial class TelegramToolAccessEndpointsTests : IAsyncLifetime
 {
     private const string Grant = TelegramToolAccessEndpoints.SendMessageGrant;
     private const long User = 1001;
@@ -398,7 +412,8 @@ public sealed class TelegramToolAccessEndpointsTests : IAsyncLifetime
 /// <summary>
 /// The route as <c>Program.cs</c> wires it, with an operator token (<c>Orchestrator:AuthToken</c>)
 /// configured: <c>UseFleetAccess</c>, <c>UseMcpAgentIdentity</c>, the bootstrap and the Telegram
-/// tool-access <c>UseServiceIdentity</c> gates, then <see cref="TelegramToolAccessEndpoints.MapTelegramToolAccess"/>.
+/// tool-access <c>UseServiceIdentity</c> gates, then <see cref="TelegramToolAccessEndpoints.MapTelegramToolAccess"/>
+/// beside the grants route (<see cref="AgentIdentityEndpoints.MapAgentIdentityEndpoints"/>).
 /// SQLite in memory, or no database at all.
 /// </summary>
 internal sealed class TelegramToolAccessHost : IAsyncDisposable
@@ -441,6 +456,7 @@ internal sealed class TelegramToolAccessHost : IAsyncDisposable
         builder.Services.AddSingleton<ISecretHasher>(new Argon2idSecretHasher(memoryKib: 64, iterations: 1));
         builder.Services.AddFleetSignIn(durable: database);
         builder.Services.AddAgentIdentity(builder.Configuration);
+        builder.Services.AddSingleton<DbAgentGrantSource>();
 
         var app = builder.Build();
         if (database)
@@ -454,6 +470,8 @@ internal sealed class TelegramToolAccessHost : IAsyncDisposable
         app.UseMcpAgentIdentity();
         app.UseServiceIdentity(AgentIdentityEndpoints.IsAuthorizationBootstrap);
         app.UseServiceIdentity(TelegramToolAccessEndpoints.IsTelegramToolAccess);
+        // The grants fleet-telegram's tool filter reads (OrchestratorGrantCache), from the same rows.
+        app.MapAgentIdentityEndpoints();
         app.MapTelegramToolAccess();
         await app.StartAsync();
         return new TelegramToolAccessHost(app, connection, logs);
@@ -548,6 +566,578 @@ internal sealed class TelegramToolAccessHost : IAsyncDisposable
                 if (!captured) return;
                 lock (owner._lines) owner._lines.Add(formatter(state, exception));
             }
+        }
+    }
+}
+
+public sealed partial class TelegramToolAccessEndpointsTests
+{
+    /// <summary>
+    /// #660 across services, over MCP: the real fleet-telegram server (<see cref="TelegramMcpApp"/>: caller
+    /// identity, the grant filter, the request limits, <c>send_message</c>) on loopback Kestrel, called by the
+    /// real MCP client with an agent's signed <c>fa1</c> token. Its grants read and its live access check are
+    /// both answered by this service's real routes on <see cref="TelegramToolAccessHost"/>, from the same
+    /// SQLite rows. Behind the real Telegram.Bot client, a fake Bot API counts every request, the notifier's
+    /// included.
+    /// </summary>
+    /// <remarks>
+    /// Text (the tool's default formatting), mixed (text–photo–text) and file-only calls are held to the same
+    /// rule: the exact enabled <c>mcp__fleet-telegram__send_message</c> grant and the agent's own live user
+    /// (positive chat) or group (negative chat) row. All data is synthetic.
+    /// </remarks>
+    public sealed class OverMcp : IAsyncLifetime
+    {
+        private const long OtherUser = 2002;
+        private const long OtherGroup = -1003004005;
+        private const string AccessDenied = """{"ok":false,"error":"access_denied"}""";
+
+        /// <summary>The bound on every wait: a connect, a call, a grants read, the server's stop.</summary>
+        private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+
+        /// <summary>A minimal valid 1x1 PNG: signature, IHDR, one IDAT, IEND.</summary>
+        private static readonly byte[] Png = Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=");
+
+        /// <summary>Every seeded agent has its own bot, so no refusal below is for want of one.</summary>
+        private static readonly Dictionary<string, string> Bots = new(StringComparer.Ordinal)
+        {
+            ["agent-a"] = "100001:SYNTHETIC-agent-a-bot",
+            ["agent-b"] = "100002:SYNTHETIC-agent-b-bot",
+            ["no-grant"] = "100003:SYNTHETIC-no-grant-bot",
+            ["disabled-grant"] = "100004:SYNTHETIC-disabled-grant-bot",
+            ["wildcard-only"] = "100005:SYNTHETIC-wildcard-only-bot",
+        };
+
+        /// <summary>Configured, so a fallback to the notifier would reach the fake Bot API and be counted.</summary>
+        private const string NotifierBot = "100009:SYNTHETIC-notifier-bot";
+
+        private static readonly string[] CallShapes = ["text", "mixed", "file"];
+
+        private TelegramToolAccessHost _orchestrator = null!;
+        private FakeBotApi _botApi = null!;
+        private FleetTelegramServer _telegram = null!;
+
+        public async Task InitializeAsync()
+        {
+            _orchestrator = await TelegramToolAccessHost.StartAsync();
+            await _orchestrator.SeedAgentAsync("agent-a", [(Grant, true)], users: [User], groups: [Group]);
+            await _orchestrator.SeedAgentAsync("agent-b", [(Grant, true)], users: [OtherUser], groups: [OtherGroup]);
+            // Another fleet-telegram tool, so the server knows the agent and lists something for it.
+            await _orchestrator.SeedAgentAsync("no-grant", [("mcp__fleet-telegram__get_chat_info", true)], users: [User], groups: [Group]);
+            await _orchestrator.SeedAgentAsync("disabled-grant", [(Grant, false)], users: [User], groups: [Group]);
+            await _orchestrator.SeedAgentAsync("wildcard-only", [("mcp__fleet-telegram__*", true)], users: [User], groups: [Group]);
+
+            _botApi = new FakeBotApi();
+            _telegram = await FleetTelegramServer.StartAsync(_orchestrator, _botApi);
+        }
+
+        public async Task DisposeAsync()
+        {
+            if (_telegram is not null) await _telegram.DisposeAsync();
+            if (_orchestrator is not null) await _orchestrator.DisposeAsync();
+        }
+
+        private static string Allowed(string agent) => $"Telegram tool access: agent={agent} outcome=allowed";
+        private static string Denied(string agent) => $"Telegram tool access: agent={agent} outcome=denied";
+
+        public static TheoryData<string> Shapes()
+        {
+            var data = new TheoryData<string>();
+            foreach (var shape in CallShapes) data.Add(shape);
+            return data;
+        }
+
+        private static TheoryData<string, T> EachShapeWith<T>(params T[] values)
+        {
+            var data = new TheoryData<string, T>();
+            foreach (var shape in CallShapes)
+                foreach (var value in values)
+                    data.Add(shape, value);
+            return data;
+        }
+
+        public static TheoryData<string, long> OwnChats() => EachShapeWith(User, Group);
+
+        // ── permitted: the exact enabled grant and the agent's own row ───────────
+
+        [Theory]
+        [MemberData(nameof(OwnChats))]
+        public async Task TheExactEnabledGrant_AndAnOwnChat_SendExactlyOneRequest_WithTheAgentsOwnBot(string shape, long chat)
+        {
+            await using var client = await _telegram.ConnectAsync("agent-a");
+
+            var result = await CallAsync(client, Call(shape, chat));
+
+            var request = Assert.Single(_botApi.Requests);
+            Assert.Equal(Bots["agent-a"], request.Token);
+            if (shape == "text")
+            {
+                Assert.Equal("""{"ok":true,"message_id":101}""", result);
+                Assert.Equal("sendMessage", request.Method);
+                Assert.Equal(chat, JsonDocument.Parse(request.Body).RootElement.GetProperty("chat_id").GetInt64());
+            }
+            else
+            {
+                Assert.Equal("""{"ok":true,"message_id":17}""", result);
+                Assert.Equal("sendRichMessage", request.Method);
+                var form = await ReadMultipartAsync(request);
+                Assert.Equal(Invariant(chat), form.Single(p => p.Name == "chat_id").Text);
+                var blocks = Blocks(form);
+                Assert.Equal(shape == "mixed" ? new[] { "paragraph", "photo", "paragraph" } : new[] { "photo" },
+                    blocks.Select(b => b.GetProperty("type").GetString()));
+                var file = Assert.Single(form, p => p.FileName is not null);
+                Assert.Equal(Png, file.Bytes);
+                Assert.Equal("attach://" + file.Name,
+                    blocks.Single(b => b.GetProperty("type").GetString() == "photo").GetProperty("photo").GetProperty("media").GetString());
+            }
+            Assert.Equal([Allowed("agent-a")], _orchestrator.LogLines());
+        }
+
+        // ── no exact enabled grant ───────────────────────────────────────────────
+
+        public static TheoryData<string, string> WithoutTheGrant() => EachShapeWith("no-grant", "disabled-grant");
+
+        /// <summary>Neither holds the grant, so fleet-telegram's tool filter refuses before the tool runs.</summary>
+        [Theory]
+        [MemberData(nameof(WithoutTheGrant))]
+        public async Task WithoutTheExactEnabledGrant_TheCallIsRefused_AndNothingIsSent(string shape, string agent)
+        {
+            await using var client = await _telegram.ConnectAsync(agent);
+
+            var result = await CallAsync(client, Call(shape, User));
+
+            Assert.StartsWith($"ERROR {AgentToolAuthorization.NotGrantedCode}: '{agent}' is not granted {Grant}.", result);
+            Assert.Empty(_botApi.Requests);
+            Assert.Empty(_orchestrator.LogLines());
+        }
+
+        /// <summary>
+        /// fleet-telegram's own tool filter admits a server wildcard (<c>mcp__fleet-telegram__*</c>), so the tool
+        /// runs; the orchestrator's exact check is what refuses it.
+        /// </summary>
+        [Theory]
+        [MemberData(nameof(OwnChats))]
+        public async Task AWildcardOnlyGrant_PassesTheToolFilter_ButIsDeniedLive_AndNothingIsSent(string shape, long chat)
+        {
+            await using var client = await _telegram.ConnectAsync("wildcard-only");
+
+            Assert.Equal(AccessDenied, await CallAsync(client, Call(shape, chat)));
+
+            Assert.Empty(_botApi.Requests);
+            Assert.Equal([Denied("wildcard-only")], _orchestrator.LogLines());
+        }
+
+        // ── a chat that is not the agent's own ───────────────────────────────────
+
+        /// <summary>Unlisted chats, including an own id with the sign that picks the other table.</summary>
+        public static TheoryData<string, long> UnlistedChats() => EachShapeWith(1002L, -1002L, -User, -Group);
+
+        [Theory]
+        [MemberData(nameof(UnlistedChats))]
+        public async Task AnUnlistedChat_IsDeniedLive_AndNothingIsSent(string shape, long chat)
+        {
+            await using var client = await _telegram.ConnectAsync("agent-a");
+
+            Assert.Equal(AccessDenied, await CallAsync(client, Call(shape, chat)));
+
+            Assert.Empty(_botApi.Requests);
+            Assert.Equal([Denied("agent-a")], _orchestrator.LogLines());
+        }
+
+        public static TheoryData<string, long> OtherAgentsChats() => EachShapeWith(OtherUser, OtherGroup);
+
+        [Theory]
+        [MemberData(nameof(OtherAgentsChats))]
+        public async Task AnotherAgentsChat_IsDeniedLive_AndNothingIsSent_ThoughItsOwnerMaySendThere(string shape, long chat)
+        {
+            await using (var agentA = await _telegram.ConnectAsync("agent-a"))
+                Assert.Equal(AccessDenied, await CallAsync(agentA, Call(shape, chat)));
+            Assert.Empty(_botApi.Requests);
+
+            // The control: the chat is agent-b's, and agent-b's own bot sends there.
+            await using (var agentB = await _telegram.ConnectAsync("agent-b"))
+                Assert.StartsWith("""{"ok":true,"message_id":""", await CallAsync(agentB, Call(shape, chat)));
+            Assert.Equal(Bots["agent-b"], Assert.Single(_botApi.Requests).Token);
+
+            Assert.Equal([Denied("agent-a"), Allowed("agent-b")], _orchestrator.LogLines());
+        }
+
+        // ── a lookup that cannot complete ────────────────────────────────────────
+
+        [Theory]
+        [MemberData(nameof(Shapes))]
+        public async Task AFailedLookup_IsAccessUnverified_AndNothingIsSent(string shape)
+        {
+            await using var client = await _telegram.ConnectAsync("agent-a");
+            Assert.StartsWith("""{"ok":true,"message_id":""", await CallAsync(client, Call(shape, User)));
+            Assert.Single(_botApi.Requests);
+
+            // The orchestrator's database stops answering: its route is 503, never an answer.
+            await _orchestrator.BreakDatabaseAsync();
+
+            Assert.Equal("""{"ok":false,"error":"access_unverified"}""", await CallAsync(client, Call(shape, User)));
+            Assert.Single(_botApi.Requests);
+            Assert.Equal(
+                [Allowed("agent-a"), "Telegram tool access: agent=agent-a outcome=database_unavailable"],
+                _orchestrator.LogLines());
+        }
+
+        // ── a revocation between two calls ───────────────────────────────────────
+
+        public static TheoryData<string, string> Revocations() => EachShapeWith("grant_disabled", "grant_removed", "chat_removed");
+
+        /// <summary>
+        /// fleet-telegram keeps serving with the grants it read at start (no restart, no re-read); the
+        /// orchestrator's uncached check alone refuses the second call. Once fleet-telegram reads its grants
+        /// again, a revoked grant is refused by its tool filter as well.
+        /// </summary>
+        [Theory]
+        [MemberData(nameof(Revocations))]
+        public async Task ARevocationBetweenTwoCalls_StopsTheSecond_WithoutARestart(string shape, string revocation)
+        {
+            await using var client = await _telegram.ConnectAsync("agent-a");
+            Assert.StartsWith("""{"ok":true,"message_id":""", await CallAsync(client, Call(shape, User)));
+            Assert.Single(_botApi.Requests);
+
+            await _orchestrator.MutateAsync(async db =>
+            {
+                switch (revocation)
+                {
+                    case "grant_disabled":
+                        (await db.AgentTools.SingleAsync(t => t.Agent.Name == "agent-a")).IsEnabled = false;
+                        break;
+                    case "grant_removed":
+                        db.AgentTools.Remove(await db.AgentTools.SingleAsync(t => t.Agent.Name == "agent-a"));
+                        break;
+                    default:
+                        db.AgentTelegramUsers.Remove(
+                            await db.AgentTelegramUsers.SingleAsync(u => u.Agent.Name == "agent-a" && u.UserId == User));
+                        break;
+                }
+            });
+
+            Assert.Equal(AccessDenied, await CallAsync(client, Call(shape, User)));
+            Assert.Single(_botApi.Requests);
+            Assert.Equal([Allowed("agent-a"), Denied("agent-a")], _orchestrator.LogLines());
+
+            await _telegram.RefreshGrantsAsync();
+            var third = await CallAsync(client, Call(shape, User));
+            if (revocation == "chat_removed")
+                Assert.Equal(AccessDenied, third);
+            else
+                Assert.StartsWith($"ERROR {AgentToolAuthorization.NotGrantedCode}: 'agent-a' is not granted {Grant}.", third);
+            Assert.Single(_botApi.Requests);
+        }
+
+        // ── who may ask ──────────────────────────────────────────────────────────
+
+        /// <summary>
+        /// The route that answered fleet-telegram's check refuses any other caller, before any lookup:
+        /// another service, a near-miss subject, an agent's own token.
+        /// </summary>
+        [Fact]
+        public async Task TheAccessRoute_ServesFleetTelegramsCheck_AndRefusesABadServiceSubject()
+        {
+            await using (var client = await _telegram.ConnectAsync("agent-a"))
+                Assert.Equal("""{"ok":true,"message_id":101}""", await CallAsync(client, Call("text", User)));
+
+            foreach (var (bearer, status, error) in new[]
+            {
+                (TelegramToolAccessHost.ServiceToken("fleet-memory"), HttpStatusCode.Forbidden, "service_not_permitted"),
+                (TelegramToolAccessHost.ServiceToken("Fleet-Telegram"), HttpStatusCode.Forbidden, "service_not_permitted"),
+                (TelegramToolAccessHost.AgentToken("agent-a"), HttpStatusCode.Forbidden, "service_identity_required"),
+            })
+            {
+                using var response = await _orchestrator.PostAsync(bearer, Body("agent-a", User));
+                Assert.Equal(status, response.StatusCode);
+                Assert.Equal($$"""{"error":"{{error}}"}""", await response.Content.ReadAsStringAsync());
+            }
+
+            Assert.Single(_botApi.Requests);
+            Assert.Equal([Allowed("agent-a")], _orchestrator.LogLines());
+        }
+
+        // ── calls ────────────────────────────────────────────────────────────────
+
+        private static string Call(string shape, long chat) => shape switch
+        {
+            "text" => $$"""{"chat_id":"{{chat}}","text":"synthetic text call"}""",
+            "mixed" => $$"""
+                {"chat_id":"{{chat}}","parts":[{"type":"text","text":"synthetic before"},{"type":"file","kind":"photo","file_b64":"{{Convert.ToBase64String(Png)}}"},{"type":"text","text":"synthetic after"}]}
+                """,
+            "file" => $$"""{"chat_id":"{{chat}}","parts":[{"type":"file","kind":"photo","file_b64":"{{Convert.ToBase64String(Png)}}"}]}""",
+            _ => throw new ArgumentOutOfRangeException(nameof(shape)),
+        };
+
+        private static async Task<string> CallAsync(McpClient client, string argumentsJson)
+        {
+            using var document = JsonDocument.Parse(argumentsJson);
+            var arguments = document.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => (object?)p.Value.Clone());
+            using var timeout = new CancellationTokenSource(Bound);
+            var result = await client.CallToolAsync("send_message", arguments, cancellationToken: timeout.Token);
+            var text = string.Concat(result.Content.OfType<TextContentBlock>().Select(c => c.Text));
+            return result.IsError == true ? "ERROR " + text : text;
+        }
+
+        private static string Invariant(long value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        private static List<JsonElement> Blocks(List<Part> form) =>
+            [.. JsonDocument.Parse(form.Single(p => p.Name == "rich_message").Text).RootElement.GetProperty("blocks").EnumerateArray()];
+
+        // ── fleet-telegram ───────────────────────────────────────────────────────
+
+        /// <summary>
+        /// fleet-telegram as <c>Program.cs</c> builds it (<see cref="TelegramMcpApp"/>), with what the test
+        /// replaces: no peer-config broker, the Bot API behind <see cref="BotClientFactory"/>, both orchestrator
+        /// clients aimed at <see cref="TelegramToolAccessHost"/>, and a grants refresh that parks.
+        /// </summary>
+        private sealed class FleetTelegramServer : IAsyncDisposable
+        {
+            private readonly WebApplication _app;
+            private readonly string _contentRoot;
+
+            private FleetTelegramServer(WebApplication app, string contentRoot)
+            {
+                _app = app;
+                _contentRoot = contentRoot;
+            }
+
+            private Uri Url => new(_app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First() + "/");
+
+            public static async Task<FleetTelegramServer> StartAsync(TelegramToolAccessHost orchestrator, FakeBotApi botApi)
+            {
+                // An empty content root: no other service's appsettings.json from the test output is read.
+                var contentRoot = Directory.CreateTempSubdirectory("fleet-telegram-660-").FullName;
+                var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+                {
+                    // What fleet-telegram's grants read signs as (fleet-telegram), as in production.
+                    ApplicationName = "Fleet.Telegram",
+                    ContentRootPath = contentRoot,
+                });
+                builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Kestrel:Endpoints:Http:Url"] = "http://127.0.0.1:0",
+                    ["AgentIdentity:Key"] = AgentIdentityTokensTests.Encode(AgentIdentityTokensTests.Key),
+                    ["AgentIdentity:OrchestratorUrl"] = "http://orchestrator.test",
+                    ["Journal:ToolSendReceipts"] = "false",
+                });
+                builder.Logging.ClearProviders();
+
+                TelegramMcpApp.AddFleetTelegram(builder);
+
+                var services = builder.Services;
+                foreach (var peer in services.Where(d => d.ImplementationType == typeof(PeerConfigHostedService)).ToList())
+                    services.Remove(peer);
+                services.AddSingleton(sp =>
+                {
+                    var factory = new BotClientFactory(sp.GetRequiredService<ILogger<BotClientFactory>>(),
+                        "http://bot-api.test", new HttpClient(botApi, disposeHandler: false));
+                    factory.ApplyAgentTokens(new Dictionary<string, string>(Bots));
+                    factory.ApplyNotifierToken(NotifierBot);
+                    return factory;
+                });
+
+                // Both of fleet-telegram's orchestrator clients reach this service's real routes, in memory.
+                services.AddHttpClient(TelegramToolAccessClient.HttpClientName)
+                    .ConfigurePrimaryHttpMessageHandler(() => orchestrator.CreateHandler());
+                services.AddHttpClient(OrchestratorGrantCache.HttpClientName)
+                    .ConfigurePrimaryHttpMessageHandler(() => orchestrator.CreateHandler());
+
+                // The periodic grants read parks after its first read and never fires again: a test, not a
+                // timer, decides when fleet-telegram reads its grants again.
+                var clock = new ParkedClock();
+                foreach (var cache in services.Where(d => d.ServiceType == typeof(OrchestratorGrantCache)).ToList())
+                    services.Remove(cache);
+                services.AddSingleton(sp => new OrchestratorGrantCache(
+                    sp.GetRequiredService<IHttpClientFactory>(), sp.GetRequiredService<AgentIdentitySettings>(),
+                    sp.GetRequiredService<IConfiguration>(), sp.GetRequiredService<ILogger<OrchestratorGrantCache>>(),
+                    clock, sp.GetRequiredService<IHostEnvironment>()));
+
+                var app = builder.Build();
+                TelegramMcpApp.UseFleetTelegram(app);
+                var server = new FleetTelegramServer(app, contentRoot);
+                try
+                {
+                    using var timeout = new CancellationTokenSource(Bound);
+                    await app.StartAsync(timeout.Token);
+                    await clock.Parked.WaitAsync(Bound);
+                    await server.RefreshGrantsAsync();
+
+                    // The grants were read from the orchestrator's route, not assumed.
+                    var grants = await app.Services.GetRequiredService<OrchestratorGrantCache>().GrantsOfAsync("agent-a", timeout.Token);
+                    Assert.True(grants.Known, "fleet-telegram could not read the grants");
+                    Assert.Contains(Grant, grants.Grants);
+                    return server;
+                }
+                catch
+                {
+                    await server.DisposeAsync();
+                    throw;
+                }
+            }
+
+            /// <summary>A read of the grants now, as fleet-telegram's periodic refresh would make.</summary>
+            public async Task RefreshGrantsAsync()
+            {
+                using var timeout = new CancellationTokenSource(Bound);
+                await _app.Services.GetRequiredService<OrchestratorGrantCache>().RefreshAsync(force: true, timeout.Token);
+            }
+
+            /// <summary>An MCP client as an agent's CLI is: the server's URL and the agent's identity token.</summary>
+            public async Task<McpClient> ConnectAsync(string agent)
+            {
+                using var timeout = new CancellationTokenSource(Bound);
+                return await McpClient.CreateAsync(
+                    new HttpClientTransport(
+                        new HttpClientTransportOptions
+                        {
+                            Endpoint = Url,
+                            TransportMode = HttpTransportMode.StreamableHttp,
+                            AdditionalHeaders = new Dictionary<string, string>
+                            {
+                                ["Authorization"] = $"Bearer {TelegramToolAccessHost.AgentToken(agent)}",
+                            },
+                        },
+                        new HttpClient(new FixedLength(new SocketsHttpHandler())), NullLoggerFactory.Instance, ownsHttpClient: true),
+                    cancellationToken: timeout.Token);
+            }
+
+            public async ValueTask DisposeAsync()
+            {
+                try
+                {
+                    using var timeout = new CancellationTokenSource(Bound);
+                    await _app.StopAsync(timeout.Token);
+                }
+                finally
+                {
+                    await _app.DisposeAsync();
+                    try { Directory.Delete(_contentRoot, recursive: true); } catch (IOException) { }
+                }
+            }
+        }
+
+        /// <summary>
+        /// For the grants cache only: its periodic delay is the one timer it makes, after each read. This one
+        /// never fires, and says when the first read is done.
+        /// </summary>
+        private sealed class ParkedClock : TimeProvider
+        {
+            private readonly TaskCompletionSource _parked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public Task Parked => _parked.Task;
+
+            public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+            {
+                _parked.TrySetResult();
+                return new NeverFires();
+            }
+
+            private sealed class NeverFires : ITimer
+            {
+                public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+                public void Dispose() { }
+                public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+            }
+        }
+
+        /// <summary>
+        /// Sends every MCP POST with a Content-Length, as the agents' CLIs do. The .NET MCP client streams its
+        /// JSON without one, which fleet-telegram's request limits count as a large body of unknown length.
+        /// </summary>
+        private sealed class FixedLength(HttpMessageHandler inner) : DelegatingHandler(inner)
+        {
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            {
+                if (request.Content is { } content)
+                {
+                    var bytes = await content.ReadAsByteArrayAsync(ct);
+                    var fixedLength = new ByteArrayContent(bytes);
+                    foreach (var header in content.Headers)
+                        fixedLength.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                    fixedLength.Headers.ContentLength = bytes.Length;
+                    request.Content = fixedLength;
+                }
+                return await base.SendAsync(request, ct);
+            }
+        }
+
+        // ── the fake Bot API ─────────────────────────────────────────────────────
+
+        private sealed record BotApiRequest(string Token, string Method, string? ContentType, byte[] Body);
+
+        /// <summary>
+        /// Counts every Bot API request from any bot and keeps its raw body. Accepts <c>sendMessage</c> and
+        /// <c>sendRichMessage</c> (echoing the requested blocks, as Telegram describes a sent rich message);
+        /// anything else is a rejection the tests would see.
+        /// </summary>
+        private sealed class FakeBotApi : HttpMessageHandler
+        {
+            private readonly ConcurrentQueue<BotApiRequest> _requests = new();
+
+            public IReadOnlyList<BotApiRequest> Requests => [.. _requests];
+
+            protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            {
+                var segments = request.RequestUri!.AbsolutePath.Trim('/').Split('/');
+                var body = request.Content is null ? [] : await request.Content.ReadAsByteArrayAsync(ct);
+                var seen = new BotApiRequest(segments[0]["bot".Length..], segments[^1], request.Content?.Headers.ContentType?.ToString(), body);
+                _requests.Enqueue(seen);
+                var n = _requests.Count;
+
+                switch (seen.Method)
+                {
+                    case "sendMessage":
+                    {
+                        var chat = JsonDocument.Parse(seen.Body).RootElement.GetProperty("chat_id").GetInt64();
+                        return Json(HttpStatusCode.OK, $$$"""
+                            {"ok":true,"result":{"message_id":{{{100 + n}}},"date":1767225600,"chat":{{{Chat(chat)}}},"text":"ok"}}
+                            """);
+                    }
+                    case "sendRichMessage":
+                    {
+                        var form = await ReadMultipartAsync(seen);
+                        var chat = long.Parse(form.Single(p => p.Name == "chat_id").Text, System.Globalization.CultureInfo.InvariantCulture);
+                        var blocks = Blocks(form).Select(b => b.GetProperty("type").GetString() == "photo"
+                            ? """{"type":"photo","photo":[{"file_id":"AgAD-synthetic","file_unique_id":"u-synthetic","width":1,"height":1}]}"""
+                            : """{"type":"paragraph","text":"synthetic"}""");
+                        var rich = $$"""{"blocks":[{{string.Join(",", blocks)}}]}""";
+                        return Json(HttpStatusCode.OK, $$$"""
+                            {"ok":true,"result":{"message_id":17,"date":1767225600,"chat":{{{Chat(chat)}}},"rich_message":{{{rich}}}}}
+                            """);
+                    }
+                    default:
+                        return Json(HttpStatusCode.BadRequest, """{"ok":false,"error_code":400,"description":"Bad Request: not expected in this test"}""");
+                }
+            }
+
+            private static string Chat(long id) => $$"""{"id":{{id}},"type":"{{(id > 0 ? "private" : "group")}}"}""";
+
+            private static HttpResponseMessage Json(HttpStatusCode status, string json) =>
+                new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+        }
+
+        private sealed record Part(string Name, string? FileName, byte[] Bytes)
+        {
+            public string Text => Encoding.UTF8.GetString(Bytes);
+        }
+
+        /// <summary>A captured multipart body, part by part, as the Bot API would read it.</summary>
+        private static async Task<List<Part>> ReadMultipartAsync(BotApiRequest request)
+        {
+            var type = MediaTypeHeaderValue.Parse(request.ContentType!);
+            Assert.Equal("multipart/form-data", type.MediaType);
+            var boundary = type.Parameters.Single(p => p.Name == "boundary").Value!.Trim('"');
+            var reader = new MultipartReader(boundary, new MemoryStream(request.Body));
+            var parts = new List<Part>();
+            while (await reader.ReadNextSectionAsync() is { } section)
+            {
+                var disposition = ContentDispositionHeaderValue.Parse(section.ContentDisposition!);
+                using var bytes = new MemoryStream();
+                await section.Body.CopyToAsync(bytes);
+                parts.Add(new Part(disposition.Name!.Trim('"'), disposition.FileName?.Trim('"'), bytes.ToArray()));
+            }
+            return parts;
         }
     }
 }

@@ -35,6 +35,9 @@
          agent's own AgentOptions and builds the plan with the agent's own AgentHarness. Aliased, so
          the Fleet.Agent namespace never shadows the orchestrator's Agent entity in other tests. -->
     <ProjectReference Include="..\..\src\Fleet.Agent\Fleet.Agent.csproj" Aliases="FleetAgent" />
+    <!-- #660: send_message over MCP against this service's real /internal/telegram-tool-access and
+         grants routes (TelegramToolAccessEndpointsTests). Aliased for the same reason as Fleet.Agent. -->
+    <ProjectReference Include="..\..\src\Fleet.Telegram\Fleet.Telegram.csproj" Aliases="FleetTelegram" />
   </ItemGroup>
 
   <ItemGroup>

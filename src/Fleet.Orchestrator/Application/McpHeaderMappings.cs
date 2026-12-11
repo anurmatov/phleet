@@ -83,6 +83,8 @@ public static class McpHeaderMappings
         IReadOnlyList<McpHeaderEnvRef?> mappings, IReadOnlyList<McpHeaderEnvRef> stored,
         IReadOnlyCollection<string> authorizedRefs)
     {
+        if (AgentConfigFiles.IsLocalMediaEndpoint(mcpName))
+            return WriteFaults.Invalid(AgentConfigFiles.LocalMediaEndpointFault, "This name is reserved for the agent's own media server.");
         if (mappings.Count == 0)
             return null;
         if (DescribeShapeFault(mappings) is { } shape)
@@ -137,6 +139,8 @@ public static class McpHeaderMappings
     /// </summary>
     public static (string Code, string Message)? DescribeEndpointFault(string mcpName, string url, string transportType, string? provider)
     {
+        if (AgentConfigFiles.IsLocalMediaEndpoint(mcpName))
+            return (AgentConfigFiles.LocalMediaEndpointFault, "This name is reserved for the agent's own media server.");
         if (string.Equals(mcpName, AgentConfigFiles.JournalMcpServerName, StringComparison.OrdinalIgnoreCase)
             || string.Equals(mcpName, AgentConfigFiles.JournalFilesServerName, StringComparison.OrdinalIgnoreCase))
             return (Invalid, $"{Invalid}: {mcpName} is a built-in endpoint whose headers are provisioned; it takes no header mappings");

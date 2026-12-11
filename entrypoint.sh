@@ -144,7 +144,10 @@ if [ "$PROVIDER" = "codex" ]; then
     # written, so the agent never loses its MCP tools; the CLI then uses its built-in root defaults.
     # Written even without .mcp.json, so a stale file from an earlier start never survives.
     mkdir -p /root/.codex
-    fleet_prepare config || echo "WARN: codex config.toml not written: prepare exited non-zero" >&2
+    fleet_prepare config || {
+        echo "ERROR: cannot rule out a stale local-media endpoint; not starting." >&2
+        exit 1
+    }
 elif [ "$PROVIDER" = "gemini" ]; then
     # Gemini (Antigravity CLI) subscription auth — always overwrite from host mount
     # (source of truth, kept fresh by AuthTokenRefreshWorkflow).

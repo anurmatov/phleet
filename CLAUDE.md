@@ -432,6 +432,23 @@ When bumping a provider CLI, change every active install pin in the same commit,
 `TurnRun` builds the footer from tool-use events; Gemini returns usage stats, not a separate tool list.
 Neither setting disables structured tool progress: Gemini uses the supplied nonblank name or `tool`, never the ACP title.
 
+## Local Telegram media
+
+The explicit `mcp__local-media__send_media` grant does not write an endpoint to the generated
+`.mcp.json`. Only a successful agent-owned bind of `127.0.0.1:8092` publishes the server to the
+provider. Pre-start preparation removes stale entries. Reserve the name; do not discover it
+remotely, attach headers, or share the journal listener. The agent also needs its own bot and
+the `Telegram__MediaSendChatId` Env Ref. Each call checks the live allowlist and pinned ID.
+Docker provisioning requests private IPC and attests it only without overlapping `/dev/shm`
+binds. The agent requires that proof and verifies the opened tmpfs and outbox before registration.
+A missing proof, busy socket or failed check leaves the tool off.
+
+Open the outbox and file by descriptor with `openat2`, then check and upload the same bounded
+snapshot. Never reopen the filename, follow links, or repair an existing outbox entry. One call at a
+time, 30 seconds, no retries or fallback; an unusable send response is `delivery_unknown`.
+Run `SendMediaMcpTests` on Linux with a separate tmpfs mounted at `/dev/shm` and `LocalMediaProvisioningTests`
+for the generated endpoint and reservation rules.
+
 ## Telegram Reply Metadata
 
 Task prompts carry `[telegram_message_id: M]` for the current message and

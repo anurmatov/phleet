@@ -326,7 +326,8 @@ public sealed class ContainerProvisioningService(
             ct,
             logMaxSize,
             logMaxFile,
-            spec.ExtraHosts);
+            spec.ExtraHosts,
+            privateMediaShm: spec.PrivateMediaShm);
 
         if (containerId is null)
             return ProvisionResult.Fail(agentName, "Docker API failed to create container — check orchestrator logs");

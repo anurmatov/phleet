@@ -17,6 +17,15 @@ internal static class AgentConfigFiles
     internal const string JournalFilesGrant = "mcp__fleet-journal-files__fetch_attachment";
     internal static bool HasFilesGrant(Agent agent) => agent.Tools.Any(t => t.IsEnabled && string.Equals(t.ToolName, JournalFilesGrant, StringComparison.OrdinalIgnoreCase));
 
+    internal const string LocalMediaServerName = "local-media";
+    internal const string LocalMediaGrant = "mcp__local-media__send_media";
+    internal const string LocalMediaEndpointFault = "local_media_endpoint_reserved";
+    internal static bool IsLocalMediaEndpoint(string name) =>
+        string.Equals(name, LocalMediaServerName, StringComparison.OrdinalIgnoreCase);
+    internal static bool HasLocalMediaGrant(Agent agent) => agent.Tools.Any(t => t.IsEnabled && IsLocalMediaGrant(t.ToolName));
+    private static bool IsLocalMediaGrant(string name) =>
+        string.Equals(name, LocalMediaGrant, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// Header support is a property of the pinned provider CLI, not something provisioning probes
     /// at runtime. Flip a false value only with a pinned-CLI tools/list transcript in the PR.
@@ -94,7 +103,7 @@ internal static class AgentConfigFiles
     internal static List<string> AllowedToolsFor(Agent agent, string ctoAgentName)
     {
         var tools = agent.Tools.Where(t => t.IsEnabled).OrderBy(t => t.ToolName)
-            .Select(t => JournalGrants.IsSendGrant(t.ToolName) ? JournalGrants.SendGrant : string.Equals(t.ToolName, JournalFilesGrant, StringComparison.OrdinalIgnoreCase) ? JournalFilesGrant : t.ToolName).ToList();
+            .Select(t => JournalGrants.IsSendGrant(t.ToolName) ? JournalGrants.SendGrant : string.Equals(t.ToolName, JournalFilesGrant, StringComparison.OrdinalIgnoreCase) ? JournalFilesGrant : IsLocalMediaGrant(t.ToolName) ? LocalMediaGrant : t.ToolName).ToList();
 
         // Codex derives config.toml enabled_tools from AllowedTools (entrypoint.sh). Auto-grant
         // the same baseline tools that GenerateSettingsJson grants for claude/gemini, but only
@@ -493,6 +502,8 @@ internal static class AgentConfigFiles
     {
         if (agent.McpEndpoints.Any(e => string.Equals(e.McpName, JournalFilesServerName, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("journal_files_endpoint_reserved");
+        if (agent.McpEndpoints.Any(e => IsLocalMediaEndpoint(e.McpName)))
+            throw new InvalidOperationException(LocalMediaEndpointFault);
         var mcpServers = agent.McpEndpoints
             .OrderBy(e => e.McpName)
             .ToDictionary(
@@ -674,7 +685,7 @@ internal static class AgentConfigFiles
         var allow = agent.Tools
             .Where(t => t.IsEnabled)
             .OrderBy(t => t.ToolName)
-            .Select(t => JournalGrants.IsSendGrant(t.ToolName) ? JournalGrants.SendGrant : string.Equals(t.ToolName, JournalFilesGrant, StringComparison.OrdinalIgnoreCase) ? JournalFilesGrant : t.ToolName)
+            .Select(t => JournalGrants.IsSendGrant(t.ToolName) ? JournalGrants.SendGrant : string.Equals(t.ToolName, JournalFilesGrant, StringComparison.OrdinalIgnoreCase) ? JournalFilesGrant : IsLocalMediaGrant(t.ToolName) ? LocalMediaGrant : t.ToolName)
             .ToList();
 
         // Every agent gets memory_get — provisioning-time enforcement of mandatory read access.

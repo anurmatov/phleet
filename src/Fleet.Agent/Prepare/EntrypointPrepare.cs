@@ -1,3 +1,4 @@
+using Fleet.Agent.Services.LocalMedia;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -178,8 +179,7 @@ public static partial class EntrypointPrepare
             case AgentProviders.Claude:
                 return 0;
             case AgentProviders.Codex:
-                WriteCodexConfig(agent, paths, stderr);
-                return 0;
+                return WriteCodexConfig(agent, paths, stderr) || !CouldRetainLocalMedia(paths.CodexConfig) ? 0 : 1;
             case AgentProviders.Gemini:
                 return WriteAntigravityMcpConfig(agent, paths, stdout, stderr) ? 0 : 1;
             default:
@@ -193,7 +193,7 @@ public static partial class EntrypointPrepare
     /// A missing, unreadable or directory root file is one warning and the MCP tables are still
     /// written, so the agent never loses its MCP tools; the CLI then uses its built-in defaults.
     /// </summary>
-    private static void WriteCodexConfig(AgentOptions agent, PreparePaths paths, TextWriter stderr)
+    private static bool WriteCodexConfig(AgentOptions agent, PreparePaths paths, TextWriter stderr, Uri? ownedMedia = null)
     {
         try
         {
@@ -210,14 +210,63 @@ public static partial class EntrypointPrepare
                 stderr.WriteLine($"WARN: codex-root.toml unavailable: {Reason(ex)}");
             }
 
-            var mcpJson = File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson) ? File.ReadAllBytes(paths.McpJson) : null;
+            var mcpJson = ReadMcpJson(paths, ownedMedia);
             var text = CodexConfigToml.Build(root, mcpJson, agent.AllowedTools, agent.McpHeaderSupport, stderr.WriteLine);
             Directory.CreateDirectory(paths.CodexHome);
-            WriteOwnerOnly(paths.CodexConfig, text);
+            if (ownedMedia is null)
+                WriteOwnerOnly(paths.CodexConfig, text);
+            else
+                WriteMediaConfigAtomically(paths.CodexConfig, text);
+            return true;
         }
         catch (Exception ex)
         {
             stderr.WriteLine($"WARN: codex config.toml not written: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static byte[]? ReadMcpJson(PreparePaths paths, Uri? ownedMedia) => LocalMediaProviderConfig.WithOwnedServer(
+        File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson) ? File.ReadAllBytes(paths.McpJson) : null, ownedMedia);
+
+    private static bool CouldRetainLocalMedia(string path)
+    {
+        try
+        {
+            return File.ReadAllText(path).Contains(LocalMediaProviderConfig.Name, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        catch (IOException) { return true; }
+        catch (UnauthorizedAccessException) { return true; }
+    }
+
+    internal static void PublishLocalMedia(AgentOptions agent, PreparePaths paths, Uri address)
+    {
+        if (AgentProviders.Normalize(agent.Provider) == AgentProviders.Codex)
+        {
+            if (!WriteCodexConfig(agent, paths, TextWriter.Null, address))
+                throw new IOException("local media config was not published");
+            return;
+        }
+
+        var config = AntigravityMcpConfig.Build(ReadMcpJson(paths, address), agent.McpHeaderSupport, _ => { });
+        WriteMediaConfigAtomically(paths.AntigravityMcpConfig, config.Text);
+    }
+
+    private static void WriteMediaConfigAtomically(string path, string text)
+    {
+        var temporary = path + "." + Guid.NewGuid().ToString("N");
+        try
+        {
+            WriteOwnerOnly(temporary, text);
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
     }
 
@@ -255,7 +304,7 @@ public static partial class EntrypointPrepare
             var present = File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson);
             if (!present)
                 stderr.WriteLine($"WARN: {paths.McpJson} not found; gemini agent will start without MCP tools");
-            result = AntigravityMcpConfig.Build(present ? File.ReadAllBytes(paths.McpJson) : null, agent.McpHeaderSupport, stderr.WriteLine);
+            result = AntigravityMcpConfig.Build(ReadMcpJson(paths, null), agent.McpHeaderSupport, stderr.WriteLine);
         }
         catch (Exception ex)
         {

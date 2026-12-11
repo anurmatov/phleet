@@ -32,6 +32,8 @@ internal sealed class ProvisioningPolicy(IConfiguration config, JournalTokenServ
     {
         if (agent.McpEndpoints.Any(e => string.Equals(e.McpName, AgentConfigFiles.JournalFilesServerName, StringComparison.OrdinalIgnoreCase)))
             return "journal_files_endpoint_reserved";
+        if (agent.McpEndpoints.Any(e => AgentConfigFiles.IsLocalMediaEndpoint(e.McpName)))
+            return AgentConfigFiles.LocalMediaEndpointFault;
         var hasJournalEndpoint = agent.McpEndpoints.Any(e =>
             string.Equals(e.McpName, AgentConfigFiles.JournalMcpServerName, StringComparison.OrdinalIgnoreCase));
         if (!agent.JournalEnabled && !hasJournalEndpoint) return null;

@@ -192,7 +192,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-minioadmin}
-    entrypoint: ["/bin/sh", "-c", "mc alias set fleet http://fleet-minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD && mc mb --ignore-existing fleet/share && mc anonymous set public fleet/share"]
+    entrypoint: ["/bin/sh", "-c", "mc alias set fleet http://fleet-minio:9000 $$MINIO_ROOT_USER $$MINIO_ROOT_PASSWORD && mc mb --ignore-existing fleet/share && mc anonymous set public fleet/share && mc mb --ignore-existing fleet/telegram-media && mc anonymous set download fleet/telegram-media && (mc ilm rule ls fleet/telegram-media >/dev/null 2>&1 || mc ilm rule add --expire-days 7 fleet/telegram-media)"]
     restart: on-failure
     networks:
       - fleet-net

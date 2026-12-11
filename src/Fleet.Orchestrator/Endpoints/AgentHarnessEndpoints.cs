@@ -60,6 +60,7 @@ public static class AgentHarnessEndpoints
                 {
                     bool b => JsonValue.Create(b),
                     int i => JsonValue.Create(i),
+                    long l => JsonValue.Create(l),
                     _ => JsonValue.Create((string)setting.Value),
                 };
             // model: the id a family alias resolves to, or null when the stored model is sent as is.
@@ -79,6 +80,19 @@ public static class AgentHarnessEndpoints
             };
         }
 
+        JsonObject? gemini = null;
+        if (plan.GeminiArgs is not null)
+        {
+            var env = new JsonArray();
+            foreach (var (key, value) in plan.GeminiEnv!)
+                env.Add(new JsonObject { ["name"] = key, ["value"] = HarnessDefaults.DisplayValue(key, value) });
+            gemini = new JsonObject
+            {
+                ["args"] = new JsonArray(plan.GeminiArgs.Select(a => (JsonNode?)JsonValue.Create(a)).ToArray()),
+                ["env"] = env,
+            };
+        }
+
         return new JsonObject
         {
             ["agent"] = agentName,
@@ -86,6 +100,7 @@ public static class AgentHarnessEndpoints
             ["mode"] = plan.Mode,
             ["codex"] = codex,
             ["claude"] = claude,
+            ["gemini"] = gemini,
             ["extra"] = new JsonObject
             {
                 ["state"] = plan.ExtraState,

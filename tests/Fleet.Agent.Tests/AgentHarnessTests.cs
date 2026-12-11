@@ -72,12 +72,23 @@ public sealed class AgentHarnessTests
     }
 
     [Fact]
-    public void Gemini_HasNoPlan()
+    public void Gemini_BuildsPlanAndAppliesExtrasToProcessStartInfo()
     {
-        var (harness, log) = Create(Options("gemini", o => o.HarnessExtra = "web_search = \"live\""));
+        var options = Options("gemini", o => o.HarnessExtra = "--disable-telemetry\nAGY_CUSTOM=yes");
+        var (harness, _) = Create(options);
 
-        Assert.Null(harness.Plan);
-        Assert.Empty(log.Entries);
+        Assert.NotNull(harness.Plan);
+        Assert.Equal(HarnessDefaults.ExtraApplied, harness.Plan!.ExtraState);
+        Assert.Equal(["--disable-telemetry"], harness.Plan.GeminiArgs);
+        Assert.Equal([new KeyValuePair<string, string>("AGY_CUSTOM", "yes")], harness.Plan.GeminiEnv);
+
+        var executor = new GeminiExecutor(
+            Microsoft.Extensions.Options.Options.Create(options), null!,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<GeminiExecutor>.Instance,
+            harness: harness);
+        var psi = executor.BuildStartInfo();
+        Assert.Contains("--disable-telemetry", psi.ArgumentList);
+        Assert.Equal("yes", psi.Environment["AGY_CUSTOM"]);
     }
 
     [Fact]
@@ -125,7 +136,7 @@ public sealed class AgentHarnessTests
     {
         var (harness, log) = Create(Options("codex", o =>
         {
-            o.Model = "ollama/qwen3.8:27b"; o.CodexOssBaseUrl = Url + "/v1"; o.HarnessExtra = "web_search = \"live\"";
+            o.Model = "ollama/qwen3.8:27b"; o.CodexOssBaseUrl = Url + "/v1"; o.HarnessExtra = "not a key value line";
         }));
         var (defaults, _) = Create(Options("codex", o => { o.Model = "ollama/qwen3.8:27b"; o.CodexOssBaseUrl = Url + "/v1"; }));
 
@@ -173,7 +184,7 @@ public sealed class AgentHarnessTests
     [Theory]
     [InlineData("claude", true)]
     [InlineData("codex", true)]
-    [InlineData("gemini", false)]
+    [InlineData("gemini", true)]
     public async Task Heartbeat_CarriesThePlanSha_OnlyWhenThereIsAPlan(string provider, bool expected)
     {
         var options = Options(provider, o => o.ShortName = "agent1");

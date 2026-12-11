@@ -72,14 +72,14 @@ public sealed class HarnessProvisioningTests
     }
 
     [Fact]
-    public async Task AStoredValueTheAllowlistRefuses_LogsOnce_AndWritesTheModeDefaults()
+    public async Task AStoredValueWithInvalidSyntax_LogsOnce_AndWritesTheModeDefaults()
     {
-        await using var h = await ProvisionAsync("codex", "ollama/qwen3.8:27b", "web_search = \"live\"", "http://inference-host:11434");
+        await using var h = await ProvisionAsync("codex", "ollama/qwen3.8:27b", "not valid syntax", "http://inference-host:11434");
 
         var warnings = h.Logs.Entries.Where(e => e.Message.StartsWith("harnessExtra ignored", StringComparison.Ordinal)).ToList();
         Assert.Single(warnings);
         Assert.Equal(LogLevel.Warning, warnings[0].Level);
-        Assert.Contains("cannot enable web search in local mode", warnings[0].Message);
+        Assert.Contains("expected 'key = value'", warnings[0].Message);
         Assert.Contains("persistence = \"none\"",
             await File.ReadAllTextAsync(Path.Combine(h.GeneratedDir("fleet-agent1"), HarnessDefaults.CodexRootTomlFileName)));
     }

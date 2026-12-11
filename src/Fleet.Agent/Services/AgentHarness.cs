@@ -82,12 +82,13 @@ public sealed class AgentHarness
         if (!HarnessExtra.IsSupportedProvider(options.Provider))
             return null;
 
-        var claude = AgentProviders.Normalize(options.Provider) == AgentProviders.Claude;
+        var provider = AgentProviders.Normalize(options.Provider);
+        var claude = provider == AgentProviders.Claude;
         // Claude: ClaudeLocalModel.IsEnabled, the executor's own switch. Codex: the orchestrator writes
         // Agent:CodexOssBaseUrl only in local mode; a legacy Env Ref agent is cloud on both sides.
         var local = claude
             ? ClaudeLocalModel.IsEnabled(options.Provider, options.AnthropicBaseUrl)
-            : !string.IsNullOrEmpty(options.CodexOssBaseUrl);
+            : provider == AgentProviders.Codex && !string.IsNullOrEmpty(options.CodexOssBaseUrl);
         int? window = !local ? null
             : claude ? ParseWindow(readEnv(ContextWindow.EnvVar))
             : options.ContextWindow;

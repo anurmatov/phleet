@@ -211,7 +211,7 @@ public sealed class WriteParityTests : IAsyncLifetime
         { "unknown provider", new { provider = "pi" }, (tool, agent) => tool.UpdateAgentConfigAsync(agent, provider: "pi") },
         { "effort on gemini", new { provider = "gemini", effort = "high" }, (tool, agent) => tool.UpdateAgentConfigAsync(agent, provider: "gemini", effort: "high") },
         { "local server URL with a path", new { localBaseUrl = "http://inference.test:11434/v1" }, (tool, agent) => tool.UpdateAgentConfigAsync(agent, local_base_url: "http://inference.test:11434/v1") },
-        { "harness setting off the allowlist", new { harnessExtra = "--mcp-config /tmp/other.json" }, (tool, agent) => tool.UpdateAgentConfigAsync(agent, harness_extra: "--mcp-config /tmp/other.json") },
+        { "malformed harness setting", new { harnessExtra = "not valid syntax" }, (tool, agent) => tool.UpdateAgentConfigAsync(agent, harness_extra: "not valid syntax") },
         { "output style that does not exist", new { outputStyle = "nope" }, (tool, agent) => tool.UpdateAgentConfigAsync(agent, output_style: "nope") },
         { "context window out of range", new { contextWindow = 12 }, (tool, agent) => tool.UpdateAgentConfigAsync(agent, context_window: 12) },
         { "request message past 500 characters", new { requestReceivedMessage = new string('x', 501) }, (tool, agent) => tool.UpdateAgentConfigAsync(agent, request_received_message: new string('x', 501)) },

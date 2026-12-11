@@ -68,7 +68,8 @@ test('claude lines: flags with their values, a removed default shown, env overri
 
 test('placeholders are provider-specific', () => {
   assert.match(harnessExtraPlaceholder('codex'), /tool_output_token_limit = 12000/)
-  assert.match(harnessExtraPlaceholder('claude'), /--disallowedTools WebSearch/)
+  assert.match(harnessExtraPlaceholder('claude'), /MAX_MCP_OUTPUT_TOKENS=12000/)
+  assert.match(harnessExtraPlaceholder('gemini'), /--disable-telemetry/)
 })
 
 test('rendered block: masked credentials, overrides, both shas, the badge and the ignored reason', async () => {

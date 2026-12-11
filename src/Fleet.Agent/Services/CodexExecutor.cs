@@ -766,11 +766,12 @@ public sealed class CodexExecutor : IAgentExecutor
 
         foreach (var setting in settings)
         {
-            if (config.ContainsKey(setting.Name)) continue;
+            if (!setting.IsOverride && config.ContainsKey(setting.Name)) continue;
             config[setting.Name] = setting.Value switch
             {
                 bool b => JsonValue.Create(b),
                 int i => JsonValue.Create(i),
+                long l => JsonValue.Create(l),
                 string str => JsonValue.Create(str),
                 _ => throw new ArgumentException($"Unsupported harness setting type {setting.Value.GetType().Name}."),
             };

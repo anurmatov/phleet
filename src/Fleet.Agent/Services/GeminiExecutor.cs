@@ -51,6 +51,7 @@ public sealed class GeminiExecutor : IAgentExecutor
     private readonly ILogger<GeminiExecutor> _logger;
     private readonly UsageReporter? _usage;
     private readonly Func<ProcessStartInfo, Process?> _processStarter;
+    private readonly AgentHarness _harness;
     private readonly ProviderSessionFile _sessionFile;
 
     private readonly SemaphoreSlim _turnLock = new(1, 1);
@@ -92,8 +93,9 @@ public sealed class GeminiExecutor : IAgentExecutor
         IOptions<AgentOptions> config,
         PromptBuilder promptBuilder,
         ILogger<GeminiExecutor> logger,
-        UsageReporter? usage = null)
-        : this(config, promptBuilder, logger, Process.Start, usage)
+        UsageReporter? usage = null,
+        AgentHarness? harness = null)
+        : this(config, promptBuilder, logger, Process.Start, usage, harness)
     {
     }
 
@@ -102,13 +104,15 @@ public sealed class GeminiExecutor : IAgentExecutor
         PromptBuilder promptBuilder,
         ILogger<GeminiExecutor> logger,
         Func<ProcessStartInfo, Process?> processStarter,
-        UsageReporter? usage = null)
+        UsageReporter? usage = null,
+        AgentHarness? harness = null)
     {
         _config = config.Value;
         _promptBuilder = promptBuilder;
         _logger = logger;
         _processStarter = processStarter;
         _usage = usage;
+        _harness = harness ?? new AgentHarness(_config, Environment.GetEnvironmentVariable, logger);
         _sessionFile = new ProviderSessionFile(
             _config.WorkDir, AgentProviders.Gemini, ProviderSessionFile.Cloud, logger);
     }
@@ -548,7 +552,7 @@ public sealed class GeminiExecutor : IAgentExecutor
         }
     }
 
-    private void StartProcess()
+    internal ProcessStartInfo BuildStartInfo()
     {
         var psi = new ProcessStartInfo
         {
@@ -562,13 +566,22 @@ public sealed class GeminiExecutor : IAgentExecutor
         };
         psi.ArgumentList.Add("acp");
         psi.ArgumentList.Add("--dangerously-skip-permissions");
+        foreach (var arg in _harness.Plan?.GeminiArgs ?? [])
+            psi.ArgumentList.Add(arg);
 
         psi.Environment[DisableAutoUpdateVariable] = "true";
         // Subscription mode never falls back to API-key billing.
         psi.Environment.Remove("GEMINI_API_KEY");
         psi.Environment.Remove("GOOGLE_API_KEY");
+        foreach (var (name, value) in _harness.Plan?.GeminiEnv ?? [])
+            psi.Environment[name] = value;
 
-        var process = _processStarter(psi)
+        return psi;
+    }
+
+    private void StartProcess()
+    {
+        var process = _processStarter(BuildStartInfo())
             ?? throw new InvalidOperationException($"Failed to start '{CliBin} acp'.");
 
         _process = process;

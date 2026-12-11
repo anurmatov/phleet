@@ -253,16 +253,30 @@ public sealed class EffectiveHarnessEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AStoredValueTheAllowlistRefuses_IsServedAsIgnored_OnTheModeDefaults()
+    public async Task AStoredValueWithInvalidSyntax_IsServedAsIgnored_OnTheModeDefaults()
     {
-        await SeedAsync(NewAgent("codex-local", "web_search = \"live\""));
+        await SeedAsync(NewAgent("codex-local", "not valid syntax"));
 
         var served = await GetAsync();
 
         Assert.Equal(HttpStatusCode.OK, (await _client.GetAsync(Get)).StatusCode);
         Assert.Equal("ignored", served.GetProperty("extra").GetProperty("state").GetString());
-        Assert.Contains("cannot enable web search in local mode", served.GetProperty("extra").GetProperty("reason").GetString());
+        Assert.Contains("expected 'key = value'", served.GetProperty("extra").GetProperty("reason").GetString());
         Assert.Equal("disabled", served.GetProperty("codex").GetProperty("threadConfig").GetProperty("web_search").GetString());
+    }
+
+    [Fact]
+    public async Task Gemini_ServesArgsAndEnv()
+    {
+        await SeedAsync(NewAgent("gemini", "--disable-telemetry\nAGY_CUSTOM=1"));
+
+        var served = await GetAsync();
+
+        Assert.Equal("gemini", served.GetProperty("provider").GetString());
+        Assert.Equal(["--disable-telemetry"], served.GetProperty("gemini").GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToArray());
+        var env = served.GetProperty("gemini").GetProperty("env").EnumerateArray()
+            .ToDictionary(e => e.GetProperty("name").GetString()!, e => e.GetProperty("value").GetString());
+        Assert.Equal("1", env["AGY_CUSTOM"]);
     }
 
     [Fact]
@@ -273,8 +287,7 @@ public sealed class EffectiveHarnessEndpointTests : IAsyncLifetime
 
     [Theory]
     [InlineData("pi")]
-    [InlineData("gemini")]
-    public async Task PiAndGemini_Are404UnsupportedProvider(string config)
+    public async Task UnknownProvider_Is404UnsupportedProvider(string config)
     {
         await SeedAsync(NewAgent(config));
 

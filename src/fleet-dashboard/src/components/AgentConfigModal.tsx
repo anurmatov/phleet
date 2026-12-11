@@ -248,7 +248,7 @@ export default function AgentConfigModal({
                     <input type="checkbox" checked={configEdits.autoMemoryEnabled} onChange={e => onEditsChange({ autoMemoryEnabled: e.target.checked })} />
                   </div>
                   )}
-                  {(isClaude || isCodex) && <EffectiveHarnessView agentName={agentName} refreshKey={saveCount} />}
+                  {(isClaude || isCodex || provider === 'gemini') && <EffectiveHarnessView agentName={agentName} refreshKey={saveCount} />}
                 </SectionPanel>
                 <SectionPanel {...panel('instructions')}>
                   <div className="config-section-label">Instructions</div>
@@ -518,10 +518,10 @@ export default function AgentConfigModal({
                     </label>
                     <FieldHint>Grants the agent access to the host Docker daemon — required for agents that manage containers. Leave off unless the agent needs Docker access (grants host-root).</FieldHint>
                   </div>
-                  {(isClaude || isCodex) && (
+                  {(isClaude || isCodex || provider === 'gemini') && (
                   <div className="config-field">
-                    <label className="config-label">Extra harness settings <span className="config-provider-badge">Claude + Codex</span></label>
-                    <FieldHint>Overrides the per-mode harness defaults shown in Model &amp; runtime → Effective settings. Allowlisted settings only, one per line; anything else is refused on save with the line and the reason. <strong>Takes effect on reprovision.</strong> See <code>docs/providers/harness-defaults.md</code>.</FieldHint>
+                    <label className="config-label">Extra harness settings</label>
+                    <FieldHint>Extra provider parameters passed straight through (one per line). Codex: <code>key = value</code>. Claude / Gemini: <code>--flag [value]</code>, <code>NAME=value</code> (Claude also supports <code>!--flag</code> to remove a default flag). <strong>Takes effect on reprovision.</strong></FieldHint>
                     <textarea className="config-textarea config-textarea-mono" value={configEdits.harnessExtra} onChange={e => onEditsChange({ harnessExtra: e.target.value })} placeholder={harnessExtraPlaceholder(provider)} rows={4} spellCheck={false} />
                     {harnessExtraError && <div className="config-feedback config-feedback-error">{harnessExtraError}</div>}
                   </div>

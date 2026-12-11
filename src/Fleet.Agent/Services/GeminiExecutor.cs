@@ -863,7 +863,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                 if (line is null)
                     break;
                 if (!string.IsNullOrWhiteSpace(line))
-                    _logger.LogDebug("[agy acp stderr] {Line}", MediaToolDisplay.Line(line));
+                    _logger.LogDebug("[agy acp stderr] {Line}", line);
             }
         }
         catch (OperationCanceledException) { }
@@ -982,9 +982,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                 // ACP titles may contain arguments; only the tool name goes to client progress.
                 var name = update["name"]?.GetValue<string>();
                 var toolName = string.IsNullOrWhiteSpace(name) ? "tool" : name;
-                // A multipart send_message shows a placeholder, decided before anything is built
-                // from its arguments or its title (#660).
-                var toolArgs = MediaToolDisplay.IsSensitiveAcpToolCall(update) ? MediaToolDisplay.Placeholder : FormatToolArgs(update);
+                var toolArgs = FormatToolArgs(update);
 
                 string? narration = null;
                 if (segmentText.Length > 0)

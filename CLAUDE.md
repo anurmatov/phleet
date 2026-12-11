@@ -432,22 +432,20 @@ When bumping a provider CLI, change every active install pin in the same commit,
 `TurnRun` builds the footer from tool-use events; Gemini returns usage stats, not a separate tool list.
 Neither setting disables structured tool progress: Gemini uses the supplied nonblank name or `tool`, never the ACP title.
 
-## Telegram photos in `send_message` (#660)
+## Telegram files and photos in `send_message`
 
-The shared `fleet-telegram` `send_message` takes optional ordered `parts` in place of `text`: one
-call, one `{"type":"file","kind":"photo","file_b64":"…"}` (PNG or JPEG, at most 262144 decoded
-bytes) and up to seven `{"type":"text","text":"…"}` (4096 UTF-16 units in total), a decimal-string
-`chat_id`, no `text`, `parse_mode` or `reply_to_message_id`. It needs the agent's own bot, the exact
-enabled `mcp__fleet-telegram__send_message` grant (wildcards do not count) and the chat on the
-agent's live allowlist, checked with the orchestrator right before the send. The result is one rich
-message (`message_id`), `telegram_rejected` or `delivery_unknown`; nothing is resent. Executors show a
-`send_message` call with `parts`, or with arguments that cannot be parsed, as
-`{"arguments":"[redacted]"}` in logs, tool lines and the final tool block (`MediaToolDisplay`).
+The shared `fleet-telegram` `send_message` tool accepts optional `file_url` and `file_type`
+(`auto`, `photo`, or `document`) to send photos (up to 10 MiB) or documents (up to 50 MiB) fetched
+directly from internal MinIO (`Minio:Endpoint`, default `http://fleet-minio:9000`). Accepts MinIO
+keys (`share/agent/file.png` or `fleet/share/agent/file.png`), internal MinIO URLs, or the
+configured `Minio:PublicUrl`; arbitrary external URLs, redirects, and path traversal are rejected.
+Captions up to 1024 characters are attached to the photo/document; longer text is sent as a
+follow-up message. Authorization uses the standard `fleet-telegram` `AgentToolAuthorization` grants.
 
 The agent-local `send_media` tool (listener on `127.0.0.1:8092`, outbox, private IPC) is retired.
 `local-media` stays a reserved MCP server name: `prepare config` (Codex, Gemini) and `ClaudeExecutor`
 (an owner-only copy of `.mcp.json`) drop it in any case, and a stale `mcp__local-media__send_media`
-grant does nothing, `send_message` access included.
+grant does nothing.
 
 ## Telegram Reply Metadata
 

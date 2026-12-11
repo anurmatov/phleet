@@ -1,7 +1,5 @@
 using Fleet.Shared.Journal;
-using Fleet.Telegram.Media;
 using Telegram.Bot;
-using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 
@@ -21,10 +19,6 @@ namespace Fleet.Telegram.Services;
 /// <para>
 /// Recording only observes. Each method makes exactly the request the tools made before it
 /// existed, and nothing recorded here can fail or delay a send.
-/// </para>
-/// <para>
-/// <see cref="SendRichMediaUnrecordedAsync"/> (#660) is the exception: a <c>send_message</c> call with
-/// <c>parts</c> carries text and photo bytes that no receipt keeps, and it is one request, made once.
 /// </para>
 /// </remarks>
 public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvider? time = null)
@@ -83,57 +77,41 @@ public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvi
         ITelegramBotClient fallbackClient, long chatId, string text, ParseMode? parseMode, CancellationToken ct) =>
         fallbackClient.SendMessage(chatId, text, parseMode: parseMode ?? default, cancellationToken: ct);
 
-    /// <summary>The longest one rich-media send may take before its outcome is <c>delivery_unknown</c>.</summary>
-    public static readonly TimeSpan RichMediaDeadline = TimeSpan.FromSeconds(30);
-
-    /// <summary>
-    /// One <c>sendRichMessage</c> (#660) from the agent's own bot: a paragraph block per text part and one
-    /// embedded photo block, in order, the photo uploaded in the same multipart request (<c>attach://</c>).
-    /// <b>Never recorded</b>: no receipt carries a mixed payload.
-    /// </summary>
-    /// <param name="singleAttemptClient">
-    /// From <see cref="BotClientFactory.GetOwnSingleAttemptClient"/>: SDK retries off, so a 429 is this one
-    /// request and nothing else. No fallback, chunking, notifier or second request follows any outcome.
-    /// </param>
-    /// <returns>
-    /// <see cref="RichMediaSend.Sent"/> with the message id only for a response for the same chat carrying
-    /// the expected blocks in order; <see cref="RichMediaSend.TelegramRejected"/> when the Bot API answered
-    /// an error code 400–599; <see cref="RichMediaSend.DeliveryUnknown"/> for transport loss, the deadline,
-    /// cancellation or any other response.
-    /// </returns>
-    public async Task<RichMediaSend> SendRichMediaUnrecordedAsync(
-        ITelegramBotClient singleAttemptClient, long chatId, RichMessageParts parts, CancellationToken ct)
+    /// <summary><c>sendPhoto</c> from the call's own bot. The accepted message is recorded.</summary>
+    public async Task<Message> SendPhotoAsync(
+        ToolSendCall call, long chatId, InputFile photo, string? caption, ParseMode? parseMode,
+        ReplyParameters? replyParameters, CancellationToken ct)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(RichMediaDeadline);
-
-        Message sent;
-        try
-        {
-            sent = await singleAttemptClient.SendRichMessage(chatId, parts.ToInputRichMessage(),
-                cancellationToken: deadline.Token);
-        }
-        catch (ApiRequestException e) when (e.ErrorCode is >= 400 and <= 599)
-        {
-            return new RichMediaSend(RichMediaSend.TelegramRejected, null, e.ErrorCode);
-        }
-        catch (Exception)
-        {
-            return new RichMediaSend(RichMediaSend.DeliveryUnknown, null, null);
-        }
-
-        return parts.IsDeliveredAs(sent, chatId)
-            ? new RichMediaSend(RichMediaSend.Sent, sent.Id, null)
-            : new RichMediaSend(RichMediaSend.DeliveryUnknown, null, null);
+        var sent = await call.Client.SendPhoto(chatId, photo, caption: caption, parseMode: parseMode ?? default,
+            replyParameters: replyParameters, cancellationToken: ct);
+        call.Record(chatId, sent, caption,
+            parseMode == ParseMode.Html ? ToolSendTextFormats.Html : ToolSendTextFormats.Plain);
+        return sent;
     }
-}
 
-/// <summary>What one rich-media send came to. <paramref name="ErrorCode"/> is the Bot API's, for logs only.</summary>
-public sealed record RichMediaSend(string Outcome, int? MessageId, int? ErrorCode)
-{
-    public const string Sent = "sent";
-    public const string TelegramRejected = "telegram_rejected";
-    public const string DeliveryUnknown = "delivery_unknown";
+    /// <summary><c>sendDocument</c> from the call's own bot. The accepted message is recorded.</summary>
+    public async Task<Message> SendDocumentAsync(
+        ToolSendCall call, long chatId, InputFile document, string? caption, ParseMode? parseMode,
+        ReplyParameters? replyParameters, CancellationToken ct)
+    {
+        var sent = await call.Client.SendDocument(chatId, document, caption: caption, parseMode: parseMode ?? default,
+            replyParameters: replyParameters, cancellationToken: ct);
+        call.Record(chatId, sent, caption,
+            parseMode == ParseMode.Html ? ToolSendTextFormats.Html : ToolSendTextFormats.Plain);
+        return sent;
+    }
+
+    /// <summary><c>sendPhoto</c> from the notifier fallback bot. Never recorded.</summary>
+    public Task<Message> SendPhotoUnrecordedAsync(
+        ITelegramBotClient fallbackClient, long chatId, InputFile photo, string? caption, ParseMode? parseMode,
+        CancellationToken ct) =>
+        fallbackClient.SendPhoto(chatId, photo, caption: caption, parseMode: parseMode ?? default, cancellationToken: ct);
+
+    /// <summary><c>sendDocument</c> from the notifier fallback bot. Never recorded.</summary>
+    public Task<Message> SendDocumentUnrecordedAsync(
+        ITelegramBotClient fallbackClient, long chatId, InputFile document, string? caption, ParseMode? parseMode,
+        CancellationToken ct) =>
+        fallbackClient.SendDocument(chatId, document, caption: caption, parseMode: parseMode ?? default, cancellationToken: ct);
 }
 
 /// <summary>

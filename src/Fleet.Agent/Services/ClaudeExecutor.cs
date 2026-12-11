@@ -1119,7 +1119,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
                 }
                 catch (JsonException ex)
                 {
-                    _logger.LogDebug("Skipping non-JSON stdout line: {Line} ({Error})", MediaToolDisplay.Line(line), ex.Message);
+                    _logger.LogDebug("Skipping non-JSON stdout line: {Line} ({Error})", line, ex.Message);
                     return ValueTask.CompletedTask;
                 }
 
@@ -1211,7 +1211,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
 
         // Read stderr in background for logging (lives for process lifetime)
         _ = ProviderChildProcess.PumpStderr(
-            _process.StandardError, line => _logger.LogWarning("[claude stderr] {Line}", MediaToolDisplay.Line(line)));
+            _process.StandardError, line => _logger.LogWarning("[claude stderr] {Line}", line));
 
         // Start continuous stdout reader — all NDJSON events flow through the channel
         // so stale between-turn events never corrupt the next turn's read loop.
@@ -1807,18 +1807,14 @@ public sealed class ClaudeExecutor : IAgentExecutor
             foreach (var toolUse in toolUses)
             {
                 // The arguments in full: what is shown of them is cut where it is shown
-                // (AgentOptions.ToolArgsTruncateLength). Only the log line is cut here. A
-                // multipart send_message shows a placeholder instead, decided before either (#660).
+                // (AgentOptions.ToolArgsTruncateLength). Only the log line is cut here.
                 var argsJson = toolUse.Input is not null ? JsonSerializer.Serialize(toolUse.Input, ToolArgsJson) : "{}";
-                var redacted = MediaToolDisplay.IsSharedSendMessage(toolUse.Name) && MediaToolDisplay.IsSensitiveArguments(argsJson);
-                if (redacted)
-                    argsJson = MediaToolDisplay.Placeholder;
                 self._logger.LogInformation("Tool call: {ToolName}({Args})", toolUse.Name ?? "unknown", TruncateText(argsJson, 500));
 
                 calls.Add(new AgentProgress
                 {
                     IsSignificant = true,
-                    Summary = DescribeToolUse(toolUse.Name ?? "unknown", redacted ? null : toolUse.Input),
+                    Summary = DescribeToolUse(toolUse.Name ?? "unknown", toolUse.Input),
                     EventType = evt.Type,
                     ToolName = toolUse.Name,
                     ToolArgs = argsJson,

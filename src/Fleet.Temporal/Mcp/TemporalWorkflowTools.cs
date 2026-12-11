@@ -6,6 +6,7 @@ using Fleet.Temporal.Engine;
 using ModelContextProtocol.Server;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Client;
+using Fleet.Shared;
 using Fleet.Shared.Mcp;
 
 namespace Fleet.Temporal.Mcp;
@@ -48,6 +49,19 @@ public sealed class TemporalWorkflowTools(
     /// half that was not updated (#280).
     /// </summary>
     private static bool IsCeoOnlySignal(string signalName) => CeoGateSignals.IsReserved(signalName);
+
+    /// <summary>
+    /// The workflow types an agent may put on a schedule (#670): the seeded self-delegation types,
+    /// whose only delegation target is <c>input.TargetAgent</c>. Every other type stays operator-only.
+    /// </summary>
+    private static readonly string[] AgentSchedulableWorkflowTypes = ["FireAndForgetTaskWorkflow", "TaskDelegationWorkflow"];
+
+    /// <summary>
+    /// Schedule memo key holding the agent that created the schedule (#670). Written only by
+    /// <see cref="CreateScheduleAsync"/>, from the verified caller and never from a tool argument.
+    /// Temporal sets a schedule's memo at creation and offers no update for it.
+    /// </summary>
+    internal const string ScheduleOwnerMemo = "FleetScheduleOwner";
 
     [McpServerTool(Name = "temporal_start_workflow")]
     [Description("Start a new Temporal workflow execution. Returns workflowId and runId. IMPORTANT: use 'input' (not 'args') to pass workflow arguments — 'args' is for temporal_signal_workflow only. Optional id_reuse_policy: allow_duplicate (default) or reject_duplicate.")]
@@ -613,7 +627,9 @@ public sealed class TemporalWorkflowTools(
     }
 
     [McpServerTool(Name = "temporal_create_schedule")]
-    [Description("Create a cron schedule that starts a workflow on the given cadence.")]
+    [Description("Create a cron schedule that starts a workflow on the given cadence. " +
+                 "An agent may schedule only FireAndForgetTaskWorkflow or TaskDelegationWorkflow with input TargetAgent equal to itself; " +
+                 "the schedule is recorded as owned by the calling agent.")]
     public async Task<string> CreateScheduleAsync(
         [Description("Unique schedule identifier (e.g. health-check-6h)")] string schedule_id,
         [Description("Registered workflow type name")] string workflow_type,
@@ -637,6 +653,30 @@ public sealed class TemporalWorkflowTools(
             }
         }
 
+        var caller = AgentCallerHttp.Of(httpContextAccessor);
+        Temporalio.Client.Schedules.ScheduleOptions? options = null;
+        if (caller.Kind == AgentCallerKind.Agent)
+        {
+            var refusal = AgentScheduleRefusal(caller.Name, workflow_type, inputObj as JsonElement?);
+            if (refusal is not null)
+            {
+                logger.LogWarning(
+                    "Blocked schedule create {ScheduleId}; caller={Caller}; reason={Reason}",
+                    schedule_id, caller.Name, refusal);
+                return $"Error: schedule not created because {refusal}. " +
+                       $"An agent may schedule only {string.Join(" or ", AgentSchedulableWorkflowTypes)} with input TargetAgent equal to itself.";
+            }
+
+            options = new Temporalio.Client.Schedules.ScheduleOptions
+            {
+                Memo = new Dictionary<string, object> { [ScheduleOwnerMemo] = caller.Name }
+            };
+        }
+        else if (caller.Kind != AgentCallerKind.Service)
+        {
+            return "Error: schedule not created because the caller identity is unresolved.";
+        }
+
         try
         {
             var client = await clientFactory.GetClientAsync(@namespace);
@@ -653,7 +693,8 @@ public sealed class TemporalWorkflowTools(
                     })
                 {
                     State = new Temporalio.Client.Schedules.ScheduleState { Note = note ?? string.Empty }
-                });
+                },
+                options);
 
             return JsonSerializer.Serialize(new
             {
@@ -743,15 +784,34 @@ public sealed class TemporalWorkflowTools(
     }
 
     [McpServerTool(Name = "temporal_delete_schedule")]
-    [Description("Delete a schedule. Does not affect already-running workflow executions.")]
+    [Description("Delete a schedule. Does not affect already-running workflow executions. " +
+                 "An agent may delete only a schedule recorded as owned by itself; other schedules are operator-managed.")]
     public async Task<string> DeleteScheduleAsync(
         [Description("Schedule ID to delete")] string schedule_id,
         [Description("Temporal namespace. Default: fleet.")] string @namespace = DefaultNamespace)
     {
+        var caller = AgentCallerHttp.Of(httpContextAccessor);
+        if (caller.Kind is not (AgentCallerKind.Agent or AgentCallerKind.Service))
+            return "Error: schedule not deleted because the caller identity is unresolved.";
+
         try
         {
             var client = await clientFactory.GetClientAsync(@namespace);
             var handle = client.GetScheduleHandle(schedule_id);
+
+            if (caller.Kind == AgentCallerKind.Agent)
+            {
+                var owner = await ReadScheduleOwnerAsync(await handle.DescribeAsync());
+                if (!string.Equals(owner, caller.Name, StringComparison.Ordinal))
+                {
+                    logger.LogWarning(
+                        "Blocked schedule delete {ScheduleId}; caller={Caller}; owner={Owner}",
+                        schedule_id, caller.Name, owner ?? "none");
+                    return $"Error: schedule '{schedule_id}' not deleted because it is not recorded as owned by the calling agent. " +
+                           "Schedules without a trusted owner are operator-managed.";
+                }
+            }
+
             await handle.DeleteAsync();
 
             return JsonSerializer.Serialize(new
@@ -814,6 +874,44 @@ public sealed class TemporalWorkflowTools(
         catch (Exception ex)
         {
             return $"Error submitting memory request: {ex.Message}";
+        }
+    }
+
+    /// <summary>
+    /// Why an agent may not create this schedule, or null when it may: the type must be a
+    /// self-delegation type and the input must name exactly one <c>TargetAgent</c> (matched without
+    /// case, as the engine resolves it), equal to the caller.
+    /// </summary>
+    private static string? AgentScheduleRefusal(string caller, string workflowType, JsonElement? input)
+    {
+        if (!AgentSchedulableWorkflowTypes.Contains(workflowType, StringComparer.Ordinal))
+            return $"workflow type '{workflowType}' is not a self-delegation type";
+        if (input is not { ValueKind: JsonValueKind.Object } value)
+            return "input must be a JSON object";
+
+        var targets = value.EnumerateObject()
+            .Where(p => string.Equals(p.Name, "TargetAgent", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (targets.Count != 1 || targets[0].Value.ValueKind != JsonValueKind.String)
+            return "input must carry exactly one string TargetAgent";
+        if (!string.Equals(targets[0].Value.GetString(), caller, StringComparison.Ordinal))
+            return "TargetAgent is not the calling agent";
+        return null;
+    }
+
+    /// <summary>The recorded owner, or null when the memo is missing or not a nonblank string.</summary>
+    private static async Task<string?> ReadScheduleOwnerAsync(Temporalio.Client.Schedules.ScheduleDescription description)
+    {
+        if (description.Memo is null || !description.Memo.TryGetValue(ScheduleOwnerMemo, out var raw))
+            return null;
+        try
+        {
+            var owner = await raw.ToValueAsync<string>();
+            return string.IsNullOrWhiteSpace(owner) ? null : owner;
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 

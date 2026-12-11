@@ -1,8 +1,10 @@
 import asyncio
 import importlib
+import io
 import sys
 
 import pytest
+from fastapi import HTTPException, UploadFile
 
 # Synthetic terms only — never commit real project or product vocabulary.
 GLOSSARY = "Zyntharo, Quillbase"
@@ -34,8 +36,8 @@ class RecordingModel:
 
 
 class FakeUpload:
-    async def read(self):
-        return b"fake-audio-bytes"
+    async def read(self, size):
+        return b"fake-audio-bytes"[:size]
 
 
 def load_app(monkeypatch, hotwords_env):
@@ -151,3 +153,24 @@ def test_transcribe_response_does_not_echo_the_glossary(monkeypatch):
 
     assert set(response) == {"text", "language"}
     assert GLOSSARY not in repr(response)
+
+
+@pytest.mark.parametrize("length", [16, 64])
+def test_transcribe_bounds_upload_read_and_rejects_oversize(monkeypatch, length):
+    monkeypatch.setenv("WHISPER_MAX_UPLOAD_BYTES", "16")
+    app_module = load_app(monkeypatch, None)
+    payload = io.BytesIO(b"a" * length)
+    upload = UploadFile(payload)
+    calls = []
+    monkeypatch.setattr(app_module, "_transcribe_sync", calls.append)
+
+    if length == 16:
+        asyncio.run(app_module.transcribe(upload))
+        assert calls == [b"a" * 16]
+        assert payload.tell() == 16
+    else:
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(app_module.transcribe(upload))
+        assert error.value.status_code == 413
+        assert calls == []
+        assert payload.tell() == 17

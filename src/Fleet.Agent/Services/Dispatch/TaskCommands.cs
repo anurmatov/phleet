@@ -33,7 +33,9 @@ internal sealed class TaskCommands(
 
     internal async Task HandleStop(long chatId)
     {
-        _logger.LogWarning("/stop received in chat {ChatId} — cancelling all tasks and clearing all sessions", chatId);
+        _logger.LogWarning("/stop received in chat {ChatId} — clearing queue, cancelling all tasks, and clearing all sessions", chatId);
+
+        _host.ClearQueue();
 
         foreach (var (_, state) in _chatTasks)
         {

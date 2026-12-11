@@ -18,6 +18,7 @@ internal sealed class TelegramMessageIntake(
     ITelegramShell shell,
     AgentOptions agentConfig,
     TelegramOptions telegramConfig,
+    AllowlistHolder allowlist,
     VoiceTranscriptionService voiceTranscription,
     TtsService tts,
     TurnBindingPublisher? turnBindings,
@@ -26,6 +27,7 @@ internal sealed class TelegramMessageIntake(
 {
     private readonly AgentOptions _agentConfig = agentConfig;
     private readonly TelegramOptions _telegramConfig = telegramConfig;
+    private readonly AllowlistHolder _allowlist = allowlist;
     private readonly VoiceTranscriptionService _voiceTranscription = voiceTranscription;
     private readonly TtsService _tts = tts;
     private readonly TurnBindingPublisher? _turnBindings = turnBindings;
@@ -59,12 +61,26 @@ internal sealed class TelegramMessageIntake(
 
         if (!isMediaAttachment && string.IsNullOrEmpty(message.Text)) return;
 
+        var chatId = message.Chat.Id;
+        var isGroupChat = message.Chat.Type is ChatType.Group or ChatType.Supergroup;
+        var userId = message.From?.Id ?? 0;
+        var isAuthorized = isGroupChat
+            ? _allowlist.IsGroupAllowed(chatId)
+            : _allowlist.IsUserAllowed(userId);
+
+        // Unauthorized group messages can be dropped immediately before any downloads, TTS, or Whisper calls.
+        if (!isAuthorized && isGroupChat)
+        {
+            _logger.LogWarning("Message from unauthorized group {ChatId}", chatId);
+            return;
+        }
+
         // TTS trigger: /tts command as a reply to any message → synthesize and send replied-to message as voice.
         // A spoken bubble is content, not a command — and this branch returns, so letting one
         // in here would swallow the message before transcription ever runs. Video notes carry
         // no caption today, so including them changes nothing now and keeps it that way if
         // that ever changes.
-        if (_tts.IsEnabled && !isSpokenMessage
+        if (isAuthorized && _tts.IsEnabled && !isSpokenMessage
             && text.Equals("/tts", StringComparison.OrdinalIgnoreCase)
             && message.ReplyToMessage is { } replied)
         {
@@ -102,12 +118,10 @@ internal sealed class TelegramMessageIntake(
             return;
         }
 
-        var chatId = message.Chat.Id;
-        var isGroupChat = message.Chat.Type is ChatType.Group or ChatType.Supergroup;
-
-        // Download photo if present (largest available size, with size check and one retry)
+        // Download photo if present (only for authorized chats/users; unauthorized DMs still
+        // continue to MessageRouter with text so access requests work without downloading media)
         MessageImage? downloadedImage = null;
-        if (isPhoto)
+        if (isAuthorized && isPhoto)
         {
             var largest = message.Photo!.OrderByDescending(p => p.FileSize ?? 0).First();
             downloadedImage = await DownloadPhotoAsync(largest, chatId, message.MessageId, photoIndex: 1);
@@ -117,7 +131,7 @@ internal sealed class TelegramMessageIntake(
         // result (persistence off, oversize, or download failure) is never fatal — the
         // message still reaches the agent with its caption or placeholder below.
         MediaDownloadResult? downloadedMedia = null;
-        if (media is not null)
+        if (isAuthorized && media is not null)
             downloadedMedia = await shell.DownloadHelper.DownloadMediaAsync(media, chatId, message.MessageId, index: 1);
 
         var downloadedDocument = downloadedMedia?.Document;
@@ -129,7 +143,7 @@ internal sealed class TelegramMessageIntake(
         string? transcript = null;
 
         // Transcribe voice messages and video notes if the whisper service is configured
-        if (isSpokenMessage && _voiceTranscription.IsEnabled)
+        if (isAuthorized && isSpokenMessage && _voiceTranscription.IsEnabled)
         {
             try
             {

@@ -134,6 +134,12 @@ public sealed class CallerAuthenticator : IDisposable
         // Digests, so the comparison is fixed-time and the lengths compared are always equal.
         && CryptographicOperations.FixedTimeEquals(Digest(presented), _serviceTokenDigest);
 
+    /// <summary>Constant-time comparison of two secret tokens via SHA-256 digests (no length leak).</summary>
+    public static bool TokenEquals(string? presented, string? expected) =>
+        !string.IsNullOrEmpty(presented)
+        && !string.IsNullOrEmpty(expected)
+        && CryptographicOperations.FixedTimeEquals(Digest(presented), Digest(expected));
+
     /// <summary>Resolve the caller from the two header values that can carry a credential.</summary>
     /// <exception cref="AuthStoreUnavailableException">The lookup could not complete. Never a pass.</exception>
     /// <exception cref="AuthBusyException">The budget for unverified credentials is spent.</exception>

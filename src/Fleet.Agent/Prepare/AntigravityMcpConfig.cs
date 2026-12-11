@@ -11,8 +11,8 @@ namespace Fleet.Agent.Prepare;
 /// <remarks>
 /// <para>The CLI reads MCP servers only from this file; it does not discover <c>.mcp.json</c>. A
 /// server with a <c>url</c> is a Streamable HTTP server and keeps its <c>headers</c>; a server with
-/// a <c>command</c> is a stdio server and keeps <c>args</c> and <c>env</c>. Nothing else is copied:
-/// the CLI drops a server that carries a key it does not know (<c>type</c>, for one).</para>
+/// a <c>command</c> is a stdio server and keeps <c>args</c> and <c>env</c>. Other input keys are not
+/// copied. The CLI drops a server that carries a key it does not know (<c>type</c>, for one).</para>
 /// <para>The pinned CLI sends the configured headers on every MCP request
 /// (<c>docs/evidence/antigravity-cli-1.5.14.md</c>). A server with headers is still left out when
 /// the orchestrator did not say so (<c>Agent.McpHeaderSupport</c>): an authenticated server is
@@ -36,7 +36,7 @@ public static class AntigravityMcpConfig
     /// gets one line per server left out. Throws when the file cannot be read as an object with an
     /// <c>mcpServers</c> object; the caller then writes a file without servers.
     /// </summary>
-    public static Result Build(byte[]? mcpJson, bool mcpHeaderSupport, Action<string> warn)
+    public static Result Build(byte[]? mcpJson, IReadOnlyList<string> allowedTools, bool mcpHeaderSupport, Action<string> warn)
     {
         var servers = new JsonObject();
         if (mcpJson is not null)
@@ -50,6 +50,9 @@ public static class AntigravityMcpConfig
                 }
                 : throw new InvalidOperationException(".mcp.json is not an object");
 
+            var prefixes = declared.Select(server => Prefix(server.Key)).ToArray();
+            var unambiguous = allowedTools.Where(tool => prefixes.Count(prefix =>
+                tool.StartsWith(prefix, StringComparison.Ordinal)) == 1).ToArray();
             foreach (var (name, value) in declared)
             {
                 if (value is not JsonObject config)
@@ -58,13 +61,23 @@ public static class AntigravityMcpConfig
                     continue;
                 }
 
-                if (Translate(name, config, mcpHeaderSupport, warn) is { } server)
+                var prefix = Prefix(name);
+                var enabled = unambiguous.Where(tool => tool.Length > prefix.Length &&
+                        tool.StartsWith(prefix, StringComparison.Ordinal))
+                    .Select(tool => tool[prefix.Length..]).Distinct(StringComparer.Ordinal).ToArray();
+                // Omit zero-grant servers rather than relying on the CLI's handling of an empty filter.
+                if (enabled.Length > 0 && Translate(name, config, mcpHeaderSupport, warn) is { } server)
+                {
+                    server["enabledTools"] = new JsonArray(enabled.Select(tool => (JsonNode)tool).ToArray());
                     servers[name] = server;
+                }
             }
         }
 
         return new Result(new JsonObject { ["mcpServers"] = servers }.ToJsonString(Indented) + "\n", servers.Count);
     }
+
+    private static string Prefix(string server) => $"mcp__{server}__";
 
     private static JsonObject? Translate(string name, JsonObject config, bool mcpHeaderSupport, Action<string> warn)
     {

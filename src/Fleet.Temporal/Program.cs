@@ -76,13 +76,6 @@ builder.Services.AddHttpClient("orchestrator", (sp, client) =>
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 
-// HTTP client for deterministic GitHub PR/CI activities
-builder.Services.AddHttpClient(GitHubPrActivity.HttpClientName, (sp, client) =>
-{
-    var opts = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<TemporalBridgeOptions>>().Value;
-    GitHubPrActivity.ConfigureHttpClient(client, opts.GitHubToken);
-});
-
 // Who is calling: an agent by its identity token, held to the tools it is granted (read from the
 // orchestrator). "Is this the CTO" is decided by that, never by the URL. See docs/agent-identity.md.
 builder.Services.AddAgentIdentityFromOrchestrator(builder.Configuration);
@@ -165,7 +158,6 @@ foreach (var @namespace in configuredNamespaces)
         .AddScopedActivities<LoadWorkflowConfigActivity>()
         .AddScopedActivities<LoadAgentBudgetActivity>()
         .AddScopedActivities<CheckWorkflowStatusActivity>()
-        .AddScopedActivities<GitHubPrActivity>()
         .AddWorkflow<UniversalWorkflow>()
         .AddWorkflow<ConsensusReviewWorkflow>()
         .AddWorkflow<AuthTokenRefreshWorkflow>()

@@ -452,7 +452,6 @@ public class UniversalWorkflow
                 SleepStep s                                            => await ExecuteSleepAsync(s),
                 SignalWorkflowStep s                                   => await ExecuteSignalWorkflowAsync(s),
                 FailStep s                                             => await ExecuteFailAsync(s),
-                GitHubPrStep s                                         => await ExecuteGitHubPrAsync(s),
                 _                                                      => throw new InvalidOperationException(
                                                                               $"Unknown step type: {step.GetType().Name}")
             };
@@ -1603,74 +1602,6 @@ public class UniversalWorkflow
             {
                 StartToCloseTimeout = TimeSpan.FromSeconds(step.TimeoutSeconds + 5)
             });
-
-        if (step.OutputVar != null) SetVar(step.OutputVar, result);
-        return result;
-    }
-
-    private async Task<object?> ExecuteGitHubPrAsync(GitHubPrStep step)
-    {
-        var action = step.Action.Trim().ToLowerInvariant();
-        var repo = _template.ResolveString(step.Repo);
-
-        var options = new ActivityOptions
-        {
-            StartToCloseTimeout = TimeSpan.FromSeconds(45),
-            RetryPolicy = new()
-            {
-                InitialInterval = TimeSpan.FromSeconds(5),
-                BackoffCoefficient = 2.0f,
-                MaximumInterval = TimeSpan.FromSeconds(60),
-                MaximumAttempts = 5,
-            },
-        };
-
-        object? result;
-        switch (action)
-        {
-            case "check_status":
-            {
-                var prNumStr = _template.ResolveString(step.PrNumber ?? "");
-                if (!int.TryParse(prNumStr.Trim(), out var prNumber) || prNumber <= 0)
-                    throw new ApplicationFailureException($"github_pr step '{step.Name ?? "(unnamed)"}': invalid prNumber '{prNumStr}'.", nonRetryable: true);
-
-                var snapshot = await Workflow.ExecuteActivityAsync<GitHubPrStatusSnapshot>(
-                    GitHubPrActivity.CheckPrStatusActivityName,
-                    [new GitHubPrRef(repo, prNumber)],
-                    options);
-                result = JsonSerializer.SerializeToElement(snapshot);
-                break;
-            }
-            case "merge":
-            {
-                var prNumStr = _template.ResolveString(step.PrNumber ?? "");
-                if (!int.TryParse(prNumStr.Trim(), out var prNumber) || prNumber <= 0)
-                    throw new ApplicationFailureException($"github_pr step '{step.Name ?? "(unnamed)"}': invalid prNumber '{prNumStr}'.", nonRetryable: true);
-                var headSha = _template.ResolveString(step.ExpectedHeadSha ?? "");
-                var commitTitle = step.CommitTitle is null ? null : _template.ResolveString(step.CommitTitle);
-
-                var merge = await Workflow.ExecuteActivityAsync<GitHubMergeResult>(
-                    GitHubPrActivity.MergePrActivityName,
-                    [new GitHubMergePrInput(repo, prNumber, headSha, step.MergeMethod, commitTitle)],
-                    options);
-                result = JsonSerializer.SerializeToElement(merge);
-                break;
-            }
-            case "issue_hash":
-            {
-                var issueNumStr = _template.ResolveString(step.IssueNumber ?? "");
-                if (!int.TryParse(issueNumStr.Trim(), out var issueNumber) || issueNumber <= 0)
-                    throw new ApplicationFailureException($"github_pr step '{step.Name ?? "(unnamed)"}': invalid issueNumber '{issueNumStr}'.", nonRetryable: true);
-
-                result = await Workflow.ExecuteActivityAsync<string>(
-                    GitHubPrActivity.GetIssueHashActivityName,
-                    [new GitHubIssueRef(repo, issueNumber)],
-                    options);
-                break;
-            }
-            default:
-                throw new ApplicationFailureException($"github_pr step '{step.Name ?? "(unnamed)"}': unsupported action '{step.Action}'.", nonRetryable: true);
-        }
 
         if (step.OutputVar != null) SetVar(step.OutputVar, result);
         return result;

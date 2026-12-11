@@ -27,7 +27,6 @@ using System.Text.Json.Serialization;
 [JsonDerivedType(typeof(SleepStep), "sleep")]
 [JsonDerivedType(typeof(SignalWorkflowStep), "signal_workflow")]
 [JsonDerivedType(typeof(FailStep), "fail")]
-[JsonDerivedType(typeof(GitHubPrStep), "github_pr")]
 public abstract record StepDefinition
 {
     /// <summary>Human-readable step name; also used as key when storing step output in vars.</summary>
@@ -410,33 +409,4 @@ public sealed record HttpRequestStep : StepDefinition
 
     /// <summary>Acceptable HTTP status codes (default [200]). Step fails if response code is not in this list.</summary>
     public int[]? ExpectedStatusCodes { get; init; }
-}
-
-/// <summary>
-/// Deterministic GitHub PR / CI / issue hash operation executed via <see cref="Activities.GitHubPrActivity"/>.
-/// Supports <c>action</c>: <c>"check_status"</c>, <c>"merge"</c>, or <c>"issue_hash"</c>.
-/// Runs with native Temporal retries on transient network/5xx/rate-limit errors, burning zero LLM tokens.
-/// </summary>
-public sealed record GitHubPrStep : StepDefinition
-{
-    /// <summary>Operation to run: <c>check_status</c>, <c>merge</c>, or <c>issue_hash</c>.</summary>
-    public required string Action { get; init; }
-
-    /// <summary>GitHub repo in <c>owner/name</c> form. Supports {{template}}.</summary>
-    public required string Repo { get; init; }
-
-    /// <summary>PR number (required for <c>check_status</c> and <c>merge</c>). Supports {{template}}.</summary>
-    public string? PrNumber { get; init; }
-
-    /// <summary>Issue number (required for <c>issue_hash</c>). Supports {{template}}.</summary>
-    public string? IssueNumber { get; init; }
-
-    /// <summary>Expected head commit SHA (required for <c>merge</c>). Supports {{template}}.</summary>
-    public string? ExpectedHeadSha { get; init; }
-
-    /// <summary>Merge method for <c>merge</c>: <c>squash</c> (default), <c>merge</c>, or <c>rebase</c>.</summary>
-    public string MergeMethod { get; init; } = "squash";
-
-    /// <summary>Optional commit title for <c>merge</c>. Supports {{template}}.</summary>
-    public string? CommitTitle { get; init; }
 }

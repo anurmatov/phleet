@@ -56,25 +56,10 @@ chat memory.
 - The instant the watched workflow reaches a terminal status, it wakes `TargetAgent` (defaulting to
   the configured CTO) with an **"Act on it now"** continuation turn containing
   `OnCompletedInstruction` (or `OnFailedInstruction`).
-- `UweDesignToPrWorkflow` automatically attaches a `ContinuationWorkflow` whenever
-  `DownstreamRepo` is provided.
+- `UweDesignToPrWorkflow` and `UwePrImplementationWorkflow` automatically trigger downstream
+  continuation whenever `DownstreamRepo` is provided.
 
-## 4. Compiled Deterministic GitHub/CI Activities (`github_pr` step)
-
-To eliminate flaky LLM shell-proxy turns (`ci_probe`, `verify_merge_status`, `verify_approved_body`),
-`GitHubPrActivity` provides compiled, retry-safe REST API activities exposed as the `github_pr` UWE
-step:
-
-- `action: "check_status"` — returns typed PR state, `HeadSha`, `Draft`, `CiState`
-  (`success|failure|pending|none`), `CheckCount`, and `FailingChecks`.
-- `action: "merge"` — atomic `ExpectedHeadSha`-pinned merge + authoritative readback verification
-  (`Outcome`: `merged|head_changed|not_mergeable|failed`).
-- `action: "issue_hash"` — deterministic lowercase hex SHA-256 of the GitHub issue body.
-
-Configure `TemporalBridge:GitHubToken` (env `TEMPORALBRIDGE__GITHUBTOKEN`, or fallback
-`GITHUB_TOKEN`) on `fleet-temporal-bridge`.
-
-## 5. Slimmed-Down `co-cto` Operating Principles
+## 4. Slimmed-Down `co-cto` Operating Principles
 
 Replace defensive prompt scar tissue (hardcoded workflow version allowlists, Temporal history
 crawling, epic grant rituals) with four concise rules:

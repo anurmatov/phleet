@@ -327,20 +327,6 @@ public sealed class GetUweReferenceTool
         - `expectedStatusCodes`: acceptable status codes (default [200]); step fails if response is not in list
         - Returns the response body as a string stored in `outputVar`
 
-        ### 16b. github_pr
-        Deterministic, Temporal-retryable GitHub REST API step (replaces LLM shell-proxy turns for PR/CI checks and merges).
-        ```json
-        {
-          "type": "github_pr",
-          "action": "check_status",
-          "repo": "{{input.Repo}}",
-          "prNumber": "{{vars.pr_number}}",
-          "outputVar": "pr_status"
-        }
-        ```
-        - `action` (required): `"check_status"` (returns `{State, Merged, Draft, HeadSha, CiState, CheckCount, FailingChecks}`), `"merge"` (head-pinned merge requiring `expectedHeadSha`, returns `{Merged, Outcome, MergeCommitSha, Message}` where `Outcome` is `merged|head_changed|not_mergeable|failed`), or `"issue_hash"` (requires `issueNumber`, returns lowercase SHA-256 of issue body).
-        - Uses `TemporalBridge:GitHubToken` (or `GITHUB_TOKEN`) and automatically retries transient 5xx/429/network errors up to 5 times.
-
         ### Autonomous Mode & Mid-Flight `go-autonomous`
         - Start any UWE delivery workflow (`UweDesignWorkflow`, `UweDesignToPrWorkflow`, `UwePrImplementationWorkflow`, `UweDocMaintenanceWorkflow`) with `"Autonomous": true` in its input to auto-resolve delivery gates (`design-approval`, `merge-approval`, `doc-review`, `human-review`, `acceptance-decision`) without pausing for a human.
         - Send the `go-autonomous` signal mid-flight (from the dashboard "Go Autonomous" button or by the configured CTO agent via `temporal_signal_workflow`) to wake any currently parked delivery gate and switch the rest of the run (and child workflows) into autonomous mode.

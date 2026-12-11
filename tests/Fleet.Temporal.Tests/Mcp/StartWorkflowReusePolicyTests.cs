@@ -57,7 +57,7 @@ public class StartWorkflowReusePolicyTests
         var http = Substitute.For<IHttpClientFactory>(); http.CreateClient("orchestrator").Returns(new HttpClient());
         var registry = new WorkflowTypeRegistry(http, Options.Create(new TemporalBridgeOptions()), NullLogger<WorkflowTypeRegistry>.Instance);
         var tool = new TemporalWorkflowTools(factory, registry, Substitute.For<CtoAgentConfigService>(), Substitute.For<IWorkflowGateStateReader>(),
-            Substitute.For<IEpicGrantDecisionForwarder>(), Substitute.For<IHttpContextAccessor>(), NullLogger<TemporalWorkflowTools>.Instance);
+            Substitute.For<IHttpContextAccessor>(), NullLogger<TemporalWorkflowTools>.Instance);
         return (tool, client);
     }
 }

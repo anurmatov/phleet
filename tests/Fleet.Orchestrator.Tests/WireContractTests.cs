@@ -189,26 +189,6 @@ public sealed class WireContractTests
         Assert.Equal(0, heartbeat.Journal.BindingFailed);
     }
 
-    [Fact]
-    public void A_delegated_approval_from_the_bridge_is_read_with_its_fields()
-    {
-        // The options EpicGrantEndpoints reads the body with.
-        var options = (JsonSerializerOptions)typeof(EpicGrantEndpoints)
-            .GetField("DecisionJson", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
-
-        var request = JsonSerializer.Deserialize<EpicGrantDecisionRequest>(
-            WireGolden.Sample("epic-grant.decision-request.json"), options)!;
-
-        Assert.Equal("fleet", request.Namespace);
-        Assert.Equal("wf-1", request.WorkflowId);
-        Assert.Equal("merge-approval", request.Gate);
-        Assert.Equal("approved", request.Decision);
-        Assert.Equal("merge-approval:1", request.VisitId);
-        Assert.Equal("org/app#12@abc123", request.ArtifactRef);
-        Assert.Equal("consensus", request.Evidence);
-        Assert.Equal("co-cto", request.Caller);
-    }
-
     // ── names the orchestrator shares with other services ────────────────────────────────────────
 
     [Fact]
@@ -229,7 +209,7 @@ public sealed class WireContractTests
 
         Assert.Equal(
             ["acceptance-decision", "advisory-review", "design-approval", "doc-review", "escalation-decision",
-             "human-review", "merge-approval", "request-input"],
+             "go-autonomous", "human-review", "merge-approval", "request-input"],
             names);
     }
 
@@ -244,7 +224,10 @@ public sealed class WireContractTests
     {
         string[] owned = ["technical-stalled", "merge-hold"];
 
-        Assert.All(SignalRegistry.Get("UwePrImplementationWorkflow")!, signal => Assert.NotNull(signal.ValidPhases));
+        Assert.All(
+            SignalRegistry.Get("UwePrImplementationWorkflow")!
+                .Where(s => s.Name != GateSignal.GoAutonomous),
+            signal => Assert.NotNull(signal.ValidPhases));
         Assert.DoesNotContain(
             SignalRegistry.All.Values.SelectMany(signals => signals).SelectMany(signal => signal.ValidPhases ?? []),
             phase => owned.Contains(phase, StringComparer.OrdinalIgnoreCase));

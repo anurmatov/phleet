@@ -23,6 +23,12 @@ public static class SignalRegistry
     /// </summary>
     public record SignalDef(string Name, string Label, SignalButton[] Buttons, string[]? ValidPhases = null, string? BindAttribute = null);
 
+    private static readonly SignalDef GoAutonomousSignal = new(
+        GateSignal.GoAutonomous,
+        "autonomous mode",
+        [new SignalButton("Go Autonomous", """{"Autonomous":true}""")],
+        ValidPhases: null);
+
     private static readonly Dictionary<string, SignalDef[]> _registry =
         new(StringComparer.OrdinalIgnoreCase)
         {
@@ -46,6 +52,11 @@ public static class SignalRegistry
                     new SignalButton("Request Changes", """{"Decision":"changes_requested"}""", RequiresComment: true),
                     new SignalButton("Reject",          """{"Decision":"rejected"}""",          RequiresComment: true),
                 ], ValidPhases: ["design-approval"]),
+                GoAutonomousSignal,
+            ],
+            ["UweDesignToPrWorkflow"] =
+            [
+                GoAutonomousSignal,
             ],
             ["UweDocMaintenanceWorkflow"] =
             [
@@ -54,6 +65,7 @@ public static class SignalRegistry
                     new SignalButton("Request Changes", """{"Decision":"changes_requested"}""", RequiresComment: true),
                     new SignalButton("Reject",          """{"Decision":"rejected"}""",          RequiresComment: true),
                 ], ValidPhases: ["doc-review"]),
+                GoAutonomousSignal,
             ],
             ["UwePrImplementationWorkflow"] =
             [
@@ -76,6 +88,7 @@ public static class SignalRegistry
                     new SignalButton("Request Changes", """{"Decision":"changes_requested"}""", RequiresComment: true),
                     new SignalButton("Cancel",          """{"Decision":"cancel"}"""),
                 ], ValidPhases: ["escalation"]),
+                GoAutonomousSignal,
             ],
         };
 

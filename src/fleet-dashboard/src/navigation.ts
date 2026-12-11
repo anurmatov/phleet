@@ -43,7 +43,6 @@ export const NAV_GROUPS: readonly NavGroup[] = [
       { view: 'wf-definitions', label: 'Definitions', icon: 'definitions' },
       { view: 'schedules', label: 'Schedules', icon: 'schedules' },
       { view: 'namespaces', label: 'Namespaces', icon: 'namespaces' },
-      { view: 'epic-grants', label: 'Epic Grants', icon: 'grants' },
     ],
   },
   {

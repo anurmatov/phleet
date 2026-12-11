@@ -115,7 +115,6 @@ public sealed class TemporalWorkflowToolsTests
             registry,
             ctoConfig,
             context.GateReader,
-            Substitute.For<IEpicGrantDecisionForwarder>(),
             accessor,
             context.Logger);
         return context;
@@ -179,17 +178,52 @@ public sealed class TemporalWorkflowToolsTests
     }
 
     [Fact]
-    public async Task SignalWorkflowAsync_CtoRejectedMergeApproval_Blocks()
+    public async Task SignalWorkflowAsync_CtoRejectedMergeApprovalWithComment_SendsCanonicalSignal()
     {
         var context = BuildTool();
 
         var result = await context.Tool.SignalWorkflowAsync(
             "workflow-1",
             "merge-approval",
-            "{\"Decision\":\"rejected\",\"Comment\":\"no\"}");
+            "{\"Decision\":\"rejected\",\"Comment\":\"superseded by newer PR\"}");
 
-        Assert.Contains("changes_requested", result);
-        Assert.Null(context.SentSignal);
+        Assert.Equal("merge-approval", context.SentSignal);
+        var arg = Assert.IsType<JsonElement>(Assert.Single(context.SentArgs!));
+        Assert.Equal("rejected", arg.GetProperty("Decision").GetString());
+        Assert.Equal("superseded by newer PR", arg.GetProperty("Comment").GetString());
+        Assert.Equal("signalled", JsonDocument.Parse(result).RootElement.GetProperty("status").GetString());
+    }
+
+    [Theory]
+    [InlineData("design-approval", "changes_requested")]
+    [InlineData("design-approval", "rejected")]
+    [InlineData("doc-review", "changes_requested")]
+    [InlineData("doc-review", "rejected")]
+    public async Task SignalWorkflowAsync_CtoNonApprovalFeedbackOnEligibleGates_SendsSignal(string gate, string decision)
+    {
+        var context = BuildTool();
+
+        var result = await context.Tool.SignalWorkflowAsync(
+            "workflow-1",
+            gate,
+            $"{{\"Decision\":\"{decision}\",\"Comment\":\"clear technical reason\"}}");
+
+        Assert.Equal(gate, context.SentSignal);
+        Assert.Equal("signalled", JsonDocument.Parse(result).RootElement.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task SignalWorkflowAsync_GoAutonomous_AllowedForCtoBlockedForOtherAgents()
+    {
+        var ctoContext = BuildTool(ctoAgent: "acto", caller: "acto");
+        var okResult = await ctoContext.Tool.SignalWorkflowAsync("workflow-1", "go-autonomous", "{\"Comment\":\"ship it\"}");
+        Assert.Equal("go-autonomous", ctoContext.SentSignal);
+        Assert.Equal("signalled", JsonDocument.Parse(okResult).RootElement.GetProperty("status").GetString());
+
+        var devContext = BuildTool(ctoAgent: "acto", caller: "adev");
+        var errResult = await devContext.Tool.SignalWorkflowAsync("workflow-1", "go-autonomous", "{}");
+        Assert.Contains("configured CTO agent", errResult);
+        Assert.Null(devContext.SentSignal);
     }
 
     [Fact]
@@ -255,7 +289,6 @@ public sealed class TemporalWorkflowToolsTests
     }
 
     [Theory]
-    [InlineData("doc-review")]
     [InlineData("advisory-review")]
     [InlineData("acceptance-decision")]
     [InlineData("request-approval")]
@@ -316,7 +349,7 @@ public sealed class TemporalWorkflowToolsTests
             "merge-approval",
             $"{{\"Decision\":\"{decision}\",\"Comment\":\"fix it\"}}");
 
-        Assert.Contains("exactly 'changes_requested'", result);
+        Assert.Contains("Decision must be 'changes_requested' or 'rejected'", result);
         Assert.Null(context.SentSignal);
     }
 
@@ -398,12 +431,12 @@ public sealed class TemporalWorkflowToolsTests
 
     /// <summary>AC2. Every blocked payload row of the matrix, for design-approval.</summary>
     [Theory]
-    [InlineData("{\"Decision\":\"approved\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be exactly 'changes_requested'")]
-    [InlineData("{\"Decision\":\"rejected\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be exactly 'changes_requested'")]
-    [InlineData("{\"Decision\":\"Changes_Requested\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be exactly 'changes_requested'")]
-    [InlineData("{\"Decision\":\"CHANGES_REQUESTED\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be exactly 'changes_requested'")]
-    [InlineData("{\"Decision\":\"changes requested\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be exactly 'changes_requested'")]
-    [InlineData("{\"Decision\":1,\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be exactly 'changes_requested'")]
+    [InlineData("{\"Decision\":\"approved\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be 'changes_requested' or 'rejected'")]
+    [InlineData("{\"Decision\":\"Changes_Requested\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be 'changes_requested' or 'rejected'")]
+    [InlineData("{\"Decision\":\"CHANGES_REQUESTED\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be 'changes_requested' or 'rejected'")]
+    [InlineData("{\"Decision\":\"Rejected\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be 'changes_requested' or 'rejected'")]
+    [InlineData("{\"Decision\":\"changes requested\",\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be 'changes_requested' or 'rejected'")]
+    [InlineData("{\"Decision\":1,\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be 'changes_requested' or 'rejected'")]
     [InlineData("{\"Decision\":\"changes_requested\"}", "Comment must be a nonblank string")]
     [InlineData("{\"Decision\":\"changes_requested\",\"Comment\":null}", "Comment must be a nonblank string")]
     [InlineData("{\"Decision\":\"changes_requested\",\"Comment\":\"\"}", "Comment must be a nonblank string")]
@@ -413,7 +446,7 @@ public sealed class TemporalWorkflowToolsTests
     [InlineData("null", "the payload must be a JSON object")]
     [InlineData("[]", "the payload must be a JSON object")]
     [InlineData("\"changes_requested\"", "the payload must be a JSON object")]
-    [InlineData("{\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be exactly 'changes_requested'")]
+    [InlineData("{\"Comment\":\"" + FeedbackNonce + "\"}", "Decision must be 'changes_requested' or 'rejected'")]
     public async Task SignalWorkflowAsync_InvalidDesignFeedbackPayload_Blocks(string? payload, string expectedReason)
     {
         var context = BuildTool();
@@ -642,8 +675,8 @@ public sealed class TemporalWorkflowToolsTests
             blockedEntry.Message);
         Assert.Equal(blockedTemplate, blockedEntry.Template);
         Assert.Equal(
-            "Error: 'merge-approval' remains a CEO-only gate because Decision must be exactly 'changes_requested'. " +
-            "Only the configured CTO agent may send Decision 'changes_requested' with a nonblank Comment via this tool.",
+            "Error: 'merge-approval' remains a CEO-only gate because Decision must be 'changes_requested' or 'rejected'. " +
+            "Only the configured CTO agent may send Decision 'changes_requested' or 'rejected' with a nonblank Comment via this tool.",
             error);
     }
 

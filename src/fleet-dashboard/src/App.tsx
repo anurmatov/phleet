@@ -45,7 +45,6 @@ import StartWorkflowModal from './components/StartWorkflowModal'
 import SchedulesView from './components/SchedulesView'
 import NamespacesView from './components/NamespacesView'
 import RepositoriesView from './components/RepositoriesView'
-import EpicGrantsView from './components/EpicGrantsView'
 import UsageView from './components/UsageView'
 import OutputStylesView from './components/OutputStylesView'
 import CredentialsView from './components/CredentialsView'
@@ -519,10 +518,6 @@ export default function App() {
 
         {activeView === 'usage' && (
           <UsageView />
-        )}
-
-        {activeView === 'epic-grants' && (
-          <EpicGrantsView />
         )}
 
         {activeView === 'credentials' && (

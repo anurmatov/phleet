@@ -54,13 +54,14 @@ public static class WorkflowDefinitionValidator
             // run. The engine checks again at execution — a templated signal name is unknowable
             // here — but catching the literal case at load means the answer arrives when someone
             // publishes the definition rather than at 3am when the step is first reached.
-            if (step is SignalWorkflowStep signal && CeoGateSignals.IsReserved(signal.SignalName))
+            if (step is SignalWorkflowStep signal &&
+                (CeoGateSignals.IsReserved(signal.SignalName) || GateSignal.IsGoAutonomous(signal.SignalName)))
             {
                 throw new InvalidOperationException(
                     $"Workflow definition '{workflowTypeName}' is invalid: signal_workflow step " +
                     $"'{signal.Name ?? signal.SignalName}' sends '{signal.SignalName}', which is an " +
-                    $"approver-only gate. These signals resolve a human approval and may only be sent " +
-                    $"from the dashboard: {CeoGateSignals.Joined}.");
+                    $"approver-only gate or autonomous control signal. These signals may not be emitted " +
+                    $"by workflow definitions: {CeoGateSignals.Joined}, {GateSignal.GoAutonomous}.");
             }
 
             // statusVar is a variable NAME, like outputVar. A blank name or a template has no

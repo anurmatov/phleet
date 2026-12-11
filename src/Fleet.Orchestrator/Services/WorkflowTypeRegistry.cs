@@ -50,9 +50,30 @@ public static class WorkflowTypeRegistry
                 {
                   "type": "object",
                   "properties": {
-                    "Providers": { "type": "array", "items": { "type": "string" }, "description": "Providers to refresh. Defaults to [\"claude\"]. Supported: \"claude\", \"codex\"." },
+                    "Providers": { "type": "array", "items": { "type": "string" }, "description": "Providers to refresh. Defaults to [\"claude\"]. Supported: \"claude\", \"codex\", \"gemini\"." },
                     "ForceRefresh": { "type": "boolean", "description": "Skip expiry threshold and refresh immediately. Use after placing fresh credentials." }
                   }
+                }
+                """),
+
+        new WorkflowTypeEntry(
+            Name: "ContinuationWorkflow",
+            Description: "Durable follow-up watcher. Sleeps until WatchWorkflowId closes, then wakes TargetAgent (defaults to CTO) with OnCompletedInstruction to execute the next step automatically.",
+            Namespace: "fleet",
+            TaskQueue: "fleet",
+            InputSchema: """
+                {
+                  "type": "object",
+                  "properties": {
+                    "WatchWorkflowId": { "type": "string", "description": "Temporal workflow ID to watch until completion. Required." },
+                    "OnCompletedInstruction": { "type": "string", "description": "Concrete follow-up action for the target agent to execute immediately once the watched workflow completes. Required." },
+                    "OnFailedInstruction": { "type": "string", "description": "Optional action if the watched workflow closes Failed/TimedOut/Canceled/Terminated." },
+                    "TargetAgent": { "type": "string", "description": "Optional agent to wake. Defaults to configured CTO agent." },
+                    "WatchNamespace": { "type": "string", "description": "Optional Temporal namespace of the watched workflow. Defaults to current namespace." },
+                    "PollIntervalSeconds": { "type": "integer", "description": "Optional poll interval in seconds (10-300, default 30)." },
+                    "MaxWaitHours": { "type": "integer", "description": "Optional max hours to wait (1-336, default 72)." }
+                  },
+                  "required": ["WatchWorkflowId", "OnCompletedInstruction"]
                 }
                 """),
 

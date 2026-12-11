@@ -115,7 +115,8 @@ public sealed class GateExitMapTests
         Assert.DoesNotContain(Descendants(root), n => Type(n) == "signal_workflow");
 
         var forwarding = Descendants(root)
-            .Where(n => Type(n) is "child_workflow" or "fire_and_forget")
+            .Where(n => Type(n) is "child_workflow" or "fire_and_forget"
+                && n["workflowType"]?.GetValue<string>() != "ContinuationWorkflow")
             .ToList();
 
         Assert.Equal(2, forwarding.Count);

@@ -225,14 +225,14 @@ public sealed class GetUweReferenceTool
         - `taskQueue`: optional task queue override
         - `executionTimeoutMinutes`: optional positive integer literal hard deadline, absent = unchanged.
           It is rejected at definition load on `fire_and_forget`; never use a template.
-        - `ConsensusReviewWorkflow` (#436) also takes optional `ReviewRef` (the commit SHA or
+        - `ConsensusReviewWorkflow` also takes optional `ReviewRef` (the commit SHA or
           SHA-256 under review, named to every reviewer) and `ExcludedAgents` (CSV or array; a
           listed reviewer fails the child non-retryably with `ReviewerNotIndependent` before any
           review). Its output adds `AttestedRef` (= `ReviewRef` only when every reviewer approved
           and every review has the exact line `REVIEWED_REF: <ReviewRef>`, else `""`) and
           `ScrubAttested` (an approving `PUBLIC_SCRUB: pass` and no `PUBLIC_SCRUB: fail`). Publish
           `AttestedRef` as `vars.review_ref` and the `ReviewRef` attribute only when
-          `FinalVerdict == approved`; see `docs/epic-grants.md`.
+          `FinalVerdict == approved`.
         - `Mode` defaults to `review`. `classify` requires the first SUMMARY line to be exactly
           LABEL: product_defect, LABEL: harness, or LABEL: environment. Product defects require
           changes_requested and a receipt/expected-versus-actual/code-path blocker; harness and
@@ -326,6 +326,13 @@ public sealed class GetUweReferenceTool
         - `timeoutSeconds`: request timeout in seconds (default 30)
         - `expectedStatusCodes`: acceptable status codes (default [200]); step fails if response is not in list
         - Returns the response body as a string stored in `outputVar`
+
+        ### Autonomous Mode & Mid-Flight `go-autonomous`
+        - Start any UWE delivery workflow (`UweDesignWorkflow`, `UweDesignToPrWorkflow`, `UwePrImplementationWorkflow`, `UweDocMaintenanceWorkflow`) with `"Autonomous": true` in its input to auto-resolve delivery gates (`design-approval`, `merge-approval`, `doc-review`, `human-review`, `acceptance-decision`) without pausing for a human.
+        - Send the `go-autonomous` signal mid-flight (from the dashboard "Go Autonomous" button or by the configured CTO agent via `temporal_signal_workflow`) to wake any currently parked delivery gate and switch the rest of the run (and child workflows) into autonomous mode.
+        - Pass optional `"DownstreamRepo"` (e.g. `"phenomenal-fleet/fleet"`) and `"DownstreamInstruction"` on `UweDesignToPrWorkflow` or `UwePrImplementationWorkflow` to automatically wake the CTO after merge to open the downstream bump PR.
+        - `request-input` (`UweHumanInputWorkflow`), `advisory-review`, and `request-approval` are NEVER auto-approved by autonomous mode. Agent-authored `signal_workflow` steps are blocked from emitting `go-autonomous`.
+        - Use compiled `ContinuationWorkflow` (`WatchWorkflowId`, `OnCompletedInstruction`, optional `OnFailedInstruction`) to durably bind arbitrary ad-hoc follow-up actions to any running workflow so multi-step commitments never stall between chat turns.
 
         ### 17. sleep
         Pauses the workflow for a fixed duration using a durable Temporal timer (Workflow.DelayAsync).

@@ -80,29 +80,6 @@ public sealed class WireContractTests
             Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<CancellationToken>());
     }
 
-    [Fact]
-    public async Task A_delegated_approval_is_forwarded_to_the_orchestrator_as_its_sample()
-    {
-        string? path = null;
-        string? body = null;
-        var client = new HttpClient(new Handler(async request =>
-        {
-            path = request.RequestUri!.PathAndQuery;
-            body = await request.Content!.ReadAsStringAsync();
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"result":"sent"}""") };
-        })) { BaseAddress = new Uri("http://orchestrator.invalid/") };
-        var factory = Substitute.For<IHttpClientFactory>();
-        factory.CreateClient(OrchestratorEpicGrantForwarder.HttpClientName).Returns(client);
-
-        var result = await new OrchestratorEpicGrantForwarder(factory).ForwardAsync("grant-1", new EpicGrantDecisionRequest(
-            Namespace: "fleet", WorkflowId: "wf-1", Gate: "merge-approval", Decision: "approved",
-            VisitId: "merge-approval:1", ArtifactRef: "org/app#12@abc123", Evidence: "consensus", Caller: "co-cto"));
-
-        Assert.Equal("sent", result.Result);
-        Assert.Equal("/api/epic-grants/grant-1/decisions", path);
-        WireGolden.AssertMatches("epic-grant.decision-request.json", body!);
-    }
-
     // ── what the bridge accepts from an agent ────────────────────────────────────────────────────
 
     [Theory]

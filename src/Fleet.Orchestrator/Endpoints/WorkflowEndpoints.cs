@@ -189,11 +189,18 @@ public static class WorkflowEndpoints
                     {
                         var matches = inputExprRegex.Matches(t.Definition);
                         var fields = matches.Select(m => m.Groups[1].Value).Distinct().ToList();
+                        var supportsAutonomous = (SignalRegistry.Get(t.Name) ?? [])
+                            .Any(s => string.Equals(s.Name, Fleet.Contracts.GateSignal.GoAutonomous, StringComparison.OrdinalIgnoreCase));
                         string? inputSchema = null;
-                        if (fields.Count > 0)
+                        if (fields.Count > 0 || supportsAutonomous)
                         {
-                            var props = string.Join(",", fields.Select(f => $"\"{f}\":{{\"type\":\"string\"}}"));
-                            inputSchema = $"{{\"type\":\"object\",\"properties\":{{{props}}}}}";
+                            var propEntries = fields
+                                .Where(f => !string.Equals(f, "Autonomous", StringComparison.OrdinalIgnoreCase))
+                                .Select(f => $"\"{f}\":{{\"type\":\"string\"}}")
+                                .ToList();
+                            if (supportsAutonomous)
+                                propEntries.Add("\"Autonomous\":{\"type\":\"boolean\",\"description\":\"Run delivery gates autonomously without waiting for a human.\"}");
+                            inputSchema = $"{{\"type\":\"object\",\"properties\":{{{string.Join(",", propEntries)}}}}}";
                         }
                         if (t.Name == "UweHumanInputWorkflow")
                             inputSchema = """{"type":"object","additionalProperties":false,"required":["Question","Context","AnswerMode"],"properties":{"Question":{"type":"string","minLength":1},"Context":{"type":"string","minLength":1},"AnswerMode":{"enum":["choice","text","approve-reject"]},"Choices":{"type":"array"}}}""";

@@ -11,15 +11,40 @@ using Fleet.Shared.Mcp;
 namespace Fleet.Telegram.Tools;
 
 [McpServerToolType]
-public sealed class SendMessageTool(
-    BotClientFactory factory,
-    IHttpContextAccessor httpContextAccessor,
-    TelegramSender sender,
-    ILogger<SendMessageTool> logger,
-    MinioFileFetcher? minio = null)
+public sealed class SendMessageTool
 {
     public const string ToolName = "send_message";
     private const int MaxCaptionLength = 1024;
+
+    private readonly BotClientFactory factory;
+    private readonly IHttpContextAccessor httpContextAccessor;
+    private readonly TelegramSender sender;
+    private readonly ILogger logger;
+    private readonly MinioFileFetcher? minio;
+
+    public SendMessageTool(
+        BotClientFactory factory,
+        IHttpContextAccessor httpContextAccessor,
+        TelegramSender sender,
+        ILogger<SendMessageTool> logger,
+        MinioFileFetcher? minio = null)
+        : this(factory, httpContextAccessor, sender, (ILogger)logger, minio)
+    {
+    }
+
+    internal SendMessageTool(
+        BotClientFactory factory,
+        IHttpContextAccessor httpContextAccessor,
+        TelegramSender sender,
+        ILogger logger,
+        MinioFileFetcher? minio = null)
+    {
+        this.factory = factory;
+        this.httpContextAccessor = httpContextAccessor;
+        this.sender = sender;
+        this.logger = logger;
+        this.minio = minio;
+    }
 
     [McpServerTool(Name = ToolName)]
     [Description("Post a text message, photo, or document to a Telegram chat. Supports a permissive Markdown-like subset (**bold**, `inline code`, fenced code blocks, [label](url) links) — automatically escaped and rendered as Telegram HTML. To attach a photo or file privately, upload it to internal MinIO (e.g. `mc cp /path/to/file fleet/telegram-media/{agent}/{file}`) and pass `file_url` (e.g. `telegram-media/{agent}/{file}`). Returns {\"ok\":true,\"message_id\":N} on success, with optional flags: \"fallback\":true (notifier bot used), \"reply_fallback\":true (reply target not found, sent standalone), \"format_fallback\":true (formatting rejected by API, resent as plain text), \"rich_fallback\":true (sendRichMessage failed, fell back to LegacyHtml or PlainText).")]
@@ -32,15 +57,28 @@ public sealed class SendMessageTool(
         [Description("Optional attachment type when file_url is given: \"photo\" (inline image, max 10 MiB), \"document\" (any file, max 50 MiB), or \"auto\" (default — photo for .png/.jpg/.jpeg/.webp up to 10 MiB, document otherwise).")] string? file_type = null,
         CancellationToken cancellationToken = default)
     {
-        var agent_name = AgentCallerHttp.AgentNameOf(httpContextAccessor) ?? "";
-        var formattingModeRaw = httpContextAccessor.HttpContext?.Request.Query["formatting_mode"].FirstOrDefault() ?? "1";
-        byte.TryParse(formattingModeRaw, out var formattingModeByte);
-        var formattingMode = (Fleet.Shared.FormattingMode)Math.Clamp((int)formattingModeByte, 0, 2);
-
         if (!long.TryParse(chat_id?.Trim(), out var chatIdLong))
             return JsonSerializer.Serialize(new { ok = false, error = $"Invalid chat_id '{chat_id}' — must be a numeric value" });
         if (chat_id != null && (chat_id.StartsWith('"') || chat_id.EndsWith('"')))
             logger.LogWarning("chat_id was passed as a quoted string '{ChatId}' — coerced to long {Parsed}", chat_id, chatIdLong);
+
+        return await SendCoreAsync(ToolName, chatIdLong, text, parse_mode, reply_to_message_id, file_url, file_type, cancellationToken);
+    }
+
+    internal async Task<string> SendCoreAsync(
+        string toolName,
+        long chatIdLong,
+        string? text,
+        string parse_mode,
+        int? reply_to_message_id,
+        string? file_url,
+        string? file_type,
+        CancellationToken cancellationToken)
+    {
+        var agent_name = AgentCallerHttp.AgentNameOf(httpContextAccessor) ?? "";
+        var formattingModeRaw = httpContextAccessor.HttpContext?.Request.Query["formatting_mode"].FirstOrDefault() ?? "1";
+        byte.TryParse(formattingModeRaw, out var formattingModeByte);
+        var formattingMode = (Fleet.Shared.FormattingMode)Math.Clamp((int)formattingModeByte, 0, 2);
 
         var client = factory.GetClient(agent_name, out var isAgentBot);
         if (client is null)
@@ -59,7 +97,7 @@ public sealed class SendMessageTool(
 
         // What the agent's own bot gets accepted is reported back to the agent as one receipt when
         // this call ends (#394). requestedAt is taken here, before the first Bot API call.
-        using var call = sender.BeginCall(ToolName, agent_name, client, isAgentBot);
+        using var call = sender.BeginCall(toolName, agent_name, client, isAgentBot);
 
         bool forcePlain = parse_mode?.Trim().Equals("PLAIN", StringComparison.OrdinalIgnoreCase) == true;
 

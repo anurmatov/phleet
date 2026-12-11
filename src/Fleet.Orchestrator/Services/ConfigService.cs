@@ -48,7 +48,6 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
             "JWT_SECRET",
             "TOTP_SECRET",
             "GITHUB_APP_PEM",
-            "POLYMARKET_PRIVATE_KEY",
             // Signs every agent's identity token: whoever reads it can be any agent.
             ContainerSpecBuilder.AgentIdentityKeyName,
             // What fleet-memory and the Temporal clients present to their servers

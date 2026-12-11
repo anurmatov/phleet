@@ -234,7 +234,7 @@ public static partial class EntrypointPrepare
             return;
         }
 
-        var config = AntigravityMcpConfig.Build(ReadMcpJson(paths, address), agent.McpHeaderSupport, _ => { });
+        var config = AntigravityMcpConfig.Build(ReadMcpJson(paths, address), agent.AllowedTools, agent.McpHeaderSupport, _ => { });
         WriteConfigAtomically(paths.AntigravityMcpConfig, config.Text);
     }
 
@@ -288,12 +288,12 @@ public static partial class EntrypointPrepare
             var present = File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson);
             if (!present)
                 stderr.WriteLine($"WARN: {paths.McpJson} not found; gemini agent will start without MCP tools");
-            result = AntigravityMcpConfig.Build(ReadMcpJson(paths, null), agent.McpHeaderSupport, stderr.WriteLine);
+            result = AntigravityMcpConfig.Build(ReadMcpJson(paths, null), agent.AllowedTools, agent.McpHeaderSupport, stderr.WriteLine);
         }
         catch (Exception ex)
         {
             stderr.WriteLine($"WARN: {paths.McpJson} could not be used — gemini agent will start without MCP tools ({ex.GetType().Name})");
-            result = AntigravityMcpConfig.Build(null, agent.McpHeaderSupport, stderr.WriteLine);
+            result = AntigravityMcpConfig.Build(null, agent.AllowedTools, agent.McpHeaderSupport, stderr.WriteLine);
         }
 
         try

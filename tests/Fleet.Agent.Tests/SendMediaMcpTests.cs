@@ -195,7 +195,7 @@ public sealed class SendMediaMcpTests : IDisposable
         var agent = new AgentOptions
         {
             Name = "agent1", Role = "test", Model = "test", WorkDir = work, Provider = provider,
-            AllowedTools = [SendMediaTool.Grant],
+            AllowedTools = [SendMediaTool.Grant, "mcp__memory-example__ping"],
         };
         File.WriteAllText(paths.Appsettings, JsonSerializer.Serialize(new { Agent = agent }));
         Assert.Equal(0, EntrypointPrepare.Run(["config", "--root", root], TextWriter.Null, TextWriter.Null,

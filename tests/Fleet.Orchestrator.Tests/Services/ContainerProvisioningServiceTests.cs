@@ -170,8 +170,8 @@ public class ContainerProvisioningServiceTests
     // ── GenerateAppsettingsJson: codex auto-grants ────────────────────────────
     // entrypoint.sh reads AllowedTools from appsettings.json to generate config.toml
     // enabled_tools for each MCP server. So the baseline grants (memory_get, notify_cto)
-    // that GenerateSettingsJson injects for claude/gemini must also appear in AllowedTools
-    // for codex agents — but ONLY for codex (other providers don't read AllowedTools this way).
+    // that GenerateSettingsJson injects for Claude must also appear in AllowedTools
+    // for Codex and Gemini agents, which use that list for their provider MCP filters.
 
     private static List<string> GetAllowedTools(Agent agent, string ctoAgentName = "acto")
     {
@@ -195,22 +195,26 @@ public class ContainerProvisioningServiceTests
         Provider = provider,
     };
 
-    [Fact]
-    public void GenerateAppsettingsJson_CodexAgent_AutoGrantsBothBaselineTools()
+    [Theory]
+    [InlineData("codex")]
+    [InlineData("gemini")]
+    public void GenerateAppsettingsJson_ProviderWithMcpFilter_KeepsBothBaselineTools(string provider)
     {
-        var agent = MinimalAgent("acanary", "codex");
+        var agent = MinimalAgent("agent1", provider);
         var tools = GetAllowedTools(agent, "acto");
 
         Assert.Contains("mcp__fleet-memory__memory_get", tools);
         Assert.Contains("mcp__fleet-temporal__notify_cto", tools);
     }
 
-    [Fact]
-    public void GenerateAppsettingsJson_CodexCtoAgent_GetsMemoryGetButNotNotifyCto()
+    [Theory]
+    [InlineData("codex")]
+    [InlineData("gemini")]
+    public void GenerateAppsettingsJson_CtoWithMcpFilter_GetsMemoryGetButNotNotifyCto(string provider)
     {
         // CTO self-loop guard: notify_cto is not granted to the CTO agent itself.
-        var agent = MinimalAgent("acto", "codex");
-        var tools = GetAllowedTools(agent, "acto");
+        var agent = MinimalAgent("agent1", provider);
+        var tools = GetAllowedTools(agent, "agent1");
 
         Assert.Contains("mcp__fleet-memory__memory_get", tools);
         Assert.DoesNotContain("mcp__fleet-temporal__notify_cto", tools);
@@ -220,8 +224,7 @@ public class ContainerProvisioningServiceTests
     [InlineData("claude")]
     public void GenerateAppsettingsJson_NonCodexAgent_NoAutoGrantsInAllowedTools(string provider)
     {
-        // claude/gemini get their baseline grants via settings.json (GenerateSettingsJson).
-        // AllowedTools in appsettings.json is not the right place for those providers.
+        // Claude gets its baseline grants via settings.json (GenerateSettingsJson).
         var agent = MinimalAgent("adev", provider);
         var tools = GetAllowedTools(agent, "acto");
 

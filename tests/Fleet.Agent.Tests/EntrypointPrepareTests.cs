@@ -279,9 +279,32 @@ public sealed class EntrypointPrepareTests : IDisposable
     private const string AntigravityMcpFile = "root/.gemini/config/mcp_config.json";
 
     [Fact]
+    public void Config_Gemini_WithMissingAndAmbiguousGrants_PublishesOnlyExactGrantWithHeaders()
+    {
+        Appsettings("""
+            {"Agent":{"Provider":"gemini","McpHeaderSupport":true,
+                      "AllowedTools":["mcp__one__permitted","mcp__one__sub__ambiguous","mcp__other__ungranted"]}}
+            """);
+        Write("workspace/.mcp.json", """
+            {"mcpServers":{
+              "one":{"url":"https://example.test/mcp","headers":{"Authorization":"Bearer synthetic"}},
+              "one__sub":{"url":"https://example.test/overlap"},
+              "zero":{"command":"example"}}}
+            """);
+
+        Assert.Equal(0, Prepare("config").ExitCode);
+
+        using var json = JsonDocument.Parse(Read(AntigravityMcpFile));
+        var one = Assert.Single(json.RootElement.GetProperty("mcpServers").EnumerateObject());
+        Assert.Equal("one", one.Name);
+        Assert.Equal("Bearer synthetic", one.Value.GetProperty("headers").GetProperty("Authorization").GetString());
+        Assert.Equal("permitted", Assert.Single(one.Value.GetProperty("enabledTools").EnumerateArray()).GetString());
+    }
+
+    [Fact]
     public void Config_Gemini_WritesTheAntigravityMcpFile_HttpWithHeadersAndStdio_ForItsOwnerOnly()
     {
-        Appsettings("""{"Agent":{"Provider":"gemini","McpHeaderSupport":true}}""");
+        Appsettings("""{"Agent":{"Provider":"gemini","McpHeaderSupport":true,"AllowedTools":["mcp__alpha__ping","mcp__beta__ping","mcp__local__ping","mcp__empty__ping"]}}""");
         Write("workspace/.mcp.json", """
             {"mcpServers":{
               "alpha":{"type":"http","url":"http://alpha:3100/mcp","headers":{"Authorization":"Bearer example-token"}},
@@ -306,10 +329,16 @@ public sealed class EntrypointPrepareTests : IDisposable
                   "url": "http://alpha:3100/mcp",
                   "headers": {
                     "Authorization": "Bearer example-token"
-                  }
+                  },
+                  "enabledTools": [
+                    "ping"
+                  ]
                 },
                 "beta": {
-                  "url": "http://beta:3001"
+                  "url": "http://beta:3001",
+                  "enabledTools": [
+                    "ping"
+                  ]
                 },
                 "local": {
                   "command": "node",
@@ -319,7 +348,10 @@ public sealed class EntrypointPrepareTests : IDisposable
                   ],
                   "env": {
                     "MODE": "x"
-                  }
+                  },
+                  "enabledTools": [
+                    "ping"
+                  ]
                 }
               }
             }
@@ -337,7 +369,7 @@ public sealed class EntrypointPrepareTests : IDisposable
     [Fact]
     public void Config_Gemini_LeavesOutAServerWithHeaders_WhenTheOrchestratorDidNotSayHeadersAreSent()
     {
-        Appsettings("""{"Agent":{"Provider":"gemini"}}""");
+        Appsettings("""{"Agent":{"Provider":"gemini","AllowedTools":["mcp__alpha__ping","mcp__beta__ping"]}}""");
         Write("workspace/.mcp.json", """{"mcpServers":{"alpha":{"url":"http://alpha:3100","headers":{"Authorization":"Bearer example-token"}},"beta":{"url":"http://beta:3001"}}}""");
 
         var run = Prepare("config");

@@ -159,7 +159,14 @@ echo "Media store: $MEDIA_STORE"
 [[ -f "$COMPOSE_EXAMPLE" ]] || { fail 'docker-compose.example.yml not found'; exit 1; }
 COMPOSE_NEXT=$(mktemp "$FLEET_BASE_DIR/.compose-next.XXXXXX")
 trap 'rm -f "$COMPOSE_NEXT"' EXIT
-sed -E -e 's|^(      context: )\.$|\1..|' -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' "$COMPOSE_EXAMPLE" > "$COMPOSE_NEXT"
+sed -E \
+  -e 's|^(      context: )\.$|\1..|' \
+  -e 's|^(      context: )\./whisper$|\1../whisper|' \
+  -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' \
+  -e 's|\./deploy/comms-mysql-init:|../deploy/comms-mysql-init:|' \
+  -e 's|\./deploy/comms-minio-init:|../deploy/comms-minio-init:|' \
+  -e 's|:-./fleet/media-backup}|:-./media-backup}|' \
+  "$COMPOSE_EXAMPLE" > "$COMPOSE_NEXT"
 case "$MEDIA_STORE" in
   seaweedfs)
     (cd "$FLEET_BASE_DIR" && docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_NEXT" --env-file .env --profile comms-media-seaweedfs pull comms-seaweedfs) \

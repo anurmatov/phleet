@@ -174,7 +174,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         // IMessageSink.GetLastSentMessageId override below instead (#277 MUST NOT 19, MUST NOT 20).
 
         _journalRecorder = new TelegramJournalRecorder(journal, () => _bot, logger);
-        _intake = new TelegramMessageIntake(this, _agentConfig, _telegramConfig, voiceTranscription, tts, turnBindings,
+        _intake = new TelegramMessageIntake(this, _agentConfig, _telegramConfig, allowlist, voiceTranscription, tts, turnBindings,
             _journalRecorder, logger);
         _reactions = new TelegramReactionHandler(allowlist, taskManager, logger);
 
@@ -361,6 +361,11 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             {
                 var segment = parts[i].Trim();
                 if (segment.Length == 0) continue;
+
+                // If an [IMAGE:...] marker immediately follows this text segment, the image
+                // branch above claims parts[i] as its caption — skip sending it standalone so
+                // preceding text is not delivered twice.
+                if (i + 1 < parts.Length) continue;
 
                 // The same segment of the body alone. Every stage below renders it exactly as it
                 // renders the segment, and zips the two by index (JournalPiece).
@@ -698,6 +703,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         {
             var balanced = BalanceBlockquotesInChunk(chunk);
             var m = await _bot.SendMessage(chatId, balanced, parseMode: ParseMode.Html, cancellationToken: ct);
+            _lastSentMessageIds[chatId] = m.Id;
             // Sent chunk k carries body chunk k and then footer; a chunk past the body, or one
             // whose body was only markers, is not journaled.
             if (k < bodyChunks.Count && !string.IsNullOrWhiteSpace(bodyChunks[k]))

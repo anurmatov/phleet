@@ -67,6 +67,7 @@ public class TelegramMediaTransportTests
         });
         var telegramOpts = Options.Create(new TelegramOptions
         {
+            AllowedUserIds = [7],
             PersistAttachments = persistAttachments,
             AttachmentDir = dir,
             MaxDocumentBytes = 1024 * 1024,
@@ -222,6 +223,20 @@ public class TelegramMediaTransportTests
     }
 
     // ── Photos and photo media groups are untouched (AC3) ────────────────────
+
+    [Fact]
+    public async Task UnauthorizedUser_SkipsMediaDownloadAndWhisperTranscription()
+    {
+        using var h = BuildHarness(whisperUrl: "http://whisper.test");
+        var voice = TelegramMediaAttachmentTests.WithVoice();
+        voice.From = new User { Id = 999999, Username = "stranger" };
+
+        await DeliverAsync(h, voice);
+
+        Assert.Equal(0, h.Downloader.CallCount);
+        Assert.Equal(0, h.Bot.FileDownloadCount);
+        Assert.Equal(0, h.Whisper.Calls);
+    }
 
     [Fact]
     public async Task SinglePhoto_StillDeliversImageWithJpgPathAndImageHint()

@@ -1,14 +1,20 @@
+import asyncio
 import os
 import tempfile
 import subprocess
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, UploadFile, File
+from fastapi import FastAPI, HTTPException, UploadFile, File
 from faster_whisper import WhisperModel
 
 WHISPER_MODEL = os.environ.get("WHISPER_MODEL", "small")
 BEAM_SIZE = 5
 LANG_PROB_THRESHOLD = 0.5
-FORCED_LANGS = ["en", "ru"]
+FORCED_LANGS = [
+    lang.strip()
+    for lang in os.environ.get("WHISPER_FALLBACK_LANGS", "en,ru").split(",")
+    if lang.strip()
+] or ["en", "ru"]
+MAX_UPLOAD_BYTES = int(os.environ.get("WHISPER_MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
 
 
 def resolve_hotwords(raw):
@@ -46,10 +52,7 @@ def health():
     return {"status": "ok", "model": WHISPER_MODEL}
 
 
-@app.post("/transcribe")
-async def transcribe(audio: UploadFile = File(...)):
-    audio_bytes = await audio.read()
-
+def _transcribe_sync(audio_bytes: bytes):
     with tempfile.NamedTemporaryFile(suffix=".input", delete=False) as tmp_in:
         tmp_in.write(audio_bytes)
         tmp_in_path = tmp_in.name
@@ -93,3 +96,11 @@ async def transcribe(audio: UploadFile = File(...)):
                 os.unlink(path)
             except OSError:
                 pass
+
+
+@app.post("/transcribe")
+async def transcribe(audio: UploadFile = File(...)):
+    audio_bytes = await audio.read()
+    if len(audio_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Audio upload exceeds maximum size limit")
+    return await asyncio.to_thread(_transcribe_sync, audio_bytes)

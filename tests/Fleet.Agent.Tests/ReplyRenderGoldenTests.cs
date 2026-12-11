@@ -194,9 +194,9 @@ public sealed class ReplyRenderGoldenTests : IDisposable
     [Theory]
     [InlineData("plain-noprefix-stats-boundary", 3, 2)]
     [InlineData("plain-noprefix-tools-boundary", 3, 2)]
-    [InlineData("plain-noprefix-stats-trailing-image", 3, 2)]
-    [InlineData("legacyhtml-noprefix-stats-trailing-image", 3, 2)]
-    [InlineData("rich-noprefix-stats-trailing-image", 3, 2)]
+    [InlineData("plain-noprefix-stats-trailing-image", 2, 1)]
+    [InlineData("legacyhtml-noprefix-stats-trailing-image", 2, 1)]
+    [InlineData("rich-noprefix-stats-trailing-image", 2, 1)]
     public async Task A_footer_only_message_has_no_record(string rowId, int replyMessages, int records)
     {
         var row = GoldenRow.All.Single(r => r.Id == rowId);
@@ -208,7 +208,10 @@ public sealed class ReplyRenderGoldenTests : IDisposable
 
         // The last message is the footer, and it is the one without a record.
         Assert.DoesNotContain(run.Records(), r => r["telegram"]!["messageId"]!.GetValue<long>() == sent[^1].SentId);
-        Assert.All(run.Records(), r => Assert.Equal(records, r["sendGroup"]!["parts"]!.GetValue<int>()));
+        if (records > 1)
+            Assert.All(run.Records(), r => Assert.Equal(records, r["sendGroup"]!["parts"]!.GetValue<int>()));
+        else
+            Assert.All(run.Records(), r => Assert.Null(r["sendGroup"]));
     }
 
     [Fact]

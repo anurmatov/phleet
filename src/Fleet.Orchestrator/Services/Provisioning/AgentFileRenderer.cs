@@ -65,6 +65,10 @@ internal sealed class AgentFileRenderer(
 
         // #460: the same plan the effective-settings view serves. Written for codex agents only,
         // before the container is created, so the read-only bind always finds a file.
+        if (HarnessExtra.IsNative(agent.HarnessExtra)
+            && HarnessExtra.Parse(agent.HarnessExtra, agent.Provider, LocalModel.IsEnabled(agent.Provider, agent.LocalBaseUrl)).Fault is not null)
+            throw new InvalidOperationException("Invalid saved Codex native harness overrides; edit or clear harnessExtra.");
+
         string? codexRootToml = null;
         if (HarnessExtra.IsSupportedProvider(agent.Provider))
         {

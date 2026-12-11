@@ -23,7 +23,7 @@ public class ClaudeExecutorLocalModelEnvTests
 
     private static bool Apply(IDictionary<string, string?> env, AgentOptions options, string? contextWindow = null) =>
         ClaudeExecutor.ApplyHarnessEnvironment(env, options,
-            new AgentHarness(options, name => name == Fleet.Shared.ContextWindow.EnvVar ? contextWindow : null,
+            new AgentHarness(options, name => name == Fleet.Shared.ContextWindow.EnvVar ? contextWindow : Environment.GetEnvironmentVariable(name),
                 Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance).Plan!);
 
     private static AgentOptions Options(string provider, string? baseUrl) => new()

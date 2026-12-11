@@ -4,7 +4,8 @@
     python3 tests/codex-harness-keys/run.py
 
 Exit 0: pass, 1: assertion, 2: infrastructure. Needs the pinned `codex` on PATH; no credential and no
-network: every server is a local stub.
+external model endpoint: every model server is a local stub. The policy check fetches the pinned
+upstream schema and config declaration.
 
 It also checks the Codex family aliases in src/Fleet.Shared/HarnessDefaults.cs: each maps to an id in the
 pinned CLI's bundled catalog (`model/list`), and the CLI still sends a bare alias unchanged (so the map
@@ -16,7 +17,9 @@ wrong type: a key the CLI reads fails thread/start naming it, an unknown key is 
 a control key). Then the material local-mode effect is checked on a captured request: with the local
 defaults the model request carries no `web_search` and no `view_image` tool, and without them it does.
 """
-import json, os, re, subprocess, sys, tempfile, threading, time
+import json, os, re, shutil, subprocess, sys, tempfile, threading, time
+from pathlib import Path
+from urllib.request import urlopen
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -37,11 +40,124 @@ if sorted(ALIASES) != ["luna", "sol", "terra"]:
     fail(f"expected the sol, terra and luna aliases in HarnessDefaults.cs, read {ALIASES}", 2)
 
 
+def schema_keys(app_schema, native_schema, source_text):
+    app = app_schema["definitions"]["Config"]["properties"]
+    native = native_schema["properties"]
+    # Some accepted fields are skipped by schemars. Audit those and top-level serde aliases too.
+    config_toml = source_text.split("pub struct ConfigToml {", 1)[1].split("\n}", 1)[0]
+    fields = re.findall(r"^    pub (\w+):", config_toml, re.MULTILINE)
+    if not app or not native or not fields:
+        raise ValueError("missing pinned Codex schema inputs")
+    aliases = re.findall(r'(?:alias|rename)\s*=\s*"([^"]+)"', config_toml)
+    return set(app) | set(native) | set(fields) | set(aliases)
+
+
+def scalar_constraint(schema, definitions):
+    # Only the scalar schema shapes covered by Fleet's grammar are allowed here.
+    fields = schema.keys() - {"description", "title", "default"}
+    if fields == {"$ref"} and schema["$ref"].startswith("#/definitions/"):
+        return scalar_constraint(definitions[schema["$ref"].split("/")[-1]], definitions)
+    if fields == {"allOf"} and len(schema["allOf"]) == 1:
+        return scalar_constraint(schema["allOf"][0], definitions)
+    if fields == {"oneOf"}:
+        variants = [scalar_constraint(item, definitions) for item in schema["oneOf"]]
+        if variants and all(v["type"] == "enum" for v in variants):
+            return {"type": "enum", "values": sorted({value for v in variants for value in v["values"]})}
+    if fields == {"type", "enum"} and schema["type"] == "string":
+        return {"type": "enum", "values": sorted(schema["enum"])}
+    if fields == {"type"} and schema["type"] == "boolean":
+        return {"type": "boolean"}
+    if schema.get("type") == "integer" and fields <= {"type", "format", "minimum", "maximum"}:
+        low, high = {
+            "int64": (-(2**63), 2**63 - 1),
+            "uint64": (0, 2**63 - 1),
+            "uint": (0, 2**63 - 1),
+            "uint8": (0, 255),
+        }[schema.get("format", "int64")]
+        low = max(low, schema.get("minimum", low))
+        high = min(high, schema.get("maximum", high))
+        return {"type": "integer", "minimum": int(low), "maximum": int(high)}
+    raise ValueError("unsupported native Codex scalar schema shape")
+
+
+def audit_policy(keys, policy, native_schema):
+    missing = keys - policy.keys()
+    if missing:
+        raise ValueError(f"unclassified Codex keys: {', '.join(sorted(missing))}")
+    for key, value in policy.items():
+        if value == "protected":
+            continue
+        expected = scalar_constraint(native_schema["properties"][key], native_schema["definitions"])
+        if value != expected:
+            raise ValueError(f"pinned scalar constraint changed for {key}")
+    for key in ("chatgpt_base_url", "forced_chatgpt_workspace_id", "cli_auth_credentials_store",
+                "model", "model_provider", "openai_base_url", "approval_policy", "sandbox_mode", "profile", "features"):
+        if policy.get(key) != "protected":
+            raise ValueError(f"unsafe key classification: {key}")
+
+
+def pinned_inputs(app_path, native_path, config_path):
+    return (json.loads(app_path.read_text()), json.loads(native_path.read_text()), config_path.read_text())
+
+
+def check_policy():
+    workflow = (Path(ROOT) / ".github/workflows/ci.yml").read_text()
+    pin = re.search(r"npm install -g @openai/codex@([0-9.]+) --silent", workflow)[1]
+    if subprocess.check_output(["codex", "--version"], text=True).strip().split()[-1] != pin:
+        raise ValueError(f"Codex CLI does not match CI pin {pin}")
+    source = f"https://raw.githubusercontent.com/openai/codex/rust-v{pin}/codex-rs"
+    app_path = Path(ROOT) / "protocols/codex-app-server-v2/v2/ConfigReadResponse.json"
+    manifest = json.loads((Path(ROOT) / "src/Fleet.Shared/CodexNativeKeyPolicy.json").read_text())
+
+    with tempfile.TemporaryDirectory(prefix="codex-policy-") as work:
+        native_path = Path(work) / "config.schema.json"
+        config_path = Path(work) / "config_toml.rs"
+        for url, path in ((f"{source}/core/config.schema.json", native_path),
+                          (f"{source}/config/src/config_toml.rs", config_path)):
+            with urlopen(url, timeout=30) as response:
+                path.write_bytes(response.read())
+        app, native, config = pinned_inputs(app_path, native_path, config_path)
+        audit_policy(schema_keys(app, native, config), manifest, native)
+        native["properties"]["phleet_unclassified_fixture"] = {"type": "string"}
+        try:
+            audit_policy(schema_keys(app, native, config), manifest, native)
+        except ValueError as error:
+            if "phleet_unclassified_fixture" not in str(error):
+                raise
+        else:
+            raise ValueError("policy test accepted an unclassified schema key")
+        del native["properties"]["phleet_unclassified_fixture"]
+        # A known name with a changed type must also fail the guard.
+        native["properties"]["model_verbosity"] = {"type": "boolean"}
+        try:
+            audit_policy(schema_keys(app, native, config), manifest, native)
+        except ValueError as error:
+            if "constraint changed for model_verbosity" not in str(error):
+                raise
+        else:
+            raise ValueError("policy test accepted a changed scalar constraint")
+        try:
+            pinned_inputs(app_path, Path(work) / "missing.schema.json", config_path)
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError("policy test accepted a missing pinned schema")
+    print("PASS native key policy covers both pinned schemas and compatibility names")
+
+
+try:
+    check_policy()
+except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as error:
+    fail(f"native key policy: {error}")
+
+
 class Codex:
-    def __init__(self, oss_base_url=None):
+    def __init__(self, oss_base_url=None, root_toml=None):
         self.home = tempfile.mkdtemp(prefix="codexhome-")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("CODEX_", "OPENAI_"))}
         env["CODEX_HOME"] = self.home
+        if root_toml is not None:
+            Path(self.home, "config.toml").write_text(root_toml)
         if oss_base_url:
             env["CODEX_OSS_BASE_URL"] = oss_base_url
         try:
@@ -79,6 +195,8 @@ class Codex:
 
     def close(self):
         self.p.kill()
+        self.p.wait(timeout=5)
+        shutil.rmtree(self.home)
 
 
 # ── 1. every key is read ──────────────────────────────────────────────────────
@@ -97,6 +215,15 @@ for key in KEYS:
     if "error" not in reply or key.split(".")[0] not in message:
         fail(f"{key}: the pinned codex accepted a wrong-typed value, so it does not read this key")
     print(f"PASS {key}: read by the pinned codex ({message.splitlines()[0][:80]})")
+
+for invalid_verbosity in (True, "invalid-verbosity"):
+    codex = Codex()
+    try:
+        if "error" not in codex.thread_start({"model_verbosity": invalid_verbosity}):
+            fail("pinned Codex accepted an invalid model_verbosity")
+    finally:
+        codex.close()
+print("PASS pinned Codex rejects wrong-typed and unknown verbosity values")
 
 # ── 2. the local defaults remove the two tools from the model request ─────────
 
@@ -180,4 +307,56 @@ if sent[:1] != ["sol"]:
     print(f"NOTE the pinned codex sent {sent[:1]} for model sol; it may now resolve aliases itself")
 else:
     print("PASS the pinned codex sends a bare alias unchanged, so HarnessDefaults maps it")
+# Use the actual write adapters and thread builder; only the model request crosses into the stub.
+class RefusedOrigin(BaseHTTPRequestHandler):
+    requests = []
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        # Count before dispatch so even unrecognized methods are observed.
+        RefusedOrigin.requests.append(self.command)
+        self.send_error(400)
+        return False
+
+    def log_message(self, *args):
+        pass
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), RefusedOrigin) as refused, \
+        tempfile.TemporaryDirectory(prefix="codex-native-probe-") as work:
+    threading.Thread(target=refused.serve_forever, daemon=True).start()
+    plan_path = Path(work, "plan.json")
+    env = {**os.environ, "CODEX_HARNESS_PROBE_PLAN": str(plan_path),
+           "CODEX_HARNESS_PROBE_ORIGIN": url.removesuffix("/v1"),
+           "CODEX_HARNESS_PROBE_REFUSED_ORIGIN": f"http://127.0.0.1:{refused.server_address[1]}"}
+    subprocess.run(["dotnet", "test", "tests/Fleet.Orchestrator.Tests", "--configuration", "Release",
+                    "--filter", "FullyQualifiedName~HarnessExtraValidationTests.Native_ProductionPinnedPlan"],
+                   cwd=ROOT, env=env, check=True, timeout=180)
+    plan = json.loads(plan_path.read_text())
+    if plan["origin"] != url.removesuffix("/v1") + "/zai" or plan["start"]["sandbox"] != "workspace-write":
+        fail("protected replacement changed the original endpoint or sandbox")
+
+    Stub.bodies.clear()
+    codex = Codex(root_toml=plan["rootToml"])
+    try:
+        params = plan["start"]
+        params["cwd"] = codex.home
+        codex.send({"id": 2, "method": "thread/start", "params": params})
+        thread = codex.wait(id=2)
+        if "error" in thread:
+            fail("pinned app-server refused the production-generated native plan")
+        if thread.get("result", {}).get("sandbox", {}).get("type") != "workspaceWrite":
+            fail("pinned app-server did not report the workspaceWrite sandbox")
+        codex.send({"id": 3, "method": "turn/start", "params": {"threadId": thread["result"]["thread"]["id"],
+                   "input": [{"type": "text", "text": "hi", "text_elements": []}]}})
+        codex.wait(method="turn/completed")
+        if not Stub.bodies or Stub.bodies[0].get("text", {}).get("verbosity") != "low":
+            fail("the original model endpoint did not receive text.verbosity=low")
+    finally:
+        codex.close()
+        refused.shutdown()
+    if RefusedOrigin.requests:
+        fail("the refused origin received a request")
+    print("PASS pinned app-server reported workspaceWrite and sent text.verbosity=low only to the original endpoint")
 server.shutdown()

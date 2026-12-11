@@ -374,7 +374,7 @@ public sealed class ClaudeSessionResumeTests : IAsyncLifetime
         var options = NewOptions();
         var logger = new RecordingLogger<ClaudeExecutor>();
         var executor = new ClaudeExecutor(options, logger, NewPromptBuilder(options),
-            new AgentHarness(options.Value, _ => null, NullLogger.Instance));
+            new AgentHarness(options.Value, Environment.GetEnvironmentVariable, NullLogger.Instance));
         _executors.Add(executor);
 
         var agent = new StandInAgent(options, executor, logger);

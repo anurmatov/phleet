@@ -355,7 +355,6 @@ public sealed class HarnessDefaultsTests
 
     [Theory]
     [InlineData("pi")]
-    [InlineData("gemini")]
     public void OtherProviders_AreRefused(string provider)
     {
         Assert.Throws<ArgumentException>(() => HarnessDefaults.Build(new HarnessInput { Provider = provider, Local = false }));

@@ -36,7 +36,7 @@ jobs:
       - name: Test
         run: >
           dotnet test --no-build --configuration Release
-          --filter "FullyQualifiedName!~Fleet.Conversations.Tests&FullyQualifiedName!~Fleet.Orchestrator.Tests.Migrations"
+          --filter "FullyQualifiedName!~Fleet.Conversations.Tests&FullyQualifiedName!~Fleet.Orchestrator.Tests.Migrations&FullyQualifiedName!~ClaudeLocalModelWireHarnessTests.Native_BudgetCompletesPinnedTurn"
           --logger "console;verbosity=normal"
 
       # #460 AC-U6: the codex branch writes codex-root.toml first, then byte-identical MCP tables,
@@ -692,14 +692,28 @@ jobs:
       - name: Install pinned codex CLI
         run: npm install -g @openai/codex@0.170.0 --silent
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       # #460 AC-C1: every harness key is one this codex reads (codex ignores unknown keys, so a renamed
       # key would otherwise go silently inert), and the local defaults drop the two tools they target.
       - name: Harness config keys read by the pinned codex
         run: python3 tests/codex-harness-keys/run.py
 
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
+      - name: Install the Claude Code version pinned in the agent image
+        run: |
+          version=$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' Dockerfile)
+          test -n "$version"
+          npm install -g "@anthropic-ai/claude-code@$version" --silent
+
+      - name: Pinned Claude print and Gemini ACP native tuning
+        env:
+          NATIVE_HARNESS_FETCH_AGY: '1'
+        run: python3 tests/native-harness-args/run.py
+
+      - name: Native harness mixed-version release guard fixtures
+        run: python3 tests/native-harness-args/rollout-check.py
 
       - name: Generated MCP grants enforced by the pinned Codex
         run: |

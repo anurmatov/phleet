@@ -1,0 +1,541 @@
+{
+  "claude": {
+    "--add-dir": {
+      "arity": "variadic",
+      "name": "--add-dir",
+      "protected": true
+    },
+    "--agent": {
+      "arity": "single",
+      "name": "--agent",
+      "protected": true
+    },
+    "--agents": {
+      "arity": "single",
+      "name": "--agents",
+      "protected": true
+    },
+    "--allow-dangerously-skip-permissions": {
+      "arity": "switch",
+      "name": "--allow-dangerously-skip-permissions",
+      "protected": true
+    },
+    "--allowed-tools": {
+      "arity": "variadic",
+      "name": "--allowedTools",
+      "protected": true
+    },
+    "--allowedTools": {
+      "arity": "variadic",
+      "name": "--allowedTools",
+      "protected": true
+    },
+    "--append-system-prompt": {
+      "arity": "single",
+      "name": "--append-system-prompt",
+      "protected": true
+    },
+    "--append-system-prompt-file": {
+      "arity": "single",
+      "name": "--append-system-prompt-file",
+      "protected": true
+    },
+    "--autocompact": {
+      "arity": "single",
+      "name": "--autocompact",
+      "protected": true
+    },
+    "--ax-screen-reader": {
+      "arity": "switch",
+      "name": "--ax-screen-reader",
+      "protected": true
+    },
+    "--background": {
+      "arity": "switch",
+      "name": "--bg",
+      "protected": true
+    },
+    "--bare": {
+      "arity": "switch",
+      "name": "--bare",
+      "protected": true
+    },
+    "--betas": {
+      "arity": "variadic",
+      "name": "--betas",
+      "protected": true
+    },
+    "--bg": {
+      "arity": "switch",
+      "name": "--bg",
+      "protected": true
+    },
+    "--brief": {
+      "arity": "switch",
+      "name": "--brief",
+      "protected": true
+    },
+    "--chrome": {
+      "arity": "switch",
+      "name": "--chrome",
+      "protected": true
+    },
+    "--cloud": {
+      "arity": "optional",
+      "name": "--cloud",
+      "protected": true
+    },
+    "--continue": {
+      "arity": "switch",
+      "name": "--continue",
+      "protected": true
+    },
+    "--dangerously-skip-permissions": {
+      "arity": "switch",
+      "name": "--dangerously-skip-permissions",
+      "protected": true
+    },
+    "--debug": {
+      "arity": "optional",
+      "name": "--debug",
+      "protected": true
+    },
+    "--debug-file": {
+      "arity": "single",
+      "name": "--debug-file",
+      "protected": true
+    },
+    "--desktop": {
+      "arity": "switch",
+      "name": "--desktop",
+      "protected": true
+    },
+    "--disable-slash-commands": {
+      "arity": "switch",
+      "name": "--disable-slash-commands",
+      "protected": true
+    },
+    "--disallowed-tools": {
+      "arity": "variadic",
+      "name": "--disallowedTools",
+      "protected": true
+    },
+    "--disallowedTools": {
+      "arity": "variadic",
+      "name": "--disallowedTools",
+      "protected": true
+    },
+    "--effort": {
+      "arity": "single",
+      "name": "--effort",
+      "protected": true
+    },
+    "--environment": {
+      "arity": "single",
+      "name": "--environment",
+      "protected": true
+    },
+    "--exclude-dynamic-system-prompt-sections": {
+      "arity": "switch",
+      "name": "--exclude-dynamic-system-prompt-sections",
+      "protected": true
+    },
+    "--fallback-model": {
+      "arity": "single",
+      "name": "--fallback-model",
+      "protected": true
+    },
+    "--file": {
+      "arity": "variadic",
+      "name": "--file",
+      "protected": true
+    },
+    "--fork-session": {
+      "arity": "switch",
+      "name": "--fork-session",
+      "protected": true
+    },
+    "--forward-subagent-text": {
+      "arity": "switch",
+      "name": "--forward-subagent-text",
+      "protected": true
+    },
+    "--from-pr": {
+      "arity": "optional",
+      "name": "--from-pr",
+      "protected": true
+    },
+    "--help": {
+      "arity": "switch",
+      "name": "--help",
+      "protected": true
+    },
+    "--ide": {
+      "arity": "switch",
+      "name": "--ide",
+      "protected": true
+    },
+    "--include-hook-events": {
+      "arity": "switch",
+      "name": "--include-hook-events",
+      "protected": true
+    },
+    "--include-partial-messages": {
+      "arity": "switch",
+      "name": "--include-partial-messages",
+      "protected": true
+    },
+    "--input-format": {
+      "arity": "single",
+      "name": "--input-format",
+      "protected": true
+    },
+    "--json-schema": {
+      "arity": "single",
+      "name": "--json-schema",
+      "protected": true
+    },
+    "--max-budget-usd": {
+      "arity": "positive-number",
+      "name": "--max-budget-usd",
+      "protected": false
+    },
+    "--max-turns": {
+      "arity": "single",
+      "name": "--max-turns",
+      "protected": true
+    },
+    "--mcp-config": {
+      "arity": "variadic",
+      "name": "--mcp-config",
+      "protected": true
+    },
+    "--model": {
+      "arity": "single",
+      "name": "--model",
+      "protected": true
+    },
+    "--name": {
+      "arity": "single",
+      "name": "--name",
+      "protected": true
+    },
+    "--no-chrome": {
+      "arity": "switch",
+      "name": "--no-chrome",
+      "protected": true
+    },
+    "--no-session-persistence": {
+      "arity": "switch",
+      "name": "--no-session-persistence",
+      "protected": true
+    },
+    "--output-format": {
+      "arity": "single",
+      "name": "--output-format",
+      "protected": true
+    },
+    "--permission-mode": {
+      "arity": "single",
+      "name": "--permission-mode",
+      "protected": true
+    },
+    "--permission-prompts": {
+      "arity": "single",
+      "name": "--permission-prompts",
+      "protected": true
+    },
+    "--plugin-dir": {
+      "arity": "single",
+      "name": "--plugin-dir",
+      "protected": true
+    },
+    "--plugin-url": {
+      "arity": "single",
+      "name": "--plugin-url",
+      "protected": true
+    },
+    "--print": {
+      "arity": "switch",
+      "name": "--print",
+      "protected": true
+    },
+    "--prompt-suggestions": {
+      "arity": "optional",
+      "name": "--prompt-suggestions",
+      "protected": true
+    },
+    "--remote-control": {
+      "arity": "optional",
+      "name": "--remote-control",
+      "protected": true
+    },
+    "--remote-control-session-name-prefix": {
+      "arity": "single",
+      "name": "--remote-control-session-name-prefix",
+      "protected": true
+    },
+    "--replay-user-messages": {
+      "arity": "switch",
+      "name": "--replay-user-messages",
+      "protected": true
+    },
+    "--restricted": {
+      "arity": "switch",
+      "name": "--restricted",
+      "protected": true
+    },
+    "--resume": {
+      "arity": "optional",
+      "name": "--resume",
+      "protected": true
+    },
+    "--safe-mode": {
+      "arity": "switch",
+      "name": "--safe-mode",
+      "protected": true
+    },
+    "--session-id": {
+      "arity": "single",
+      "name": "--session-id",
+      "protected": true
+    },
+    "--setting-sources": {
+      "arity": "single",
+      "name": "--setting-sources",
+      "protected": true
+    },
+    "--settings": {
+      "arity": "single",
+      "name": "--settings",
+      "protected": true
+    },
+    "--strict-mcp-config": {
+      "arity": "switch",
+      "name": "--strict-mcp-config",
+      "protected": true
+    },
+    "--system-prompt": {
+      "arity": "single",
+      "name": "--system-prompt",
+      "protected": true
+    },
+    "--system-prompt-file": {
+      "arity": "single",
+      "name": "--system-prompt-file",
+      "protected": true
+    },
+    "--system-prompt-snapshot": {
+      "arity": "single",
+      "name": "--system-prompt-snapshot",
+      "protected": true
+    },
+    "--teleport": {
+      "arity": "optional",
+      "name": "--teleport",
+      "protected": true
+    },
+    "--tmux": {
+      "arity": "switch",
+      "name": "--tmux",
+      "protected": true
+    },
+    "--tools": {
+      "arity": "variadic",
+      "name": "--tools",
+      "protected": true
+    },
+    "--verbose": {
+      "arity": "switch",
+      "name": "--verbose",
+      "protected": true
+    },
+    "--version": {
+      "arity": "switch",
+      "name": "--version",
+      "protected": true
+    },
+    "--worktree": {
+      "arity": "optional",
+      "name": "--worktree",
+      "protected": true
+    },
+    "-c": {
+      "arity": "switch",
+      "name": "--continue",
+      "protected": true
+    },
+    "-d": {
+      "arity": "optional",
+      "name": "--debug",
+      "protected": true
+    },
+    "-h": {
+      "arity": "switch",
+      "name": "--help",
+      "protected": true
+    },
+    "-n": {
+      "arity": "single",
+      "name": "--name",
+      "protected": true
+    },
+    "-p": {
+      "arity": "switch",
+      "name": "--print",
+      "protected": true
+    },
+    "-r": {
+      "arity": "optional",
+      "name": "--resume",
+      "protected": true
+    },
+    "-v": {
+      "arity": "switch",
+      "name": "--version",
+      "protected": true
+    },
+    "-w": {
+      "arity": "optional",
+      "name": "--worktree",
+      "protected": true
+    }
+  },
+  "gemini": {
+    "--add-dir": {
+      "arity": "single",
+      "name": "--add-dir",
+      "protected": true
+    },
+    "--agent": {
+      "arity": "single",
+      "name": "--agent",
+      "protected": true
+    },
+    "--app-data-dir": {
+      "arity": "single",
+      "name": "--app-data-dir",
+      "protected": true
+    },
+    "--app_data_dir": {
+      "arity": "single",
+      "name": "--app-data-dir",
+      "protected": true
+    },
+    "--cli_dir_name": {
+      "arity": "single",
+      "name": "--cli_dir_name",
+      "protected": true
+    },
+    "--cli_log_file": {
+      "arity": "single",
+      "name": "--cli_log_file",
+      "protected": true
+    },
+    "--cloud_code_endpoint": {
+      "arity": "single",
+      "name": "--cloud_code_endpoint",
+      "protected": true
+    },
+    "--dangerously-skip-permissions": {
+      "arity": "switch",
+      "name": "--dangerously-skip-permissions",
+      "protected": true
+    },
+    "--disable-telemetry": {
+      "arity": "enable-only",
+      "name": "--disable-telemetry",
+      "protected": false
+    },
+    "--disable_telemetry": {
+      "arity": "enable-only",
+      "name": "--disable-telemetry",
+      "protected": false
+    },
+    "--gemini-dir": {
+      "arity": "single",
+      "name": "--gemini-dir",
+      "protected": true
+    },
+    "--gemini_dir": {
+      "arity": "single",
+      "name": "--gemini-dir",
+      "protected": true
+    },
+    "--help": {
+      "arity": "switch",
+      "name": "--help",
+      "protected": true
+    },
+    "--ide-mcp-port": {
+      "arity": "single",
+      "name": "--ide-mcp-port",
+      "protected": true
+    },
+    "--ide_mcp_port": {
+      "arity": "single",
+      "name": "--ide-mcp-port",
+      "protected": true
+    },
+    "--include-default-customizations": {
+      "arity": "switch",
+      "name": "--include-default-customizations",
+      "protected": true
+    },
+    "--is_google3_workspace": {
+      "arity": "switch",
+      "name": "--is_google3_workspace",
+      "protected": true
+    },
+    "--is_google_internal": {
+      "arity": "switch",
+      "name": "--is_google3_workspace",
+      "protected": true
+    },
+    "--log-file": {
+      "arity": "single",
+      "name": "--log-file",
+      "protected": true
+    },
+    "--login": {
+      "arity": "switch",
+      "name": "--login",
+      "protected": true
+    },
+    "--override_user_agent_name": {
+      "arity": "single",
+      "name": "--override_user_agent_name",
+      "protected": true
+    },
+    "--process-per-session": {
+      "arity": "switch",
+      "name": "--process-per-session",
+      "protected": true
+    },
+    "--sandbox": {
+      "arity": "switch",
+      "name": "--sandbox",
+      "protected": true
+    },
+    "--stdio": {
+      "arity": "switch",
+      "name": "--stdio",
+      "protected": true
+    },
+    "--use_stubby_auth": {
+      "arity": "switch",
+      "name": "--use_stubby_auth",
+      "protected": true
+    },
+    "--worker": {
+      "arity": "switch",
+      "name": "--worker",
+      "protected": true
+    },
+    "-h": {
+      "arity": "switch",
+      "name": "--help",
+      "protected": true
+    }
+  }
+}

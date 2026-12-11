@@ -123,6 +123,16 @@ internal static class ContainerSpecBuilder
             env.Add("Usage__Enabled=true");
 
         env.AddRange(secrets.Env);
+        env.RemoveAll(entry =>
+            entry.StartsWith(HarnessExtra.NativeOverridesEnv + "=", StringComparison.OrdinalIgnoreCase)
+            || entry.StartsWith(HarnessExtra.NativePlanStateEnv + "=", StringComparison.OrdinalIgnoreCase));
+        env.Add($"{HarnessExtra.NativePlanStateEnv}={HarnessExtra.NativePlanState(agent.Provider, agent.HarnessExtra)}");
+        if (HarnessExtra.IsNative(agent.HarnessExtra))
+        {
+            if (HarnessExtra.Parse(agent.HarnessExtra, agent.Provider, LocalModel.IsEnabled(agent.Provider, agent.LocalBaseUrl)).Fault is not null)
+                throw new InvalidOperationException("Invalid saved Codex native harness overrides; edit or clear harnessExtra.");
+            env.Add($"{HarnessExtra.NativeOverridesEnv}={agent.HarnessExtra}");
+        }
 
         return env;
     }

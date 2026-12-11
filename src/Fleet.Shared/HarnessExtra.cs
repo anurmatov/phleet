@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Fleet.Shared;
@@ -20,7 +21,7 @@ public enum HarnessExtraTarget
 
 /// <summary>
 /// One accepted <c>harnessExtra</c> line. <see cref="Value"/> is a <c>string</c>, <c>bool</c> or
-/// <c>int</c> for Codex keys, the one value token (or null) for a Claude flag, and the text after
+/// <c>int</c> or <c>long</c> for Codex keys, the one value token (or null) for a Claude flag, and the text after
 /// <c>=</c> for a Claude env entry.
 /// </summary>
 public sealed record HarnessExtraLine(int Line, HarnessExtraTarget Target, string Name, object? Value);
@@ -44,9 +45,8 @@ public sealed record HarnessExtraParse(IReadOnlyList<HarnessExtraLine> Lines, Ha
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>An allowlist, never a denylist (MUST NOT 8).</b> A line may only set a setting the Part 1
-/// tables already own, with a value of the stated type and range. Everything else — session,
-/// permission, MCP, provider, URL or credential inputs — has no syntax here at all.
+/// Legacy lines use the original typed allowlist. Native Codex mode uses the pinned key
+/// policy to refuse protected settings and accepts only scalar values.
 /// </para>
 /// <para>
 /// The mode defaults emit no <c>--tools</c>, so an agent keeps every built-in. A <c>--tools</c> line is
@@ -57,6 +57,24 @@ public sealed record HarnessExtraParse(IReadOnlyList<HarnessExtraLine> Lines, Ha
 /// </remarks>
 public static partial class HarnessExtra
 {
+    public const string NativeMarker = "# codex-native-v1";
+    public const string NativeOverridesEnv = "FLEET_CODEX_NATIVE_OVERRIDES";
+
+    private static readonly Lazy<Dictionary<string, string>> NativePolicy = new(() =>
+    {
+        using var stream = typeof(HarnessExtra).Assembly.GetManifestResourceStream("Fleet.Shared.CodexNativeKeyPolicy.json")
+            ?? throw new InvalidOperationException("Codex native key policy is missing.");
+        return JsonSerializer.Deserialize<Dictionary<string, string>>(stream)
+            ?? throw new InvalidOperationException("Codex native key policy is invalid.");
+    });
+
+    public static bool IsNative(string? text)
+    {
+        if (text is null) return false;
+        var first = text.AsSpan(0, text.IndexOf('\n') is var end and >= 0 ? end : text.Length);
+        return first.TrimEnd('\r').SequenceEqual(NativeMarker);
+    }
+
     public const int MaxChars = 4_096;
     public const int MaxLines = 50;
 
@@ -145,6 +163,11 @@ public static partial class HarnessExtra
         if (string.IsNullOrEmpty(text))
             return new([], null);
 
+        var native = IsNative(text);
+        var codex = AgentProviders.Normalize(provider) == AgentProviders.Codex;
+        if (native && !codex)
+            return Refuse(UnsupportedProviderCode, null, "Native harnessExtra applies only to Codex.");
+
         if (!IsSupportedProvider(provider))
             return Refuse(UnsupportedProviderCode, null,
                 $"{UnsupportedProviderCode}: harnessExtra applies only to claude and codex agents, not "
@@ -160,23 +183,26 @@ public static partial class HarnessExtra
             return Refuse(TooLargeCode, null,
                 $"harnessExtra has {lineCount} lines; the limit is {MaxLines}.");
 
-        var codex = AgentProviders.Normalize(provider) == AgentProviders.Codex;
         var accepted = new List<HarnessExtraLine>();
         var seen = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var i = 0; i < lineCount; i++)
         {
             var number = i + 1;
             var line = lines[i].TrimEnd('\r').Trim();
+            if (line == NativeMarker && (i != 0 || !native))
+                return Refuse(InvalidLineCode, number, "The native harnessExtra marker must be the first line.");
             if (line.Length == 0 || line.StartsWith('#'))
                 continue;
 
-            var (parsed, reason) = codex ? ReadCodexLine(number, line, local) : ReadClaudeLine(number, line, local);
+            var (parsed, reason) = native ? ReadNativeCodexLine(number, line)
+                : codex ? ReadCodexLine(number, line, local) : ReadClaudeLine(number, line, local);
             if (parsed is null)
                 return Refuse(InvalidLineCode, number, $"harnessExtra line {number}: {reason}");
 
             if (seen.TryGetValue(parsed.Name, out var first))
                 return Refuse(InvalidLineCode, number,
-                    $"harnessExtra line {number}: '{parsed.Name}' is already set on line {first}.");
+                    native ? $"harnessExtra line {number}: key already set on line {first}."
+                        : $"harnessExtra line {number}: '{parsed.Name}' is already set on line {first}.");
             seen[parsed.Name] = number;
             accepted.Add(parsed);
         }
@@ -186,6 +212,30 @@ public static partial class HarnessExtra
 
     private static HarnessExtraParse Refuse(string code, int? line, string message) =>
         new([], new HarnessExtraFault(code, line, message));
+
+    private static (HarnessExtraLine? Line, string? Reason) ReadNativeCodexLine(int number, string line)
+    {
+        var eq = line.IndexOf('=');
+        if (eq <= 0) return (null, "expected a bare key and scalar value.");
+        var name = line[..eq].Trim();
+        if (!EnvNamePattern().IsMatch(name)) return (null, "expected a bare top-level key.");
+        if (!NativePolicy.Value.TryGetValue(name, out var policy) || policy != "ordinary")
+            return (null, "native key is protected or not classified.");
+
+        var raw = line[(eq + 1)..].Trim();
+        object? value = raw switch { "true" => true, "false" => false, _ => null };
+        if (value is null && long.TryParse(raw, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer))
+            value = integer;
+        if (value is null && raw.StartsWith('"'))
+        {
+            try { value = JsonSerializer.Deserialize<string>(raw); }
+            catch (JsonException) { return (null, "expected a quoted string, boolean or integer."); }
+        }
+        if (value is string str && (str.Any(char.IsControl) || str.Contains('$') || str.Contains('`')))
+            return (null, "control characters and substitutions are not supported.");
+        return value is null ? (null, "expected a quoted string, boolean or integer.")
+            : (new HarnessExtraLine(number, HarnessExtraTarget.CodexThread, name, value), null);
+    }
 
     private static (HarnessExtraLine? Line, string? Reason) ReadCodexLine(int number, string line, bool local)
     {

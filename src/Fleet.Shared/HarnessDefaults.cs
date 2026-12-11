@@ -64,6 +64,9 @@ public sealed record HarnessPlan(
     /// </summary>
     public string? CodexModel { get; init; }
 
+    /// <summary>Native thread settings whose values may not be shown in preview.</summary>
+    public IReadOnlyList<string> NativeKeys { get; init; } = [];
+
     /// <summary>
     /// Warnings about accepted extra lines the operator should notice: a <c>--tools</c> line narrows an
     /// agent that otherwise keeps every built-in, and <c>--disable-slash-commands</c> with the Workflow
@@ -307,7 +310,12 @@ public static class HarnessDefaults
         var mode = local ? ModeLocal : ModeCloud;
         var sha = Sha256(provider, mode, rootToml, thread, args, env, state, codexModel);
         return new HarnessPlan(provider, mode, rootToml, thread, args, env, state,
-            parse.Fault?.Message, replaced, sha) { Notes = notes, CodexModel = codexModel };
+            parse.Fault?.Message, replaced, sha)
+        {
+            Notes = notes,
+            CodexModel = codexModel,
+            NativeKeys = HarnessExtra.IsNative(input.HarnessExtra) ? extras.Select(e => e.Name).ToArray() : [],
+        };
     }
 
     private static void Merge(List<HarnessSetting> settings, HarnessSetting extra, List<string> replaced)
@@ -412,6 +420,7 @@ public static class HarnessDefaults
         {
             case bool b: writer.WriteBooleanValue(b); break;
             case int i: writer.WriteNumberValue(i); break;
+            case long i: writer.WriteNumberValue(i); break;
             case string s: writer.WriteStringValue(s); break;
             default: throw new ArgumentException($"Unsupported setting value type {value.GetType().Name}.");
         }

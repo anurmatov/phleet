@@ -56,12 +56,14 @@ public static class AgentHarnessEndpoints
         {
             var thread = new JsonObject();
             foreach (var setting in plan.CodexThreadConfig!)
-                thread[setting.Name] = setting.Value switch
-                {
-                    bool b => JsonValue.Create(b),
-                    int i => JsonValue.Create(i),
-                    _ => JsonValue.Create((string)setting.Value),
-                };
+                thread[setting.Name] = plan.NativeKeys.Contains(setting.Name, StringComparer.Ordinal)
+                    ? JsonValue.Create(HarnessDefaults.MaskedValue)
+                    : setting.Value switch
+                    {
+                        bool b => JsonValue.Create(b),
+                        int i => JsonValue.Create(i),
+                        _ => JsonValue.Create((string)setting.Value),
+                    };
             // model: the id a family alias resolves to, or null when the stored model is sent as is.
             codex = new JsonObject { ["configToml"] = plan.CodexRootToml, ["threadConfig"] = thread, ["model"] = plan.CodexModel };
         }

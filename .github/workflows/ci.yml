@@ -692,14 +692,14 @@ jobs:
       - name: Install pinned codex CLI
         run: npm install -g @openai/codex@0.170.0 --silent
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
       # #460 AC-C1: every harness key is one this codex reads (codex ignores unknown keys, so a renamed
       # key would otherwise go silently inert), and the local defaults drop the two tools they target.
       - name: Harness config keys read by the pinned codex
         run: python3 tests/codex-harness-keys/run.py
-
-      - uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
 
       - name: Generated MCP grants enforced by the pinned Codex
         run: |

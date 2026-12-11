@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Helpers;
 using Fleet.Orchestrator.Services;
@@ -166,6 +167,8 @@ public sealed class AgentConfigWriter(
 
         if (agent is null)
             return WriteFaults.AgentNotFound(agentName);
+
+        var originalHarness = (agent.Provider, agent.LocalBaseUrl, agent.HarnessExtra);
 
         // PV1 (#386): the resulting provider, before any field is applied. An empty provider stays claude.
         if (AgentProviders.DescribeFault(patch.Provider ?? agent.Provider) is { } providerFault)
@@ -600,7 +603,39 @@ public sealed class AgentConfigWriter(
         if (agent.LocalBaseUrl != previousBaseUrl)
             changes.Add($"- local_base_url: {previousBaseUrl ?? "(none)"} → {agent.LocalBaseUrl ?? "(none)"}");
 
-        await db.SaveChangesAsync(ct);
+        if (patch.HarnessExtra is not null || patch.Provider is not null || baseUrlSent || agent.LocalBaseUrl != previousBaseUrl)
+        {
+            // Program enables MySQL's execution strategy. Enter it before starting the transaction,
+            // but do not replay this patch after a write error or stale comparison.
+            var strategy = db.Database.CreateExecutionStrategy();
+            var fault = await strategy.ExecuteAsync<WriteFault?>(async () =>
+            {
+                try
+                {
+                    await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                    var current = db.Database.IsMySql()
+                        ? (await db.Agents.FromSqlInterpolated($"SELECT * FROM agents WHERE Id = {agent.Id} FOR UPDATE")
+                            .AsNoTracking().ToListAsync(ct)).SingleOrDefault()
+                        : await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == agent.Id, ct);
+                    if (current is null || (current.Provider, current.LocalBaseUrl, current.HarnessExtra) != originalHarness)
+                        return WriteFaults.Conflict("agent_config_conflict",
+                            "agent_config_conflict: the saved provider, local URL or harness overrides changed. Reread before resubmitting.");
+
+                    await db.SaveChangesAsync(ct);
+                    await transaction.CommitAsync(ct);
+                    return null;
+                }
+                catch (Exception ex) when (ex is DbException or DbUpdateException)
+                {
+                    return WriteFaults.Failed("agent_config_save_failed", "Unable to save agent configuration. Reread before resubmitting.");
+                }
+            });
+            if (fault is not null) return fault;
+        }
+        else
+        {
+            await db.SaveChangesAsync(ct);
+        }
         // Committed. The broadcasts below read no port, so they run outside the gate.
         hostPortGate?.Dispose();
 

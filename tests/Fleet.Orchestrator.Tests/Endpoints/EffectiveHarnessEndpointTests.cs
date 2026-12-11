@@ -42,6 +42,24 @@ public sealed class EffectiveHarnessEndpointTests : IAsyncLifetime
     private HttpClient _client = null!;
     private AgentRegistry _registry = null!;
 
+    [Fact]
+    public async Task Native_EffectivePreviewMasksValues()
+    {
+        await using var scope = _app.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        db.Agents.Add(new Agent
+        {
+            Name = "agent1", DisplayName = "agent1", Role = "test", Model = "sol", Provider = "codex",
+            ContainerName = "agent1", HarnessExtra = "# codex-native-v1\nmodel_verbosity = \"private-draft-value\"",
+        });
+        await db.SaveChangesAsync();
+        var response = await _client.GetStringAsync(Get);
+        Assert.DoesNotContain("private-draft-value", response);
+        using var doc = JsonDocument.Parse(response);
+        Assert.Equal("***", doc.RootElement.GetProperty("codex").GetProperty("threadConfig").GetProperty("model_verbosity").GetString());
+        Assert.Equal("applied", doc.RootElement.GetProperty("extra").GetProperty("state").GetString());
+    }
+
     public async Task InitializeAsync()
     {
         _connection = new SqliteConnection("Data Source=:memory:");

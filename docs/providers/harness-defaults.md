@@ -116,6 +116,31 @@ models included (#465); a stored one opens in that custom input until someone pi
 
 ## `harnessExtra`
 
+### Native Codex tuning
+
+Use the exact marker on the first line of `harnessExtra` to choose native mode:
+
+```toml
+# codex-native-v1
+model_verbosity = "low"
+```
+
+Use one bare top-level key and one double-quoted string, Boolean, or integer per line.
+The same field limits and existing write permissions apply. Do not mix native and legacy
+syntax or enter secrets. Codex interprets the values; Fleet validates their shape and
+protects routing, credentials, tools, sandbox, and other managed controls through
+`CodexNativeKeyPolicy.json`. Native tuning applies to both new and resumed threads, after
+mode defaults and before Fleet-owned thread controls. It does not enter `config.toml`.
+
+The authenticated dashboard editor shows the original draft. The effective-settings
+view shows the applied names, masked values and plan drift. A conflict means another
+writer changed the provider, local URL or draft: reload before resubmitting. An invalid
+saved native draft refuses provisioning. To roll back, restore the old text or clear it
+and use the existing reprovision flow. Clear or restore every native draft before
+downgrading to a version that does not understand the marker.
+
+### Legacy override syntax
+
 One nullable `text` column (`agents.harness_extra`), at most 4,096 characters and 50 lines. Claude and
 codex only; gemini refuses a non-empty value with `unsupported_provider`.
 

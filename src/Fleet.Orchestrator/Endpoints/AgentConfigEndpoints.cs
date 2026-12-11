@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Fleet.Orchestrator.Application;
+using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Data;
 using Fleet.Shared;
 using Fleet.Orchestrator.Helpers;
@@ -25,7 +26,7 @@ public static class AgentConfigEndpoints
     public static WebApplication MapAgentConfigEndpoints(this WebApplication app)
     {
 // REST: get full DB config for an agent (all fields + related tables)
-app.MapGet("/api/agents/{name}/config", async (string name, IServiceScopeFactory scopeFactory) =>
+app.MapGet("/api/agents/{name}/config", async (string name, IServiceScopeFactory scopeFactory, HttpContext context) =>
 {
     using var scope = scopeFactory.CreateScope();
     var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
@@ -57,6 +58,10 @@ app.MapGet("/api/agents/{name}/config", async (string name, IServiceScopeFactory
             return Results.Problem(fault, statusCode: StatusCodes.Status500InternalServerError, title: McpHeaderMappings.Invalid);
         mappings[endpoint.Id] = read;
     }
+
+    var nativeDraft = HarnessExtra.IsNative(agent.HarnessExtra);
+    if (nativeDraft)
+        context.Response.Headers.CacheControl = "no-store";
 
     return Results.Ok(new
     {
@@ -93,8 +98,9 @@ app.MapGet("/api/agents/{name}/config", async (string name, IServiceScopeFactory
         agent.LocalBaseUrl,
         AnthropicBaseUrl = agent.LocalBaseUrl,
         agent.ContextWindow,
-        // #460: stored verbatim, so a GET returns exactly what was saved.
-        agent.HarnessExtra,
+        // Native drafts are visible only to the authenticated dashboard editor.
+        HarnessExtra = nativeDraft && CallerIdentity.Of(context).Kind != CallerKind.Browser
+            ? null : agent.HarnessExtra,
         agent.CanReceiveChatRequests,
         agent.RequestReceivedMessage,
         agent.MountDockerSock,
@@ -125,6 +131,7 @@ app.MapPut("/api/agents/{name}/config", async (string name, HttpRequest request,
         return fault.Code switch
         {
             "journal_not_configured" => Results.BadRequest(new { error = fault.Code, detail = fault.Message }),
+            "agent_config_conflict" => Results.Conflict(new { error = fault.Code, detail = fault.Message }),
             "harness_extra_invalid" => Results.BadRequest(AgentPatchHelpers.HarnessExtraBadRequest((HarnessExtraFault)fault.Detail!)),
             _ => WriteHttp.Fault(fault),
         };

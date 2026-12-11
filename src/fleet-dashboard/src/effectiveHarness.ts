@@ -67,6 +67,6 @@ export function claudeLines(h: EffectiveHarness): { args: EffectiveLine[]; env: 
 /** The textarea placeholder for a provider's harnessExtra lines. */
 export function harnessExtraPlaceholder(provider: string): string {
   return provider === 'codex'
-    ? '# one key = value per line, e.g.\ntool_output_token_limit = 12000\nhistory.persistence = "save-all"'
+    ? '# codex-native-v1\nmodel_verbosity = "low"'
     : '# one per line, e.g.\n--disallowedTools WebSearch\nMAX_MCP_OUTPUT_TOKENS=12000'
 }

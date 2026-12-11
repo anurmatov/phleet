@@ -192,7 +192,7 @@ test('rendered dialog: six tabs with counts, one visible panel, every label in i
       assert.ok(label('Extra harness settings').test(byPanel.advanced), provider)
       assert.ok(html.indexOf('<div class="config-modal-footer">') > html.lastIndexOf('</section>'), 'footer after the panels')
     }
-    assert.ok(codex.includes('tool_output_token_limit = 12000'), 'Codex placeholder')
+    assert.ok(codex.includes('# codex-native-v1') && codex.includes('model_verbosity = '), 'Codex placeholder')
     assert.ok(claude.includes('MAX_MCP_OUTPUT_TOKENS=12000'), 'Claude placeholder')
 
     const gemini = render(edits('gemini'))

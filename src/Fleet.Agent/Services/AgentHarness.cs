@@ -42,8 +42,7 @@ public sealed class AgentHarness
             return;
 
         Plan = HarnessDefaults.Build(_input);
-        // The same validator the orchestrator ran at save: a value this image no longer accepts is
-        // skipped as a whole and the mode defaults apply.
+        // Preserve legacy fallback. InputFor refuses malformed native fragments before building the plan.
         if (Plan.ExtraState == HarnessDefaults.ExtraIgnored)
             logger.LogWarning("harnessExtra ignored, mode defaults apply: {Reason}", Plan.ExtraReason);
         foreach (var note in Plan.Notes)
@@ -83,6 +82,16 @@ public sealed class AgentHarness
             return null;
 
         var claude = AgentProviders.Normalize(options.Provider) == AgentProviders.Claude;
+        var extra = options.HarnessExtra;
+        if (HarnessExtra.IsNative(extra))
+            extra = null;
+        if (!claude && readEnv(HarnessExtra.NativeOverridesEnv) is { } native)
+        {
+            if (!HarnessExtra.IsNative(native) || HarnessExtra.Parse(native, AgentProviders.Codex, false).Fault is not null)
+                throw new InvalidOperationException("Invalid provisioned Codex native harness overrides.");
+            extra = native;
+        }
+
         // Claude: ClaudeLocalModel.IsEnabled, the executor's own switch. Codex: the orchestrator writes
         // Agent:CodexOssBaseUrl only in local mode; a legacy Env Ref agent is cloud on both sides.
         var local = claude
@@ -98,7 +107,7 @@ public sealed class AgentHarness
             Local = local,
             ContextWindow = window,
             AllowedTools = options.AllowedTools,
-            HarnessExtra = options.HarnessExtra,
+            HarnessExtra = extra,
             LocalBaseUrl = local && claude ? options.AnthropicBaseUrl : null,
             Model = options.Model,
             Effort = options.Effort,

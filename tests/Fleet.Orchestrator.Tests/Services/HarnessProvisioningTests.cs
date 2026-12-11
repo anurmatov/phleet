@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Fleet.Orchestrator.Data;
+using Fleet.Orchestrator.Services;
 using Fleet.Shared;
 using Microsoft.Extensions.Logging;
 
@@ -69,6 +70,48 @@ public sealed class HarnessProvisioningTests
 
         Assert.Equal(extra, JsonDocument.Parse(withJson).RootElement.GetProperty("Agent").GetProperty("HarnessExtra").GetString());
         Assert.False(JsonDocument.Parse(withoutJson).RootElement.GetProperty("Agent").TryGetProperty("HarnessExtra", out _));
+    }
+
+    [Fact]
+    public async Task NativeDraftIsOnlyInTheReservedEnvironmentSlot()
+    {
+        const string draft = "# codex-native-v1\nmodel_verbosity = \"low\"";
+        await using var h = await ProvisionAsync("codex", "sol", draft);
+        var appsettings = await File.ReadAllTextAsync(Path.Combine(h.GeneratedDir("fleet-agent1"), "appsettings.json"));
+        Assert.DoesNotContain("model_verbosity", appsettings);
+        Assert.DoesNotContain("model_verbosity", await File.ReadAllTextAsync(
+            Path.Combine(h.GeneratedDir("fleet-agent1"), HarnessDefaults.CodexRootTomlFileName)));
+        Assert.Contains(h.CreateBodies, b => b.Contains(HarnessExtra.NativeOverridesEnv + "=", StringComparison.Ordinal));
+
+        var spoof = HarnessExtra.NativeOverridesEnv.ToLowerInvariant();
+        var agent = new Agent
+        {
+            Name = "agent-a", DisplayName = "agent-a", Role = "test", ContainerName = "agent-a",
+            Model = "sol", Provider = "codex", ShortName = "agent-a", EnvRefs = [new AgentEnvRef { EnvKeyName = spoof }],
+        };
+        var secrets = SecretPlan.None with { Env = [HarnessExtra.NativeOverridesEnv + "=secret-spoof"] };
+        var refs = new Dictionary<string, string> { [spoof] = "env-spoof" };
+        var env = ContainerSpecBuilder.BuildEnv(agent, refs, "", "", [], secrets);
+        Assert.DoesNotContain(env, e => e.StartsWith(spoof + "=", StringComparison.OrdinalIgnoreCase));
+        agent.HarnessExtra = draft;
+        env = ContainerSpecBuilder.BuildEnv(agent, refs, "", "", [], secrets);
+        Assert.Equal(HarnessExtra.NativeOverridesEnv + "=" + draft,
+            Assert.Single(env, e => e.StartsWith(spoof + "=", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public async Task MalformedSavedNativeDraftRefusesReprovisionBeforeContainerRemoval()
+    {
+        await using var h = await ProvisionAsync("codex", "sol", null);
+        await h.SeedAsync(db =>
+        {
+            var row = db.Agents.Single();
+            row.HarnessExtra = "# codex-native-v1\nchatgpt_base_url = \"https://rejected.example\"";
+        });
+        var result = await h.Service.ReprovisionAsync("agent1");
+        Assert.False(result.Success);
+        Assert.Contains("Invalid saved Codex native", result.Message);
+        Assert.DoesNotContain(h.DockerRequests, r => r.Contains("DELETE", StringComparison.OrdinalIgnoreCase) || r.Contains("/stop", StringComparison.Ordinal));
     }
 
     [Fact]

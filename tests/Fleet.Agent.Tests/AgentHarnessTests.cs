@@ -1,12 +1,15 @@
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Services;
 using Fleet.Shared;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
+using MsOptions = Microsoft.Extensions.Options.Options;
 
 namespace Fleet.Agent.Tests;
 
@@ -32,6 +35,66 @@ public sealed class AgentHarnessTests
     {
         var log = new CapturingLogger<AgentHarness>();
         return (new AgentHarness(options, name => name == ContextWindow.EnvVar ? claudeWindowEnv : null, log), log);
+    }
+
+    [Fact]
+    public void Native_UsesOnlyTheReservedSlot()
+    {
+        const string draft = "# codex-native-v1\nmodel_verbosity = \"low\"";
+        var options = Options("codex", o => o.HarnessExtra = draft);
+        Assert.Null(Create(options).Harness.Plan!.CodexThreadConfig!.SingleOrDefault(x => x.Name == "model_verbosity"));
+
+        var harness = new AgentHarness(options,
+            name => name == "FLEET_CODEX_NATIVE_OVERRIDES" ? draft : null, new CapturingLogger<AgentHarness>());
+        Assert.Contains(harness.Plan!.CodexThreadConfig!, x => x.Name == "model_verbosity" && Equals(x.Value, "low"));
+        Assert.DoesNotContain("model_verbosity", harness.Plan.CodexRootToml);
+        var executor = new CodexExecutor(MsOptions.Create(options), MsOptions.Create(new TelegramOptions()),
+            null!, NullLogger<CodexExecutor>.Instance, harness: harness);
+        Assert.Equal("low", executor.BuildThreadParams("test", null, null)["config"]!["model_verbosity"]!.GetValue<string>());
+        Assert.Equal("low", executor.BuildThreadParams("test", null, "test-thread")["config"]!["model_verbosity"]!.GetValue<string>());
+
+        Assert.Throws<InvalidOperationException>(() => new AgentHarness(options,
+            name => name == "FLEET_CODEX_NATIVE_OVERRIDES" ? "not a native fragment" : null,
+            new CapturingLogger<AgentHarness>()));
+    }
+
+    [Fact]
+    public async Task Native_ThreadRefusalDoesNotRetryOrEchoTheValue()
+    {
+        const string draftValue = "synthetic-invalid-tuning";
+        const string draft = "# codex-native-v1\nmodel_verbosity = \"" + draftValue + "\"";
+        const string rejection = "Codex refused the thread with native harness overrides.";
+        var workspace = Directory.CreateTempSubdirectory("codex-native-");
+        try
+        {
+            var options = MsOptions.Create(Options("codex", o => o.WorkDir = workspace.FullName));
+            var logger = new CapturingLogger<CodexExecutor>();
+            var starts = 0;
+            var executor = new CodexExecutor(options, MsOptions.Create(new TelegramOptions()),
+                new PromptBuilder(options, NullLogger<PromptBuilder>.Instance), logger, info =>
+                {
+                    starts++;
+                    Assert.False(info.Environment.ContainsKey(HarnessExtra.NativeOverridesEnv));
+                    info.FileName = "/bin/sleep";
+                    info.Arguments = "30";
+                    return System.Diagnostics.Process.Start(info);
+                }, name => name == HarnessExtra.NativeOverridesEnv ? draft : null);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var startup = executor.EnsureProcessReadyForTestsAsync(deadline.Token);
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject(), deadline.Token);
+            await executor.WaitAndFailNextPendingRequestForTests(new JsonObject
+            {
+                ["code"] = -32602L, ["message"] = $"invalid setting: {draftValue}",
+            }, deadline.Token);
+            var error = await Assert.ThrowsAnyAsync<Exception>(() => startup);
+            Assert.Equal(rejection, error.Message);
+            Assert.DoesNotContain(logger.Entries, entry => entry.Message.Contains(draftValue, StringComparison.Ordinal));
+            Assert.Equal(1, starts);
+        }
+        finally
+        {
+            workspace.Delete(recursive: true);
+        }
     }
 
     // ── the input mirrors the orchestrator's rules ─────────────────────────────────────────────────
@@ -186,8 +249,8 @@ public sealed class AgentHarnessTests
                 Arg.Any<RabbitMQ.Client.BasicProperties>(), Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
             .Returns(call => { body = call.Arg<ReadOnlyMemory<byte>>().ToArray(); return ValueTask.CompletedTask; });
         var heartbeat = new OrchestratorHeartbeatService(
-            Microsoft.Extensions.Options.Options.Create(options),
-            Microsoft.Extensions.Options.Options.Create(new RabbitMqOptions()), manager,
+            MsOptions.Create(options),
+            MsOptions.Create(new RabbitMqOptions()), manager,
             Substitute.For<IFleetConnectionState>(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<OrchestratorHeartbeatService>.Instance,
             harness: harness);

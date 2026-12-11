@@ -35,6 +35,7 @@
          agent's own AgentOptions and builds the plan with the agent's own AgentHarness. Aliased, so
          the Fleet.Agent namespace never shadows the orchestrator's Agent entity in other tests. -->
     <ProjectReference Include="..\..\src\Fleet.Agent\Fleet.Agent.csproj" Aliases="FleetAgent" />
+    <ProjectReference Include="..\..\src\Fleet.Telegram\Fleet.Telegram.csproj" Aliases="FleetTelegram" />
   </ItemGroup>
 
   <ItemGroup>

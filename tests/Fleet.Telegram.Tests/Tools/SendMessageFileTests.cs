@@ -573,6 +573,30 @@ public sealed class SendMessageFileTests
         Assert.Single(requests);
     }
 
+    [Fact]
+    public async Task NonApiException_WithRetryLikeMessage_DoesNotRetryVerifiedAttachment()
+    {
+        var requests = new List<object>();
+        var bot = new FakeBotClient(req =>
+        {
+            requests.Add(req);
+            throw new HttpRequestException("transport fault mentioning message to be replied not found and parse_mode");
+        });
+        var minio = CreateFetcher(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent([0x89, 0x50, 0x4E, 0x47]),
+        });
+
+        var access = new ScriptedAccess(_ => TelegramToolAccessVerdict.Allowed);
+        var tool = CreateTool(bot, minio, access: access);
+
+        var doc = JsonDocument.Parse(await tool.SendAsync("123", "**bold** caption", reply_to_message_id: 99, file_url: "share/testagent/a.png")).RootElement;
+
+        Assert.False(doc.GetProperty("ok").GetBoolean());
+        Assert.Single(access.Calls);
+        Assert.Single(requests);
+    }
+
     // ── TelegramToolAccessClient fail-closed parsing & wire contract ─────────
 
     [Theory]

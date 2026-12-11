@@ -311,12 +311,12 @@ public sealed class SendMessageTool(
             scope.Confirm(msg.Id);
             return (true, msg.Id, string.Empty, false, false, false);
         }
-        catch (Exception ex) when (IsParseEntitiesError(ex))
+        catch (Exception ex) when (IsParseEntitiesError(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning(ex, "Bot API parse-entities error on file caption for chat {ChatId}", chatId);
             return (false, 0, ex.Message, false, false, true);
         }
-        catch (Exception ex) when (IsReplyNotFound(ex))
+        catch (Exception ex) when (IsReplyNotFound(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning("Reply target {ReplyId} not found in chat {ChatId} — sending attachment standalone",
                 replyToMessageId, chatId);
@@ -505,12 +505,12 @@ public sealed class SendMessageTool(
             scope.Confirm(msg.Id);
             return (true, msg.Id, string.Empty, false, false, false);
         }
-        catch (Exception ex) when (IsParseEntitiesError(ex))
+        catch (Exception ex) when (IsParseEntitiesError(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning(ex, "Bot API parse-entities error for chat {ChatId}", chatId);
             return (false, 0, ex.Message, false, false, true);
         }
-        catch (Exception ex) when (IsReplyNotFound(ex))
+        catch (Exception ex) when (IsReplyNotFound(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning("Reply target {ReplyId} not found in chat {ChatId} — sending as standalone",
                 replyToMessageId, chatId);

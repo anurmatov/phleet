@@ -1,16 +1,12 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Services;
 using Fleet.Shared;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
-using MsOptions = Microsoft.Extensions.Options.Options;
 
 namespace Fleet.Agent.Tests;
 
@@ -22,20 +18,6 @@ namespace Fleet.Agent.Tests;
 /// </summary>
 public sealed class AgentHarnessTests
 {
-    // Existing executor fixtures stand in for a provisioned container with no native plan.
-    [ModuleInitializer]
-    internal static void ProvisionTestAssembly() =>
-        Environment.SetEnvironmentVariable(HarnessExtra.NativePlanStateEnv, HarnessExtra.NativePlanNone);
-
-    private static Func<string, string?> Provisioned(string provider, string? native = null, string? window = null) =>
-        name => name switch
-        {
-            HarnessExtra.NativePlanStateEnv => HarnessExtra.NativePlanState(provider, native),
-            HarnessExtra.NativeOverridesEnv => native,
-            ContextWindow.EnvVar => window,
-            _ => null,
-        };
-
     private const string Url = "http://inference-host:11434";
 
     private static AgentOptions Options(string provider, Action<AgentOptions>? edit = null)
@@ -49,106 +31,7 @@ public sealed class AgentHarnessTests
         AgentOptions options, string? claudeWindowEnv = null)
     {
         var log = new CapturingLogger<AgentHarness>();
-        return (new AgentHarness(options, Provisioned(options.Provider, window: claudeWindowEnv), log), log);
-    }
-
-    [Fact]
-    public void Native_UsesOnlyTheReservedSlot()
-    {
-        const string draft = "# codex-native-v1\nmodel_verbosity = \"low\"";
-        var options = Options("codex", o => o.HarnessExtra = draft);
-        Assert.Null(Create(options).Harness.Plan!.CodexThreadConfig!.SingleOrDefault(x => x.Name == "model_verbosity"));
-
-        var harness = new AgentHarness(options,
-            Provisioned("codex", draft), new CapturingLogger<AgentHarness>());
-        Assert.Contains(harness.Plan!.CodexThreadConfig!, x => x.Name == "model_verbosity" && Equals(x.Value, "low"));
-        Assert.DoesNotContain("model_verbosity", harness.Plan.CodexRootToml);
-        var executor = new CodexExecutor(MsOptions.Create(options), MsOptions.Create(new TelegramOptions()),
-            null!, NullLogger<CodexExecutor>.Instance, harness: harness);
-        Assert.Equal("low", executor.BuildThreadParams("test", null, null)["config"]!["model_verbosity"]!.GetValue<string>());
-        Assert.Equal("low", executor.BuildThreadParams("test", null, "test-thread")["config"]!["model_verbosity"]!.GetValue<string>());
-
-        Assert.Throws<InvalidOperationException>(() => new AgentHarness(options,
-            name => name == "FLEET_CODEX_NATIVE_OVERRIDES" ? "not a native fragment" : null,
-            new CapturingLogger<AgentHarness>()));
-    }
-
-    [Fact]
-    public async Task Native_ThreadRefusalDoesNotRetryOrEchoTheValue()
-    {
-        const string draftValue = "medium";
-        const string draft = "# codex-native-v1\nmodel_verbosity = \"" + draftValue + "\"";
-        const string rejection = "Codex refused the thread with native harness overrides.";
-        var workspace = Directory.CreateTempSubdirectory("codex-native-");
-        try
-        {
-            var options = MsOptions.Create(Options("codex", o => o.WorkDir = workspace.FullName));
-            var logger = new CapturingLogger<CodexExecutor>();
-            var starts = 0;
-            var executor = new CodexExecutor(options, MsOptions.Create(new TelegramOptions()),
-                new PromptBuilder(options, NullLogger<PromptBuilder>.Instance), logger, info =>
-                {
-                    starts++;
-                    Assert.False(info.Environment.ContainsKey(HarnessExtra.NativeOverridesEnv));
-                    info.FileName = "/bin/sleep";
-                    info.Arguments = "30";
-                    return System.Diagnostics.Process.Start(info);
-                }, harness: new AgentHarness(options.Value, Provisioned("codex", draft), logger));
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var startup = executor.EnsureProcessReadyForTestsAsync(deadline.Token);
-            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject(), deadline.Token);
-            await executor.WaitAndFailNextPendingRequestForTests(new JsonObject
-            {
-                ["code"] = -32602L, ["message"] = $"invalid setting: {draftValue}",
-            }, deadline.Token);
-            var error = await Assert.ThrowsAnyAsync<Exception>(() => startup);
-            Assert.Equal(rejection, error.Message);
-            Assert.DoesNotContain(logger.Entries, entry => entry.Message.Contains(draftValue, StringComparison.Ordinal));
-            Assert.Equal(1, starts);
-        }
-        finally
-        {
-            workspace.Delete(recursive: true);
-        }
-    }
-
-    [Theory]
-    [InlineData("codex", "model_verbosity = \"low\"")]
-    [InlineData("claude", "--max-budget-usd=1")]
-    [InlineData("gemini", "--disable-telemetry=true")]
-    public void Native_StateIsRequiredAndBoundToTheProviderAndExactFragment(string provider, string line)
-    {
-        var draft = "# native-v1\n" + line;
-        var options = Options(provider, o => o.HarnessExtra = draft);
-        var missing = Assert.Throws<InvalidOperationException>(() => AgentHarness.InputFor(options, _ => null));
-        Assert.Equal("native_harness_plan_state_missing: " + HarnessExtra.NativePlanStateEnv, missing.Message);
-
-        var export = Provisioned(provider, draft);
-        Assert.Throws<InvalidOperationException>(() => AgentHarness.InputFor(options,
-            key => key == HarnessExtra.NativeOverridesEnv ? null : export(key)));
-        Assert.Throws<InvalidOperationException>(() => AgentHarness.InputFor(options,
-            key => key == HarnessExtra.NativeOverridesEnv ? draft + "\n" : export(key)));
-        Assert.Throws<InvalidOperationException>(() => AgentHarness.InputFor(options,
-            key => key == HarnessExtra.NativePlanStateEnv ? HarnessExtra.NativePlanNone : export(key)));
-        var trusted = new AgentHarness(options, export, NullLogger<AgentHarness>.Instance);
-        Assert.True(trusted.Plan!.Native);
-        Assert.False(trusted.FallBackWithoutExtras());
-        Assert.Null(AgentHarness.InputFor(options, Provisioned(provider))!.HarnessExtra);
-    }
-
-    [Fact]
-    public void Gemini_NativeAcpArguments()
-    {
-        const string draft = "# native-v1\n--disable_telemetry=true";
-        var options = Options("gemini");
-        var harness = new AgentHarness(options, Provisioned("gemini", draft), NullLogger<AgentHarness>.Instance);
-        var executor = new GeminiExecutor(MsOptions.Create(options), null!, NullLogger<GeminiExecutor>.Instance, harness: harness);
-        var info = executor.BuildStartInfo();
-        Assert.Equal(["acp", "--dangerously-skip-permissions", "--disable-telemetry=true"], info.ArgumentList.ToArray());
-        Assert.False(info.Environment.ContainsKey(HarnessExtra.NativePlanStateEnv));
-        Assert.False(info.Environment.ContainsKey(HarnessExtra.NativeOverridesEnv));
-        if (Environment.GetEnvironmentVariable("NATIVE_GEMINI_ARGS_PROBE") is { } output)
-            File.WriteAllText(output, JsonSerializer.Serialize(info.ArgumentList));
+        return (new AgentHarness(options, name => name == ContextWindow.EnvVar ? claudeWindowEnv : null, log), log);
     }
 
     // ── the input mirrors the orchestrator's rules ─────────────────────────────────────────────────
@@ -158,7 +41,7 @@ public sealed class AgentHarnessTests
     {
         var input = AgentHarness.InputFor(
             Options("claude", o => { o.AnthropicBaseUrl = Url; o.Model = "qwen3.8:27b"; o.ContextWindow = 999_999; }),
-            Provisioned("claude", window: "131072"))!;
+            name => name == ContextWindow.EnvVar ? "131072" : null)!;
 
         Assert.True(input.Local);
         Assert.Equal(131_072, input.ContextWindow);   // the env value, not Agent.ContextWindow
@@ -168,7 +51,7 @@ public sealed class AgentHarnessTests
     [Fact]
     public void ClaudeCloud_IgnoresAnyWindow()
     {
-        var input = AgentHarness.InputFor(Options("claude"), Provisioned("claude", window: "131072"))!;
+        var input = AgentHarness.InputFor(Options("claude"), _ => "131072")!;
 
         Assert.False(input.Local);
         Assert.Null(input.ContextWindow);
@@ -182,14 +65,14 @@ public sealed class AgentHarnessTests
     {
         var input = AgentHarness.InputFor(
             Options("codex", o => { o.Model = "ollama/qwen3.8:27b"; o.CodexOssBaseUrl = ossBaseUrl; o.ContextWindow = 131_072; }),
-            Provisioned("codex"))!;
+            _ => null)!;
 
         Assert.Equal(local, input.Local);
         Assert.Equal(local ? 131_072 : null, input.ContextWindow);
     }
 
     [Fact]
-    public void Gemini_IgnoresLegacySettings()
+    public void Gemini_HasNoPlan()
     {
         var (harness, log) = Create(Options("gemini", o => o.HarnessExtra = "web_search = \"live\""));
 
@@ -303,8 +186,8 @@ public sealed class AgentHarnessTests
                 Arg.Any<RabbitMQ.Client.BasicProperties>(), Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
             .Returns(call => { body = call.Arg<ReadOnlyMemory<byte>>().ToArray(); return ValueTask.CompletedTask; });
         var heartbeat = new OrchestratorHeartbeatService(
-            MsOptions.Create(options),
-            MsOptions.Create(new RabbitMqOptions()), manager,
+            Microsoft.Extensions.Options.Options.Create(options),
+            Microsoft.Extensions.Options.Options.Create(new RabbitMqOptions()), manager,
             Substitute.For<IFleetConnectionState>(),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<OrchestratorHeartbeatService>.Instance,
             harness: harness);

@@ -11,7 +11,6 @@ env:
   GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==
   Whisper__ServiceUrl=http://fleet-whisper:8080
   Tts__ServiceUrl=http://fleet-kokoro-tts:8880
-  FLEET_NATIVE_HARNESS_PLAN_STATE=none
 binds:
   ./workspaces/fleet-agent-codex-hosted:/workspace
   ./workspaces/fleet-agent-codex-hosted/.generated/projects:/app/projects:ro
@@ -46,8 +45,7 @@ POST /v1.41/containers/fleet-agent-codex-hosted/start
     "GIT_USER_EMAIL=fleet-agent-codex-hosted@users.noreply.github.com",
     "GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==",
     "Whisper__ServiceUrl=http://fleet-whisper:8080",
-    "Tts__ServiceUrl=http://fleet-kokoro-tts:8880",
-    "FLEET_NATIVE_HARNESS_PLAN_STATE=none"
+    "Tts__ServiceUrl=http://fleet-kokoro-tts:8880"
   ],
   "ExposedPorts": {
     "8080/tcp": {}

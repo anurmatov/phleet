@@ -41,7 +41,7 @@ public sealed class ClaudeExecutorArgsDefaultsTests
         var wrapped = Microsoft.Extensions.Options.Options.Create(options);
         return new ClaudeExecutor(wrapped, executorLog ?? NullLogger<ClaudeExecutor>.Instance,
             new PromptBuilder(wrapped, NullLogger<PromptBuilder>.Instance),
-            new AgentHarness(options, Environment.GetEnvironmentVariable, harnessLog ?? NullLogger.Instance));
+            new AgentHarness(options, _ => null, harnessLog ?? NullLogger.Instance));
     }
 
     /// <summary>The tail BuildArgs appends after the system prompt file, quoted as the CLI receives it.</summary>

@@ -19,7 +19,6 @@ public class AgentProviderToolTests
     private readonly DbContextOptions<OrchestratorDbContext> _options =
         new DbContextOptionsBuilder<OrchestratorDbContext>()
             .UseInMemoryDatabase($"agent-provider-{Guid.NewGuid():N}")
-            .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning))
             .Options;
 
     private sealed class NoOpAclChangeNotifier : IAclChangeNotifier

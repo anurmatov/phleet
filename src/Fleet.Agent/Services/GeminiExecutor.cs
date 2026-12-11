@@ -51,7 +51,6 @@ public sealed class GeminiExecutor : IAgentExecutor
     private readonly ILogger<GeminiExecutor> _logger;
     private readonly UsageReporter? _usage;
     private readonly Func<ProcessStartInfo, Process?> _processStarter;
-    private readonly AgentHarness _harness;
     private readonly ProviderSessionFile _sessionFile;
 
     private readonly SemaphoreSlim _turnLock = new(1, 1);
@@ -93,8 +92,8 @@ public sealed class GeminiExecutor : IAgentExecutor
         IOptions<AgentOptions> config,
         PromptBuilder promptBuilder,
         ILogger<GeminiExecutor> logger,
-        UsageReporter? usage = null, AgentHarness? harness = null)
-        : this(config, promptBuilder, logger, Process.Start, usage, harness)
+        UsageReporter? usage = null)
+        : this(config, promptBuilder, logger, Process.Start, usage)
     {
     }
 
@@ -103,14 +102,13 @@ public sealed class GeminiExecutor : IAgentExecutor
         PromptBuilder promptBuilder,
         ILogger<GeminiExecutor> logger,
         Func<ProcessStartInfo, Process?> processStarter,
-        UsageReporter? usage = null, AgentHarness? harness = null)
+        UsageReporter? usage = null)
     {
         _config = config.Value;
         _promptBuilder = promptBuilder;
         _logger = logger;
         _processStarter = processStarter;
         _usage = usage;
-        _harness = harness ?? new AgentHarness(_config, Environment.GetEnvironmentVariable, logger);
         _sessionFile = new ProviderSessionFile(
             _config.WorkDir, AgentProviders.Gemini, ProviderSessionFile.Cloud, logger);
     }
@@ -444,7 +442,16 @@ public sealed class GeminiExecutor : IAgentExecutor
         StartProcess();
 
         // 1. ACP initialize handshake
-        var initResult = await InitializeAsync(ct);
+        var initResult = await SendRequestAsync("initialize", new JsonObject
+        {
+            ["protocolVersion"] = 1,
+            ["clientCapabilities"] = new JsonObject(),
+            ["clientInfo"] = new JsonObject
+            {
+                ["name"] = ClientName,
+                ["version"] = ClientVersion,
+            },
+        }, ct);
 
         var version = initResult["protocolVersion"]?.GetValue<int>() ?? 0;
         if (version != 1)
@@ -541,24 +548,7 @@ public sealed class GeminiExecutor : IAgentExecutor
         }
     }
 
-    private async Task<JsonObject> InitializeAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await SendRequestAsync("initialize", new JsonObject
-            {
-                ["protocolVersion"] = 1,
-                ["clientCapabilities"] = new JsonObject(),
-                ["clientInfo"] = new JsonObject { ["name"] = ClientName, ["version"] = ClientVersion },
-            }, ct);
-        }
-        catch (Exception) when (_harness.Plan?.Native == true && !ct.IsCancellationRequested)
-        {
-            throw new InvalidOperationException("Gemini refused startup with native harness overrides.");
-        }
-    }
-
-    internal ProcessStartInfo BuildStartInfo()
+    private void StartProcess()
     {
         var psi = new ProcessStartInfo
         {
@@ -572,21 +562,13 @@ public sealed class GeminiExecutor : IAgentExecutor
         };
         psi.ArgumentList.Add("acp");
         psi.ArgumentList.Add("--dangerously-skip-permissions");
-        foreach (var arg in _harness.Plan?.NativeCliArgs ?? [])
-            psi.ArgumentList.Add(arg);
-        HarnessExtra.RemoveNativeEnvironment(psi.Environment);
 
         psi.Environment[DisableAutoUpdateVariable] = "true";
         // Subscription mode never falls back to API-key billing.
         psi.Environment.Remove("GEMINI_API_KEY");
         psi.Environment.Remove("GOOGLE_API_KEY");
 
-        return psi;
-    }
-
-    private void StartProcess()
-    {
-        var process = _processStarter(BuildStartInfo())
+        var process = _processStarter(psi)
             ?? throw new InvalidOperationException($"Failed to start '{CliBin} acp'.");
 
         _process = process;
@@ -867,7 +849,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                 var line = await reader.ReadLineAsync(ct);
                 if (line is null)
                     break;
-                if (_harness.Plan?.Native != true && !string.IsNullOrWhiteSpace(line))
+                if (!string.IsNullOrWhiteSpace(line))
                     _logger.LogDebug("[agy acp stderr] {Line}", MediaToolDisplay.Line(line));
             }
         }

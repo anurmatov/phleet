@@ -16,7 +16,6 @@ public class UpdateAgentConfigEffortValidationTests
     {
         var options = new DbContextOptionsBuilder<OrchestratorDbContext>()
             .UseInMemoryDatabase(name)
-            .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning))
             .Options;
         return new OrchestratorDbContext(options);
     }

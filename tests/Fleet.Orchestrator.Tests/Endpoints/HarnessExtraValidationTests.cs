@@ -1,10 +1,4 @@
-extern alias FleetAgent;
-
 using Fleet.Orchestrator.Application;
-using FleetAgent::Fleet.Agent.Configuration;
-using FleetAgent::Fleet.Agent.Services;
-using FleetAgent::Fleet.Agent.Services.HostedProviders;
-using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Tests.Support;
 using System.Net;
 using System.Net.Http.Json;
@@ -59,15 +53,13 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
         builder.Services.AddDbContext<OrchestratorDbContext>(o => o.UseSqlite(_connection));
         builder.Services.AddSingleton<IAclChangeNotifier>(new NoopAclChangeNotifier());
         builder.Services.AddSingleton(new AgentConfigPublisherService(
-            Options.Create(new Fleet.Orchestrator.Configuration.RabbitMqOptions()), NullLogger<AgentConfigPublisherService>.Instance));
+            Options.Create(new RabbitMqOptions()), NullLogger<AgentConfigPublisherService>.Instance));
         builder.Services.AddSingleton(sp => new SetupService(
             config, null!, null!, sp.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<SetupService>.Instance, null!));
 
         builder.Services.AddAgentWrites();
-        builder.Services.AddFleetSignIn(durable: false);
         _app = builder.Build();
-        _app.UseFleetAccess();
         _app.MapAgentConfigEndpoints();
 
         await using (var scope = _app.Services.CreateAsyncScope())
@@ -125,200 +117,6 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
         Assert.Equal(alias, (await StoredAsync()).Model);
         Assert.Equal(HttpStatusCode.OK, (await _client.PutAsJsonAsync(Put, new { model = dated })).StatusCode);
         Assert.Equal(dated, (await StoredAsync()).Model);
-    }
-
-    [Theory]
-    [InlineData("sandbox_mode", "danger-full-access")]
-    [InlineData("chatgpt_base_url", "https://rejected.example/v1")]
-    public async Task Native_RestWritesAndRefusalsPreserveThePlan(string key, string value)
-    {
-        const string draft = "# codex-native-v1\nmodel_verbosity = \"low\"";
-        await SeedAsync("codex", "sol");
-        Assert.Equal(HttpStatusCode.OK, (await _client.PutAsJsonAsync(Put, new { harnessExtra = draft })).StatusCode);
-        var refused = await BadRequestAsync(new { harnessExtra = $"# codex-native-v1\n{key} = \"{value}\"" });
-        Assert.DoesNotContain(value, refused.GetRawText());
-        Assert.Equal(draft, (await StoredAsync()).HarnessExtra);
-        var publicRead = await _client.GetStringAsync(Put);
-        Assert.DoesNotContain("model_verbosity", publicRead);
-        var mcpRead = await new GetAgentConfigTool(Scopes).GetAgentConfigAsync("agent1");
-        Assert.DoesNotContain("model_verbosity", mcpRead);
-    }
-
-    [Theory]
-    [InlineData("claude", "--max-budget-usd=1.25", "--permission-mode=\"bypassPermissions\"")]
-    [InlineData("claude", "--max-budget-usd=1.25", "--output-format=\"text\"")]
-    [InlineData("claude", "--max-budget-usd=1.25", "--include-partial-messages=true")]
-    [InlineData("claude", "--max-budget-usd=1.25", "--input-format=\"text\"")]
-    [InlineData("claude", "--max-budget-usd=1.25", "--replay-user-messages=false")]
-    [InlineData("claude", "--max-budget-usd=1.25", "--verbose=false")]
-    [InlineData("gemini", "--disable-telemetry=true", "--cloud_code_endpoint=\"https://rejected.example\"")]
-    [InlineData("gemini", "--disable-telemetry=true", "--disable-telemetry=false")]
-    [InlineData("gemini", "--disable-telemetry=true", "--disable_telemetry=true\n--disable-telemetry=true")]
-    public async Task Native_CliWritersShareValidation(string provider, string valid, string invalid)
-    {
-        const string marker = "# native-v1\n";
-        await SeedAsync(provider, "synthetic");
-        var mcp = Writers.UpdateConfigTool(Scopes, new NoopAclChangeNotifier());
-        Assert.Contains("→ (set)", await mcp.UpdateAgentConfigAsync("agent1", harness_extra: marker + valid));
-        Assert.Equal(HttpStatusCode.OK, (await _client.PutAsJsonAsync(Put, new { harnessExtra = marker + valid + "\n" })).StatusCode);
-        Assert.Contains("Invalid harness_extra", await mcp.UpdateAgentConfigAsync("agent1", harness_extra: marker + invalid));
-        await BadRequestAsync(new { harnessExtra = marker + invalid });
-        Assert.Equal(marker + valid + "\n", (await StoredAsync()).HarnessExtra);
-        Assert.DoesNotContain(valid, await _client.GetStringAsync(Put));
-        Assert.DoesNotContain(valid, await new GetAgentConfigTool(Scopes).GetAgentConfigAsync("agent1"));
-    }
-
-    [Theory]
-    [InlineData("model_verbosity = true")]
-    [InlineData("model_verbosity = \"invalid-verbosity\"")]
-    [InlineData("model_auto_compact_token_limit_scope = \"invalid-scope\"")]
-    [InlineData("hide_agent_reasoning = 1")]
-    [InlineData("tool_output_token_limit = -1")]
-    [InlineData("thread_unload_delay_secs = -1")]
-    [InlineData("model_post_turn_compact_threshold_percent = 101")]
-    public async Task Native_CodexRefusesInvalidPinnedValuesWithoutReplacingThePlan(string assignment)
-    {
-        const string saved = "# native-v1\nmodel_verbosity = \"low\"";
-        var attempted = "# native-v1\n" + assignment;
-        await SeedAsync("codex", "sol", extra: saved);
-
-        var rest = await BadRequestAsync(new { harnessExtra = attempted });
-        Assert.Equal(2, rest.GetProperty("line").GetInt32());
-        Assert.Contains("does not match", rest.GetProperty("error").GetString());
-        Assert.Equal(saved, (await StoredAsync()).HarnessExtra);
-
-        var mcp = Writers.UpdateConfigTool(Scopes, new NoopAclChangeNotifier());
-        var refusal = await mcp.UpdateAgentConfigAsync("agent1", harness_extra: attempted);
-        Assert.Contains("does not match", refusal);
-        Assert.DoesNotContain(assignment, refusal);
-        Assert.Equal(saved, (await StoredAsync()).HarnessExtra);
-    }
-
-    [Theory]
-    [InlineData("model_verbosity = \"high\"")]
-    [InlineData("model_auto_compact_token_limit_scope = \"body_after_prefix\"")]
-    [InlineData("model_reasoning_summary = \"none\"")]
-    [InlineData("hide_agent_reasoning = true")]
-    [InlineData("tool_output_token_limit = 12345")]
-    [InlineData("model_post_turn_compact_threshold_percent = 100")]
-    public void Native_CodexAcceptsPinnedScalarValues(string assignment)
-    {
-        Assert.Null(HarnessExtra.Parse("# native-v1\n" + assignment, "codex", false).Fault);
-    }
-
-    [Fact]
-    public async Task Native_CommentWithNulIsRefusedByBothWriters()
-    {
-        const string saved = "# codex-native-v1\nmodel_verbosity = \"low\"";
-        const string malformed = "# codex-native-v1\n# before\0after\nmodel_verbosity = \"high\"";
-        await SeedAsync("codex", "sol", extra: saved);
-
-        var rest = await BadRequestAsync(new { harnessExtra = malformed });
-        Assert.Equal(2, rest.GetProperty("line").GetInt32());
-        Assert.Contains("NUL", rest.GetRawText());
-        Assert.DoesNotContain("before", rest.GetRawText());
-        var mcp = Writers.UpdateConfigTool(Scopes, new NoopAclChangeNotifier());
-        var refusal = await mcp.UpdateAgentConfigAsync("agent1", harness_extra: malformed);
-        Assert.Contains("NUL", refusal);
-        Assert.DoesNotContain("before", refusal);
-        Assert.Equal(saved, (await StoredAsync()).HarnessExtra);
-    }
-
-    [Fact]
-    public async Task Native_OnlySignedInDashboardGetsTheRawDraft()
-    {
-        const string draft = "# codex-native-v1\nmodel_verbosity = \"low\"";
-        await SeedAsync("codex", "sol", extra: draft);
-        var auth = _app.Services.GetRequiredService<AuthService>();
-        await auth.EnsureOwnerAsync(null);
-        var browser = (await auth.SignInBrowserAsync(UserRecord.OwnerId, "synthetic-browser")).Value!;
-
-        using var request = new HttpRequestMessage(HttpMethod.Get, Put);
-        request.Headers.Add("Cookie", $"{CallerAuthenticator.SessionCookie}={browser.SessionToken}");
-        using var response = await _client.SendAsync(request);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.True(response.Headers.CacheControl?.NoStore);
-        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        Assert.Equal(draft, json.RootElement.GetProperty("harnessExtra").GetString());
-    }
-
-    [Fact]
-    public async Task Native_ProductionPinnedPlan()
-    {
-        const string draft = "# native-v1\nmodel_verbosity = \"low\"";
-        const string sandbox = "workspace-write";
-        var url = Environment.GetEnvironmentVariable("CODEX_HARNESS_PROBE_ORIGIN") ?? "http://127.0.0.1:43210";
-        var refusedOrigin = Environment.GetEnvironmentVariable("CODEX_HARNESS_PROBE_REFUSED_ORIGIN") ?? "https://rejected.example";
-        await SeedAsync("codex", "zai/gpt-6.2-sol");
-        var response = await _client.PutAsJsonAsync(Put, new { harnessExtra = draft, codexSandboxMode = sandbox });
-        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
-
-        var mcp = Writers.UpdateConfigTool(Scopes, new NoopAclChangeNotifier());
-        Assert.Contains("(set) → (set)", await mcp.UpdateAgentConfigAsync("agent1", harness_extra: draft + "\n"));
-        foreach (var (key, value) in new[] { ("chatgpt_base_url", refusedOrigin), ("sandbox_mode", "danger-full-access") })
-        {
-            var fragment = $"# native-v1\n{key} = \"{value}\"";
-            var rest = await BadRequestAsync(new { harnessExtra = fragment });
-            var mcpResult = await mcp.UpdateAgentConfigAsync("agent1", harness_extra: fragment);
-            Assert.Contains("protected", rest.GetRawText());
-            Assert.Contains("protected", mcpResult);
-            Assert.DoesNotContain(value, rest.GetRawText());
-            Assert.DoesNotContain(value, mcpResult);
-        }
-
-        var stored = await StoredAsync();
-        Assert.Equal(draft + "\n", stored.HarnessExtra);
-        Assert.Null(stored.LocalBaseUrl);
-        Assert.Equal("zai/gpt-6.2-sol", stored.Model);
-        Assert.Equal(sandbox, stored.CodexSandboxMode);
-        var options = new AgentOptions
-        {
-            Name = stored.Name, Role = stored.Role,
-            Provider = stored.Provider, Model = stored.Model, WorkDir = Path.GetTempPath(),
-            CodexSandboxMode = stored.CodexSandboxMode, ContextWindow = stored.ContextWindow,
-        };
-        var harness = new AgentHarness(options, key => key switch
-        {
-            HarnessExtra.NativeOverridesEnv => stored.HarnessExtra,
-            HarnessExtra.NativePlanStateEnv => HarnessExtra.NativePlanState(stored.Provider, stored.HarnessExtra),
-            _ => null,
-        },
-            NullLogger<AgentHarness>.Instance);
-        var computed = HarnessDefaults.Build(ContainerProvisioningService.HarnessInputFor(stored));
-        Assert.Equal(computed.PlanSha256, harness.Plan!.PlanSha256);
-        var executor = new CodexExecutor(Options.Create(options),
-            Options.Create(new FleetAgent::Fleet.Agent.Configuration.TelegramOptions()), null!, NullLogger<CodexExecutor>.Instance,
-            harness: harness);
-        var endpoint = new HostedProviderEndpoint(new Uri(url), "synthetic-forwarder-token");
-        var start = executor.BuildThreadParams("synthetic", endpoint, null);
-        var resume = executor.BuildThreadParams("synthetic", endpoint, "synthetic-thread");
-        Assert.Equal("low", start["config"]!["model_verbosity"]!.GetValue<string>());
-        Assert.Equal("low", resume["config"]!["model_verbosity"]!.GetValue<string>());
-        Assert.Equal(sandbox, start["sandbox"]!.GetValue<string>());
-        Assert.Equal(sandbox, resume["sandbox"]!.GetValue<string>());
-
-        if (Environment.GetEnvironmentVariable("CODEX_HARNESS_PROBE_PLAN") is { } output)
-            await File.WriteAllTextAsync(output, JsonSerializer.Serialize(new
-            {
-                origin = start["config"]!["model_providers.phleet_zai.base_url"]!.GetValue<string>(),
-                rootToml = harness.Plan.CodexRootToml,
-                start,
-            }));
-    }
-
-    [Theory]
-    [InlineData("model_verbosity = \"$(injected)\"")]
-    [InlineData("model_verbosity = \"\u0024{injected}\"")]
-    [InlineData("model_verbosity = [1]")]
-    [InlineData("features.apps = true")]
-    [InlineData("model_verbosity = \"low\"\nmodel_verbosity = \"high\"")]
-    [InlineData("[model_verbosity]")]
-    public void Native_BadGrammarIsNotEchoed(string line)
-    {
-        var result = HarnessExtra.Parse("# codex-native-v1\n" + line, "codex", false);
-        Assert.Empty(result.Lines);
-        Assert.NotNull(result.Fault);
-        Assert.DoesNotContain(line, result.Fault.Message);
     }
 
     private async Task<JsonElement> BadRequestAsync(object body)
@@ -506,7 +304,7 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
         var body = await BadRequestAsync(new { harnessExtra = "MAX_MCP_OUTPUT_TOKENS=2000" });
 
         Assert.Equal(HarnessExtra.UnsupportedProviderCode, body.GetProperty("code").GetString());
-        Assert.StartsWith("unsupported_provider: harnessExtra legacy syntax applies only to claude and codex agents",
+        Assert.StartsWith("unsupported_provider: harnessExtra applies only to claude and codex agents",
             body.GetProperty("error").GetString());
         Assert.Null((await StoredAsync()).HarnessExtra);
     }

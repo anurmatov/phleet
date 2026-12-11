@@ -64,11 +64,6 @@ public sealed record HarnessPlan(
     /// </summary>
     public string? CodexModel { get; init; }
 
-    /// <summary>Native thread settings whose values may not be shown in preview.</summary>
-    public IReadOnlyList<string> NativeKeys { get; init; } = [];
-    public IReadOnlyList<string> NativeCliArgs { get; init; } = [];
-    public bool Native { get; init; }
-
     /// <summary>
     /// Warnings about accepted extra lines the operator should notice: a <c>--tools</c> line narrows an
     /// agent that otherwise keeps every built-in, and <c>--disable-slash-commands</c> with the Workflow
@@ -186,7 +181,7 @@ public static class HarnessDefaults
             .Order(StringComparer.Ordinal)
             .ToList();
 
-    /// <summary>Computes the plan. Throws for an unknown provider.</summary>
+    /// <summary>Computes the plan. Throws for a provider other than claude or codex.</summary>
     public static HarnessPlan Build(HarnessInput input)
     {
         var provider = AgentProviders.Normalize(input.Provider);
@@ -194,7 +189,6 @@ public static class HarnessDefaults
             throw new ArgumentException($"Harness defaults apply only to claude and codex, not '{provider}'.", nameof(input));
 
         var local = input.Local;
-        var native = HarnessExtra.IsNative(input.HarnessExtra);
         var limit = local ? OutputTokenLimit(input.ContextWindow) : null;
 
         var parse = HarnessExtra.Parse(input.HarnessExtra, provider, local);
@@ -237,7 +231,7 @@ public static class HarnessDefaults
 
             rootToml = RenderToml(root);
         }
-        else if (provider == AgentProviders.Claude)
+        else
         {
             // No --tools by default: the agent keeps every built-in (CEO, #460). Only an explicit
             // harnessExtra --tools line narrows it, below.
@@ -311,20 +305,9 @@ public static class HarnessDefaults
         }
 
         var mode = local ? ModeLocal : ModeCloud;
-        var nativeCliArgs = extras.Where(e => e.Target == HarnessExtraTarget.NativeCli)
-            .SelectMany(e => provider == AgentProviders.Gemini
-                ? new[] { $"{e.Name}=true" }
-                : new[] { e.Name, ((decimal)e.Value!).ToString(CultureInfo.InvariantCulture) }).ToArray();
-        var sha = Sha256(provider, mode, rootToml, thread, args, env, state, codexModel, nativeCliArgs);
+        var sha = Sha256(provider, mode, rootToml, thread, args, env, state, codexModel);
         return new HarnessPlan(provider, mode, rootToml, thread, args, env, state,
-            parse.Fault?.Message, replaced, sha)
-        {
-            Notes = notes,
-            CodexModel = codexModel,
-            NativeKeys = native ? extras.Select(e => e.Name).ToArray() : [],
-            NativeCliArgs = nativeCliArgs,
-            Native = native,
-        };
+            parse.Fault?.Message, replaced, sha) { Notes = notes, CodexModel = codexModel };
     }
 
     private static void Merge(List<HarnessSetting> settings, HarnessSetting extra, List<string> replaced)
@@ -369,7 +352,7 @@ public static class HarnessDefaults
 
     private static string Sha256(string provider, string mode, string? rootToml, IReadOnlyList<HarnessSetting>? thread,
         IReadOnlyList<string>? args, IReadOnlyList<KeyValuePair<string, string>>? env, string extraState,
-        string? codexModel, IReadOnlyList<string> nativeCliArgs)
+        string? codexModel)
     {
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream))
@@ -414,13 +397,6 @@ public static class HarnessDefaults
                 }
                 w.WriteEndArray();
             }
-            if (nativeCliArgs.Count != 0)
-            {
-                w.WritePropertyName("nativeCliArgs");
-                w.WriteStartArray();
-                foreach (var arg in nativeCliArgs) w.WriteStringValue(arg);
-                w.WriteEndArray();
-            }
             w.WriteString("extraState", extraState);
             // Only when an alias resolved, so every other plan keeps its canonical form.
             if (codexModel is not null) w.WriteString("codexModel", codexModel);
@@ -436,7 +412,6 @@ public static class HarnessDefaults
         {
             case bool b: writer.WriteBooleanValue(b); break;
             case int i: writer.WriteNumberValue(i); break;
-            case long i: writer.WriteNumberValue(i); break;
             case string s: writer.WriteStringValue(s); break;
             default: throw new ArgumentException($"Unsupported setting value type {value.GetType().Name}.");
         }

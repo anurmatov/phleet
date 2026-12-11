@@ -136,8 +136,8 @@ test('sections: a provider sees only its fields; no section is ever empty for a 
   const advanced = CONFIG_SECTIONS.find(s => s.id === 'advanced')!
   assert.ok(visibleFields(advanced, 'claude').some(f => f.key === 'harnessExtra'))
   assert.ok(visibleFields(advanced, 'codex').some(f => f.key === 'harnessExtra'))
-  assert.equal(visibleFields(advanced, 'gemini').some(f => f.key === 'harnessExtra'), true)
-  assert.equal(visibleFields(CONFIG_SECTIONS[1], 'gemini').some(f => f.key === 'effectiveHarness'), true)
+  assert.equal(visibleFields(advanced, 'gemini').some(f => f.key === 'harnessExtra'), false)
+  assert.equal(visibleFields(CONFIG_SECTIONS[1], 'gemini').some(f => f.key === 'effectiveHarness'), false)
   for (const provider of ['claude', 'codex', 'gemini'])
     for (const s of CONFIG_SECTIONS) assert.ok(visibleFields(s, provider).length > 0, `${provider}/${s.id}`)
 })
@@ -192,12 +192,12 @@ test('rendered dialog: six tabs with counts, one visible panel, every label in i
       assert.ok(label('Extra harness settings').test(byPanel.advanced), provider)
       assert.ok(html.indexOf('<div class="config-modal-footer">') > html.lastIndexOf('</section>'), 'footer after the panels')
     }
-    assert.ok(codex.includes('# native-v1') && codex.includes('model_verbosity = '), 'Codex placeholder')
-    assert.ok(claude.includes('--max-budget-usd=1'), 'Claude placeholder')
+    assert.ok(codex.includes('tool_output_token_limit = 12000'), 'Codex placeholder')
+    assert.ok(claude.includes('MAX_MCP_OUTPUT_TOKENS=12000'), 'Claude placeholder')
 
     const gemini = render(edits('gemini'))
-    assert.equal(label('Extra harness settings').test(gemini), true)
-    assert.equal(label('Effective settings').test(gemini), true)
+    assert.equal(label('Extra harness settings').test(gemini), false)
+    assert.equal(label('Effective settings').test(gemini), false)
 
     // A refused harnessExtra shows its line and reason at the field too.
     const refused = 'harnessExtra line 2: \'notify\' is not an allowed setting for codex.'

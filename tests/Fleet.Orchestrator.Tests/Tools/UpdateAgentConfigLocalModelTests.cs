@@ -20,7 +20,6 @@ public class UpdateAgentConfigLocalModelTests
     private readonly DbContextOptions<OrchestratorDbContext> _options =
         new DbContextOptionsBuilder<OrchestratorDbContext>()
             .UseInMemoryDatabase($"local-model-{Guid.NewGuid():N}")
-            .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning))
             .Options;
 
     private sealed class NoOpAclChangeNotifier : IAclChangeNotifier

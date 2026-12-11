@@ -30,7 +30,7 @@ public sealed class ClaudeExecutorReaderGenerationTests
         });
         return new ClaudeExecutor(options, NullLogger<ClaudeExecutor>.Instance,
             new PromptBuilder(options, NullLogger<PromptBuilder>.Instance),
-            new AgentHarness(options.Value, Environment.GetEnvironmentVariable, NullLogger.Instance));
+            new AgentHarness(options.Value, _ => null, NullLogger.Instance));
     }
 
     private static Channel<ClaudeStreamEvent> NewChannel() =>

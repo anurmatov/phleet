@@ -85,6 +85,7 @@ app.MapGet("/api/agents/{name}/config", async (string name, IServiceScopeFactory
         agent.AutoMemoryEnabled,
         agent.JournalEnabled,
         agent.JournalCrossChatEnabled,
+        agent.ManageAllSchedules,
         agent.ChatEnabled,
         agent.Provider,
         agent.CodexSandboxMode,
@@ -184,7 +185,8 @@ internal sealed record AgentConfigUpdateRequest(
     string? LocalBaseUrl = null,
     bool? JournalCrossChatEnabled = null,
     string? HarnessExtra = null,
-    bool? ChatEnabled = null)
+    bool? ChatEnabled = null,
+    bool? ManageAllSchedules = null)
 {
     internal AgentConfigPatch ToPatch() => new()
     {
@@ -211,6 +213,7 @@ internal sealed record AgentConfigUpdateRequest(
         AutoMemoryEnabled = AutoMemoryEnabled,
         JournalEnabled = JournalEnabled,
         JournalCrossChatEnabled = JournalCrossChatEnabled,
+        ManageAllSchedules = ManageAllSchedules,
         ChatEnabled = ChatEnabled,
         Provider = Provider,
         CodexSandboxMode = CodexSandboxMode,

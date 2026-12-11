@@ -176,23 +176,165 @@ public sealed class ScheduleOwnershipLocalTests(LocalTemporalFixture fixture) : 
         await Cleanup(id);
     }
 
-    private TemporalWorkflowTools Tool(AgentCaller caller)
+    [Fact]
+    public async Task OptedInAgent_CreatesAnyTypeAndTarget_RecordedAsItsOwn()
     {
-        var clientFactory = Substitute.For<ITemporalClientFactory>();
-        clientFactory.GetClientAsync(Arg.Any<string>()).Returns(fixture.Client);
+        var id = NewId();
 
+        var created = await Tool(Agent1, manageAll: true)
+            .CreateScheduleAsync(id, "UwePrImplementationWorkflow", Cron, "{\"TargetAgent\":\"agent2\"}");
+
+        Assert.Equal("created", Status(created));
+        Assert.Equal("agent1", await OwnerOf(id));
+        await Cleanup(id);
+    }
+
+    [Fact]
+    public async Task OptedInAgent_DeletesOtherOwnersAndUnownedSchedules()
+    {
+        var otherOwner = NewId();
+        var legacy = NewId();
+        await Tool(Agent2).CreateScheduleAsync(otherOwner, "FireAndForgetTaskWorkflow", Cron, Input("agent2"));
+        await CreateDirect(legacy, memo: null);
+
+        foreach (var id in new[] { otherOwner, legacy })
+        {
+            Assert.Equal("deleted", Status(await Tool(Agent1, manageAll: true).DeleteScheduleAsync(id)));
+            Assert.False(await Exists(id));
+        }
+    }
+
+    [Fact]
+    public async Task OptedOutAgent_IsHeldToOwnerAndSelfTarget_AndTheSwitchIsReadForTheCaller()
+    {
+        var other = NewId();
+        var created = NewId();
+        await Tool(Agent2).CreateScheduleAsync(other, "FireAndForgetTaskWorkflow", Cron, Input("agent2"));
+        var lookup = Lookup(manageAll: false);
+        var tool = Tool(Agent1, lookup, Factory(fixture.Client));
+
+        Assert.StartsWith("Error:", await tool.CreateScheduleAsync(created, "FireAndForgetTaskWorkflow", Cron, Input("agent2")));
+        Assert.StartsWith("Error:", await tool.DeleteScheduleAsync(other));
+
+        Assert.False(await Exists(created));
+        Assert.True(await Exists(other));
+        await lookup.Received(2).ManagesAllSchedulesAsync("agent1", Arg.Any<CancellationToken>());
+        await Cleanup(other);
+    }
+
+    [Fact]
+    public async Task OwnSchedule_NeverAsksForTheSwitch()
+    {
+        var id = NewId();
+        var lookup = Lookup(manageAll: false);
+        var tool = Tool(Agent1, lookup, Factory(fixture.Client));
+
+        Assert.Equal("created", Status(await tool.CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent1"))));
+        Assert.Equal("deleted", Status(await tool.DeleteScheduleAsync(id)));
+        await lookup.DidNotReceiveWithAnyArgs().ManagesAllSchedulesAsync(default!, default);
+    }
+
+    /// <summary>The switch lifts ownership, not namespaces: the call still goes to the requested namespace's client.</summary>
+    [Fact]
+    public async Task OptedInAgent_CannotReachAnotherNamespace()
+    {
+        var id = NewId();
+        await CreateDirect(id, memo: null);
+        var options = (TemporalClientOptions)fixture.Client.Options.Clone();
+        options.Namespace = $"no-such-namespace-{Guid.NewGuid():N}";
+        var elsewhere = new TemporalClient(fixture.Client.Connection, options);
+        var clientFactory = Factory(elsewhere);
+        var tool = Tool(Agent1, Lookup(manageAll: true), clientFactory);
+
+        Assert.StartsWith("Error", await tool.DeleteScheduleAsync(id, @namespace: options.Namespace));
+        Assert.StartsWith("Error", await tool.CreateScheduleAsync(NewId(), "UwePrImplementationWorkflow", Cron, Input("agent2"), @namespace: options.Namespace));
+
+        Assert.True(await Exists(id));
+        await clientFactory.Received().GetClientAsync(options.Namespace);
+        await Cleanup(id);
+    }
+
+    /// <summary>
+    /// Finding 2 on PR #671: between a delete's owner check and the delete, the id is freed and
+    /// another agent re-creates it. The replacement must survive the first owner's delete.
+    /// </summary>
+    [Fact]
+    public async Task Delete_DoesNotRemoveAReplacementCreatedAfterTheOwnerCheck()
+    {
+        var id = NewId();
+        await Tool(Agent1).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent1"));
+        Task<string>? replacement = null;
+        var interceptor = new AfterDescribe(async () =>
+        {
+            // The checked instance goes (a parallel call, an operator), then another agent asks for the id.
+            await fixture.Client.GetScheduleHandle(id).DeleteAsync();
+            replacement = Tool(Agent2).CreateScheduleAsync(id, "FireAndForgetTaskWorkflow", Cron, Input("agent2"));
+            await Task.WhenAny(replacement, Task.Delay(TimeSpan.FromSeconds(2)));
+        });
+        var intercepted = new TemporalClient(fixture.Client.Connection,
+            new TemporalClientOptions { Namespace = fixture.Client.Options.Namespace, Interceptors = [interceptor] });
+
+        var deleted = await Tool(Agent1, client: intercepted).DeleteScheduleAsync(id);
+
+        Assert.StartsWith("Error", deleted);
+        Assert.Equal("created", Status(await replacement!));
+        Assert.True(await Exists(id));
+        Assert.Equal("agent2", await OwnerOf(id));
+        await Cleanup(id);
+    }
+
+    private sealed class AfterDescribe(Func<Task> action) : Temporalio.Client.Interceptors.IClientInterceptor
+    {
+        private readonly Func<Task> _action = action;
+        private int _fired;
+
+        public Temporalio.Client.Interceptors.ClientOutboundInterceptor InterceptClient(
+            Temporalio.Client.Interceptors.ClientOutboundInterceptor nextInterceptor) => new Outbound(nextInterceptor, this);
+
+        private sealed class Outbound(Temporalio.Client.Interceptors.ClientOutboundInterceptor next, AfterDescribe owner)
+            : Temporalio.Client.Interceptors.ClientOutboundInterceptor(next)
+        {
+            public override async Task<ScheduleDescription> DescribeScheduleAsync(
+                Temporalio.Client.Interceptors.DescribeScheduleInput input)
+            {
+                var description = await base.DescribeScheduleAsync(input);
+                if (Interlocked.Exchange(ref owner._fired, 1) == 0)
+                    await owner._action();
+                return description;
+            }
+        }
+    }
+
+    private TemporalWorkflowTools Tool(AgentCaller caller, bool manageAll = false, ITemporalClient? client = null) =>
+        Tool(caller, Lookup(manageAll), Factory(client ?? fixture.Client));
+
+    private static TemporalWorkflowTools Tool(AgentCaller caller, IScheduleManagerLookup lookup, ITemporalClientFactory clientFactory)
+    {
         var httpContext = new DefaultHttpContext();
         AgentCallerHttp.Set(httpContext, caller);
         var accessor = Substitute.For<IHttpContextAccessor>();
         accessor.HttpContext.Returns(httpContext);
 
-        var httpClientFactory = Substitute.For<IHttpClientFactory>();
-        var registry = new WorkflowTypeRegistry(
-            httpClientFactory, Options.Create(new TemporalBridgeOptions()), NullLogger<WorkflowTypeRegistry>.Instance);
-
         return new TemporalWorkflowTools(
-            clientFactory, registry, Substitute.For<CtoAgentConfigService>(),
-            Substitute.For<IWorkflowGateStateReader>(), accessor, NullLogger<TemporalWorkflowTools>.Instance);
+            clientFactory, Registry(), Substitute.For<CtoAgentConfigService>(),
+            Substitute.For<IWorkflowGateStateReader>(), accessor, NullLogger<TemporalWorkflowTools>.Instance, lookup);
+    }
+
+    private static WorkflowTypeRegistry Registry() => new(
+        Substitute.For<IHttpClientFactory>(), Options.Create(new TemporalBridgeOptions()), NullLogger<WorkflowTypeRegistry>.Instance);
+
+    private static ITemporalClientFactory Factory(ITemporalClient client)
+    {
+        var clientFactory = Substitute.For<ITemporalClientFactory>();
+        clientFactory.GetClientAsync(Arg.Any<string>()).Returns(client);
+        return clientFactory;
+    }
+
+    private static IScheduleManagerLookup Lookup(bool manageAll)
+    {
+        var lookup = Substitute.For<IScheduleManagerLookup>();
+        lookup.ManagesAllSchedulesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(manageAll);
+        return lookup;
     }
 
     /// <summary>A schedule made the way an operator or an older bridge made one, optionally with a forged memo.</summary>

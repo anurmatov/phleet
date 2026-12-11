@@ -532,6 +532,18 @@ grants. A payload without `GrantId`, a wait without `visitVar` and a run outside
 behave exactly as before. See `docs/epic-grants.md` (threat model, scope, checks, deploy rule:
 no bridge restart during consensus).
 
+## Agent-managed schedules (#670)
+
+The bridge's `temporal_create_schedule` records an agent caller as owner in the schedule memo
+`FleetScheduleOwner` (never from a tool argument). The agent may schedule only
+`FireAndForgetTaskWorkflow`/`TaskDelegationWorkflow` with `TargetAgent` equal to itself.
+`temporal_delete_schedule` deletes only the agent's own schedules; a missing or malformed owner
+refuses. The operator-only agent field `manageAllSchedules` (REST `PUT /api/agents/{name}/config`,
+default false, refused for MCP writes) lifts both checks. The bridge reads it per call from
+`GET /api/agents/{name}/config`, and any failure counts as false. It grants no tool and widens no
+namespace. Create and delete pass one in-process gate, so an id cannot be re-created between a
+delete's owner check and the delete. Service callers and the dashboard keep the old behaviour.
+
 ## Push notifications
 
 Off by default (`FLEET_PUSH_ENABLED=false` → orchestrator `Push__Enabled`, plus

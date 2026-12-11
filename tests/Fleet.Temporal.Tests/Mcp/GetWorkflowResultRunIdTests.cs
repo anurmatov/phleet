@@ -72,7 +72,7 @@ public class GetWorkflowResultRunIdTests
         var accessor=Substitute.For<IHttpContextAccessor>();accessor.HttpContext.Returns(new DefaultHttpContext());
         AgentCallerHttp.Set(accessor.HttpContext!, new AgentCaller(caller, AgentCallerKind.Agent));
         return new TemporalWorkflowTools(factory,registry,cto,Substitute.For<IWorkflowGateStateReader>(),
-            accessor,NullLogger<TemporalWorkflowTools>.Instance);
+            accessor,NullLogger<TemporalWorkflowTools>.Instance, Substitute.For<IScheduleManagerLookup>());
     }
 }
 

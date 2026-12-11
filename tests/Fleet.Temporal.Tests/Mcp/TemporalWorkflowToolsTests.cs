@@ -116,7 +116,8 @@ public sealed class TemporalWorkflowToolsTests
             ctoConfig,
             context.GateReader,
             accessor,
-            context.Logger);
+            context.Logger,
+            Substitute.For<IScheduleManagerLookup>());
         return context;
     }
 

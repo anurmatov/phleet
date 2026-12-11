@@ -298,6 +298,40 @@ public sealed class WriteParityTests : IAsyncLifetime
         Assert.Equal(["EXAMPLE_API_KEY"], await DbAsync(db => db.AgentEnvRefs.Select(r => r.EnvKeyName).ToListAsync()));
     }
 
+    /// <summary>
+    /// #670: manageAllSchedules defaults off, only the operator's REST write changes it (opt in and
+    /// out), the config read returns it for the bridge, and an agent's own write is refused.
+    /// </summary>
+    [Fact]
+    public async Task ManageAllSchedules_IsOperatorOnly_AndDefaultsOff()
+    {
+        await SeedAgentAsync("agent1");
+        var writer = _app.Services.GetRequiredService<AgentConfigWriter>();
+        async Task<bool> Stored() => await DbAsync(db => db.Agents.Select(a => a.ManageAllSchedules).SingleAsync());
+        async Task<bool> Read() =>
+            (await _client.GetFromJsonAsync<JsonElement>("/api/agents/agent1/config")).GetProperty("manageAllSchedules").GetBoolean();
+
+        Assert.False(await Stored());
+        Assert.False(await Read());
+
+        var byAgent = await writer.UpdateAsync("agent1", new AgentConfigPatch { ManageAllSchedules = true }, WriteCaller.Mcp);
+
+        Assert.Equal("operator_only", byAgent.Fault?.Code);
+        Assert.False(await Stored());
+
+        var optIn = await _client.PutAsJsonAsync("/api/agents/agent1/config", new { manageAllSchedules = true });
+
+        Assert.Equal(HttpStatusCode.OK, optIn.StatusCode);
+        Assert.True(await Stored());
+        Assert.True(await Read());
+
+        var optOut = await _client.PutAsJsonAsync("/api/agents/agent1/config", new { manageAllSchedules = false });
+
+        Assert.Equal(HttpStatusCode.OK, optOut.StatusCode);
+        Assert.False(await Stored());
+        Assert.False(await Read());
+    }
+
     // ── Agent create ─────────────────────────────────────────────────────────────────────────────
 
     [Fact]

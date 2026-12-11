@@ -75,6 +75,8 @@ public sealed record AgentConfigPatch
     public bool? JournalEnabled { get; init; }
     /// <summary>Operator only (<see cref="WriteAuthority.Operator"/>): an agent may not grant itself cross-chat reads.</summary>
     public bool? JournalCrossChatEnabled { get; init; }
+    /// <summary>Operator only (<see cref="WriteAuthority.Operator"/>): #670, an agent may not lift its own schedule restrictions.</summary>
+    public bool? ManageAllSchedules { get; init; }
     public bool? ChatEnabled { get; init; }
     public string? Provider { get; init; }
     /// <summary>"" clears.</summary>
@@ -188,8 +190,14 @@ public sealed class AgentConfigWriter(
             return WriteFaults.Invalid("operator_only",
                 "The journal cross-chat switch can only be changed by the operator (dashboard or REST). Nothing was changed.");
 
+        // #670: lifting the bridge's schedule ownership checks is the operator's, never the agent's own.
+        if (patch.ManageAllSchedules is not null && caller.Authority != WriteAuthority.Operator)
+            return WriteFaults.Invalid("operator_only",
+                "manage_all_schedules can only be changed by the operator (REST). Nothing was changed.");
+
         var changes = new List<string>();
         var oldCrossChat = agent.JournalCrossChatEnabled;
+        var oldManageAllSchedules = agent.ManageAllSchedules;
 
         // ── Scalars ──────────────────────────────────────────────────────────────────────────────
         if (patch.Model is not null && patch.Model != agent.Model)
@@ -353,6 +361,11 @@ public sealed class AgentConfigWriter(
         {
             changes.Add($"- journal_cross_chat_enabled: {agent.JournalCrossChatEnabled} → {crossChat}");
             agent.JournalCrossChatEnabled = crossChat;
+        }
+        if (patch.ManageAllSchedules is { } manageAll && manageAll != agent.ManageAllSchedules)
+        {
+            changes.Add($"- manage_all_schedules: {agent.ManageAllSchedules} → {manageAll}");
+            agent.ManageAllSchedules = manageAll;
         }
         // Chat (#530) is a plain switch, on by default: saving it never fails. Whether it applies is
         // decided at provisioning (ChatAgents.IsEffective).
@@ -607,6 +620,9 @@ public sealed class AgentConfigWriter(
         if (oldCrossChat != agent.JournalCrossChatEnabled)
             logger.LogInformation("Agent config changed: agent={name} field=journal_cross_chat_enabled old={old} new={new} via={via}",
                 agent.Name, oldCrossChat, agent.JournalCrossChatEnabled, caller.Tag);
+        if (oldManageAllSchedules != agent.ManageAllSchedules)
+            logger.LogInformation("Agent config changed: agent={name} field=manage_all_schedules old={old} new={new} via={via}",
+                agent.Name, oldManageAllSchedules, agent.ManageAllSchedules, caller.Tag);
 
         // Project assignment IS the memory-ACL grant. Sync after the save so the hook sees the
         // committed assignment list, and only when the caller actually touched projects.

@@ -1,3 +1,4 @@
+using Fleet.Telegram.Media;
 using Fleet.Telegram.Services;
 using Fleet.Shared.Mcp;
 
@@ -16,6 +17,10 @@ builder.Services.AddToolSendReceipts(builder.Configuration);
 // orchestrator). Whose bot sends is decided by that, never by the URL. See docs/agent-identity.md.
 builder.Services.AddAgentIdentityFromOrchestrator(builder.Configuration);
 
+// Media an agent marks in its answer (#648): POST /v1/media, checked against the orchestrator's live
+// allowlist and uploaded once with the agent's own bot. Not an MCP tool.
+builder.Services.AddTelegramMedia(builder.Configuration);
+
 builder.Services
     .AddMcpServer()
     .WithHttpTransport()
@@ -28,6 +33,9 @@ var app = builder.Build();
 app.UseAgentIdentity(context => !context.Request.Path.Equals("/health", StringComparison.OrdinalIgnoreCase));
 
 app.MapMcp();
+
+// Caps its own body at 8 MiB + 64 KiB and reads it as a stream; the identity check above covers it.
+app.MapTelegramMedia();
 
 app.MapGet("/health", () => Results.Ok(new { status = "healthy", service = "fleet-telegram" }));
 

@@ -30,6 +30,7 @@ binds:
   ./workspaces/fleet-agent-cloud/.generated/output-styles:/workspace/.claude/output-styles:ro
   ./.claude-credentials.json:/root/.claude-host/.credentials.json:ro
   <base>/credentials/deploy.key:/workspace/.ssh/deploy.key:ro
+  ./protected-agent-config/fleet-agent-cloud/telegram-media-origin:/app/telegram-media-origin:ro
 networks:
   fleet-net
   project-net
@@ -62,12 +63,14 @@ POST /v1.41/containers/fleet-agent-cloud/start
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
     "Whisper__ServiceUrl=http://fleet-whisper:8080",
     "Tts__ServiceUrl=http://fleet-kokoro-tts:8880",
-    "FLEET_NATIVE_HARNESS_PLAN_STATE=none"
+    "FLEET_NATIVE_HARNESS_PLAN_STATE=none",
+    "FLEET_LOCAL_MEDIA_PRIVATE_SHM=1"
   ],
   "ExposedPorts": {
     "8080/tcp": {}
   },
   "HostConfig": {
+    "IpcMode": "private",
     "Memory": 2147483648,
     "Binds": [
       "<base>/workspaces/fleet-agent-cloud:/workspace",
@@ -81,7 +84,8 @@ POST /v1.41/containers/fleet-agent-cloud/start
       "/var/run/docker.sock:/var/run/docker.sock",
       "<base>/workspaces/fleet-agent-cloud/.generated/output-styles:/workspace/.claude/output-styles:ro",
       "<base>/.claude-credentials.json:/root/.claude-host/.credentials.json:ro",
-      "<base>/credentials/deploy.key:/workspace/.ssh/deploy.key:ro"
+      "<base>/credentials/deploy.key:/workspace/.ssh/deploy.key:ro",
+      "<base>/protected-agent-config/fleet-agent-cloud/telegram-media-origin:/app/telegram-media-origin:ro"
     ],
     "RestartPolicy": {
       "Name": "unless-stopped"
@@ -215,7 +219,9 @@ project-net: {"Container":"0123456789abcdef0123"}
     "SendOnly": false,
     "CanReceiveChatRequests": true,
     "RequestReceivedMessage": "Got it.",
-    "PrimaryHumanUserId": 4242
+    "PrimaryHumanUserId": 4242,
+    "MediaServiceUrl": "http://fleet-telegram:3200",
+    "MediaServiceToken": "fa1.agent.agent-cloud.9byVwp-RLY0YIsw6IkoiZQsjm73SzZyD3TnjGng8PW0"
   },
   "Journal": {
     "IngestToken": "cj1.ingest.agent-cloud._vYjqbSnVFoclibXRrX6MngqZdjkcWNOBy9baQ1cJIc",
@@ -280,6 +286,7 @@ Review v2: the latest, since nothing is current.
 [Warning] Project context 'missing' not found in DB for agent 'agent-cloud' — generating empty stub
 [Information] Generating config for 'agent-cloud': 5 tools [Bash, mcp__fleet-comms-journal__get_message, mcp__fleet-journal-files__fetch_attachment, MCP__fleet-journal-files__SEND_ATTACHMENT, mcp__fleet-memory__memory_store], 5 MCP endpoints [custom, fleet-comms-journal, fleet-memory, fleet-telegram, fleet-temporal], permissionMode=acceptEdits
 [Warning] No version content found for instruction 'unversioned' (agent 'agent-cloud') — skipping
+[Information] Wrote the protected Telegram media origin for 'agent-cloud'
 [Information] Wrote output style 'terse' for 'agent-cloud' to <base>/workspaces/fleet-agent-cloud/.generated/output-styles
 [Information] Generated config files for 'agent-cloud' in <base>/workspaces/fleet-agent-cloud/.generated
 [Information] Generated instruction files for 'agent-cloud' in <base>/workspaces/fleet-agent-cloud/.generated/roles (4 instruction(s))

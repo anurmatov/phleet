@@ -22,6 +22,11 @@ internal sealed class AgentFileRenderer(
     /// memory. Writing them is <see cref="AgentFileWriter.WriteConfigFilesAsync"/> and
     /// <see cref="AgentFileWriter.WriteInstructionFilesAsync"/>, which decide nothing.
     /// </summary>
+    /// <param name="telegramMediaUrl">
+    /// #648: the approved media service URL when media is configured for this provision (a bot agent,
+    /// an approved URL and an established protected anchor), else null. Verified again here and
+    /// carried in <see cref="GeneratedFiles.TelegramMediaOrigin"/>, apart from the workspace files.
+    /// </param>
     /// <exception cref="InvalidOperationException">A generator refused; see <see cref="AgentConfigFiles.GenerateAppsettingsJson"/>.</exception>
     internal GeneratedFiles RenderGeneratedFiles(
         Agent agent,
@@ -29,7 +34,8 @@ internal sealed class AgentFileRenderer(
         OutputStyle? style,
         ProjectContextPlan projectContexts,
         IReadOnlyDictionary<string, int>? instructionVersionOverrides,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? mappedHeaders = null)
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? mappedHeaders = null,
+        string? telegramMediaUrl = null)
     {
         var enabledTools  = agent.Tools.Where(t => t.IsEnabled).Select(t => t.ToolName).OrderBy(t => t).ToList();
         var mcpEndpoints  = agent.McpEndpoints.Select(e => e.McpName).OrderBy(e => e).ToList();
@@ -52,13 +58,20 @@ internal sealed class AgentFileRenderer(
 
         var chat = ChatAgents.BuildProvisioning(agent, journalTokens, config["Chat:SouthUrl"], _policy.PrimaryHumanUserIdOrNull());
         // Who the agent is, to the fleet's own MCP servers: a header beside any the operator mapped.
-        mappedHeaders = AgentConfigFiles.WithIdentityHeaders(
-            agent, mappedHeaders,
-            AgentConfigFiles.IdentityTokenFor(agent, Fleet.Shared.Mcp.AgentIdentitySettings.From(config).Keys),
-            AgentConfigFiles.IdentityOrigins(config), fleetMemoryMcpUrl);
+        var identityToken = AgentConfigFiles.IdentityTokenFor(agent, Fleet.Shared.Mcp.AgentIdentitySettings.From(config).Keys);
+        var origins = AgentConfigFiles.IdentityOrigins(config);
+        mappedHeaders = AgentConfigFiles.WithIdentityHeaders(agent, mappedHeaders, identityToken, origins, fleetMemoryMcpUrl);
         var hasMappedHeaders = mappedHeaders is { Count: > 0 };
+
+        // #648: the token goes only to an approved origin, and only a bot agent has a media path.
+        if (telegramMediaUrl is not null
+            && (!AgentConfigFiles.HasTelegramBot(agent) || !AgentConfigFiles.IsApprovedTelegramMediaUrl(telegramMediaUrl, origins)))
+            throw new InvalidOperationException(
+                $"agent_identity_origin_untrusted: {AgentConfigFiles.TelegramMediaUrlSetting} is not a trusted fleet origin for this agent");
+        var media = telegramMediaUrl is null ? null : new TelegramMediaProvisioning(telegramMediaUrl, identityToken);
+
         var appsettings = AgentConfigFiles.GenerateAppsettingsJson(
-            agent, ctoAgentName, style, journal, _policy.PrimaryHumanRawValue(), chat, hasMappedHeaders);
+            agent, ctoAgentName, style, journal, _policy.PrimaryHumanRawValue(), chat, hasMappedHeaders, media);
         var mcpJson     = AgentConfigFiles.GenerateMcpJson(
             agent, fleetMemoryMcpUrl, journal.ReadToken, journal.FilesEnabled || journal.SendEnabled, mappedHeaders);
         var settings    = AgentConfigFiles.GenerateSettingsJson(agent, ctoAgentName, style);
@@ -82,7 +95,7 @@ internal sealed class AgentFileRenderer(
 
         return new GeneratedFiles(
             appsettings, mcpJson, settings, codexRootToml, style,
-            RenderInstructionFiles(agent, instructionVersionOverrides), projectContexts);
+            RenderInstructionFiles(agent, instructionVersionOverrides), projectContexts, media?.ServiceUrl);
     }
 
     internal async Task<OutputStyle?> ResolveOutputStyleAsync(Agent agent)

@@ -1,5 +1,12 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
 using Fleet.Shared.Journal;
 using Telegram.Bot;
+using Telegram.Bot.Args;
+using Telegram.Bot.Exceptions;
+using Telegram.Bot.Requests;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 
@@ -19,6 +26,10 @@ namespace Fleet.Telegram.Services;
 /// <para>
 /// Recording only observes. Each method makes exactly the request the tools made before it
 /// existed, and nothing recorded here can fail or delay a send.
+/// </para>
+/// <para>
+/// The media route's upload (#648, <see cref="SendMediaAsync"/>) goes through here as well and is
+/// never recorded: it is not a tool call.
 /// </para>
 /// </remarks>
 public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvider? time = null)
@@ -76,6 +87,132 @@ public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvi
     public Task<Message> SendTextUnrecordedAsync(
         ITelegramBotClient fallbackClient, long chatId, string text, ParseMode? parseMode, CancellationToken ct) =>
         fallbackClient.SendMessage(chatId, text, parseMode: parseMode ?? default, cancellationToken: ct);
+
+    /// <summary>
+    /// One <c>sendPhoto</c>, <c>sendVideo</c>, <c>sendAudio</c> or <c>sendDocument</c> upload for the
+    /// media route (#648), from <paramref name="client"/>, the agent's own bot. <b>Never recorded</b>:
+    /// no <see cref="ToolSendCall"/>, no receipt. The route is not a tool call.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The request carries <c>chat_id</c>, the file part and an optional <c>caption</c>; no parse
+    /// mode and no reply parameters.
+    /// </para>
+    /// <para>
+    /// Exactly one HTTP request. The SDK client retries a 429 whose <c>retry_after</c> is within its
+    /// <c>RetryThreshold</c> (default 60 s, <c>RetryCount</c> 3), and the shared clients keep that
+    /// policy for text sends. This upload turns it off for itself only: the first non-200 answer to
+    /// this request ends the call (<see cref="ApiRequestException"/> for a Bot API refusal,
+    /// <see cref="RequestException"/> for anything unusable), and a second attempt at this request
+    /// is refused before it is sent. Both handlers act on this request object alone and throw
+    /// synchronously, because the SDK awaits only the last handler of a multicast event.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ApiRequestException">Telegram refused the upload with an <c>error_code</c> of 400–599.</exception>
+    /// <exception cref="RequestException">No usable answer; the upload may or may not have been delivered.</exception>
+    public async Task<Message> SendMediaAsync(
+        ITelegramBotClient client, long chatId, string kind, string fileName, string contentType,
+        ReadOnlyMemory<byte> file, string? caption, CancellationToken ct)
+    {
+        var request = new MediaUploadRequest(kind, chatId, fileName, contentType, file, caption);
+        var attempts = 0;
+
+        ValueTask OneAttempt(ITelegramBotClient _, ApiRequestEventArgs args, CancellationToken __)
+        {
+            if (ReferenceEquals(args.Request, request) && Interlocked.Increment(ref attempts) > 1)
+                throw new RequestException("media upload is never retried");
+            return ValueTask.CompletedTask;
+        }
+
+        ValueTask FirstAnswerEnds(ITelegramBotClient _, ApiResponseEventArgs args, CancellationToken __)
+        {
+            if (ReferenceEquals(args.ApiRequestEventArgs.Request, request) && args.ResponseMessage.StatusCode != HttpStatusCode.OK)
+                throw MediaRefusal(args.ResponseMessage);
+            return ValueTask.CompletedTask;
+        }
+
+        client.OnMakingApiRequest += OneAttempt;
+        client.OnApiResponseReceived += FirstAnswerEnds;
+        try
+        {
+            return await client.SendRequest(request, ct);
+        }
+        finally
+        {
+            client.OnMakingApiRequest -= OneAttempt;
+            client.OnApiResponseReceived -= FirstAnswerEnds;
+        }
+    }
+
+    private const int MaxRefusalBytes = 64 * 1024;
+
+    /// <summary>
+    /// A non-200 answer to a media upload, read synchronously from the body the SDK's HttpClient has
+    /// already buffered. A refusal is <c>{"ok":false,"error_code":400–599,…}</c> with no <c>result</c>,
+    /// under that HTTP status (or a 2xx): the same rule the agent's direct upload applied.
+    /// </summary>
+    private static RequestException MediaRefusal(HttpResponseMessage response)
+    {
+        try
+        {
+            using var stream = response.Content.ReadAsStream();
+            var buffer = new byte[MaxRefusalBytes + 1];
+            var length = 0;
+            int read;
+            while (length < buffer.Length && (read = stream.Read(buffer, length, buffer.Length - length)) > 0)
+                length += read;
+
+            if (length <= MaxRefusalBytes)
+            {
+                using var json = JsonDocument.Parse(buffer.AsMemory(0, length),
+                    new JsonDocumentOptions { AllowDuplicateProperties = false });
+                var root = json.RootElement;
+                if (root.ValueKind == JsonValueKind.Object &&
+                    root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.False &&
+                    !root.TryGetProperty("result", out _) &&
+                    root.TryGetProperty("error_code", out var code) && code.ValueKind == JsonValueKind.Number &&
+                    code.TryGetInt32(out var error) && error is >= 400 and <= 599 &&
+                    (response.IsSuccessStatusCode || (int)response.StatusCode == error))
+                {
+                    var description = root.TryGetProperty("description", out var d) && d.ValueKind == JsonValueKind.String
+                        ? d.GetString() : null;
+                    return new ApiRequestException(description ?? "Bot API refused the upload", error);
+                }
+            }
+        }
+        catch (Exception e) when (e is JsonException or IOException or InvalidOperationException or NotSupportedException)
+        {
+            // Unreadable: not a refusal Telegram stated.
+        }
+
+        return new RequestException("unusable Bot API answer to a media upload", response.StatusCode);
+    }
+
+    /// <summary>The upload itself: <c>chat_id</c>, the file part under the method's field, and an optional caption.</summary>
+    private sealed class MediaUploadRequest(
+        string kind, long chatId, string fileName, string contentType, ReadOnlyMemory<byte> file, string? caption)
+        : FileRequestBase<Message>(MethodOf(kind))
+    {
+        public override HttpContent ToHttpContent()
+        {
+            var form = new MultipartFormDataContent();
+            form.Add(new StringContent(chatId.ToString(CultureInfo.InvariantCulture)), "chat_id");
+            if (caption is not null) form.Add(new StringContent(caption), "caption");
+            var part = new ReadOnlyMemoryContent(file);
+            part.Headers.ContentType = new MediaTypeHeaderValue(contentType);
+            form.Add(part, kind, fileName);
+            return form;
+        }
+
+        private static string MethodOf(string kind) => kind switch
+        {
+            "photo" => "sendPhoto",
+            "video" => "sendVideo",
+            "audio" => "sendAudio",
+            "document" => "sendDocument",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+    }
 }
 
 /// <summary>

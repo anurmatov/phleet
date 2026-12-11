@@ -46,6 +46,8 @@ public partial class ProvisioningPlanGoldenTests
         ["SecretProxy:Enabled"] = "true",
         // This historical fixture deliberately uses a nondefault Telegram port.
         ["AgentIdentity:TrustedOrigins"] = "http://fleet-telegram:3200,http://fleet-orchestrator:3600,http://fleet-temporal-bridge:3001",
+        // #648: the bot agent's media service is that same trusted origin (the default port is not trusted here).
+        ["Provisioning:TelegramMediaUrl"] = "http://fleet-telegram:3200",
     };
 
     public static TheoryData<string> Agents => new()

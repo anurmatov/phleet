@@ -57,13 +57,14 @@ persistence = "save-all"
 MCP_JSON='{"mcpServers":{"alpha":{"type":"http","url":"http://alpha:3100?agent=agent1"},"beta":{"type":"http","url":"http://beta:3001"},"gamma":{"type":"http","url":"http://gamma:8083/mcp","headers":{"Authorization":"Bearer placeholder"}},"delta":{"command":"node","args":["x.js"]}}}'
 APPSETTINGS='{"Agent":{"Provider":"codex","AllowedTools":["Read","mcp__alpha__memory_get","mcp__alpha__memory_search","mcp__gamma__send","Bash(git *)"],"McpHeaderSupport":HEADERS}}'
 
-# Captured from the pre-#460 branch on the fixtures above.
+# Legacy golden, plus the explicit deny-all filter on beta.
 GOLDEN_NO_HEADERS='[mcp_servers.alpha]
 url = "http://alpha:3100?agent=agent1"
 enabled_tools = ["memory_get", "memory_search"]
 
 [mcp_servers.beta]
 url = "http://beta:3001"
+enabled_tools = []
 
 '
 GOLDEN_HEADERS="${GOLDEN_NO_HEADERS}"'[mcp_servers.gamma]

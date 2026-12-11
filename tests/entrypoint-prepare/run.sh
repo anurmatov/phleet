@@ -167,6 +167,12 @@ golden() {
     grep -qx CHAIN-COMPLETED "$new/out" || fail_assert "$name: the current provider branch did not complete"
     cmp -s "$old/facts" "$new/facts" \
         || { diff "$old/facts" "$new/facts" >&2 || true; fail_assert "$name: provider or flags differ"; }
+    # The new config denies tools when a server has zero grants. Ignore only that deliberate
+    # addition in this legacy comparison; entrypoint-codex separately pins the exact new text.
+    if [ "$5" = ".codex/config.toml" ]; then
+        sed '/^enabled_tools = \[\]$/d' "$new/root/$5" > "$WORK/normalized-config"
+        cat "$WORK/normalized-config" > "$new/root/$5"
+    fi
     diff -r "$old/root" "$new/root" > "$WORK/diff" 2>&1 \
         || { cat "$WORK/diff" >&2; fail_assert "$name: the files written differ"; }
     diff <(grep '^WARN: skipping MCP server' "$old/err" || true) <(grep '^WARN: skipping MCP server' "$new/err" || true) > "$WORK/diff" \

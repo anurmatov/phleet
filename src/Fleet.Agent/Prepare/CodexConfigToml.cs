@@ -10,9 +10,9 @@ namespace Fleet.Agent.Prepare;
 /// </summary>
 /// <remarks>
 /// Root keys and their <c>[analytics]</c>/<c>[history]</c> tables must come before any
-/// <c>[mcp_servers.*]</c> table: a key written after a table header belongs to that table. The text
-/// is byte-identical to what the Node program in <c>entrypoint.sh</c> wrote, value conversions
-/// included (<see cref="ScriptCompat"/>).
+/// <c>[mcp_servers.*]</c> table: a key written after a table header belongs to that table.
+/// Value conversions preserve the old Node behavior (<see cref="ScriptCompat"/>). Every MCP table
+/// gets an explicit whitelist, including an empty list when there are no grants.
 /// </remarks>
 public static class CodexConfigToml
 {
@@ -66,8 +66,8 @@ public static class CodexConfigToml
                         ScriptCompat.JsonStringify(p.Key) + " = " + ScriptCompat.JsonStringify(HeaderValue(name, p)));
                     toml.Append("http_headers = { ").Append(string.Join(", ", pairs)).Append(" }\n");
                 }
-                if (enabled.Count > 0)
-                    toml.Append("enabled_tools = [").Append(string.Join(", ", enabled.Select(t => '"' + t + '"'))).Append("]\n");
+                // Omission means every advertised tool. An empty filter means none.
+                toml.Append("enabled_tools = [").Append(string.Join(", ", enabled.Select(t => '"' + t + '"'))).Append("]\n");
                 toml.Append('\n');
             }
         }

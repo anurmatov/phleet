@@ -54,7 +54,7 @@ internal sealed class MediaGroupBuffer
         var now = DateTimeOffset.UtcNow;
         bool forceFlushNow;
         CancellationTokenSource? oldCts;
-        CancellationTokenSource? newCts = null;
+        CancellationToken debounce = default;
 
         while (true)
         {
@@ -80,7 +80,9 @@ internal sealed class MediaGroupBuffer
                     state.DebounceCts = null;
                 else
                 {
-                    newCts = new CancellationTokenSource();
+                    var newCts = new CancellationTokenSource();
+                    // Another addition can dispose the source as soon as we release the lock.
+                    debounce = newCts.Token;
                     state.DebounceCts = newCts;
                 }
             }
@@ -95,7 +97,7 @@ internal sealed class MediaGroupBuffer
             return true;
         }
 
-        _ = FlushAfterDebounceAsync(groupKey, newCts!.Token, flush);
+        _ = FlushAfterDebounceAsync(groupKey, debounce, flush);
 
         return true;
     }
@@ -116,7 +118,7 @@ internal sealed class MediaGroupBuffer
         var now = DateTimeOffset.UtcNow;
         bool forceFlushNow;
         CancellationTokenSource? oldCts;
-        CancellationTokenSource? newCts = null;
+        CancellationToken debounce = default;
 
         while (true)
         {
@@ -139,7 +141,9 @@ internal sealed class MediaGroupBuffer
                     state.DebounceCts = null;
                 else
                 {
-                    newCts = new CancellationTokenSource();
+                    var newCts = new CancellationTokenSource();
+                    // Another addition can dispose the source as soon as we release the lock.
+                    debounce = newCts.Token;
                     state.DebounceCts = newCts;
                 }
             }
@@ -151,7 +155,7 @@ internal sealed class MediaGroupBuffer
         if (forceFlushNow)
             return FlushGroupAsync(groupKey, flush);
 
-        _ = FlushAfterDebounceAsync(groupKey, newCts!.Token, flush);
+        _ = FlushAfterDebounceAsync(groupKey, debounce, flush);
 
         return Task.CompletedTask;
     }

@@ -214,6 +214,34 @@ public sealed class ReplyRenderGoldenTests : IDisposable
             Assert.All(run.Records(), r => Assert.Null(r["sendGroup"]));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Overlong_photo_caption_is_sent_once_as_text(bool imageFirst)
+    {
+        Directory.CreateDirectory(_root);
+        var rig = ReplyRig.Build(_root);
+        var path = Path.Combine(_root, GoldenRow.ImageName);
+        await File.WriteAllBytesAsync(path, [0x89, 0x50, 0x4E, 0x47]);
+        var body = new string('x', 1025);
+        var marker = $"[IMAGE:{path}]";
+        var content = imageFirst ? $"{marker}\n{body}" : $"{body}\n{marker}";
+
+        await rig.RunTurnAsync(GoldenRow.Chat,
+            [new AgentProgress { Summary = content, EventType = "result", FinalResult = content }]);
+
+        var calls = rig.Bot.Calls;
+        Assert.Equal(2, calls.Count);
+        var message = calls[imageFirst ? 1 : 0];
+        Assert.Equal("sendMessage", message.Method);
+        Assert.Equal(body, message.Text);
+        Assert.True(message.Ok);
+        var photo = calls[imageFirst ? 0 : 1];
+        Assert.Equal("sendPhoto", photo.Method);
+        Assert.Null(photo.Caption);
+        Assert.True(photo.Ok);
+    }
+
     [Fact]
     public async Task Stats_as_the_only_caption_journals_the_photo_with_no_caption()
     {

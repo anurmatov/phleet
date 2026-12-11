@@ -28,6 +28,7 @@ namespace Fleet.Agent.Interfaces;
 /// </summary>
 public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramMediaSender, ITelegramShell
 {
+    private const int PhotoCaptionLimit = 1024;
     private ITelegramBotClient? _bot;
 
     /// <summary>Allows tests to inject a fake bot without a real token.</summary>
@@ -339,6 +340,9 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
                 if (caption is null && i + 1 < parts.Length && parts[i + 1].Trim() is { Length: > 0 } after)
                     caption = after;
 
+                if (caption is { Length: > PhotoCaptionLimit })
+                    caption = null; // Overlong text is sent by the normal renderer instead.
+
                 // The journal captions the photo from the same part of the body: a caption that was
                 // only the stats line journals as none.
                 var captionPart = caption is null ? -1 : i - 1 >= 0 && parts[i - 1].Trim() == caption ? i - 1 : i + 1;
@@ -364,8 +368,8 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
 
                 // If an [IMAGE:...] marker immediately follows this text segment, the image
                 // branch above claims parts[i] as its caption — skip sending it standalone so
-                // preceding text is not delivered twice.
-                if (i + 1 < parts.Length) continue;
+                // preceding text is not delivered twice. Overlong captions stay standalone.
+                if (i + 1 < parts.Length && segment.Length <= PhotoCaptionLimit) continue;
 
                 // The same segment of the body alone. Every stage below renders it exactly as it
                 // renders the segment, and zips the two by index (JournalPiece).

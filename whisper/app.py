@@ -15,6 +15,8 @@ FORCED_LANGS = [
     if lang.strip()
 ] or ["en", "ru"]
 MAX_UPLOAD_BYTES = int(os.environ.get("WHISPER_MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
+if MAX_UPLOAD_BYTES < 0:
+    raise ValueError("WHISPER_MAX_UPLOAD_BYTES must not be negative")
 
 
 def resolve_hotwords(raw):
@@ -100,7 +102,7 @@ def _transcribe_sync(audio_bytes: bytes):
 
 @app.post("/transcribe")
 async def transcribe(audio: UploadFile = File(...)):
-    audio_bytes = await audio.read()
+    audio_bytes = await audio.read(MAX_UPLOAD_BYTES + 1)
     if len(audio_bytes) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Audio upload exceeds maximum size limit")
     return await asyncio.to_thread(_transcribe_sync, audio_bytes)

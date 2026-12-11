@@ -212,15 +212,17 @@ public sealed class JournalReplyCaptureTests : IDisposable
                 expected = ["(Image #1 exceeded size limit, skipped.)"];
                 break;
             case "photo-missing-hint":
-                await rig.Transport.SendReplyAsync(User, new AgentReply("[IMAGE:/workspace/example/missing.png]"), OutboundOrigin.Human);
+                // #648: a marker names a staged file in the agent's outbox, and this one is not there.
+                await rig.Transport.SendReplyAsync(User, new AgentReply("[IMAGE:missing.png]"), OutboundOrigin.Human);
+                rig.DeleteOutbox();
                 expected = ["[image from agent — view in their direct chat]"];
                 break;
             case "photo-failed-notice":
-                var image = Path.Combine(Dir(send), "chart.png");
-                await File.WriteAllBytesAsync(image, [1, 2, 3]);
+                rig.StageMedia("chart.png", [1, 2, 3]);
                 rig.Bot.FailPhoto = true;
-                await rig.Transport.SendReplyAsync(User, new AgentReply($"[IMAGE:{image}]"), OutboundOrigin.Human);
-                expected = ["— send failed]"];
+                await rig.Transport.SendReplyAsync(User, new AgentReply("[IMAGE:chart.png]"), OutboundOrigin.Human);
+                rig.DeleteOutbox();
+                expected = ["[media not sent: telegram_rejected]"];
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(send), send, null);

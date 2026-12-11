@@ -97,6 +97,14 @@ internal sealed class TurnRun(
 
     private string Prefix() => _state.Count > 1 ? $"[#{taskId}] " : "";
 
+    /// <summary>
+    /// What the relay callback carries of a text this turn also sent to its chat (#648): see
+    /// <see cref="ProtocolSanitizer.RelayText"/>. A headless turn (chat 0) has nothing rendered, so
+    /// it loses its markers and keeps its text. Any other turn is redacted as rendered, the
+    /// conservative side: a caption never reaches the relay, even where the sink sent nothing.
+    /// </summary>
+    private string RelayText(string text) => ProtocolSanitizer.RelayText(text, rendered: chatId != 0);
+
     private void PublishEvent<TPayload>(long chat, string kind, ConversationIdentity? eventIdentity, TPayload? payload)
         where TPayload : class => _host.PublishEvent(chat, kind, eventIdentity, payload);
 
@@ -201,7 +209,7 @@ internal sealed class TurnRun(
             await SendWithStatsAsync($"{Prefix()}{errorMsg}");
             if (isSessionTask)
                 _sessions.ClearSession(chatId);
-            _host.RaiseTaskCompleted(chatId, errorMsg, relaySender, source, true, correlationId, relayTaskId, CompletionKind.Failed);
+            _host.RaiseTaskCompleted(chatId, RelayText(errorMsg), relaySender, source, true, correlationId, relayTaskId, CompletionKind.Failed);
 
             // `internal` in particular must never carry the exception message.
             PublishTerminalError(chatId, taskId, _identity, ProtocolErrorCode.Internal);
@@ -567,7 +575,13 @@ internal sealed class TurnRun(
             await SendWithStatsAsync($"{Prefix()}{_lastResult}{marker}", isReply: true);
             await DeliverInjectedTurnAnswersAsync(_injectedIntoLastTurn);
             await DiscardSteeringTurnAnswersAsync();
-            var fullText = string.Join("\n", _allAssistantTexts);
+            // #648: each text as the renderer cut it, without media markers or the captions they
+            // took. A text that was only media and its caption adds no line; the callback still
+            // completes once, with empty text if that is all there is.
+            var fullText = string.Join("\n", _allAssistantTexts
+                .Select(text => (Original: text, Relay: RelayText(text)))
+                .Where(text => text.Relay.Length > 0 || text.Original.Length == 0)
+                .Select(text => text.Relay));
             // errorResult covers max-turns exhaustion (IsErrorResult from executor) — use
             // Incomplete so the workflow continuation loop can retry, not Failed which abandons.
             _host.RaiseTaskCompleted(chatId, fullText, relaySender, source, _errorResult, correlationId, relayTaskId, _errorResult ? CompletionKind.Incomplete : CompletionKind.Completed);
@@ -595,7 +609,7 @@ internal sealed class TurnRun(
             var errorMsg = $"Task failed: {_lastError}";
             await SendWithStatsAsync($"{Prefix()}{errorMsg}");
             await DiscardSteeringTurnAnswersAsync();
-            _host.RaiseTaskCompleted(chatId, errorMsg, relaySender, source, true, correlationId, relayTaskId, CompletionKind.Failed);
+            _host.RaiseTaskCompleted(chatId, RelayText(errorMsg), relaySender, source, true, correlationId, relayTaskId, CompletionKind.Failed);
 
             // The client event carries the FIXED message for the code, never lastError.
             // Provider text and executor output routinely contain absolute paths, session ids

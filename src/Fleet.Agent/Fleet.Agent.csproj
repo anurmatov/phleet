@@ -32,6 +32,10 @@
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
       <_Parameter1>Fleet.Orchestrator.Tests</_Parameter1>
     </AssemblyAttribute>
+    <!-- #648 AC2: the scheduled delegation test runs the agent runtime against the bridge's activity. -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>Fleet.Temporal.Tests</_Parameter1>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <ItemGroup>

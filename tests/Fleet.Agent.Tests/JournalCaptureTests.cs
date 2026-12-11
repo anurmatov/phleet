@@ -373,16 +373,17 @@ public sealed class JournalCaptureTests : IDisposable
     [Fact]
     public async Task A_human_facing_image_is_journaled_with_its_bytes_copied()
     {
-        var rig = Rig.Build(_root);
-        var image = Path.Combine(_root, "chart.png");
-        await File.WriteAllBytesAsync(image, [1, 2, 3]);
+        // #648: the image is staged in the agent's outbox and sent through the media route.
+        var rig = ReplyRig.Build(_root);
+        var image = rig.StageMedia("chart.png", [1, 2, 3]);
 
-        await rig.Transport.SendReplyAsync(User, new AgentReply($"the chart [IMAGE:{image}]"), OutboundOrigin.Human);
+        await rig.Transport.SendReplyAsync(User, new AgentReply("the chart [IMAGE:chart.png]"), OutboundOrigin.Human);
         await File.WriteAllBytesAsync(image, [9, 9, 9]); // overwritten later: the spool keeps what was sent
+        rig.DeleteOutbox();
 
         // The transport sends the leading text and then the photo captioned with it: two
         // messages, one send group, and the photo's record carries the attachment.
-        var entries = rig.Spool.Pending();
+        var entries = rig.Spool!.Pending();
         Assert.Equal(2, entries.Count);
         Assert.Single(entries.Select(e => e.Record["sendGroup"]!["id"]!.GetValue<string>()).Distinct());
         var entry = entries.Single(e => e.Record["attachments"]!.AsArray().Count == 1);
@@ -390,8 +391,9 @@ public sealed class JournalCaptureTests : IDisposable
         Assert.Equal("image/png", attachment["mimeType"]!.GetValue<string>());
         Assert.Equal("chart.png", attachment["fileName"]!.GetValue<string>());
         Assert.Equal("the chart", entry.Record["text"]!.GetValue<string>());
-        Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(rig.Spool.MediaPath(entry.Id, 0)));
+        Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(rig.Spool!.MediaPath(entry.Id, 0)));
         Assert.DoesNotContain(_root, entry.Record.ToJsonString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(rig.OutboxDirectory, entry.Record.ToJsonString(), StringComparison.Ordinal);
     }
 
     [Fact]

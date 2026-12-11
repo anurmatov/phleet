@@ -153,12 +153,17 @@ internal static class AgentConfigFiles
         };
     }
 
+    /// <param name="media">
+    /// #648: the media service a bot agent is given, only when media is configured for it (approved
+    /// URL and an established protected anchor). Null writes neither key.
+    /// </param>
     internal static string GenerateAppsettingsJson(
         Agent agent,
         string ctoAgentName,
         OutputStyle? style = null,
         JournalProvisioning? journal = null, string? primaryHumanUserId = null,
-        ChatProvisioning? chat = null, bool mappedMcpHeaders = false)
+        ChatProvisioning? chat = null, bool mappedMcpHeaders = false,
+        TelegramMediaProvisioning? media = null)
     {
         var primaryId = ParsePrimaryHumanUserId(primaryHumanUserId);
         if (!string.IsNullOrWhiteSpace(agent.OutputStyle) && style is null)
@@ -260,6 +265,13 @@ internal static class AgentConfigFiles
         {
             node["Agent"]!.AsObject()["ReplyLookup"] = ReplyLookupState(agent, journal);
             if (primaryId is { } primary) node["Telegram"]!.AsObject()["PrimaryHumanUserId"] = primary;
+            // #648: both keys or neither. The agent trusts only the protected anchor for the origin;
+            // these say where to send and with which bearer (its own identity, as on its MCP headers).
+            if (media is not null)
+            {
+                node["Telegram"]!.AsObject()[TelegramMediaServiceUrlKey] = media.ServiceUrl;
+                node["Telegram"]!.AsObject()[TelegramMediaServiceTokenKey] = media.ServiceToken;
+            }
         }
         if (style is not null && !HasStyleFile(agent))
             node["Agent"]!.AsObject()["OutputStyleBody"] = OutputStyleRenderer.ForPrompt(style);
@@ -419,6 +431,69 @@ internal static class AgentConfigFiles
     /// <summary>Whether <paramref name="url"/> is at one of <paramref name="origins"/>, exactly.</summary>
     internal static bool IsIdentityDestination(string? url, IReadOnlyCollection<string> origins) =>
         OriginOf(url) is { } origin && origins.Contains(origin);
+
+    /// <summary>The generated <c>Telegram</c> keys of a bot agent with media configured (#648).</summary>
+    internal const string TelegramMediaServiceUrlKey = "MediaServiceUrl";
+    internal const string TelegramMediaServiceTokenKey = "MediaServiceToken";
+
+    /// <summary>
+    /// <paramref name="appsettings"/> as <see cref="GenerateAppsettingsJson"/> renders it without
+    /// <c>media</c>: for a provision whose protected anchor could not be written after all. A bot
+    /// agent's file is always the edited-document form, so the bytes are the same.
+    /// </summary>
+    internal static string WithoutTelegramMedia(string appsettings)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(appsettings)!.AsObject();
+        if (node["Telegram"] is System.Text.Json.Nodes.JsonObject telegram)
+        {
+            telegram.Remove(TelegramMediaServiceUrlKey);
+            telegram.Remove(TelegramMediaServiceTokenKey);
+        }
+        return node.ToJsonString(IndentedJson);
+    }
+
+    /// <summary>Where a bot agent sends media (#648): the orchestrator setting, read at each use.</summary>
+    internal const string TelegramMediaUrlSetting = "Provisioning:TelegramMediaUrl";
+
+    /// <summary>fleet-telegram's compose address, used while <see cref="TelegramMediaUrlSetting"/> is unset or blank.</summary>
+    internal const string DefaultTelegramMediaUrl = "http://fleet-telegram:3800";
+
+    /// <summary>The configured media service URL, or the default; trimmed, otherwise as configured.</summary>
+    internal static string TelegramMediaUrl(IConfiguration config) =>
+        config[TelegramMediaUrlSetting] is { } raw && !string.IsNullOrWhiteSpace(raw) ? raw.Trim() : DefaultTelegramMediaUrl;
+
+    /// <summary>
+    /// Whether <paramref name="url"/> may receive an agent's identity token as its media service: at
+    /// one of <paramref name="origins"/> exactly (<see cref="IsIdentityDestination"/>), and nothing but
+    /// an origin — no path beyond <c>/</c>, no query, fragment, user info or whitespace — because the
+    /// agent binds its request to that origin plus a fixed route.
+    /// </summary>
+    internal static bool IsApprovedTelegramMediaUrl(string? url, IReadOnlyCollection<string> origins) =>
+        url is { Length: > 0 }
+        && !url.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '?' or '#' or '@' or '\\')
+        && IsIdentityDestination(url, origins)
+        && Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && uri.AbsolutePath == "/" && uri.Query.Length == 0 && uri.Fragment.Length == 0;
+
+    /// <summary>
+    /// The refusal for a bot agent whose media service URL is not a trusted fleet origin, or null.
+    /// Part of the identity preflight: found before any file is written or the old container touched,
+    /// and reported by a preview. The message names the setting, never its value.
+    /// </summary>
+    internal static string? DescribeTelegramMediaOriginFault(Agent agent, IConfiguration config) =>
+        HasTelegramBot(agent) && !IsApprovedTelegramMediaUrl(TelegramMediaUrl(config), IdentityOrigins(config))
+            ? $"agent_identity_origin_untrusted: {TelegramMediaUrlSetting} is not a trusted fleet origin, so this bot agent's media identity has no destination"
+            : null;
+
+    /// <summary>
+    /// The media service URL a bot agent is given, or null: an agent without its own bot, or a URL
+    /// that is not approved (which the preflight refuses before this is asked). Whether the protected
+    /// anchor can be mounted is decided separately, from the container's binds.
+    /// </summary>
+    internal static string? ApprovedTelegramMediaUrl(Agent agent, IConfiguration config) =>
+        HasTelegramBot(agent) && TelegramMediaUrl(config) is var url && IsApprovedTelegramMediaUrl(url, IdentityOrigins(config))
+            ? url
+            : null;
 
     /// <summary>The scheme, host and port of an <c>http(s)</c> address without user info; null for anything else.</summary>
     private static string? OriginOf(string? url) =>

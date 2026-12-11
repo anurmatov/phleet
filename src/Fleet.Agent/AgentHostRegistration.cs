@@ -1,4 +1,3 @@
-using Fleet.Agent.Services.LocalMedia;
 using Fleet.Agent.Services.JournalFiles;
 using Fleet.Agent.Abstractions;
 using Fleet.Agent.Configuration;
@@ -58,7 +57,6 @@ public static class AgentHostRegistration
 
         // Register services
         services.AddSingleton<PromptBuilder>();
-        services.AddSingleton<LocalMediaProviderConfig>();
         // #460: the harness plan, computed once; the executors apply it and heartbeats report its sha.
         services.AddSingleton<AgentHarness>();
         // Usage feed (default off): the executors hand it each terminal turn; the heartbeat service
@@ -314,8 +312,6 @@ public static class AgentHostRegistration
     public static IServiceCollection AddAgentDaemonServices(
         this IServiceCollection services, IConfiguration configuration)
     {
-        // Both config publication and listener ownership precede any provider start or task intake.
-        services.AddHostedService<LocalMediaListener>();
         // File listener startup completes before task intake and CLI warmup can start.
         // Without files, preserve the existing capture service startup order.
         var journalFilesEnabled = configuration.GetValue<bool>("Journal:FilesEnabled") || configuration.GetValue<bool>("Journal:SendEnabled");
@@ -382,7 +378,14 @@ public static class AgentHostRegistration
         // A malformed token does NOT take this branch — the transport is registered and handles it
         // internally (MUST NOT 17), so startup_telegram_state can distinguish absent from malformed.
         if (!string.IsNullOrWhiteSpace(configuration[$"{TelegramOptions.Section}:{nameof(TelegramOptions.BotToken)}"]))
+        {
+            // Reply media (#648): the transport sends [IMAGE:] and [FILE:] markers through the
+            // shared Telegram service, reading staged files from its private outbox. No tool and no
+            // listener: neither is visible to the provider.
+            services.AddSingleton<TelegramMediaOutbox>();
+            services.AddSingleton<TelegramMediaClient>();
             services.AddHostedService<AgentTransport>();
+        }
         services.AddHttpClient();
         services.AddHttpClient("whisper", client =>
         {

@@ -1,4 +1,3 @@
-using Fleet.Agent.Services.LocalMedia;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -192,7 +191,7 @@ public static partial class EntrypointPrepare
     /// A missing, unreadable or directory root file is one warning and the MCP tables are still
     /// written, so the agent never loses its MCP tools; the CLI then uses its built-in defaults.
     /// </summary>
-    private static bool WriteCodexConfig(AgentOptions agent, PreparePaths paths, TextWriter stderr, Uri? ownedMedia = null)
+    private static bool WriteCodexConfig(AgentOptions agent, PreparePaths paths, TextWriter stderr)
     {
         try
         {
@@ -209,7 +208,7 @@ public static partial class EntrypointPrepare
                 stderr.WriteLine($"WARN: codex-root.toml unavailable: {Reason(ex)}");
             }
 
-            var mcpJson = ReadMcpJson(paths, ownedMedia);
+            var mcpJson = ReadMcpJson(paths);
             var text = CodexConfigToml.Build(root, mcpJson, agent.AllowedTools, agent.McpHeaderSupport, stderr.WriteLine);
             Directory.CreateDirectory(paths.CodexHome);
             WriteConfigAtomically(paths.CodexConfig, text);
@@ -222,20 +221,45 @@ public static partial class EntrypointPrepare
         }
     }
 
-    private static byte[]? ReadMcpJson(PreparePaths paths, Uri? ownedMedia) => LocalMediaProviderConfig.WithOwnedServer(
-        File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson) ? File.ReadAllBytes(paths.McpJson) : null, ownedMedia);
+    private static byte[]? ReadMcpJson(PreparePaths paths) => WithoutLocalMedia(
+        File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson) ? File.ReadAllBytes(paths.McpJson) : null);
 
-    internal static void PublishLocalMedia(AgentOptions agent, PreparePaths paths, Uri address)
+    /// <summary>The MCP server name the retired <c>send_media</c> tool used (#644); reserved, never served.</summary>
+    internal const string LocalMediaServerName = "local-media";
+
+    /// <summary>
+    /// The provider input without any <c>local-media</c> server (#648). The tool and its listener are
+    /// gone, so an older or manually supplied entry is removed before provider configuration is
+    /// built and a stale grant never reaches a server. Input without one is returned as it is;
+    /// malformed input throws, and the caller refuses to start rather than keep an unfiltered table.
+    /// </summary>
+    internal static byte[]? WithoutLocalMedia(byte[]? input)
     {
-        if (AgentProviders.Normalize(agent.Provider) == AgentProviders.Codex)
-        {
-            if (!WriteCodexConfig(agent, paths, TextWriter.Null, address))
-                throw new IOException("local media config was not published");
-            return;
-        }
+        if (input is null) return null;
+        using var document = JsonDocument.Parse(input);
+        var root = document.RootElement;
+        JsonElement servers = default;
+        if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("mcpServers", out servers) ||
+            servers.ValueKind != JsonValueKind.Object || !servers.EnumerateObject().Any(item => IsLocalMedia(item.Name)))
+            return input; // Existing provider parser owns errors on any other shape.
 
-        var config = AntigravityMcpConfig.Build(ReadMcpJson(paths, address), agent.McpHeaderSupport, _ => { });
-        WriteConfigAtomically(paths.AntigravityMcpConfig, config.Text);
+        // Copy the JSON verbatim in meaning, including repeated unrelated keys. Codex's
+        // compatibility parser deliberately keeps the last value for those keys.
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output))
+        {
+            writer.WriteStartObject();
+            foreach (var property in root.EnumerateObject())
+                if (!property.NameEquals("mcpServers")) property.WriteTo(writer);
+            writer.WriteStartObject("mcpServers");
+            foreach (var server in servers.EnumerateObject())
+                if (!IsLocalMedia(server.Name)) server.WriteTo(writer);
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+        return output.ToArray();
+
+        static bool IsLocalMedia(string name) => name.Equals(LocalMediaServerName, StringComparison.OrdinalIgnoreCase);
     }
 
     private static void WriteConfigAtomically(string path, string text)
@@ -288,7 +312,7 @@ public static partial class EntrypointPrepare
             var present = File.Exists(paths.McpJson) || Directory.Exists(paths.McpJson);
             if (!present)
                 stderr.WriteLine($"WARN: {paths.McpJson} not found; gemini agent will start without MCP tools");
-            result = AntigravityMcpConfig.Build(ReadMcpJson(paths, null), agent.McpHeaderSupport, stderr.WriteLine);
+            result = AntigravityMcpConfig.Build(ReadMcpJson(paths), agent.McpHeaderSupport, stderr.WriteLine);
         }
         catch (Exception ex)
         {

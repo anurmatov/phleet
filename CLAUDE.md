@@ -437,9 +437,10 @@ Neither setting disables structured tool progress: Gemini uses the supplied nonb
 The shared `fleet-telegram` `send_message` tool accepts optional `file_url` and `file_type`
 (`auto`, `photo`, or `document`) to send photos (up to 10 MiB) or documents (up to 50 MiB) fetched
 directly from internal MinIO (`Minio:Endpoint`, default `http://fleet-minio:9000`). Accepts MinIO
-keys (`share/agent/file.png` or `fleet/share/agent/file.png`), internal MinIO URLs, or the
-configured `Minio:PublicUrl`; arbitrary external URLs, redirects, and path traversal are rejected.
-Captions up to 1024 characters are attached to the photo/document; longer text is sent as a
+keys (`telegram-media/agent/file.png` or `fleet/telegram-media/agent/file.png`), internal MinIO
+URLs, or an optional `Minio:PublicUrl`; arbitrary external URLs, redirects, and path traversal are
+rejected. `fleet/telegram-media` is internal-only (not exposed by nginx) with a 7-day auto-expiry
+rule. Captions up to 1024 characters are attached to the photo/document; longer text is sent as a
 follow-up message. Authorization uses the standard `fleet-telegram` `AgentToolAuthorization` grants.
 
 The agent-local `send_media` tool (listener on `127.0.0.1:8092`, outbox, private IPC) is retired.

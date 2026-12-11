@@ -127,14 +127,16 @@ Off by default. When it is on, each agent sends one row for every provider turn 
 
 ## Send a photo or file to Telegram
 
-An agent with the `mcp__fleet-telegram__send_message` grant can upload any image or file to internal
-MinIO (`mc cp /path/to/file fleet/share/{agent}/{file}`) and attach it via `file_url`:
+An agent with the `mcp__fleet-telegram__send_message` grant can upload any image or file to the
+internal `telegram-media` bucket in MinIO (`mc cp /path/to/file fleet/telegram-media/{agent}/{file}`)
+and attach it via `file_url`:
 
 ```json
-{"chat_id":"123456789","file_url":"share/acto/chart.png","text":"Latest metrics"}
+{"chat_id":"123456789","file_url":"telegram-media/acto/chart.png","text":"Latest metrics"}
 ```
 
-- `file_url` accepts a MinIO key (`share/...` or `fleet/share/...`), an internal MinIO URL (`http://fleet-minio:9000/share/...`), or the configured `Minio:PublicUrl`. Arbitrary external URLs and redirects are rejected.
+- `file_url` accepts a MinIO key (`telegram-media/...` or `fleet/telegram-media/...`), an internal MinIO URL (`http://fleet-minio:9000/telegram-media/...`), or an optional `Minio:PublicUrl`. Arbitrary external URLs and redirects are rejected.
+- `fleet/telegram-media` is internal to `fleet-net` (not proxied publicly) and expires objects automatically after 7 days.
 - `file_type` is optional (`auto` default, `photo` up to 10 MiB, or `document` up to 50 MiB). Auto mode sends `.png`/`.jpg`/`.jpeg`/`.webp` up to 10 MiB as a photo and everything else as a document.
 - `text` is attached as the caption when it fits within Telegram's 1024-character caption limit; longer text is sent as a follow-up message.
 

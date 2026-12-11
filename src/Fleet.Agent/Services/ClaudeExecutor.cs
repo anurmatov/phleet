@@ -1507,11 +1507,11 @@ public sealed class ClaudeExecutor : IAgentExecutor
     }
 
     /// <summary>
-    /// The MCP configuration the claude child loads, or null for none. The workspace
-    /// <c>.mcp.json</c> as it is when it names no retired <c>local-media</c> server (in any case,
-    /// #660); otherwise an owner-only (0600) copy without that server, written as a new file and
-    /// renamed into place. A file that cannot be read, parsed or copied is not loaded at all: it
-    /// could still carry the stale server.
+    /// The MCP configuration the claude child loads, or null for none: always this executor's private
+    /// owner-only (0600) snapshot of the workspace <c>.mcp.json</c>, read once here, checked and written
+    /// without any retired <c>local-media</c> server (in any case, #660) as a new file renamed into place.
+    /// Claude never reads the workspace file itself, so an edit after this check cannot reach it. A file
+    /// that cannot be read, parsed or copied is not loaded at all: it could still carry the stale server.
     /// </summary>
     private string? McpConfigPath()
     {
@@ -1522,8 +1522,6 @@ public sealed class ClaudeExecutor : IAgentExecutor
         {
             var input = File.ReadAllBytes(declared);
             var output = EntrypointPrepare.WithoutRetiredLocalMedia(input)!;
-            if (ReferenceEquals(output, input))
-                return declared;
             EntrypointPrepare.WriteConfigAtomically(_mcpConfigCopy, Encoding.UTF8.GetString(output));
             return _mcpConfigCopy;
         }

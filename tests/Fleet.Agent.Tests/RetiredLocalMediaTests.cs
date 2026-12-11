@@ -153,11 +153,22 @@ public sealed class RetiredLocalMediaTests : IDisposable
     }
 
     [Fact]
-    public async Task Claude_NoStaleEntry_LoadsTheWorkspaceFileAsItIs()
+    public async Task Claude_NoStaleEntry_LoadsAPrivateSnapshot_ThatALaterWorkspaceEditCannotChange()
     {
         var declared = WriteWorkspaceMcpJson(CleanMcpJson);
         await using var executor = CreateClaudeExecutor();
-        Assert.Equal(declared, McpConfigArgument(executor.BuildArgsForTests()));
+
+        // A clean file is loaded through the same private snapshot, byte for byte, never the workspace file.
+        var copy = Assert.IsType<string>(McpConfigArgument(executor.BuildArgsForTests()));
+        Assert.NotEqual(declared, copy);
+        Assert.Equal(File.ReadAllBytes(declared), File.ReadAllBytes(copy));
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(copy));
+
+        // Restoring a stale entry in the workspace before launch leaves it out of what the child loads.
+        File.WriteAllText(declared, StaleMcpJson);
+        Assert.DoesNotContain("8092", File.ReadAllText(copy), StringComparison.Ordinal);
+        Assert.DoesNotContain("local-media\":{", File.ReadAllText(copy), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

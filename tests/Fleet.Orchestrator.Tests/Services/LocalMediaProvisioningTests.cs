@@ -111,18 +111,37 @@ public sealed class LocalMediaProvisioningTests
         if (OperatingSystem.IsWindows()) return;
         await using var harness = await StartAsync(NewAgent("claude", bot: true));
         var path = Path.Combine(harness.GeneratedDir(Container), "appsettings.json");
+        FileStream? earlierReader = null;
         if (existedAs0644)
         {
             Directory.CreateDirectory(harness.GeneratedDir(Container));
             File.WriteAllText(path, "{}");
             File.SetUnixFileMode(path, (UnixFileMode)0b110_100_100);   // 0644, as an older orchestrator left it
+            // A reader that opened the old file while it was 0644.
+            earlierReader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         }
 
-        Assert.True((await harness.Service.ProvisionAsync("agent1")).Success);
+        try
+        {
+            Assert.True((await harness.Service.ProvisionAsync("agent1")).Success);
 
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
-        // The bearer is in it, and the owner (the writing process, the agent container's user) reads it.
-        Assert.False(string.IsNullOrEmpty(Appsettings(harness)["Telegram"]!["MediaServiceToken"]!.GetValue<string>()));
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+            // The bearer is in it, and the owner (the writing process, the agent container's user) reads it.
+            var token = Appsettings(harness)["Telegram"]!["MediaServiceToken"]!.GetValue<string>();
+            Assert.False(string.IsNullOrEmpty(token));
+            if (earlierReader is not null)
+            {
+                // The new content went into a new 0600 file: the old open file still holds only what it held.
+                using var old = new StreamReader(earlierReader, leaveOpen: true);
+                Assert.Equal("{}", await old.ReadToEndAsync());
+            }
+            // No temporary file is left beside it.
+            Assert.DoesNotContain(Directory.GetFiles(harness.GeneratedDir(Container)), f => Path.GetFileName(f).StartsWith(".appsettings.json.", StringComparison.Ordinal));
+        }
+        finally
+        {
+            earlierReader?.Dispose();
+        }
     }
 
     [Fact]

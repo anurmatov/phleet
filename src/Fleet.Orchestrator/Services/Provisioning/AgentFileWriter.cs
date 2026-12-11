@@ -38,25 +38,35 @@ internal sealed class AgentFileWriter(ILogger logger)
     }
 
     /// <summary>
-    /// Writes <paramref name="text"/> to a file only its owner can read or write (0600), made so before
-    /// a byte of it is written: <c>.mcp.json</c> can carry header values (#593) and the journal token,
-    /// and <c>appsettings.json</c> the media bearer (#648).
+    /// Writes <paramref name="text"/> to a file only its owner can read or write (0600):
+    /// <c>.mcp.json</c> can carry header values (#593) and the journal token, and
+    /// <c>appsettings.json</c> the media bearer (#648). The text goes into a NEW file created 0600
+    /// beside the target, which is then renamed over it, so a reader that still holds an older file
+    /// open (made 0644 by an earlier version) keeps reading that old file and never the new content.
+    /// Files are written before the container that binds them is created, so it binds the new one.
     /// The owner is this process's user, which is the agent container's user (both run as root), and
     /// the file reaches the agent through a read-only bind mount.
     /// </summary>
     internal static async Task WriteOwnerOnlyAsync(string path, string text)
     {
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write };
+        var temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!,
+            "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N"));
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
         if (!OperatingSystem.IsWindows())
-        {
-            // UnixCreateMode applies only to a new file; an existing one keeps its mode unless changed first.
-            if (File.Exists(path))
-                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        try
+        {
+            await using (var stream = new FileStream(temporary, options))
+            await using (var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false)))
+                await writer.WriteAsync(text);
+            File.Move(temporary, path, overwrite: true);
         }
-        await using var stream = new FileStream(path, options);
-        await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
-        await writer.WriteAsync(text);
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     // ── the protected media anchor (#648) ────────────────────────────────────

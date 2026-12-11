@@ -1417,10 +1417,15 @@ public sealed class ClaudeExecutor : IAgentExecutor
 
     // --- Argument building ---
 
+    // One snapshot file per executor, so executors in one process never overwrite each other's.
+    private readonly string _mcpSnapshotPath =
+        Path.Combine(Path.GetTempPath(), $"fleet-claude-mcp-{Environment.ProcessId}-{Guid.NewGuid():N}.json");
+
     /// <summary>
-    /// The MCP config Claude loads: the workspace <c>.mcp.json</c> as it is, or, when it names the
-    /// retired <c>local-media</c> server (#648), an owner-only copy without it. A file that cannot be
-    /// filtered is not loaded at all, so a stale server is never offered to the CLI.
+    /// The MCP config Claude loads (#648): always an owner-only snapshot of the workspace
+    /// <c>.mcp.json</c>, read once here and without the retired <c>local-media</c> server, so an edit
+    /// to the workspace file after this check cannot reach the CLI. A file that cannot be checked is
+    /// not loaded at all, so a stale server is never offered.
     /// </summary>
     internal string? McpConfigPath()
     {
@@ -1429,14 +1434,19 @@ public sealed class ClaudeExecutor : IAgentExecutor
         try
         {
             var input = File.ReadAllBytes(path);
-            var filtered = Prepare.EntrypointPrepare.WithoutLocalMedia(input);
-            if (ReferenceEquals(filtered, input)) return path;
+            var filtered = Prepare.EntrypointPrepare.WithoutLocalMedia(input)!;
+            var removed = !ReferenceEquals(filtered, input);
 
-            var copy = Path.Combine(Path.GetTempPath(), $"fleet-claude-mcp-{Environment.ProcessId}.json");
+            var copy = _mcpSnapshotPath;
             var temporary = copy + "." + Guid.NewGuid().ToString("N");
             try
             {
-                Prepare.EntrypointPrepare.WriteOwnerOnly(temporary, new UTF8Encoding(false).GetString(filtered!));
+                // A new 0600 file with exactly the checked bytes, renamed over the previous snapshot.
+                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+                if (!OperatingSystem.IsWindows())
+                    options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                using (var stream = new FileStream(temporary, options))
+                    stream.Write(filtered);
                 File.Move(temporary, copy, overwrite: true);
             }
             finally
@@ -1445,7 +1455,8 @@ public sealed class ClaudeExecutor : IAgentExecutor
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
-            _logger.LogWarning("Removed the retired local-media server from the MCP config Claude loads");
+            if (removed)
+                _logger.LogWarning("Removed the retired local-media server from the MCP config Claude loads");
             return copy;
         }
         catch (Exception ex)

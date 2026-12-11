@@ -945,8 +945,19 @@ public sealed class TelegramMediaRouteTests : IDisposable
 
         var args = executor.BuildArgsForTests();
 
-        Assert.Contains($"--mcp-config \"{Path.Combine(work, ".mcp.json")}\"", args);
+        // Always the checked snapshot (#648), byte-identical when nothing was removed.
+        var loaded = executor.McpConfigPath()!;
+        Assert.NotEqual(Path.Combine(work, ".mcp.json"), loaded);
+        Assert.Contains($"--mcp-config \"{loaded}\"", args);
         Assert.Equal(2, args.Split("--mcp-config").Length);
+        Assert.Equal(File.ReadAllBytes(Path.Combine(work, ".mcp.json")), File.ReadAllBytes(loaded));
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(loaded));
+
+        // A later edit of the workspace file cannot bring the retired server into what Claude loads.
+        File.WriteAllText(Path.Combine(work, ".mcp.json"),
+            """{"mcpServers":{"local-media":{"type":"http","url":"http://127.0.0.1:8092/local-media/v1/mcp"}}}""");
+        Assert.DoesNotContain("local-media", File.ReadAllText(loaded), StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

@@ -26,6 +26,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
             import json, os, sys
 
             omit_usage = os.environ.get("FAKE_ACP_OMIT_USAGE") == "1"
+            secret_cases = os.environ.get("FAKE_ACP_SECRET_CASES") == "1"
 
             def send(obj):
                 sys.stdout.write(json.dumps(obj) + "\n")
@@ -47,33 +48,68 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
                     send({"jsonrpc": "2.0", "id": rid, "result": {}})
                 elif method == "session/prompt":
                     sid = params["sessionId"]
-                    send({"jsonrpc": "2.0", "method": "session/update", "params": {
-                        "sessionId": sid,
-                        "update": {
-                            "sessionUpdate": "tool_call",
-                            "toolCallId": "tc-1",
-                            "name": "run_command",
-                            "args": {"CommandLine": "git status --short"},
-                        },
-                    }})
-                    # Duplicate update for same toolCallId must not produce a second tool_use log.
-                    send({"jsonrpc": "2.0", "method": "session/update", "params": {
-                        "sessionId": sid,
-                        "update": {
-                            "sessionUpdate": "tool_call_update",
-                            "toolCallId": "tc-1",
-                            "status": "completed",
-                        },
-                    }})
-                    send({"jsonrpc": "2.0", "method": "session/update", "params": {
-                        "sessionId": sid,
-                        "update": {
-                            "sessionUpdate": "tool_call",
-                            "toolCallId": "tc-2",
-                            "name": "custom_api",
-                            "args": {"endpoint": "/v1/check", "apiKey": "super-secret-value", "payload": "x" * 400},
-                        },
-                    }})
+                    if secret_cases:
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-nested",
+                                "name": "http_request",
+                                "args": {
+                                    "url": "https://api.example.com/v1/items",
+                                    "headers": {"Authorization": "Bearer NESTED_AUTH_SECRET_991"},
+                                    "items": [{"nestedSecret": "NESTED_ARR_SECRET_992"}],
+                                },
+                            },
+                        }})
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-cmd",
+                                "name": "run_command",
+                                "args": {
+                                    "CommandLine": "curl -H 'Authorization: Bearer CMD_BEARER_993' --password=CMD_PASS_994 --token CMD_FLAG_995 https://svc:CMD_URLPASS_996@api.example.com/status",
+                                },
+                            },
+                        }})
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-title",
+                                "name": "external_tool",
+                                "title": "GET https://svc:TITLE_URLPASS_997@api.example.com token=TITLE_TOK_998 Basic TITLE_BASIC_999",
+                            },
+                        }})
+                    else:
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-1",
+                                "name": "run_command",
+                                "args": {"CommandLine": "git status --short"},
+                            },
+                        }})
+                        # Duplicate update for same toolCallId must not produce a second tool_use log.
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call_update",
+                                "toolCallId": "tc-1",
+                                "status": "completed",
+                            },
+                        }})
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-2",
+                                "name": "custom_api",
+                                "args": {"endpoint": "/v1/check", "apiKey": "super-secret-value", "payload": "x" * 400},
+                            },
+                        }})
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
                         "sessionId": sid,
                         "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done"}},
@@ -92,7 +128,8 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
         try { Directory.Delete(_workDir, recursive: true); } catch { }
     }
 
-    private GeminiExecutor CreateExecutor(CapturingLogger<GeminiExecutor> logger, bool omitUsage = false, int truncateLength = 1000)
+    private GeminiExecutor CreateExecutor(
+        CapturingLogger<GeminiExecutor> logger, bool omitUsage = false, int truncateLength = 1000, bool secretCases = false)
     {
         var opts = Options.Create(new AgentOptions
         {
@@ -118,6 +155,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
             psi.ArgumentList.Add("-u");
             psi.ArgumentList.Add(_scriptPath);
             psi.Environment["FAKE_ACP_OMIT_USAGE"] = omitUsage ? "1" : "0";
+            psi.Environment["FAKE_ACP_SECRET_CASES"] = secretCases ? "1" : "0";
             var process = Process.Start(psi)!;
             _processes.Enqueue(process);
             return process;
@@ -172,6 +210,41 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
         Assert.Contains("stopReason=end_turn", completion.Message);
         Assert.Contains("duration=", completion.Message);
         Assert.DoesNotContain("in=", completion.Message);
+    }
+
+    [Fact]
+    public async Task GeminiExecutor_RedactsNestedCredentials_InlineCommandSecrets_AndTitleSecretsInInformationLogs()
+    {
+        var logger = new CapturingLogger<GeminiExecutor>();
+        await using var executor = CreateExecutor(logger, secretCases: true);
+
+        await foreach (var _ in executor.ExecuteAsync("run secret cases")) { }
+
+        var infoLogs = logger.Entries.Where(e => e.Level == LogLevel.Information).Select(e => e.Message).ToList();
+        var toolLogs = infoLogs.Where(m => m.StartsWith("[gemini tool_use:", StringComparison.Ordinal)).ToList();
+        Assert.Equal(3, toolLogs.Count);
+
+        // 1. Nested Authorization header + nested array credential redacted while preserving structure/URL context.
+        Assert.StartsWith("[gemini tool_use:http_request] ", toolLogs[0]);
+        Assert.Contains("https://api.example.com/v1/items", toolLogs[0]);
+        Assert.Contains("[REDACTED]", toolLogs[0]);
+        Assert.DoesNotContain("NESTED_AUTH_SECRET_991", toolLogs[0]);
+        Assert.DoesNotContain("NESTED_ARR_SECRET_992", toolLogs[0]);
+
+        // 2. Inline command secrets (Bearer, --password=, --token, URL user:pass@) scrubbed while keeping command readable.
+        Assert.StartsWith("[gemini tool_use:run_command] curl ", toolLogs[1]);
+        Assert.Contains("https://svc:[REDACTED]@api.example.com/status", toolLogs[1]);
+        Assert.DoesNotContain("CMD_BEARER_993", toolLogs[1]);
+        Assert.DoesNotContain("CMD_PASS_994", toolLogs[1]);
+        Assert.DoesNotContain("CMD_FLAG_995", toolLogs[1]);
+        Assert.DoesNotContain("CMD_URLPASS_996", toolLogs[1]);
+
+        // 3. Title-only fallback secrets scrubbed while preserving action and host.
+        Assert.StartsWith("[gemini tool_use:external_tool] GET ", toolLogs[2]);
+        Assert.Contains("https://svc:[REDACTED]@api.example.com", toolLogs[2]);
+        Assert.DoesNotContain("TITLE_URLPASS_997", toolLogs[2]);
+        Assert.DoesNotContain("TITLE_TOK_998", toolLogs[2]);
+        Assert.DoesNotContain("TITLE_BASIC_999", toolLogs[2]);
     }
 
     [Fact]

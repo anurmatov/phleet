@@ -977,11 +977,14 @@ fi
 # with `context: ..`. `./seed.json` and `env_file: - .env` naturally resolve
 # relative to the compose file's new location, so no substitution needed.
 if ! $DRY_RUN; then
-  if [[ "$OSTYPE" == "darwin"* ]]; then
-    sed -E -e 's|^(      context: )\.$|\1..|' -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' "$COMPOSE_EXAMPLE" > "$COMPOSE_FILE"
-  else
-    sed -E -e 's|^(      context: )\.$|\1..|' -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' "$COMPOSE_EXAMPLE" > "$COMPOSE_FILE"
-  fi
+  sed -E \
+    -e 's|^(      context: )\.$|\1..|' \
+    -e 's|^(      context: )\./whisper$|\1../whisper|' \
+    -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' \
+    -e 's|\./deploy/comms-mysql-init:|../deploy/comms-mysql-init:|' \
+    -e 's|\./deploy/comms-minio-init:|../deploy/comms-minio-init:|' \
+    -e 's|:-./fleet/media-backup}|:-./media-backup}|' \
+    "$COMPOSE_EXAMPLE" > "$COMPOSE_FILE"
   ok "Generated $COMPOSE_FILE"
 else
   echo -e "  ${YELLOW}[dry-run]${NC} Would generate $COMPOSE_FILE from $COMPOSE_EXAMPLE"

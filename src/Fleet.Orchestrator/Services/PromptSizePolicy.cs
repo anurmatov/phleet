@@ -47,6 +47,7 @@ public sealed class PromptSizePolicy
     public const string InstructionKey = "PromptSizeWarnings:InstructionBytes";
     public const string ProjectContextKey = "PromptSizeWarnings:ProjectContextBytes";
     public const int DefaultLimitBytes = 10_000;
+    public const int DefaultProjectContextLimitBytes = 4_000;
     public const string Unit = "utf8Bytes";
 
     public const string StatusUnder = "under";
@@ -55,7 +56,7 @@ public sealed class PromptSizePolicy
     public const string StatusDisabled = "disabled";
 
     private const string WarningTail =
-        "Every assigned agent loads this text on every turn; move reference detail into memories and link them by id.";
+        "Keep this concise and readable; move code details to repo docs and operational runbooks to fleet-memory instead of minifying text.";
 
     private readonly ILogger _logger;
 
@@ -74,8 +75,8 @@ public sealed class PromptSizePolicy
 
     /// <summary>Parses both keys independently, logging one Warning per invalid value.</summary>
     public static PromptSizePolicy FromConfiguration(IConfiguration configuration, ILogger logger) =>
-        new(ParseLimit(configuration, InstructionKey, logger),
-            ParseLimit(configuration, ProjectContextKey, logger),
+        new(ParseLimit(configuration, InstructionKey, DefaultLimitBytes, logger),
+            ParseLimit(configuration, ProjectContextKey, DefaultProjectContextLimitBytes, logger),
             logger);
 
     /// <summary>
@@ -83,18 +84,18 @@ public sealed class PromptSizePolicy
     /// nothing logged. Anything else — not an integer, negative, outside <c>int</c> — is the default
     /// plus exactly one Warning naming the key.
     /// </summary>
-    internal static int ParseLimit(IConfiguration configuration, string key, ILogger logger)
+    internal static int ParseLimit(IConfiguration configuration, string key, int defaultLimitBytes, ILogger logger)
     {
         var raw = configuration[key];
         if (string.IsNullOrWhiteSpace(raw))
-            return DefaultLimitBytes;
+            return defaultLimitBytes;
 
         if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && value >= 0)
             return value;
 
         logger.LogWarning("Invalid value for {Key}: expected an integer >= 0 (0 disables); using the default {Default} bytes",
-            key, Format(DefaultLimitBytes));
-        return DefaultLimitBytes;
+            key, Format(defaultLimitBytes));
+        return defaultLimitBytes;
     }
 
     /// <summary><c>PromptSizeWarnings: instruction=10,000 projectContext=disabled</c>.</summary>

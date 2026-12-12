@@ -1087,17 +1087,22 @@ public sealed class TaskManager
     /// Cancels all running tasks and clears the pending queue.
     /// Used by the HTTP cancel endpoint invoked from the orchestrator dashboard.
     /// </summary>
-    public async Task CancelAllAsync()
+    private void ClearQueueInternal()
     {
-        // Drain the queue FIRST so that when cancelling running tasks triggers their hand-over,
-        // there is nothing left to dequeue and no queued task id reservation is accidentally
-        // promoted to a running one before we release it.
         foreach (var msg in _messageQueue.Clear())
             foreach (var part in msg.Parts)
             {
                 if (part.TaskId is not null) _activeTaskIds.TryRemove(part.TaskId, out _);
                 foreach (var key in QueueIntake.KeysOfPart(part)) _primaryDedup.Complete(msg.ChatId, key);
             }
+    }
+
+    public async Task CancelAllAsync()
+    {
+        // Drain the queue FIRST so that when cancelling running tasks triggers their hand-over,
+        // there is nothing left to dequeue and no queued task id reservation is accidentally
+        // promoted to a running one before we release it.
+        ClearQueueInternal();
 
         // Cancel all running tasks (their finally blocks hand over, find an empty queue and
         // leave the agent idle).
@@ -1273,6 +1278,8 @@ public sealed class TaskManager
             owner.ReportDisposition(chatId, identity, outcome, queuePosition);
 
         public void DrainQueue() => owner.DrainQueue();
+
+        public void ClearQueue() => owner.ClearQueueInternal();
 
         public void RaiseTaskCompleted(long chatId, string result, string? relaySender, TaskSource source, bool isPartial,
             string? correlationId, string? taskId, CompletionKind kind) =>

@@ -136,10 +136,12 @@ public class TemporalClientRegistryReconnectTests
             store, agents, temporal.Registry, new WorkflowWaiterIndex(NullLogger<WorkflowWaiterIndex>.Instance),
             NullLogger<TemporalPollerService>.Instance);
 
+        Assert.Equal(["fleet"], temporal.Registry.GetNamespaces());
         await poller.StartAsync(CancellationToken.None);
         try
         {
-            await WaitUntilAsync(() => temporal.Attempts.Count >= 1);
+            // Wait until the initial failed connect publishes both the retry cooldown and the empty client snapshot.
+            await WaitUntilAsync(() => temporal.Attempts.Count >= 1 && temporal.Registry.GetNamespaces().Length == 0);
             Assert.Empty(store.Snapshot().Namespaces);
 
             temporal.Up("fleet");

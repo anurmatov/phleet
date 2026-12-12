@@ -133,17 +133,6 @@ public static class CommsApp
 
         builder.Services.AddNorthBoundary();
 
-        // Media, registered only when a bucket is configured. Like the sweeps below, this is read
-        // straight from configuration: options are not resolvable until after Build().
-        if (!string.IsNullOrWhiteSpace(
-                builder.Configuration.GetSection(CommsOptions.SectionName)
-                    [$"{nameof(CommsOptions.Media)}:{nameof(Fleet.Comms.Configuration.MediaOptions.Endpoint)}"]))
-        {
-            builder.Services.AddJournalMedia();
-            builder.Services.AddHostedService(provider => (JournalMediaHealth)provider
-                .GetRequiredService<JournalMediaGate>());
-        }
-
         // The background sweeps and the outbox drain, registered only when the feature is
         // configured. Read straight from configuration because options are not resolvable until
         // after Build(), and a hosted service has to be registered before it.
@@ -159,7 +148,8 @@ public static class CommsApp
         var attachmentRoot = conversationSection[nameof(CommsOptions.AttachmentRootPath)];
 
         // Media, read straight from configuration like the four above (options are not resolvable
-        // until after Build()), and registered only when a bucket is configured.
+        // until after Build()), and registered only when a bucket is configured. The S3 health
+        // probe loop is started only on the journal host (Program.cs), never on the north host.
         var mediaEndpoint = conversationSection[
             $"{nameof(CommsOptions.Media)}:{nameof(Fleet.Comms.Configuration.MediaOptions.Endpoint)}"];
 

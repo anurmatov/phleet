@@ -39,7 +39,9 @@ public static class OrchestratorAuth
     /// Reads (GET/HEAD/OPTIONS) never do. Neither do the paths with their own auth or no auth at
     /// all: WebSocket upgrades, the MCP endpoint, the separately-tokened config API, health,
     /// and the exact chat-service paths — cross-chat authorization, the sign-in check and the chat
-    /// reply push — each of which requires its own Comms-only token.
+    /// reply push — each of which requires its own Comms-only token. The exact Telegram tool-access
+    /// path (#665) is exempt for the same reason: <c>UseServiceIdentity</c> admits only a signed
+    /// service token there and its handler only fleet-telegram's, not the operator bearer.
     /// </summary>
     public static bool RequiresBearerToken(string method, string path)
     {
@@ -51,6 +53,7 @@ public static class OrchestratorAuth
                         || path.StartsWith("/mcp", StringComparison.OrdinalIgnoreCase)
                         || path.StartsWith("/api/config", StringComparison.OrdinalIgnoreCase)
                         || path.Equals(Fleet.Orchestrator.Endpoints.JournalCrossChatAuthorizationEndpoints.Path, StringComparison.OrdinalIgnoreCase)
+                        || path.Equals(Fleet.Orchestrator.Endpoints.TelegramToolAccessEndpoints.Path, StringComparison.OrdinalIgnoreCase)
                         || path.Equals(Fleet.Orchestrator.Endpoints.AuthEndpoints.CheckPath, StringComparison.OrdinalIgnoreCase)
                         || path.Equals(SignIn.ChatReplyPushPath, StringComparison.OrdinalIgnoreCase)
                         || path.Equals("/health", StringComparison.OrdinalIgnoreCase);

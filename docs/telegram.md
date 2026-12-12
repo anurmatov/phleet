@@ -1,0 +1,49 @@
+# Telegram Integration Internals
+
+## Tool display
+
+- `Agent:ShowStats` controls the stats and expandable tool list on the final reply.
+- `Agent:SuppressToolMessages` controls only separate tool messages sent during a turn.
+- `TurnRun` builds the footer from tool-use events; Gemini returns usage stats rather than a separate tool list.
+- Neither setting disables structured tool progress; Gemini uses the supplied nonblank name or `tool`, never the ACP title.
+
+## Sending files and photos (`send_message`)
+
+The shared `fleet-telegram` `send_message` tool accepts optional `file_url` and `file_type` (`auto`, `photo`, or `document`) to send photos (up to 10 MiB) or documents (up to 50 MiB) fetched from internal MinIO (`Minio:Endpoint`, default `http://fleet-minio:9000`).
+
+- Accepts MinIO keys (`telegram-media/agent/file.png` or `fleet/telegram-media/agent/file.png`), internal MinIO URLs, or an optional `Minio:PublicUrl`.
+- Arbitrary external URLs, redirects, and path traversal are rejected.
+- `fleet/telegram-media` is internal-only (never exposed by nginx) with a 7-day auto-expiry rule.
+- Captions up to 1024 characters attach to the photo/document; longer text is sent as a follow-up message.
+- Authorization uses the standard `fleet-telegram` `AgentToolAuthorization` grants.
+- The legacy agent-local `send_media` tool (`127.0.0.1:8092`) is retired. `local-media` stays a reserved MCP server name: `prepare config` (Codex, Gemini) and `ClaudeExecutor` drop it in any case, and stale `mcp__local-media__send_media` grants do nothing.
+
+## Reply metadata
+
+- Task prompts carry `[telegram_message_id: M]` for the current message and `[reply_to_message_id: R]` only for a local Telegram reply (including `/new`, voice, media groups, queue parts, and continuations).
+- Replied-to text, caption, and sender are never copied into prompts (including legacy buffer entries and reaction events); external replies and partial quotes produce no reply metadata. `/tts` still reads the replied message for speech synthesis.
+- The orchestrator emits `Agent.ReplyLookup` only for bot agents, with precedence `journal_capture_off`, `provider_headers_unsupported`, `tool_not_granted`, then `available`. `PromptBuilder` renders the same pinned block on every provider; headless agents receive no block.
+- The explicitly granted `mcp__fleet-journal-files__fetch_attachment` tool runs on `127.0.0.1:8091` only for journal-enabled bot agents (headerless MCP server using `ModelContextProtocol.AspNetCore` `0.8.0-preview.1`). It uses the read-purpose token to fetch only observed files in the current bound human conversation, verifies them into `{AttachmentDir}/journal/`, and returns a private path. See [comms-journal.md](comms-journal.md) and [comms-deployment.md](comms-deployment.md).
+
+## Image handling
+
+- **Image-only messages** (no caption): `TelegramMessageIntake` passes the photo to `MessageRouter`, which substitutes `TelegramOptions.DefaultImagePrompt` (default `"(image attached — please analyze)"`).
+- **Media groups**: `TelegramMessageIntake` buffers photos sharing a `MediaGroupId` via `MediaGroupBuffer` (1500 ms debounce, 10 s hard cap via `MaxGroupBufferMs`).
+- **Size limits**: photos over `MaxImageBytes` (default 10 MB) are skipped with a reply warning; groups over `MaxImagesPerGroup` (default 10) drop extra photos with a warning.
+- **ClaudeExecutor**: forwards all images as separate content blocks in the multi-modal Claude CLI JSON payload.
+- **CodexExecutor**: forwards images with a persisted `FilePath` as `{type:"localImage",path}` entries in `turn/start`. Images without a `FilePath` are skipped with a per-batch warning. PDFs remain hint-only (`[document attachment: path]`).
+
+## Media attachments
+
+Every downloadable Bot API file type is persisted to `TelegramOptions.AttachmentDir`: photo, document, video, video note, audio, voice, animation, and stickers. Non-file events (locations, contacts, polls, venue shares) are not attachments.
+
+- **One pipeline**: `TelegramMediaMapper.TryMap` normalises every non-photo type to a `TelegramMediaFile`, processed by `DocumentDownloadHelper.DownloadMediaAsync` (`MaxDocumentBytes` gate, safe filename, retention). Photos keep `DownloadPhotoAsync` for vision blocks.
+- **Forwarded == direct**: mapper ignores forward state.
+- **Extensions**: types without filenames (voice `.oga`, video note `.mp4`, sticker `.webp`/`.tgs`/`.webm`) use `DefaultExtension`. `Animation` matches before `Document` because Bot API sets `document` alongside `animation`.
+- **Hints**: `[image attachment: ...]` for `.jpg`/`.jpeg`/`.png`; `[document attachment: ...]` for `.pdf`; `[file attachment: ...]` for everything else.
+- **Voice and video notes**: both are transcribed through `fleet-whisper` (reusing persisted bytes, downloaded once). Successful transcripts replace text, echo as `🎤 ...`, and set `MessageInputSource.VoiceTranscription`. Failures still deliver the persisted file with `(voice message)` / `(video note)` without the marker. Regular `Video` and `Audio` are not transcribed.
+- **Seeing a video**: the agent image ships `ffmpeg` and `ffprobe`; agents can sample frames directly:
+  ```bash
+  ffmpeg -i in.mp4 -vf fps=1/2 -frames:v 6 /tmp/f_%02d.jpg
+  ```
+- **Failures are non-fatal**: persistence disabled, oversize, or download error drops the attachment only; caption/placeholder still reaches the agent and `HasMediaAttachment` stays set so group media is not lost behind the mention gate.

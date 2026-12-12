@@ -1,21 +1,7 @@
 {
   "row": "rich-noprefix-none-trailing-image",
-  "callCount": 2,
+  "callCount": 1,
   "calls": [
-    {
-      "method": "sendRichMessage",
-      "chatId": 111,
-      "rich": {
-        "blocks": [
-          {
-            "type": "paragraph",
-            "text": "Here is the chart:"
-          }
-        ]
-      },
-      "replyTo": null,
-      "outcome": "ok"
-    },
     {
       "method": "sendPhoto",
       "chatId": 111,

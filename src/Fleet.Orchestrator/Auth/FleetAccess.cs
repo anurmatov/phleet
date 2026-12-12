@@ -161,7 +161,7 @@ public static class FleetAccess
             }
 
             var token = CallerAuthenticator.BearerOf(context.Request.Headers.Authorization.FirstOrDefault());
-            if (token != configToken)
+            if (!CallerAuthenticator.TokenEquals(token, configToken))
             {
                 await RefuseAsync(context, StatusCodes.Status401Unauthorized, "Unauthorized");
                 return;

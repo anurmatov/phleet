@@ -59,7 +59,7 @@ public static class OperatorTokenEndpoints
             : Results.Json(new { error = "Unauthorized" }, statusCode: StatusCodes.Status401Unauthorized);
     }
 
-    // This route exists to answer "is this the token", so it compares without an early exit.
+    // This route exists to answer "is this the token", so it compares digests in constant time without leaking length.
     private static bool Matches(string presented, string configured) =>
-        CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(presented), Encoding.UTF8.GetBytes(configured));
+        Fleet.Orchestrator.Auth.CallerAuthenticator.TokenEquals(presented, configured);
 }

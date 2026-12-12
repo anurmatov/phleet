@@ -22,16 +22,51 @@ public sealed class BotClientFactory
     // bot token → ITelegramBotClient; GetOrAdd on lookup, eviction on rotation
     private readonly ConcurrentDictionary<string, ITelegramBotClient> _clientsByToken =
         new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, ITelegramBotClient> _singleAttemptClientsByToken =
+        new(StringComparer.Ordinal);
 
     private volatile ITelegramBotClient? _notifierClient;
     private readonly ILogger<BotClientFactory> _logger;
     private readonly Func<string, ITelegramBotClient> _createClient;
+    private readonly Func<string, ITelegramBotClient> _createSingleAttemptClient;
+
+    /// <summary>
+    /// Shared HTTP client for single-attempt sends (#665): never follows redirects so one call is
+    /// at most one request to the Bot API address.
+    /// </summary>
+    internal static readonly HttpClient SingleAttemptHttp = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+    });
 
     public BotClientFactory(ILogger<BotClientFactory> logger,
         Func<string, ITelegramBotClient>? createClient = null)
     {
         _logger = logger;
         _createClient = createClient ?? (t => new TelegramBotClient(t));
+        _createSingleAttemptClient = createClient
+            ?? (t => new TelegramBotClient(SingleAttempt(new TelegramBotClientOptions(t)), SingleAttemptHttp));
+    }
+
+    /// <summary>
+    /// Real SDK clients pointed at <paramref name="botApiBaseUrl"/> through <paramref name="botApiHttp"/>
+    /// (for tests against a stub Bot API), preserving the same single-attempt policy.
+    /// </summary>
+    public BotClientFactory(ILogger<BotClientFactory> logger, string botApiBaseUrl, HttpClient botApiHttp)
+    {
+        _logger = logger;
+        _createClient = t => new TelegramBotClient(new TelegramBotClientOptions(t, botApiBaseUrl), botApiHttp);
+        _createSingleAttemptClient = t =>
+            new TelegramBotClient(SingleAttempt(new TelegramBotClientOptions(t, botApiBaseUrl)), botApiHttp);
+    }
+
+    /// <summary>Disables the SDK's automatic 429 retry so each call makes at most one HTTP request.</summary>
+    internal static TelegramBotClientOptions SingleAttempt(TelegramBotClientOptions options)
+    {
+        options.RetryCount = 0;
+        options.RetryThreshold = 0;
+        return options;
     }
 
     /// <summary>
@@ -63,6 +98,9 @@ public sealed class BotClientFactory
         foreach (var token in _clientsByToken.Keys.ToList())
             if (!incoming.Contains(token))
                 _clientsByToken.TryRemove(token, out _);
+        foreach (var token in _singleAttemptClientsByToken.Keys.ToList())
+            if (!incoming.Contains(token))
+                _singleAttemptClientsByToken.TryRemove(token, out _);
 
         // Swap agent→token dict wholesale
         lock (_tokensByAgentLock)
@@ -130,6 +168,29 @@ public sealed class BotClientFactory
 
         isAgentBot = true;
         return _clientsByToken.GetOrAdd(token, _createClient);
+    }
+
+    /// <summary>
+    /// Returns the agent's own bot with SDK 429 retries disabled (and no HTTP redirects in production),
+    /// or <c>null</c> when the agent has no dedicated bot token. Never returns the notifier fallback.
+    /// </summary>
+    public ITelegramBotClient? GetOwnSingleAttemptClient(string? agentName)
+    {
+        if (string.IsNullOrWhiteSpace(agentName))
+            return null;
+
+        Dictionary<string, string> snapshot;
+        lock (_tokensByAgentLock) snapshot = _tokensByAgent;
+
+        if (!snapshot.TryGetValue(agentName, out var token))
+        {
+            _logger.LogWarning(
+                "No dedicated Telegram bot configured for agent '{Agent}' — refusing attachment send (reason={Reason})",
+                agentName, "no_bot_token_configured");
+            return null;
+        }
+
+        return _singleAttemptClientsByToken.GetOrAdd(token, _createSingleAttemptClient);
     }
 
     /// <summary>Returns the fallback notifier bot client directly.</summary>

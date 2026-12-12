@@ -26,7 +26,6 @@ if (TemporalConnect.DescribeStartupFault(builder.Configuration) is { } temporalT
 // Configuration
 builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection(RabbitMqOptions.Section));
 builder.Services.Configure<TemporalBridgeOptions>(builder.Configuration.GetSection(TemporalBridgeOptions.Section));
-builder.Services.Configure<FleetMemoryOptions>(builder.Configuration.GetSection(FleetMemoryOptions.Section));
 builder.Services.Configure<FleetWorkflowOptions>(builder.Configuration.GetSection(FleetWorkflowOptions.Section));
 builder.Services.PostConfigure<FleetWorkflowOptions>(o => o.OrchestratorUrl = builder.Configuration["TemporalBridge:OrchestratorUrl"] ?? "");
 builder.Services.Configure<AuthTokenRefreshOptions>(builder.Configuration.GetSection(AuthTokenRefreshOptions.Section));
@@ -42,12 +41,6 @@ builder.Services.AddSingleton<IConnectionFactory>(sp =>
         HostName = opts.Host,
         ClientProvidedName = "fleet-temporal-bridge-publisher",
     };
-});
-
-// HTTP client for fleet-memory MCP calls
-builder.Services.AddHttpClient("fleet-memory", client =>
-{
-    client.Timeout = TimeSpan.FromSeconds(30);
 });
 
 // HTTP client for OAuth token refresh

@@ -87,6 +87,29 @@ ENV
   echo "PASS actual upgrade script and real Compose config without repository .env ($mode); lifecycle simulated"
 done
 
+# Older generated installs used the template default relative to fleet/docker-compose.yml.
+# Keep the same resolved source on upgrade.
+for backup_dir in fleet/media-backup media-backup; do
+  sed "s|:-./fleet/media-backup}|:-./${backup_dir}}|" "$ROOT/docker-compose.example.yml" > "$DIR/repo/fleet/docker-compose.yml"
+  backup="$DIR/repo/fleet/$backup_dir"
+  mkdir -p "$backup"
+  printf 'synthetic backup\n' > "$backup/existing-backup"
+  bash "$DIR/repo/upgrade.sh" --skip-restart > "$DIR/output" 2>&1 || { cat "$DIR/output" >&2; exit 1; }
+  (cd "$DIR/repo/fleet" && "$REAL_DOCKER" compose -p fleet -f docker-compose.yml --env-file .env \
+    --profile comms-ops --profile comms-media-seaweedfs config --format json > "$CONFIG")
+  python3 - "$CONFIG" "$backup" <<'PYCODE'
+import json, sys
+from pathlib import Path
+with open(sys.argv[1]) as stream:
+    service = json.load(stream)["services"]["fleet-comms-ops"]
+mount = next(v for v in service["volumes"] if v["target"] == "/var/backups/fleet-media")
+assert mount["type"] == "bind"
+assert mount["source"] == sys.argv[2], mount
+assert (Path(mount["source"]) / "existing-backup").read_text() == "synthetic backup\n"
+PYCODE
+  echo "PASS upgrade keeps the existing media backup bind ($backup_dir); lifecycle simulated"
+done
+
 # A failed preflight pull must keep the old generated definition and runtime.
 printf 'services:\n  old-service:\n    image: busybox\n' > "$DIR/repo/fleet/docker-compose.yml"
 cp "$DIR/repo/fleet/docker-compose.yml" "$DIR/old-compose"

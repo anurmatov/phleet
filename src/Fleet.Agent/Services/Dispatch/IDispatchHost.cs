@@ -25,6 +25,9 @@ internal interface IDispatchHost
     /// <summary>Claims and starts the next queued entry unless a turn is running or being handed over.</summary>
     void DrainQueue();
 
+    /// <summary>Clears all pending queued entries and releases their task/dedup reservations.</summary>
+    void ClearQueue();
+
     void RaiseTaskCompleted(long chatId, string result, string? relaySender, TaskSource source, bool isPartial,
         string? correlationId, string? taskId, CompletionKind kind);
 

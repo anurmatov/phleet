@@ -32,7 +32,7 @@ existing canonical delivery workflows (`UweDesignWorkflow`, `UweDesignToPrWorkfl
    - Quality is still enforced by multi-agent consensus review and green CI; delivery approval
      gates auto-resolve without pausing for a human, and `Autonomous: true` automatically
      propagates to child and fire-and-forget workflows.
-   - Pass optional `"DownstreamRepo"` (e.g. `"phenomenal-fleet/fleet"`) and
+   - Pass optional `"DownstreamRepo"` (e.g. `"example-org/deploy-repo"`) and
      `"DownstreamInstruction"` on `UweDesignToPrWorkflow` or `UwePrImplementationWorkflow` to
      automatically wake the CTO right after merge to open the downstream bump PR.
 2. **Switch mid-flight (`go-autonomous` signal):**

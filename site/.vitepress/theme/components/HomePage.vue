@@ -83,7 +83,7 @@ const flowSteps = [
         </p>
 
         <div class="ph-cta-row">
-          <a class="ph-btn ph-btn-primary" :href="withBase('/docs/setup')">Get started</a>
+          <a class="ph-btn ph-btn-primary" :href="withBase('/docs/setup.html')">Get started</a>
           <a class="ph-btn ph-btn-secondary" :href="withBase('/docs/')">Read the docs</a>
           <a
             class="ph-btn ph-btn-ghost"
@@ -215,7 +215,7 @@ const flowSteps = [
         </div>
 
         <div class="ph-center-link">
-          <a :href="withBase('/docs/architecture')">Explore full architecture &amp; consensus review docs →</a>
+          <a :href="withBase('/docs/architecture.html')">Explore full architecture &amp; consensus review docs →</a>
         </div>
       </div>
     </section>
@@ -263,7 +263,7 @@ phleet up</code></pre>
             <p class="ph-banner-sub">Browse the full setup guide, security model, and release notes.</p>
           </div>
           <div class="ph-cta-row">
-            <a class="ph-btn ph-btn-primary" :href="withBase('/docs/setup')">Setup guide</a>
+            <a class="ph-btn ph-btn-primary" :href="withBase('/docs/setup.html')">Setup guide</a>
             <a
               class="ph-btn ph-btn-secondary"
               href="https://github.com/anurmatov/phleet/releases"
@@ -298,10 +298,10 @@ phleet up</code></pre>
 
         <nav class="ph-footer-links" aria-label="Footer navigation">
           <a :href="withBase('/docs/')">Docs</a>
-          <a :href="withBase('/docs/setup')">Setup</a>
-          <a :href="withBase('/docs/architecture')">Architecture</a>
-          <a :href="withBase('/docs/sign-in')">Sign-in</a>
-          <a :href="withBase('/docs/changelog')">Changelog</a>
+          <a :href="withBase('/docs/setup.html')">Setup</a>
+          <a :href="withBase('/docs/architecture.html')">Architecture</a>
+          <a :href="withBase('/docs/sign-in.html')">Sign-in</a>
+          <a :href="withBase('/docs/changelog.html')">Changelog</a>
           <a href="https://github.com/anurmatov/phleet/releases" target="_blank" rel="noreferrer">Releases</a>
           <a href="https://github.com/anurmatov/phleet" target="_blank" rel="noreferrer">GitHub</a>
         </nav>

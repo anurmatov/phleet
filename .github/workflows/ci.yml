@@ -299,6 +299,11 @@ jobs:
           test -f dist/docs/architecture.html
           test -f dist/docs/changelog.html
           test ! -f dist/docs-index.html
+          node --test scripts/built-links.test.mjs
+
+      - name: Build production site image
+        working-directory: .
+        run: docker build -f site/Dockerfile .
 
   conversations-tests:
     name: Conversations store (MySQL)

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fleet — Guided first-time setup script
-# Usage: ./setup.sh [--dry-run] [--skip-build] [--skip-services] [--prompt-local-creds] [--full-setup] [--comms]
+# Usage: ./setup.sh [--version vX.Y.Z] [--build] [--dry-run] [--skip-build] [--skip-services] [--prompt-local-creds] [--full-setup] [--comms]
 set -euo pipefail
 
 # Capture script directory as absolute path (required for symlink later)
@@ -9,26 +9,33 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # ── Flags ─────────────────────────────────────────────────────────────────────
 DRY_RUN=false
 SKIP_BUILD=false
+BUILD=false
+RELEASE_TAG=""
 SKIP_SERVICES=false
 PROMPT_LOCAL_CREDS=false
 PROMPT_TELEGRAM=false
 PROMPT_GITHUB=false
 COMMS_ONLY=false
+ORIGINAL_ARGS=("$@")
 
-for arg in "$@"; do
+while [[ "$#" -gt 0 ]]; do
+  arg="$1"; shift
   case "$arg" in
     --comms)              COMMS_ONLY=true ;;
     --dry-run)            DRY_RUN=true ;;
     --skip-build)         SKIP_BUILD=true ;;
+    --build)              BUILD=true ;;
+    --version)            [[ -n "${1:-}" ]] || { echo '--version requires a tag' >&2; exit 1; }
+                          RELEASE_TAG="$1"; shift ;;
     --skip-services)      SKIP_SERVICES=true ;;
     --prompt-local-creds) PROMPT_LOCAL_CREDS=true ;;
     --full-setup)         PROMPT_TELEGRAM=true; PROMPT_GITHUB=true ;;
-    *) echo "Unknown flag: $arg. Valid flags: --dry-run --skip-build --skip-services --prompt-local-creds --full-setup --comms"; exit 1 ;;
+    *) echo "Unknown flag: $arg. Valid flags: --version, --build, --dry-run --skip-build --skip-services --prompt-local-creds --full-setup --comms"; exit 1 ;;
   esac
 done
 
 if $COMMS_ONLY; then
-  for arg in "$@"; do
+  for arg in "${ORIGINAL_ARGS[@]}"; do
     case "$arg" in --comms|--dry-run) ;; *) echo '--comms may be combined only with --dry-run'; exit 1 ;; esac
   done
 fi
@@ -123,6 +130,15 @@ COMPOSE_PROJECT="fleet"
 source "$SCRIPT_DIR/scripts/lib/comms-profiles.sh"
 source "$SCRIPT_DIR/scripts/lib/share-store.sh"
 source "$SCRIPT_DIR/scripts/lib/qdrant-upgrade.sh"
+source "$SCRIPT_DIR/scripts/lib/release-images.sh"
+IMAGE_TAG=""
+if [[ -n "$RELEASE_TAG" ]]; then
+  source "$SCRIPT_DIR/install.sh"
+  phleet_tag_valid "$RELEASE_TAG" || { fail "Invalid Phleet release tag: $RELEASE_TAG"; exit 1; }
+  $BUILD || IMAGE_TAG="$RELEASE_TAG"
+fi
+UP_PULL_ARGS=()
+[[ -z "$IMAGE_TAG" ]] || UP_PULL_ARGS=(--pull never)
 COMMS_DRY_RUN=$DRY_RUN
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -983,86 +999,22 @@ if [[ ! -f "$COMPOSE_EXAMPLE" ]]; then
   fail "docker-compose.example.yml not found — repository may be incomplete"; exit 1
 fi
 
-# Generate $FLEET_BASE_DIR/docker-compose.yml from the example by rewriting
-# build contexts. The example uses `context: .` (repo root) for the five
-# services that build locally; when the compose file lives one level deeper
-# at $FLEET_BASE_DIR/docker-compose.yml, those contexts must climb back out
-# with `context: ..`. `./seed.json` and `env_file: - .env` naturally resolve
-# relative to the compose file's new location, so no substitution needed.
 if ! $DRY_RUN; then
-  sed -E \
-    -e 's|^(      context: )\.$|\1..|' \
-    -e 's|^(      context: )\./whisper$|\1../whisper|' \
-    -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' \
-    -e 's|\./deploy/comms-mysql-init:|../deploy/comms-mysql-init:|' \
-    -e 's|\./deploy/comms-minio-init:|../deploy/comms-minio-init:|' \
-    -e 's|\./deploy/fleet-share:|../deploy/fleet-share:|' \
-    -e 's|:-./fleet/media-backup}|:-./media-backup}|' \
-    "$COMPOSE_EXAMPLE" > "$COMPOSE_FILE"
+  phleet_render_compose "$COMPOSE_EXAMPLE" .. "$IMAGE_TAG" ./media-backup > "$COMPOSE_FILE"
   ok "Generated $COMPOSE_FILE"
 else
   echo -e "  ${YELLOW}[dry-run]${NC} Would generate $COMPOSE_FILE from $COMPOSE_EXAMPLE"
 fi
 
-# ─────────────────────────────────────────────────────────────────────────────
-section "[5/7] Building Docker images..."
-# ─────────────────────────────────────────────────────────────────────────────
-
-if $SKIP_BUILD; then
-  warn "Skipping image builds (--skip-build)"
+section "[5/7] Preparing Docker images..."
+if $DRY_RUN; then
+  warn "Would prepare Docker images"
+elif $SKIP_BUILD; then
+  warn "Skipping image preparation (--skip-build)"
+elif [[ -n "$IMAGE_TAG" ]]; then
+  phleet_pull_images "$FLEET_BASE_DIR" "$COMPOSE_PROJECT" "$COMPOSE_FILE" "$IMAGE_TAG" "${COMMS_PROFILE_ARGS[@]}"
 else
-  # Download ONNX model + vocab into models/fleet-memory/ before building fleet:memory.
-  # Fleet.Memory's Dockerfile bakes them in via `COPY models/fleet-memory/ /app/models/`.
-  onnx_model="$SCRIPT_DIR/models/fleet-memory/all-MiniLM-L6-v2.onnx"
-  if [[ ! -f "$onnx_model" ]]; then
-    echo -n "  Downloading ONNX embedding model (~80MB) ... "
-    if $DRY_RUN; then
-      echo -e "${YELLOW}[dry-run]${NC}"
-    else
-      if bash "$SCRIPT_DIR/scripts/download-onnx-model.sh" >/dev/null 2>&1; then
-        ok "done"
-      else
-        fail "ONNX model download failed — run scripts/download-onnx-model.sh manually"
-        exit 1
-      fi
-    fi
-  fi
-
-  build_image() {
-    local tag="$1" dockerfile="$2" context="$3" extra_args="${4:-}"
-    echo -n "  Building $tag ... "
-    if $DRY_RUN; then
-      echo -e "${YELLOW}[dry-run]${NC}"; return
-    fi
-    local tmplog
-    tmplog=$(mktemp)
-    # shellcheck disable=SC2086
-    if docker build -f "$dockerfile" $extra_args -t "$tag" "$context" >"$tmplog" 2>&1; then
-      ok "done"
-    else
-      echo
-      fail "Failed to build $tag — last 30 lines:"
-      tail -30 "$tmplog"; rm -f "$tmplog"; exit 1
-    fi
-    rm -f "$tmplog"
-  }
-
-  build_image "fleet:agent"           "$SCRIPT_DIR/Dockerfile"                        "$SCRIPT_DIR"
-  build_image "fleet:orchestrator"    "$SCRIPT_DIR/src/Fleet.Orchestrator/Dockerfile" "$SCRIPT_DIR"
-  build_image "fleet:bridge"          "$SCRIPT_DIR/src/Fleet.Bridge/Dockerfile"       "$SCRIPT_DIR"
-  build_image "fleet:memory"          "$SCRIPT_DIR/src/Fleet.Memory/Dockerfile"       "$SCRIPT_DIR"
-  build_image "fleet:temporal-bridge" "$SCRIPT_DIR/Dockerfile.temporal"               "$SCRIPT_DIR"
-  build_image "fleet:telegram"        "$SCRIPT_DIR/src/Fleet.Telegram/Dockerfile"      "$SCRIPT_DIR"
-  build_image "fleet:whisper"         "$SCRIPT_DIR/whisper/Dockerfile"                "$SCRIPT_DIR/whisper"
-  build_image "fleet:dashboard"       "$SCRIPT_DIR/src/fleet-dashboard/Dockerfile"    "$SCRIPT_DIR"
-
-  if [[ "$_comms_enabled" == true ]]; then
-    build_image "fleet:comms" "$SCRIPT_DIR/src/Fleet.Comms/Dockerfile" "$SCRIPT_DIR"
-  fi
-  if [[ "$SECRETS_ENABLED" == true ]]; then
-    build_image "fleet:secrets" "$SCRIPT_DIR/src/Fleet.SecretProxy/Dockerfile" "$SCRIPT_DIR"
-  fi
-  ok "All images built"
+  phleet_build_images "$SCRIPT_DIR" "$_comms_enabled" "$SECRETS_ENABLED"
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1135,7 +1087,7 @@ else
       chmod 700 "$FLEET_BASE_DIR/secret-proxy" "$FLEET_BASE_DIR/secret-proxy/state" "$FLEET_BASE_DIR/secret-proxy/ca" 2>/dev/null || true
     fi
 
-    (cd "$FLEET_BASE_DIR" && docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" --env-file .env "${COMMS_PROFILE_ARGS[@]}" up -d)
+    (cd "$FLEET_BASE_DIR" && docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" --env-file .env "${COMMS_PROFILE_ARGS[@]}" up -d "${UP_PULL_ARGS[@]}")
 
     poll_health "fleet-mysql"           30  "fleet-mysql"
     poll_health "rabbitmq"              30  "rabbitmq"
@@ -1237,6 +1189,9 @@ echo -e "     · Connect Telegram bots"
 echo -e "     · Connect GitHub App"
 echo -e "     · Provision your first agent from a template"
 echo
-echo -e "   Re-run ./setup.sh at any time — it is idempotent."
-echo -e "   For the full prompted flow:  ./setup.sh --full-setup"
+if [[ -n "$RELEASE_TAG" ]]; then
+  echo "   To change releases, run ./upgrade.sh --version <tag>."
+else
+  echo "   For the full prompted flow: ./setup.sh --full-setup"
+fi
 echo

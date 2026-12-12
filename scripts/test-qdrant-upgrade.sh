@@ -53,6 +53,9 @@ decides 'an unknown target on a fresh host'    'fresh'              ''      fres
 mkdir -p "$DIR/scripts/lib" "$DIR/fleet" "$DIR/bin"
 cp "$ROOT/setup.sh" "$ROOT/upgrade.sh" "$ROOT/docker-compose.example.yml" "$DIR/"
 cp "$ROOT"/scripts/lib/*.sh "$DIR/scripts/lib/"
+mkdir -p "$DIR/models/fleet-memory"
+printf stub > "$DIR/models/fleet-memory/all-MiniLM-L6-v2.onnx"
+printf stub > "$DIR/models/fleet-memory/all-MiniLM-L6-v2-vocab.txt"
 cp "$ROOT/scripts/mint-identity-token.sh" "$DIR/scripts/"
 COMPOSE_EXAMPLE="$DIR/docker-compose.example.yml"
 PIN=$(sed -n 's/^ *image: qdrant\/qdrant:\${FLEET_QDRANT_VERSION:-\(v[0-9]*\.[0-9]*\.[0-9]*\)}$/\1/p' "$COMPOSE_EXAMPLE")
@@ -130,7 +133,7 @@ upgrade() { # <state> <qdrant lines>
   printf '%s' "$1" > "$QDRANT_STATE"
   write_env "$2"
   : > "$CALLS"
-  RC=0; bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1 || RC=$?
+  RC=0; bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1 || RC=$?
   CALLER=upgrade.sh
 }
 # setup.sh's own check: the lines between its two markers, run with the variables setup.sh has at
@@ -145,7 +148,7 @@ SETUP_CHECK="$DIR/setup-check.sh"
 grep -q 'qdrant_target_version "$FLEET_BASE_DIR" "$COMPOSE_PROJECT" "$COMPOSE_FILE" "${COMMS_PROFILE_ARGS\[@\]}"' "$SETUP_CHECK" \
   || { echo 'FAIL setup.sh does not ask Compose with the arguments of its own up' >&2; exit 1; }
 check_line=$(grep -n '# qdrant-check:end' "$ROOT/setup.sh" | cut -d: -f1)
-up_line=$(grep -n '"${COMMS_PROFILE_ARGS\[@\]}" up -d)' "$ROOT/setup.sh" | cut -d: -f1)
+up_line=$(grep -n '"${COMMS_PROFILE_ARGS\[@\]}" up -d "${UP_PULL_ARGS\[@\]}")' "$ROOT/setup.sh" | cut -d: -f1)
 [[ -n "$check_line" && -n "$up_line" && "$check_line" -lt "$up_line" ]] \
   || { echo 'FAIL setup.sh does not make the Qdrant check before its up' >&2; exit 1; }
 echo 'PASS setup.sh makes the check before its up, with the arguments of that up'
@@ -180,7 +183,7 @@ refused() { # <name> <expected decision>
 }
 proceeded() { # <name>
   [[ "$RC" == 0 ]] || { echo "FAIL $CALLER: $1: exit $RC" >&2; cat "$DIR/output" >&2; exit 1; }
-  grep -Eq '\|compose .* up -d$' "$CALLS"
+  grep -Eq '\|compose .* up -d( --pull never)?$' "$CALLS"
   [[ "$CALLER" == setup.sh ]] || grep -Eq '\|compose .* down$' "$CALLS"
   [[ "${COMPOSE_CONFIG_FAILS:-false}" == true ]] || same_target_as_compose "$1"
   echo "PASS $CALLER: $1"

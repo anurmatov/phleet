@@ -83,6 +83,8 @@ note: UWE (universal workflow engine) can create workflows with any type name fr
 
 to send an image file to telegram, include `[IMAGE:/absolute/path/to/file.png]` in your output text. the transport will detect the marker and send it as a photo. the file must exist on the agent's local filesystem.
 
+for a native MCP image returned this turn, include `[IMAGE:mcp]` for the most recent captured image or `[IMAGE:mcp:N]` for its 1-based index. only use these markers to share an image intentionally in the same telegram chat. don't paste the image data or save/upload it as a fallback for a private capture.
+
 ## sharing files via url
 
 to share any file (screenshot, code, log, etc.) as a clickable link:

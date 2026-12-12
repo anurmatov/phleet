@@ -78,6 +78,8 @@ export interface WorkflowSummary {
   parentRunId?: string | null
   /** The run that waits for this one: a driver that started it without being its Temporal parent. */
   waiterWorkflowId?: string | null
+  /** True when the run is in autonomous mode (started with Autonomous=true or switched via go-autonomous). */
+  autonomous?: boolean
 }
 
 export interface WorkflowEvent {
@@ -103,6 +105,8 @@ export interface SignalDef {
   label: string
   buttons: SignalButton[]
   validPhases: string[] | null
+  /** False for optional control signals (e.g. go-autonomous) that do not mean waiting for a human. */
+  isHumanGate?: boolean
 }
 
 export interface SignalModalState {
@@ -472,13 +476,26 @@ export interface MemoryStatsResponse {
   entries: MemoryReadStatsDto[]
 }
 
+// The fields marked optional are absent from an orchestrator older than #681.
 export interface ScheduleSummary {
   scheduleId: string
   namespace: string
   workflowType: string | null
   cronExpression: string | null
+  cronExpressions?: string[]
+  intervals?: string[]
+  timeZone?: string
   paused: boolean
   memo: string | null
+  owner?: string | null
+  nextRunTime?: string | null
+  lastRunTime?: string | null
+}
+
+export interface ScheduleRecentAction {
+  scheduledAt: string
+  startedAt: string
+  workflowId: string | null
 }
 
 export interface ScheduleDetail extends ScheduleSummary {
@@ -486,6 +503,17 @@ export interface ScheduleDetail extends ScheduleSummary {
   lastRunTime: string | null
   lastRunWorkflowId: string | null
   input: unknown
+  inputError?: string | null
+  taskQueue?: string | null
+  recurring?: boolean
+  limitedActions?: boolean
+  remainingActions?: number | null
+  overlapPolicy?: string | null
+  numActions?: number
+  createdAt?: string | null
+  lastUpdatedAt?: string | null
+  nextRunTimes?: string[]
+  recentActions?: ScheduleRecentAction[]
 }
 export type ReprovisionAllState = 'idle' | 'confirming' | 'running' | 'success' | 'error'
 

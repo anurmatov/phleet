@@ -111,4 +111,10 @@ public sealed class ClaudeContentBlock
     /// <summary>Tool input/arguments when type is "tool_use".</summary>
     [JsonPropertyName("input")]
     public Dictionary<string, object>? Input { get; set; }
+
+    [JsonPropertyName("tool_use_id")]
+    public string? ToolUseId { get; set; }
+
+    [JsonPropertyName("content")]
+    public System.Text.Json.JsonElement? Content { get; set; }
 }

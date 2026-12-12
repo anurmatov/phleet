@@ -1,15 +1,17 @@
 # Fleet — Full Stack Example
 #
 # This is a self-contained example that brings up the entire Fleet stack
-# using locally-built images. Copy .env.example to .env and fill in your
+# using versioned public images. Copy .env.example to .env and fill in your
 # values before running.
 #
 # Recommended:
-#   ./setup.sh                      # guided first-time setup
+#   ./setup.sh --build              # guided first-time setup from this checkout
 #
 # Manual (for users who know what they're doing):
 #   cp .env.example .env            # fill in your secrets
 #   cp seed.example.json seed.json  # or write your own agent definitions
+#   export PHLEET_VERSION=v0.1.0   # use the template from this release
+#   docker pull "ghcr.io/anurmatov/phleet-agent:$PHLEET_VERSION"
 #   docker compose -p fleet -f docker-compose.example.yml up -d
 #
 # Credentials: setup.sh copies your AI provider OAuth credentials into
@@ -246,10 +248,7 @@ services:
   # ── AI services (speech + voice) ──────────────────────────────────────────
 
   fleet-whisper:
-    build:
-      context: ./whisper
-      dockerfile: Dockerfile
-    image: fleet:whisper
+    image: ghcr.io/anurmatov/phleet-whisper:${PHLEET_VERSION:-v0.1.0}
     pull_policy: never
     container_name: fleet-whisper
     environment:
@@ -287,10 +286,7 @@ services:
   # ── Fleet services ─────────────────────────────────────────────────────────
 
   fleet-memory:
-    build:
-      context: .
-      dockerfile: src/Fleet.Memory/Dockerfile
-    image: fleet:memory
+    image: ghcr.io/anurmatov/phleet-memory:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-memory
     ports:
       - "${FLEET_INTERNAL_BIND_ADDRESS:-127.0.0.1}:3100:3100"
@@ -334,10 +330,7 @@ services:
       - fleet-memory-net
 
   fleet-telegram:
-    build:
-      context: .
-      dockerfile: src/Fleet.Telegram/Dockerfile
-    image: fleet:telegram
+    image: ghcr.io/anurmatov/phleet-telegram:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-telegram
     environment:
       - ORCHESTRATOR_URL=http://fleet-orchestrator:3600
@@ -370,10 +363,7 @@ services:
       - fleet-net
 
   fleet-bridge:
-    build:
-      context: .
-      dockerfile: src/Fleet.Bridge/Dockerfile
-    image: fleet:bridge
+    image: ghcr.io/anurmatov/phleet-bridge:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-bridge
     ports:
       - "${FLEET_INTERNAL_BIND_ADDRESS:-127.0.0.1}:3300:3300"
@@ -402,10 +392,7 @@ services:
       - fleet-net
 
   fleet-temporal-bridge:
-    build:
-      context: .
-      dockerfile: Dockerfile.temporal
-    image: fleet:temporal-bridge
+    image: ghcr.io/anurmatov/phleet-temporal-bridge:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-temporal-bridge
     volumes:
       # Claude credentials — copied by setup.sh from ~/.claude/.credentials.json
@@ -493,10 +480,7 @@ services:
       - fleet-net
 
   fleet-orchestrator:
-    build:
-      context: .
-      dockerfile: src/Fleet.Orchestrator/Dockerfile
-    image: fleet:orchestrator
+    image: ghcr.io/anurmatov/phleet-orchestrator:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-orchestrator
     ports:
       - "3600:3600"
@@ -520,6 +504,7 @@ services:
       - Provisioning__SeedFilePath=/app/seed.json
       - Provisioning__BaseDir=${FLEET_BASE_DIR}
       - Provisioning__EnvFilePath=${FLEET_BASE_DIR}/.env
+      - Provisioning__AgentImage=ghcr.io/anurmatov/phleet-agent:${PHLEET_VERSION:-v0.1.0}
       - Provisioning__DefaultNetwork=fleet-net
       - Provisioning__WhisperServiceUrl=http://fleet-whisper:8080
       - Provisioning__KokoroServiceUrl=http://fleet-kokoro-tts:8880
@@ -576,10 +561,7 @@ services:
   #           bound hosts' host keys. The orchestrator mounts an agent's own subdirectory into it.
   fleet-secrets:
     profiles: ["secrets"]
-    build:
-      context: .
-      dockerfile: src/Fleet.SecretProxy/Dockerfile
-    image: fleet:secrets
+    image: ghcr.io/anurmatov/phleet-secrets:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-secrets
     volumes:
       - ${FLEET_BASE_DIR}/secret-proxy/state:/var/lib/fleet-secrets/state:ro
@@ -616,10 +598,7 @@ services:
   # the same reason, so this follows an existing precedent rather than inventing one.
   fleet-comms:
     profiles: ["comms"]
-    build:
-      context: .
-      dockerfile: src/Fleet.Comms/Dockerfile
-    image: fleet:comms
+    image: ghcr.io/anurmatov/phleet-comms:${PHLEET_VERSION:-v0.1.0}
     pull_policy: never
     container_name: fleet-comms
     ports:
@@ -781,10 +760,7 @@ services:
   # commands keep working without ever handing this profile to `up`.
   fleet-comms-ops:
     profiles: ["comms-ops"]
-    build:
-      context: .
-      dockerfile: src/Fleet.Comms/Dockerfile
-    image: fleet:comms
+    image: ghcr.io/anurmatov/phleet-comms:${PHLEET_VERSION:-v0.1.0}
     pull_policy: never
     environment:
       # The DDL credential lives HERE and on no long-running service.
@@ -951,12 +927,7 @@ services:
       driver: "none"
 
   fleet-dashboard:
-    build:
-      context: .
-      dockerfile: src/fleet-dashboard/Dockerfile
-      # No build arguments: no token is built into the page. A browser signs in at runtime with
-      # ORCHESTRATOR_AUTH_TOKEN and holds a session cookie (docs/sign-in.md).
-    image: fleet:dashboard
+    image: ghcr.io/anurmatov/phleet-dashboard:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-dashboard
     ports:
       - "3700:80"

@@ -5,6 +5,8 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DIR=$(mktemp -d)
 trap 'rm -rf "$DIR"' EXIT
+# `! grep` is exempt from set -e and could never fail this script: absence is asserted explicitly.
+absent() { if grep "$@"; then echo "FAIL unexpected match: grep $*" >&2; exit 1; fi; }
 
 # ── The library, with `docker` a function ─────────────────────────────────────
 (
@@ -56,7 +58,7 @@ trap 'rm -rf "$DIR"' EXIT
 
   printf 'FLEET_SHARE_STORE=minio\n' > "$env"
   share_ensure_signing_key "$env" minio > /dev/null
-  ! grep -q '^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=' "$env"
+  absent -q '^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=' "$env"
   share_ensure_signing_key "$env" seaweedfs > /dev/null
   key=$(_comms_env_get "$env" FLEET_SHARE_SEAWEEDFS_SIGNING_KEY)
   [[ "$key" =~ ^[0-9a-f]{64}$ ]]
@@ -82,7 +84,9 @@ trap 'rm -rf "$DIR"' EXIT
 )
 
 # ── upgrade.sh, the whole script ───────────────────────────────────────────────
-mkdir -p "$DIR/repo/scripts/lib" "$DIR/repo/fleet" "$DIR/bin"
+mkdir -p "$DIR/repo/scripts/lib" "$DIR/repo/fleet" "$DIR/repo/models/fleet-memory" "$DIR/bin"
+printf stub > "$DIR/repo/models/fleet-memory/all-MiniLM-L6-v2.onnx"
+printf stub > "$DIR/repo/models/fleet-memory/all-MiniLM-L6-v2-vocab.txt"
 cp "$ROOT/setup.sh" "$ROOT/upgrade.sh" "$ROOT/docker-compose.example.yml" "$DIR/repo/"
 cp "$ROOT"/scripts/lib/*.sh "$DIR/repo/scripts/lib/"
 cp "$ROOT/scripts/mint-identity-token.sh" "$DIR/repo/scripts/"
@@ -123,6 +127,7 @@ assert config["services"][sys.argv[2]]["image"] == "chrislusf/seaweedfs:4.48@sha
 PYCODE
         ;;
       rm|down) ;;
+      config) "$REAL_DOCKER" "${args[@]}" "$@" ;;
       *) exit 99 ;;
     esac
     ;;
@@ -139,7 +144,7 @@ fixture() { # [extra .env lines]
   printf 'services:\n  old-service:\n    image: busybox\n' > "$DIR/repo/fleet/docker-compose.yml"
   : > "$CALLS"
 }
-upgrade() { RC=0; bash "$DIR/repo/upgrade.sh" --skip-restart > "$DIR/output" 2>&1 || RC=$?; }
+upgrade() { RC=0; bash "$DIR/repo/upgrade.sh" --build --skip-restart > "$DIR/output" 2>&1 || RC=$?; }
 LIFECYCLE=' down| up | rm | pull '
 
 # An install from before #399: its MinIO volume holds the files.
@@ -147,16 +152,17 @@ fixture
 VOLUMES=$'fleet_qdrant_data\nfleet_minio_data\n' upgrade
 [[ "$RC" == 0 ]] || { cat "$DIR/output" >&2; exit 1; }
 grep -qx 'FLEET_SHARE_STORE=minio' "$ENV"
-! grep -q '^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=' "$ENV"
+absent -q '^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=' "$ENV"
 grep -Eq '^compose .* --profile share-minio down$' "$CALLS"
 grep -q '^image inspect minio/minio' "$CALLS"
-! grep -Eq 'share-seaweedfs|fleet-share| -v( |$)|^volume (rm|create|prune)' "$CALLS"
+absent -Eq 'share-seaweedfs|fleet-share| -v( |$)|^volume (rm|create|prune)' "$CALLS"
 grep -q 'Share store: minio' "$DIR/output"
 # Recorded: the next upgrade keeps MinIO without asking Docker again.
 : > "$CALLS"
 VOLUMES='' upgrade
-[[ "$RC" == 0 ]] && grep -qx 'FLEET_SHARE_STORE=minio' "$ENV"
-! grep -q '^volume ls' "$CALLS"
+[[ "$RC" == 0 ]]
+grep -qx 'FLEET_SHARE_STORE=minio' "$ENV"
+absent -q '^volume ls' "$CALLS"
 echo 'PASS upgrade keeps MinIO on an existing host and never touches its volume'
 
 # The same host without the withdrawn images: refused before anything is stopped.
@@ -164,7 +170,7 @@ fixture
 VOLUMES=$'fleet_minio_data\n' MINIO_IMAGES=absent upgrade
 [[ "$RC" == 1 ]]
 grep -q 'MinIO share store images (minio/minio, minio/mc) are not on this host' "$DIR/output"
-! grep -Eq "$LIFECYCLE" "$CALLS"
+absent -Eq "$LIFECYCLE" "$CALLS"
 echo 'PASS missing MinIO images refuse before any lifecycle change'
 
 # Docker cannot answer: nothing recorded, nothing stopped.
@@ -173,15 +179,16 @@ LS_FAILS=true upgrade
 [[ "$RC" == 1 ]]
 grep -q 'Share store not decided; nothing was stopped' "$DIR/output"
 cmp "$ENV" "$DIR/before"
-! grep -Eq "$LIFECYCLE" "$CALLS"
+absent -Eq "$LIFECYCLE" "$CALLS"
 echo 'PASS a failed volume lookup stops upgrade without recording a store'
 
 # An invalid recorded value is refused, not replaced.
 fixture $'FLEET_SHARE_STORE=s3\n'; cp "$ENV" "$DIR/before"
 VOLUMES='' upgrade
-[[ "$RC" == 1 ]] && cmp "$ENV" "$DIR/before"
+[[ "$RC" == 1 ]]
+cmp "$ENV" "$DIR/before"
 grep -q 'invalid FLEET_SHARE_STORE=s3' "$DIR/output"
-! grep -Eq "$LIFECYCLE" "$CALLS"
+absent -Eq "$LIFECYCLE" "$CALLS"
 echo 'PASS an invalid FLEET_SHARE_STORE stops upgrade before any change'
 
 # The key generator fails: no key, nothing stopped.
@@ -194,8 +201,8 @@ rm "$DIR/bin/openssl"
 [[ "$RC" == 1 ]]
 grep -q 'Could not generate FLEET_SHARE_SEAWEEDFS_SIGNING_KEY' "$DIR/output"
 grep -q 'No share store signing key; nothing was stopped' "$DIR/output"
-! grep -q '^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=' "$ENV"
-! grep -Eq "$LIFECYCLE" "$CALLS"
+absent -q '^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=' "$ENV"
+absent -Eq "$LIFECYCLE" "$CALLS"
 echo 'PASS a failed key generator stops upgrade before any lifecycle change'
 
 # No MinIO volume: SeaweedFS, its key, and its pinned image pulled before the stop.
@@ -204,24 +211,22 @@ VOLUMES=$'fleet_qdrant_data\n' upgrade
 [[ "$RC" == 0 ]] || { cat "$DIR/output" >&2; exit 1; }
 grep -qx 'FLEET_SHARE_STORE=seaweedfs' "$ENV"
 grep -Eq '^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=[0-9a-f]{64}$' "$ENV"
-! grep -q "$(sed -n 's/^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=//p' "$ENV")" "$DIR/output"
+absent -q "$(sed -n 's/^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=//p' "$ENV")" "$DIR/output"
 pull=$(grep -n ' --profile share-seaweedfs pull fleet-share$' "$CALLS" | cut -d: -f1)
 down=$(grep -nE '^compose .* --profile share-seaweedfs down$' "$CALLS" | cut -d: -f1)
 [[ -n "$pull" && -n "$down" && "$pull" -lt "$down" ]]
-! grep -Eq 'share-minio|^image inspect minio/' "$CALLS"
+absent -Eq 'share-minio|^image inspect minio/' "$CALLS"
 echo 'PASS a fresh host records seaweedfs and pulls the pinned image before stopping anything'
 
 # ── setup.sh ───────────────────────────────────────────────────────────────────
 record=$(grep -n 'SHARE_STORE=$(share_record_store' "$ROOT/setup.sh" | cut -d: -f1)
 start=$(grep -n 'section "\[6/7\] Starting services' "$ROOT/setup.sh" | cut -d: -f1)
 [[ -n "$record" && -n "$start" && "$record" -lt "$start" ]]
-for script in setup.sh upgrade.sh; do
-  grep -Fq "-e 's|\\./deploy/fleet-share:|../deploy/fleet-share:|'" "$ROOT/$script"
-done
+source "$ROOT/scripts/lib/release-images.sh"
+grep -Fq -- '- ../deploy/fleet-share:/fleet-share:ro' <<< "$(phleet_render_compose "$ROOT/docker-compose.example.yml" .. "" ./media-backup)"
 # Run setup's own pull statement against the runtime Compose it generates.
 fixture $'FLEET_SHARE_STORE=seaweedfs\n'
-sed -E -e 's|^(      context: )\.$|\1..|' -e 's|\./deploy/fleet-share:|../deploy/fleet-share:|' \
-  "$ROOT/docker-compose.example.yml" > "$DIR/repo/fleet/docker-compose.yml"
+phleet_render_compose "$ROOT/docker-compose.example.yml" .. "" ./media-backup > "$DIR/repo/fleet/docker-compose.yml"
 line=$(sed -n '/docker compose .* pull fleet-share/ { s/ *\\$//; p; }' "$ROOT/setup.sh")
 [[ -n "$line" ]]
 FLEET_BASE_DIR="$DIR/repo/fleet" COMPOSE_PROJECT=fleet COMPOSE_FILE="$DIR/repo/fleet/docker-compose.yml" \

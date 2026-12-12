@@ -5,7 +5,7 @@ import type { WorkflowActions } from '../hooks/useWorkflowActions'
 import { temporalUiUrl, heartbeatAge } from '../utils'
 import AgentCard from './AgentCard'
 import Icon from './Icon'
-import { PhaseChip, RunElbow, RunOwner, WorkflowRefs, nestedRow, shortWorkflowId } from './WorkflowBits'
+import { AutonomousBadge, PhaseChip, RunElbow, RunOwner, WorkflowRefs, nestedRow, shortWorkflowId } from './WorkflowBits'
 import { arrangeRuns, type PlacedRun } from '../workflowTree'
 import WorkflowHistoryPanel from './WorkflowHistoryPanel'
 import CommsJournalPanel from './CommsJournalPanel'
@@ -217,6 +217,7 @@ export default function AgentsView({
                 <div className="wf-meta">
                   <RunOwner elsewhere={elsewhere} />
                   <PhaseChip phase={wf.phase} />
+                  <AutonomousBadge autonomous={wf.autonomous} />
                   <span className="pill wf-ns-badge">{wf.namespace}</span>
                   {wf.taskQueue && wf.taskQueue !== wf.namespace && <span className="pill wf-queue">{wf.taskQueue}</span>}
                   {agentByWorkflow[wf.workflowId] && (

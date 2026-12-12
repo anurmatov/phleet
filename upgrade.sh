@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
 # Fleet — Upgrade script
-# Rebuilds all Docker images, regenerates docker-compose.yml, and restarts services.
+# Stages a release, prepares its Docker images, and restarts the existing install.
 # Unlike setup.sh, this skips all prompts, credential copying, and first-time setup.
 #
-# Usage: ./upgrade.sh [--no-cache] [--skip-restart]
+# Usage: ./upgrade.sh [--version vX.Y.Z] [--build] [--no-cache] [--skip-restart]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FLEET_BASE_DIR="$SCRIPT_DIR/fleet"
+# The verified target script runs from a staged tree; state stays at the installed path.
+APPLY_TAG=""
+SOURCE_REF=..
+if [[ "${1:-}" == --apply-release ]]; then
+  APPLY_TAG="$2"
+  FLEET_BASE_DIR="$3"
+  release_dir="${SCRIPT_DIR%/source}"
+  SOURCE_REF="./releases/${release_dir##*/}/source"
+  shift 3
+fi
 ENV_FILE="$FLEET_BASE_DIR/.env"
 
 # Compose lets a value exported in the invoking shell win over the same name in
@@ -55,22 +65,33 @@ unset FLEET_SHARE_STORE FLEET_SHARE_SEAWEEDFS_SIGNING_KEY
 source "$SCRIPT_DIR/scripts/lib/comms-profiles.sh"
 source "$SCRIPT_DIR/scripts/lib/share-store.sh"
 source "$SCRIPT_DIR/scripts/lib/qdrant-upgrade.sh"
+source "$SCRIPT_DIR/scripts/lib/release-images.sh"
 
 COMPOSE_EXAMPLE="$SCRIPT_DIR/docker-compose.example.yml"
 COMPOSE_FILE="$FLEET_BASE_DIR/docker-compose.yml"
 COMPOSE_PROJECT="fleet"
 
 # ── Flags ────────────────────────────────────────────────────────────────────
-NO_CACHE=""
+BUILD=false
+NO_CACHE=()
 SKIP_RESTART=false
-
-for arg in "$@"; do
+VERSION=""
+PASSTHROUGH=()
+while [[ "$#" -gt 0 ]]; do
+  arg="$1"; shift
   case "$arg" in
-    --no-cache)     NO_CACHE="--no-cache" ;;
+    --version)      [[ -n "${1:-}" ]] || { echo '--version requires a tag' >&2; exit 1; }
+                    VERSION="$1"; shift; continue ;;
+    --build)        BUILD=true ;;
+    --no-cache)     NO_CACHE=(--no-cache) ;;
     --skip-restart) SKIP_RESTART=true ;;
-    *) echo "Unknown flag: $arg. Valid flags: --no-cache --skip-restart"; exit 1 ;;
+    *) echo "Unknown flag: $arg. Valid flags: --version, --build, --no-cache, --skip-restart" >&2; exit 1 ;;
   esac
+  PASSTHROUGH+=("$arg")
 done
+if [[ "${#NO_CACHE[@]}" -gt 0 ]] && ! $BUILD; then
+  echo '--no-cache requires --build' >&2; exit 1
+fi
 
 # ── Colors ───────────────────────────────────────────────────────────────────
 GREEN='\033[0;32m'
@@ -89,6 +110,27 @@ if [[ ! -f "$ENV_FILE" ]]; then
   fail "No .env found at $ENV_FILE — run ./setup.sh first for initial setup."
   exit 1
 fi
+
+# With no version, --build is the checkout/developer path. Otherwise use tagged source,
+# including for a named local build. Do not change the installed source or runtime state here.
+if [[ -z "$APPLY_TAG" ]] && { [[ -n "$VERSION" ]] || ! $BUILD; }; then
+  source "$SCRIPT_DIR/install.sh"
+  tag=$(phleet_release_tag "$VERSION")
+  mkdir -p "$FLEET_BASE_DIR/releases"
+  staging=$(mktemp -d "$FLEET_BASE_DIR/releases/$tag.XXXXXX")
+  if ! phleet_fetch_release "$tag" "$staging"; then
+    rm -rf -- "$staging"
+    fail "Could not verify release $tag; running services were not changed."
+    exit 1
+  fi
+  rm -- "$staging/SHA256SUMS" "$staging/phleet-$tag.tar.gz"
+  # Keep the verified tree: Compose init bind mounts still reference it after exit.
+  exec bash "$staging/source/upgrade.sh" --apply-release "$tag" "$FLEET_BASE_DIR" "${PASSTHROUGH[@]}"
+fi
+IMAGE_TAG=""
+$BUILD || IMAGE_TAG="$APPLY_TAG"
+# Every image is made local before anything is stopped (below), so `up` never fetches one.
+UP_PULL_ARGS=(--pull never)
 
 # Validate before edits, pulls, builds or lifecycle changes. Never mint a replacement key here.
 if ! FLEET_ENV_FILE="$ENV_FILE" bash "$SCRIPT_DIR/scripts/mint-identity-token.sh" --check-key >/dev/null 2>&1; then
@@ -131,7 +173,7 @@ sed -i.bak '/^FLEET_AGENT_IDENTITY_ENFORCE=/d' "$ENV_FILE" && rm -f "$ENV_FILE.b
 add_missing_env_var FLEET_SECRETS_ENABLED false
 
 # ── Stop services ────────────────────────────────────────────────────────────
-section "[1/4] Stopping services..."
+section "[1/3] Preparing images and checking the upgrade..."
 # Resolved BEFORE any lifecycle operation. Building the flag after shutdown meant `down` ran
 # without the profile, so a running fleet-comms was never stopped — and disabling the service left
 # it running indefinitely. The volume is preserved either way: `down` without -v keeps it.
@@ -168,15 +210,7 @@ media_backup_default=./media-backup
 if [[ -f "$COMPOSE_FILE" ]] && grep -Fq '${FLEET_COMMS_MEDIA_BACKUP_DIR:-./fleet/media-backup}:/var/backups/fleet-media' "$COMPOSE_FILE"; then
   media_backup_default=./fleet/media-backup
 fi
-sed -E \
-  -e 's|^(      context: )\.$|\1..|' \
-  -e 's|^(      context: )\./whisper$|\1../whisper|' \
-  -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' \
-  -e 's|\./deploy/comms-mysql-init:|../deploy/comms-mysql-init:|' \
-  -e 's|\./deploy/comms-minio-init:|../deploy/comms-minio-init:|' \
-  -e 's|\./deploy/fleet-share:|../deploy/fleet-share:|' \
-  -e "s|:-\./fleet/media-backup}|:-${media_backup_default}}|" \
-  "$COMPOSE_EXAMPLE" > "$COMPOSE_NEXT"
+phleet_render_compose "$COMPOSE_EXAMPLE" "$SOURCE_REF" "$IMAGE_TAG" "$media_backup_default" > "$COMPOSE_NEXT"
 case "$MEDIA_STORE" in
   seaweedfs)
     (cd "$FLEET_BASE_DIR" && docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_NEXT" --env-file .env --profile comms-media-seaweedfs pull comms-seaweedfs) \
@@ -216,6 +250,14 @@ case "$SHARE_STORE" in
     ;;
 esac
 
+if $BUILD; then
+  phleet_build_images "$SCRIPT_DIR" "$COMMS_ENABLED" "$SECRETS_ENABLED" "${NO_CACHE[@]}"
+fi
+# Every image the next start uses, third-party ones included (Qdrant, MySQL, ...), is local before
+# `down`: a failed pull leaves the running stack as it was. Built images are found, not pulled.
+phleet_pull_images "$FLEET_BASE_DIR" "$COMPOSE_PROJECT" "$COMPOSE_NEXT" "$IMAGE_TAG" "${COMMS_PROFILE_ARGS[@]}" \
+  || { fail "Could not make every image local${IMAGE_TAG:+ for release $IMAGE_TAG}; running services were not changed."; exit 1; }
+
 if docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" ps --quiet 2>/dev/null | head -1 | grep -q .; then
   # `--profile comms` on down too, so an enabled service is actually stopped. When disabling, the
   # explicit stop below catches a service the profile no longer selects.
@@ -226,7 +268,7 @@ else
 fi
 
 # ── Regenerate docker-compose.yml ────────────────────────────────────────────
-section "[2/4] Regenerating docker-compose.yml..."
+section "[2/3] Regenerating docker-compose.yml..."
 mv "$COMPOSE_NEXT" "$COMPOSE_FILE"
 ok "Generated $COMPOSE_FILE"
 
@@ -243,47 +285,8 @@ if [[ ${#remove_comms_services[@]} -gt 0 ]]; then
     rm -sf "${remove_comms_services[@]}")
 fi
 
-# ── Build images ─────────────────────────────────────────────────────────────
-section "[3/4] Building Docker images..."
-
-build_image() {
-  local tag="$1" dockerfile="$2" context="$3" extra_args="${4:-}"
-  echo -n "  Building $tag ... "
-  local tmplog
-  tmplog=$(mktemp)
-  # shellcheck disable=SC2086
-  if docker build -f "$dockerfile" $NO_CACHE $extra_args -t "$tag" "$context" >"$tmplog" 2>&1; then
-    ok "done"
-  else
-    echo
-    fail "Failed to build $tag — last 30 lines:"
-    tail -30 "$tmplog"; rm -f "$tmplog"; exit 1
-  fi
-  rm -f "$tmplog"
-}
-
-build_image "fleet:agent"           "$SCRIPT_DIR/Dockerfile"                        "$SCRIPT_DIR"
-build_image "fleet:orchestrator"    "$SCRIPT_DIR/src/Fleet.Orchestrator/Dockerfile" "$SCRIPT_DIR"
-build_image "fleet:bridge"          "$SCRIPT_DIR/src/Fleet.Bridge/Dockerfile"       "$SCRIPT_DIR"
-build_image "fleet:memory"          "$SCRIPT_DIR/src/Fleet.Memory/Dockerfile"       "$SCRIPT_DIR"
-build_image "fleet:temporal-bridge" "$SCRIPT_DIR/Dockerfile.temporal"               "$SCRIPT_DIR"
-build_image "fleet:telegram"        "$SCRIPT_DIR/src/Fleet.Telegram/Dockerfile"     "$SCRIPT_DIR"
-# No build arguments: the dashboard holds no token. A browser signs in at runtime.
-build_image "fleet:dashboard"       "$SCRIPT_DIR/src/fleet-dashboard/Dockerfile"    "$SCRIPT_DIR"
-
-# Only when the user opted in. Someone who never enabled Fleet.Comms should not pay its build
-# time on every upgrade, and an image built for a service that never starts is pure cost.
-if [[ "$COMMS_ENABLED" == "true" ]]; then
-  build_image "fleet:comms"         "$SCRIPT_DIR/src/Fleet.Comms/Dockerfile"        "$SCRIPT_DIR"
-fi
-if [[ "$SECRETS_ENABLED" == "true" ]]; then
-  build_image "fleet:secrets"       "$SCRIPT_DIR/src/Fleet.SecretProxy/Dockerfile"  "$SCRIPT_DIR"
-fi
-
-ok "All images built"
-
 # ── Restart services ─────────────────────────────────────────────────────────
-section "[4/4] Starting services..."
+section "[3/3] Starting services..."
 
 if $SKIP_RESTART; then
   warn "Skipping restart (--skip-restart)"
@@ -365,7 +368,7 @@ else
     chmod 700 "$FLEET_BASE_DIR/secret-proxy" "$FLEET_BASE_DIR/secret-proxy/state" "$FLEET_BASE_DIR/secret-proxy/ca" 2>/dev/null || true
   fi
 
-  (cd "$FLEET_BASE_DIR" && docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" --env-file .env "${COMMS_PROFILE_ARGS[@]}" up -d)
+  (cd "$FLEET_BASE_DIR" && docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" --env-file .env "${COMMS_PROFILE_ARGS[@]}" up -d "${UP_PULL_ARGS[@]}")
   ok "Services started"
 
   if [[ "$SECRETS_ENABLED" == "true" ]]; then

@@ -468,10 +468,10 @@ untouched.
 
 ## Upgrades
 
-`./upgrade.sh` runs `docker compose down`, regenerates the compose file from the example, rebuilds
-and restarts. `fleet:comms` is rebuilt only when `FLEET_COMMS_ENABLED=true`. The profile is resolved
-before shutdown, so disabling the service actually stops it. On an enabled upgrade the script waits
-for the container to report healthy before declaring success.
+`./upgrade.sh` prepares release images before stopping services and regenerates Compose from
+the selected release. With `--build`, the Comms image is built only when
+`FLEET_COMMS_ENABLED=true`. The profile is resolved before shutdown, so disabling the service
+actually stops it. On an enabled upgrade the script waits for Comms to report healthy.
 
 ## Troubleshooting
 

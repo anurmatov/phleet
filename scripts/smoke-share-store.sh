@@ -37,7 +37,7 @@ printf 'FLEET_BASE_DIR=%s\nMINIO_ACCESS_KEY=%s\nMINIO_SECRET_KEY=%s\nFLEET_SHARE
 
 # S1: what a fresh install starts needs no minio/* image; the store is the pinned image on loopback.
 images=$(compose config --images)
-! printf '%s\n' "$images" | grep -q '^minio/'
+if printf '%s\n' "$images" | grep -q '^minio/'; then echo "minio/* image selected: $images" >&2; exit 1; fi
 compose config --format json | python3 -c '
 import json, sys
 s = json.load(sys.stdin)["services"]

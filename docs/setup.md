@@ -17,12 +17,20 @@ The short version is in the [README](../README.md#quickstart). This page is the 
 ## 2. Run the setup wizard
 
 ```bash
-git clone https://github.com/anurmatov/phleet.git
+curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash
 cd phleet
-./setup.sh
 ```
 
-`setup.sh` prompts for the tokens and GitHub App details as it runs — keep this page open while it asks. It creates a `./fleet/` subdirectory next to the repo and puts all runtime state there: `.env`, `seed.json`, generated `docker-compose.yml`, `workspaces/`, `memories/`, credentials, MinIO, and MySQL backups. The whole dir is gitignored — to fully reset, stop containers and `rm -rf fleet/`.
+The installer needs Bash, curl, jq, and an interactive terminal. It verifies
+the source archive and runs the tagged setup wizard with matching prebuilt
+images. Add `-s -- --version v0.1.0` after `bash` to select a release. Add
+`--build` after `--` to build locally. From a source checkout, use
+`./setup.sh --build` instead.
+
+The wizard keeps runtime state under `./fleet/`, including configuration,
+workspaces, credentials, and generated Compose. If tagged setup fails after
+extraction, retry from `./phleet` with `./setup.sh --version <same-tag>`
+(and `--build` if selected).
 
 ## 3. Open the dashboard
 
@@ -84,13 +92,21 @@ Agents share files, and `send_message` reads them, through an S3-compatible stor
   keys. `telegram-media` objects expire after 7 days. The port is published on `127.0.0.1` only.
 - An existing MinIO host keeps exactly the access it had, including MinIO's anonymous upload to `share`.
 
-## Upgrade after pulling new code
+## Upgrade Phleet
 
 ```bash
-./upgrade.sh              # rebuild all images + restart
-./upgrade.sh --no-cache   # force clean rebuild (no Docker layer cache)
+./upgrade.sh                       # latest published stable release
+./upgrade.sh --version v0.1.0      # select a release
+./upgrade.sh --version v0.1.0 --build
+./upgrade.sh --build --no-cache    # rebuild the current source checkout
 ```
 
-`upgrade.sh` skips all prompts — it stops services, regenerates `docker-compose.yml`, rebuilds every image, and restarts. Use it after `git pull` instead of re-running the full `setup.sh`.
+The upgrader verifies the selected release and prepares its images before
+stopping services. It uses the same state directory, Compose project, and
+volumes. Keep `fleet/releases/` with the installation: the active Compose
+file references init scripts from the selected bundle. Existing agent containers
+are not recreated; explicitly reprovision an agent to use the new default
+image. Agents with an explicit image keep that override.
 
-Before upgrading an existing installation, check the [upgrade notes](upgrading/README.md).
+Check the [upgrade notes](upgrading/README.md) before upgrading an existing
+installation. See the [release checklist](releases.md) for publication.

@@ -1,0 +1,190 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+# Publish one release at a time, including any updates to :latest.
+concurrency:
+  group: phleet-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      components: ${{ steps.plan.outputs.components }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          source install.sh
+          source scripts/lib/release-images.sh
+          phleet_tag_valid "$TAG" || { echo "Not a release tag: $TAG" >&2; exit 1; }
+          # Fail closed on lookup errors, not just an existing release.
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<<"$published"; then
+            echo "Release $TAG already exists; do not overwrite it." >&2
+            exit 1
+          fi
+          echo "components=$(phleet_images | cut -d' ' -f1 | jq -Rsc 'split("\n")[:-1]')" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        component: ${{ fromJSON(needs.prepare.outputs.components) }}
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build and push platform image by digest
+        env:
+          COMPONENT: ${{ matrix.component }}
+          ARCH: ${{ matrix.arch }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/release-images.sh
+          read -r component dockerfile context < <(phleet_images | grep "^$COMPONENT ")
+          image="${GITHUB_REPOSITORY,,}-$component"
+          revision=$(git rev-parse HEAD)
+          args=()
+          if [[ "$component" == memory ]]; then phleet_model .; fi
+          if [[ "$component" == agent ]]; then args+=(--build-arg "GIT_COMMIT=$revision"); fi
+          docker buildx build --platform "linux/$ARCH" -f "$dockerfile" \
+            --label "org.opencontainers.image.version=$TAG" \
+            --label "org.opencontainers.image.revision=$revision" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --provenance=false "${args[@]}" \
+            --output "type=image,name=ghcr.io/$image,push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file "$RUNNER_TEMP/build.json" "$context"
+          mkdir -p digests
+          jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/build.json" > "digests/$component-$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.component }}-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - name: Publish multi-arch indexes and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          source scripts/lib/release-images.sh
+
+          archive="phleet-$TAG.tar.gz"
+          git archive --format=tar HEAD | gzip -n > "$archive"
+          sha256sum "$archive" > SHA256SUMS
+          python3 scripts/release-notes.py "$TAG" > release-notes.md
+
+          : > image-digests.txt
+          while read -r component _; do
+            image="ghcr.io/${GITHUB_REPOSITORY,,}-$component"
+            amd64=$(cat "digests/$component-amd64")
+            arm64=$(cat "digests/$component-arm64")
+            docker buildx imagetools create -t "$image:$TAG" --metadata-file "$RUNNER_TEMP/index.json" \
+              "$image@$amd64" "$image@$arm64"
+            index=$(jq -er '."containerimage.descriptor".digest | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/index.json")
+            docker buildx imagetools inspect --raw "$image@$index" | jq -e \
+              '[.manifests[].platform | .os + "/" + .architecture] | sort == ["linux/amd64","linux/arm64"]'
+            printf '%s %s\n' "$image:$TAG" "$index" >> image-digests.txt
+          done < <(phleet_images)
+
+          flags=(--latest=false)
+          if [[ "$TAG" == *-* ]]; then
+            flags+=(--prerelease)
+          else
+            published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+            newest=$(printf '%s\n%s\n' "$TAG" "$published" | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | sort -V | tail -n1)
+            [[ "$TAG" != "$newest" ]] || flags=(--latest)
+          fi
+          # The release first: :latest moves only once the installer can select this version.
+          gh release create "$TAG" --verify-tag "${flags[@]}" --title "$TAG" --notes-file release-notes.md \
+            "$archive" SHA256SUMS image-digests.txt
+
+  # Separate so a failed promotion can be re-run alone ("Re-run failed jobs") without rebuilding or
+  # republishing: it moves :latest to the digests the published release records, and only while
+  # GitHub names this release the latest one.
+  promote-latest:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Move :latest to the published release's image indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" != *-* ]] || { echo "$TAG is a prerelease; :latest is not moved."; exit 0; }
+          # A stable release now exists, so the lookup must answer; an error fails the job.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$latest" != "$TAG" ]]; then
+            echo "$TAG is not the latest release ($latest); :latest is not moved."
+            exit 0
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern image-digests.txt --dir "$RUNNER_TEMP"
+          while read -r tagged digest; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Bad digest for $tagged" >&2; exit 1; }
+            image="${tagged%:*}"
+            docker buildx imagetools create -t "$image:latest" "$image@$digest"
+          done < "$RUNNER_TEMP/image-digests.txt"

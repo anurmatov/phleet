@@ -26,4 +26,6 @@ public sealed record WorkflowSummary(
     string? ParentRunId = null,
     // The run that waits for this one (its input's WaiterWorkflowId): a driver that started it
     // through the start tool, which Temporal does not record as a parent.
-    string? WaiterWorkflowId = null);
+    string? WaiterWorkflowId = null,
+    // True when the run was started with Autonomous=true or switched via go-autonomous (#684).
+    bool Autonomous = false);

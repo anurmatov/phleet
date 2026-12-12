@@ -54,3 +54,11 @@ test('only the ended decisions are dropped', () => {
   assert.equal(sentDecision(next, wf({ workflowId: 'wf-2' })), 'Reject')
   assert.equal(Object.keys(next).length, 1)
 })
+
+test('a decision sent before switching autonomous mode is cleared once autonomous becomes true', () => {
+  const nonAuto = wf({ phase: 'implementing', autonomous: false })
+  const sent = withDecision({}, nonAuto, 'Go Autonomous')
+  assert.equal(sentDecision(sent, nonAuto), 'Go Autonomous')
+  assert.equal(sentDecision(sent, wf({ phase: 'implementing', autonomous: true })), null)
+  assert.deepEqual(pruneDecisions(sent, [wf({ phase: 'implementing', autonomous: true })]), {})
+})

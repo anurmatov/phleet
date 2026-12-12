@@ -3,10 +3,15 @@ using System.Text.Json;
 using Fleet.Temporal.Engine;
 using Fleet.Temporal.Models;
 using Temporalio.Activities;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Api.OperatorService.V1;
 using Temporalio.Client;
+using Temporalio.Common;
+using Temporalio.Converters;
 using Temporalio.Exceptions;
 using Temporalio.Testing;
 using Temporalio.Worker;
+using Temporalio.Workflows;
 
 namespace Fleet.Temporal.Tests.Engine;
 
@@ -85,10 +90,29 @@ public sealed class AutonomousModeTests
         },
     };
 
+    private static async Task RegisterAutonomousAttributeAsync(WorkflowEnvironment env)
+    {
+        await env.Client.Connection.OperatorService.AddSearchAttributesAsync(new AddSearchAttributesRequest
+        {
+            Namespace = env.Client.Options.Namespace,
+            SearchAttributes = { [UniversalWorkflow.AutonomousAttribute] = IndexedValueType.Keyword },
+        });
+    }
+
+    private static List<string> AutonomousUpserts(WorkflowHistory history) =>
+        history.Events
+            .Where(e => e.EventType == EventType.UpsertWorkflowSearchAttributes
+                && e.UpsertWorkflowSearchAttributesEventAttributes.SearchAttributes.IndexedFields
+                    .ContainsKey(UniversalWorkflow.AutonomousAttribute))
+            .Select(e => DataConverter.Default.PayloadConverter.ToValue<string>(
+                e.UpsertWorkflowSearchAttributesEventAttributes.SearchAttributes.IndexedFields[UniversalWorkflow.AutonomousAttribute]))
+            .ToList();
+
     [Fact]
     public async Task StartWithAutonomousTrue_AutoApprovesAllDeliveryGatesWithoutNotifying()
     {
         await using var env = await WorkflowEnvironment.StartTimeSkippingAsync();
+        await RegisterAutonomousAttributeAsync(env);
         var acts = new StubActivities(new() { ["test-delivery"] = TwoGateDeliveryDefinition() });
 
         using var worker = new TemporalWorker(
@@ -108,12 +132,16 @@ public sealed class AutonomousModeTests
             Assert.Equal("approved|approved|match|true", result);
             Assert.Empty(acts.DelegateSteps);
         });
+
+        var history = await env.Client.GetWorkflowHandle("auto-start-1").FetchHistoryAsync();
+        Assert.Equal(["true"], AutonomousUpserts(history));
     }
 
     [Fact]
     public async Task GoAutonomousMidFlight_WakesParkedGateAndAutoApprovesRemainingGates()
     {
         await using var env = await WorkflowEnvironment.StartTimeSkippingAsync();
+        await RegisterAutonomousAttributeAsync(env);
         var acts = new StubActivities(new() { ["test-delivery"] = TwoGateDeliveryDefinition() });
 
         using var worker = new TemporalWorker(
@@ -136,6 +164,10 @@ public sealed class AutonomousModeTests
 
             Assert.Contains("notify_design_gate", acts.DelegateSteps);
 
+            // Not autonomous yet before the signal.
+            var beforeSignal = await handle.FetchHistoryAsync();
+            Assert.Empty(AutonomousUpserts(beforeSignal));
+
             // Switch to autonomous mid-flight: wakes design_gate AND skips merge_gate notification.
             await handle.SignalAsync(GateSignal.GoAutonomous, [JsonSerializer.SerializeToElement(new { Autonomous = true })]);
 
@@ -143,6 +175,9 @@ public sealed class AutonomousModeTests
             Assert.Equal("approved|approved|match|true", result);
             Assert.DoesNotContain("notify_merge_gate", acts.DelegateSteps);
         });
+
+        var history = await env.Client.GetWorkflowHandle("midflight-1").FetchHistoryAsync();
+        Assert.Equal(["true"], AutonomousUpserts(history));
     }
 
     [Fact]
@@ -203,6 +238,7 @@ public sealed class AutonomousModeTests
         };
 
         await using var env = await WorkflowEnvironment.StartTimeSkippingAsync();
+        await RegisterAutonomousAttributeAsync(env);
         var acts = new StubActivities(new()
         {
             ["test-parent-pipeline"] = parentDef,
@@ -306,4 +342,104 @@ public sealed class AutonomousModeTests
     [InlineData("UwePrImplementationWorkflow")]
     public void CanonicalDeliverySeeds_ParseAndValidateCleanly(string name) =>
         SeedHarness.Parse(name);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PrePatchAutonomousHistory_ReplaysCleanlyAgainstCurrentEngine(bool startAutonomous)
+    {
+        await using var env = await WorkflowEnvironment.StartTimeSkippingAsync();
+        var acts = new StubActivities(new() { ["test-delivery"] = TwoGateDeliveryDefinition() });
+        var workflowId = $"legacy-auto-{startAutonomous}-{Guid.NewGuid():N}";
+
+        using var legacyWorker = new TemporalWorker(
+            env.Client,
+            new TemporalWorkerOptions("test")
+                .AddAllActivities(acts)
+                .AddWorkflow<PreAutonomousAttrWorkflowDouble>());
+
+        await legacyWorker.ExecuteAsync(async () =>
+        {
+            var input = startAutonomous
+                ? JsonSerializer.SerializeToElement(new { Autonomous = true })
+                : JsonSerializer.SerializeToElement(new { });
+            var handle = await env.Client.StartWorkflowAsync(
+                "test-delivery",
+                [input],
+                new WorkflowOptions(id: workflowId, taskQueue: "test"));
+
+            if (!startAutonomous)
+            {
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+                while (!acts.DelegateSteps.Contains("notify_design_gate") && DateTime.UtcNow < deadline)
+                    await Task.Delay(50);
+                await handle.SignalAsync(GateSignal.GoAutonomous, [JsonSerializer.SerializeToElement(new { Autonomous = true })]);
+            }
+
+            var result = await handle.GetResultAsync<string>();
+            Assert.Equal("approved|approved|match|true", result);
+        });
+
+        var history = await env.Client.GetWorkflowHandle(workflowId).FetchHistoryAsync();
+        Assert.Empty(AutonomousUpserts(history));
+
+        // Replaying a pre-#684 autonomous history against the current UniversalWorkflow must not diverge.
+        var replayer = new WorkflowReplayer(
+            new WorkflowReplayerOptions().AddWorkflow<UniversalWorkflow>());
+        await replayer.ReplayWorkflowAsync(history);
+    }
+}
+
+/// <summary>
+/// Minimal pre-#684 double of <see cref="UniversalWorkflow"/> for <c>TwoGateDeliveryDefinition</c>:
+/// evaluates <see cref="UniversalWorkflow.SignalBufferPatchId"/> but never calls
+/// <see cref="UniversalWorkflow.AutonomousSearchAttributePatchId"/> and never upserts
+/// <see cref="UniversalWorkflow.AutonomousAttribute"/>.
+/// </summary>
+[Workflow(Dynamic = true)]
+internal sealed class PreAutonomousAttrWorkflowDouble
+{
+    private bool _autonomous;
+    private TaskCompletionSource<JsonElement>? _designWaiter;
+
+    [WorkflowRun]
+    public async Task<object?> RunAsync(IRawValue[] args)
+    {
+        var input = args.Length > 0 ? Workflow.PayloadConverter.ToValue<JsonElement>(args[0]) : default;
+        if (input.ValueKind == JsonValueKind.Object && input.TryGetProperty("Autonomous", out var a) && a.ValueKind == JsonValueKind.True)
+            _autonomous = true;
+
+        _ = await Workflow.ExecuteActivityAsync<WorkflowDefinitionModel>(
+            "LoadWorkflowDefinition", [Workflow.Info.WorkflowType],
+            new ActivityOptions { StartToCloseTimeout = TimeSpan.FromSeconds(30) });
+
+        _ = await Workflow.ExecuteActivityAsync<JsonElement>(
+            "LoadWorkflowConfig", Array.Empty<object?>(),
+            new ActivityOptions { StartToCloseTimeout = TimeSpan.FromSeconds(10) });
+
+        _ = Workflow.Patched(UniversalWorkflow.SignalBufferPatchId);
+
+        if (!_autonomous)
+        {
+            _designWaiter = new TaskCompletionSource<JsonElement>();
+            await Workflow.ExecuteActivityAsync<AgentTaskResult>(
+                "DelegateToAgent",
+                new object?[] { "agent1", "Please approve design", $"{Workflow.Info.WorkflowId}/notify_design_gate", false, 0 },
+                new ActivityOptions { StartToCloseTimeout = TimeSpan.FromMinutes(10) });
+            await _designWaiter.Task;
+        }
+
+        return "approved|approved|match|true";
+    }
+
+    [WorkflowSignal(Dynamic = true)]
+    public Task HandleSignalAsync(string signalName, IRawValue[] args)
+    {
+        if (GateSignal.IsGoAutonomous(signalName))
+        {
+            _autonomous = true;
+            _designWaiter?.TrySetResult(JsonSerializer.SerializeToElement(new { Decision = "approved", Autonomous = true }));
+        }
+        return Task.CompletedTask;
+    }
 }

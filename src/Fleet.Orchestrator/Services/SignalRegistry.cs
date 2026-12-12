@@ -20,14 +20,23 @@ public static class SignalRegistry
     /// Defines a signal that can be sent to a workflow.
     /// ValidPhases: if non-null, the signal button is only shown when the workflow's Phase
     /// search attribute matches one of the listed values. Null means always show.
+    /// IsHumanGate: true for real human approval/input gates; false for optional control signals
+    /// such as <c>go-autonomous</c> that should not count as waiting for a human (#684).
     /// </summary>
-    public record SignalDef(string Name, string Label, SignalButton[] Buttons, string[]? ValidPhases = null, string? BindAttribute = null);
+    public record SignalDef(
+        string Name,
+        string Label,
+        SignalButton[] Buttons,
+        string[]? ValidPhases = null,
+        string? BindAttribute = null,
+        bool IsHumanGate = true);
 
     private static readonly SignalDef GoAutonomousSignal = new(
         GateSignal.GoAutonomous,
         "autonomous mode",
         [new SignalButton("Go Autonomous", """{"Autonomous":true}""")],
-        ValidPhases: null);
+        ValidPhases: null,
+        IsHumanGate: false);
 
     private static readonly Dictionary<string, SignalDef[]> _registry =
         new(StringComparer.OrdinalIgnoreCase)

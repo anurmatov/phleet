@@ -67,6 +67,7 @@ public sealed class TemporalPollerService(
                             string? docPrs = null;
                             string? phase = null;
                             string? gateRef = null;
+                            var autonomous = false;
                             try
                             {
                                 var attrs = wf.TypedSearchAttributes;
@@ -82,6 +83,8 @@ public sealed class TemporalPollerService(
                                     phase = phv;
                                 if (attrs.TryGetValue(SearchAttributeKey.CreateKeyword("GateRef"), out var grv))
                                     gateRef = grv;
+                                if (attrs.TryGetValue(SearchAttributeKey.CreateKeyword("Autonomous"), out var av))
+                                    autonomous = string.Equals(av, "true", StringComparison.OrdinalIgnoreCase);
                             }
                             catch
                             {
@@ -103,7 +106,8 @@ public sealed class TemporalPollerService(
                                 Phase:        phase,
                                 GateRef:      gateRef,
                                 ParentWorkflowId: wf.ParentId,
-                                ParentRunId:      wf.ParentRunId));
+                                ParentRunId:      wf.ParentRunId,
+                                Autonomous:       autonomous));
                         }
                         covered.Add(ns);
                     }

@@ -4,6 +4,7 @@ import type { KeyedTimers } from '../reconnect'
 import { apiFetch, apiGet, apiSend, errorMessage } from '../utils'
 import { buildSignalRequest, signalErrorMessage } from '../signalRequest'
 import { pruneDecisions, sentDecision, withDecision, withoutDecision, type SentDecisions } from '../sentDecisions'
+import { getAvailableSignals, isAwaitingDecision, wfStatusClass } from '../workflowSignals'
 import { useKeyedStatus } from './useKeyedStatus'
 
 // What can be done to a running workflow, wherever its row is drawn: the Agents page and the
@@ -22,13 +23,7 @@ export function signalConfirmKey(wf: WorkflowSummary, sigName: string, btnLabel:
   return `${signalKey(wf)}|${sigName}|${btnLabel}`
 }
 
-export function wfStatusClass(wf: WorkflowSummary, signalDefs: SignalDef[]): string {
-  const s = wf.status
-  if (s === 'TimedOut' || s === 'Canceled' || s === 'Terminated' || s === 'Completed' || s === 'Failed') return 'wf-row-muted'
-  if (s === 'Running' && signalDefs.length > 0) return 'wf-row-signal-waiting'
-  if (s === 'Running') return 'wf-row-running'
-  return ''
-}
+export { wfStatusClass }
 
 const UNCERTAIN_ANSWER = 'Answer delivery is uncertain. Refresh this exact run before retrying.'
 const ACTION_DONE: Record<WorkflowAction, string> = { cancel: 'Cancel sent', restart: 'Restarted', terminate: 'Terminated' }
@@ -91,13 +86,11 @@ export function useWorkflowActions(timers: KeyedTimers, signalRegistry: Record<s
   const [expandedEvents, setExpandedEvents] = useState<Set<number>>(new Set())
 
   function getSignalDefs(wf: WorkflowSummary): SignalDef[] {
-    const defs = signalRegistry[wf.workflowType] ?? []
-    if (!wf.phase) return []
-    return defs.filter(sig => !sig.validPhases || sig.validPhases.includes(wf.phase!))
+    return getAvailableSignals(wf, signalRegistry)
   }
 
   function decisionSent(wf: WorkflowSummary): string | null { return sentDecision(sent, wf) }
-  function awaitsDecision(wf: WorkflowSummary): boolean { return getSignalDefs(wf).length > 0 && decisionSent(wf) === null }
+  function awaitsDecision(wf: WorkflowSummary): boolean { return isAwaitingDecision(wf, signalRegistry, decisionSent(wf)) }
   function sendAgain(wf: WorkflowSummary) { setSent(prev => withoutDecision(prev, wf)) }
 
   function wfActionState(wf: WorkflowSummary): WfActionState { return actions.states[wfKey(wf)] ?? 'idle' }

@@ -78,6 +78,8 @@ export interface WorkflowSummary {
   parentRunId?: string | null
   /** The run that waits for this one: a driver that started it without being its Temporal parent. */
   waiterWorkflowId?: string | null
+  /** True when the run is in autonomous mode (started with Autonomous=true or switched via go-autonomous). */
+  autonomous?: boolean
 }
 
 export interface WorkflowEvent {
@@ -103,6 +105,8 @@ export interface SignalDef {
   label: string
   buttons: SignalButton[]
   validPhases: string[] | null
+  /** False for optional control signals (e.g. go-autonomous) that do not mean waiting for a human. */
+  isHumanGate?: boolean
 }
 
 export interface SignalModalState {

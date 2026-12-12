@@ -1,4 +1,7 @@
-import { defineConfig } from 'vitepress'
+import { defineConfig, type HeadConfig } from 'vitepress'
+
+const hostname = 'https://phleet.org'
+const image = `${hostname}/og-card.png`
 
 export default defineConfig({
   title: 'Phleet',
@@ -6,6 +9,7 @@ export default defineConfig({
   outDir: './dist',
   srcExclude: ['docs-index.md'],
   appearance: 'dark',
+  sitemap: { hostname },
   ignoreDeadLinks: [/^https?:\/\/localhost/],
 
   head: [
@@ -13,17 +17,42 @@ export default defineConfig({
     ['meta', { name: 'theme-color', content: '#0b0d10' }],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:site_name', content: 'Phleet' }],
-    ['meta', { property: 'og:title', content: 'Phleet — Self-hosted team of AI agents' }],
-    [
-      'meta',
-      {
-        property: 'og:description',
-        content: 'Run Claude, Codex, Gemini, and local models as Docker containers orchestrated with Temporal, RabbitMQ, and shared Qdrant memory.',
-      },
-    ],
-    ['meta', { property: 'og:url', content: 'https://phleet.org' }],
-    ['meta', { property: 'og:image', content: 'https://phleet.org/media/phleet-dashboard.png' }],
   ],
+
+  transformHead({ pageData, title, description }) {
+    const { relativePath, frontmatter } = pageData
+    const pathname = relativePath.replace(/(^|\/)index\.md$/, '$1').replace(/\.md$/, '.html')
+    const url = `${hostname}/${pathname}`
+    const summary = frontmatter.description || (pathname
+      ? `${pageData.title} — Phleet documentation for running a self-hosted team of AI agents.`
+      : description)
+    const head: HeadConfig[] = [
+      ['link', { rel: 'canonical', href: url }],
+      ['meta', { property: 'og:url', content: url }],
+      ['meta', { property: 'og:title', content: title }],
+      ['meta', { property: 'og:description', content: summary }],
+      ['meta', { property: 'og:image', content: image }],
+      ['meta', { property: 'og:image:width', content: '1280' }],
+      ['meta', { property: 'og:image:height', content: '640' }],
+      ['meta', { property: 'og:image:alt', content: 'Phleet — Self-hosted team of AI agents' }],
+      ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
+      ['meta', { name: 'twitter:title', content: title }],
+      ['meta', { name: 'twitter:description', content: summary }],
+      ['meta', { name: 'twitter:image', content: image }],
+    ]
+    if (!pathname) {
+      head.push(['script', { type: 'application/ld+json' }, JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'SoftwareApplication',
+        name: 'Phleet',
+        url,
+        description: summary,
+        image,
+        operatingSystem: 'Linux, macOS, Windows',
+      }).replace(/</g, '\\u003c')])
+    }
+    return head
+  },
 
   themeConfig: {
     logo: {

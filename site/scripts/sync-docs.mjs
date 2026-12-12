@@ -186,7 +186,10 @@ export function syncSite(repoRoot = REPO_ROOT, siteDir = SITE_DIR) {
   if (fs.existsSync(repoAssetsDir)) {
     for (const item of fs.readdirSync(repoAssetsDir, { withFileTypes: true })) {
       if (item.isFile()) {
-        fs.copyFileSync(path.join(repoAssetsDir, item.name), path.join(outMediaDir, item.name))
+        const dest = item.name === 'phleet-social-preview.png'
+          ? path.join(outPublicDir, 'og-card.png')
+          : path.join(outMediaDir, item.name)
+        fs.copyFileSync(path.join(repoAssetsDir, item.name), dest)
       }
     }
   }
@@ -194,6 +197,8 @@ export function syncSite(repoRoot = REPO_ROOT, siteDir = SITE_DIR) {
   if (fs.existsSync(faviconSrc)) {
     fs.copyFileSync(faviconSrc, path.join(outPublicDir, 'favicon.svg'))
   }
+
+  fs.writeFileSync(path.join(outPublicDir, 'robots.txt'), 'User-agent: *\nAllow: /\nSitemap: https://phleet.org/sitemap.xml\n')
 
   // 2. Copy curated docs landing overview page.
   const docsIndexSrc = path.join(siteDir, 'docs-index.md')

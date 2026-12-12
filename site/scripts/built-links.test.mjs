@@ -28,3 +28,58 @@ test('llms.txt URLs resolve to HTML files on a plain static host', () => {
     assert.ok(fs.statSync(path.join(dist, target), { throwIfNoEntry: false })?.isFile(), `No static file for ${href}`)
   }
 })
+
+test('site publishes the approved social card, sitemap, and robots.txt', () => {
+  const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
+  const card = fs.readFileSync(path.join(SITE_DIR, 'dist', 'og-card.png'))
+  assert.deepEqual(card, fs.readFileSync(new URL('../../.github/assets/phleet-social-preview.png', import.meta.url)))
+  assert.equal(card.readUInt32BE(16), 1280)
+  assert.equal(card.readUInt32BE(20), 640)
+
+  const sitemap = read('sitemap.xml')
+  for (const page of ['/', '/docs/', '/docs/setup.html', '/docs/providers/']) {
+    assert.ok(sitemap.includes(`<loc>https://phleet.org${page}</loc>`), `Missing ${page} in sitemap`)
+  }
+  assert.equal(read('robots.txt'), 'User-agent: *\nAllow: /\nSitemap: https://phleet.org/sitemap.xml\n')
+})
+
+test('homepage and setup have distinct canonical URLs, titles, and descriptions', () => {
+  const tags = []
+  for (const [file, pathname] of [['index.html', '/'], ['docs/setup.html', '/docs/setup.html']]) {
+    const html = fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8').split('</head>')[0]
+    const url = `https://phleet.org${pathname}`
+    const image = 'https://phleet.org/og-card.png'
+    const canonical = Array.from(html.matchAll(/<link rel="canonical" href="([^"]+)">/g), m => m[1])
+    const meta = (attribute, key) => {
+      const values = Array.from(html.matchAll(new RegExp(`<meta ${attribute}="${key}" content="([^"]+)">`, 'g')), m => m[1])
+      assert.equal(values.length, 1, `${file} must have exactly one ${key} tag`)
+      return values[0]
+    }
+    const og = key => meta('property', `og:${key}`)
+    const twitter = key => meta('name', `twitter:${key}`)
+
+    assert.deepEqual(canonical, [url])
+    assert.equal(og('url'), url)
+    assert.equal(og('image'), image)
+    assert.equal(og('image:width'), '1280')
+    assert.equal(og('image:height'), '640')
+    assert.ok(og('image:alt').includes('Phleet'))
+    assert.equal(twitter('card'), 'summary_large_image')
+    assert.equal(twitter('image'), image)
+    const title = og('title')
+    const description = og('description')
+    assert.equal(twitter('title'), title)
+    assert.equal(twitter('description'), description)
+    tags.push({ title, description })
+
+    const schema = html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)
+    if (pathname === '/') {
+      assert.equal(JSON.parse(schema[1])['@type'], 'SoftwareApplication')
+      assert.equal(JSON.parse(schema[1]).url, url)
+    } else {
+      assert.equal(schema, null)
+    }
+  }
+  assert.notEqual(tags[0].title, tags[1].title)
+  assert.notEqual(tags[0].description, tags[1].description)
+})

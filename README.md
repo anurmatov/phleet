@@ -9,7 +9,7 @@
 
 **A self-hosted team of AI agents that you run by talking to one of them.**
 
-Phleet runs Claude or Codex agents as Docker containers on your own machine. You message one agent, the co-CTO, in Telegram. It creates the other agents, hands them work, and runs workflows that design, implement and review changes, stopping for your approval at the gates you choose.
+Phleet runs Claude, Codex, Gemini, and local-model agents as Docker containers on your own machine. You message one agent, the co-CTO, in built-in Web Chat or Telegram. It creates the other agents, hands them work, and runs workflows that design, implement and review changes, stopping for your approval at the gates you choose.
 
 - **Yours.** Your provider credentials, your GitHub App, your host. Runtime state, workflow history and memory stay on your machine; outbound traffic goes only to the providers you configure.
 - **Reviewed.** Work passes a consensus review by several agents, usually on different models, before it reaches you.
@@ -83,9 +83,9 @@ The full walk-through, including optional profiles, Telegram setup, and upgrades
   <img src=".github/assets/phleet-architecture.svg" alt="Phleet architecture: agents in containers connected by RabbitMQ, calling tools through MCP, with workflows running in Temporal" width="900">
 </p>
 
-1. The orchestrator bootstraps agents from `seed.json` into MySQL on first start.
-2. Each agent container starts, authenticates via a GitHub App JWT, and launches a persistent AI process (`claude -p`, `codex app-server`, or `agy acp`).
-3. Agents receive tasks via Telegram DM or RabbitMQ and stream responses back.
+1. The orchestrator seeds default roles and workflow definitions into MySQL on first start, and the 3-step Setup Wizard launches your first Co-CTO agent.
+2. Each agent container starts, loads its signed identity (`fa1`) and optional GitHub App JWT, and launches a persistent AI process (`claude -p`, `codex app-server`, or `agy acp`).
+3. Agents receive tasks via built-in Web Chat, Telegram, or RabbitMQ and stream responses back.
 4. Temporal workflows orchestrate multi-step, multi-agent tasks.
 5. Fleet Memory provides shared semantic memory across all agents (search, store, retrieve).
 
@@ -105,14 +105,14 @@ Runs on macOS (Apple silicon) and Linux. Windows through Docker Desktop and WSL2
 
 ## Optional features
 
-Each has its own page. Chat, push notifications, secret placeholders, primary-human priority and epic grants are off until you turn them on.
+Built-in Web Chat (`comms`) is enabled by default on fresh installs. Push notifications, secret placeholders, primary-human priority, autonomous delivery, and usage reporting are opt-in:
 
-- **Chat in the dashboard and the [iOS app](https://github.com/anurmatov/phleet-ios)**, one thread per agent: [docs/comms-deployment.md](docs/comms-deployment.md).
+- **Web Chat & iOS app ([phleet-ios](https://github.com/anurmatov/phleet-ios))**, one durable thread per agent: [docs/comms-deployment.md](docs/comms-deployment.md).
 - **Phone connection and push notifications** for waiting gates, failed workflows and agents that went down: [docs/phone-setup-code.md](docs/phone-setup-code.md), [docs/push-notifications.md](docs/push-notifications.md).
 - **Secret placeholders**, so a bound secret is never written into an agent container: [docs/secret-placeholders.md](docs/secret-placeholders.md). The same page covers **MCP endpoint headers**: an HTTP MCP endpoint sent headers whose values come from the agent's Env Refs, named but never typed. A bound Env Ref goes out as its placeholder and is never rendered; an unbound one is written as its `.env` value into the agent's owner-only MCP files.
 - **Credentials for Qdrant and Temporal**, for a deployment that has put an API key in front of its Qdrant or a bearer token in front of its Temporal: [docs/datastore-client-auth.md](docs/datastore-client-auth.md).
 - **Primary-human priority**, which puts your messages ahead of routine queued work: [docs/primary-human-priority.md](docs/primary-human-priority.md).
-- **Epic grants**, which let the co-CTO approve gates inside one scope you approved: [docs/epic-grants.md](docs/epic-grants.md).
+- **Autonomous delivery**, parameterized `Autonomous: true` runs, mid-flight `go-autonomous`, and durable continuations: [docs/autonomous-delivery.md](docs/autonomous-delivery.md).
 - **Human input requests**, exact questions an agent can put to you: [docs/human-input-requests.md](docs/human-input-requests.md).
 - **Usage feed and the Usage page**, token use and provider-reported cost per agent, model and hour: [Usage feed](#usage-feed) below.
 
@@ -160,15 +160,18 @@ Set both to hide both Telegram tool displays without turning off name-only clien
 | Topic | Where |
 |---|---|
 | Setup in detail, start and stop, upgrading | [docs/setup.md](docs/setup.md) |
+| `phleet` CLI command & flag reference | [docs/cli.md](docs/cli.md) |
 | Services, task flow, consensus review, workflow editor | [docs/architecture.md](docs/architecture.md) |
-| Platforms and providers | [docs/platform-support.md](docs/platform-support.md) |
+| Agents, roles, project contexts, MCP grants, schedules | [docs/agents.md](docs/agents.md) |
+| Workflows, consensus review, visual editor & autonomy | [docs/workflows.md](docs/workflows.md) |
+| AI providers (Claude, Codex, Gemini, Local, GLM) | [docs/providers/](docs/providers/README.md), [docs/platform-support.md](docs/platform-support.md) |
 | Configuration files, size warnings, agent config fields | [docs/configuration.md](docs/configuration.md) |
 | Memory search: what it finds, filters, settings | [docs/memory-search.md](docs/memory-search.md) |
-| Sign-in and devices | [docs/sign-in.md](docs/sign-in.md) |
+| Sign-in, agent identity, secret placeholders | [docs/sign-in.md](docs/sign-in.md), [docs/agent-identity.md](docs/agent-identity.md), [docs/secret-placeholders.md](docs/secret-placeholders.md) |
 | Troubleshooting | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | Upgrade notes for existing installations | [docs/upgrading/](docs/upgrading/README.md) |
 | Building and testing from source | [docs/development.md](docs/development.md) |
-| Client contracts | [docs/conversation-protocol.md](docs/conversation-protocol.md), [docs/first-party-api.md](docs/first-party-api.md), [workflow event values](docs/workflow-event-values.md) (control plane) |
+| Client & wire contracts | [docs/conversation-protocol.md](docs/conversation-protocol.md), [docs/first-party-api.md](docs/first-party-api.md), [docs/workflow-event-values.md](docs/workflow-event-values.md) |
 
 ## Community
 

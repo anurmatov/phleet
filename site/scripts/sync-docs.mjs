@@ -17,6 +17,12 @@ const HTML_TAGS = new Set([
 
 const PUBLISHED_SUBDIRS = ['', 'providers', 'upgrading']
 
+const INTERNAL_ONLY_DOCS = new Set([
+  'docs/pr-acceptance.md',
+  'docs/reply-ownership-mutations.md',
+  'docs/uwe-signal-buffer-mutations.md',
+])
+
 function splitAnchor(target) {
   const hashIdx = target.indexOf('#')
   if (hashIdx === -1) return [target, '']
@@ -57,9 +63,14 @@ export function rewriteLinkTarget(rawTarget, sourceRelPath, publishedRepoPaths, 
     return `/docs/upgrading/${anchor}`
   }
 
+  if (resolved === 'docs/providers/README.md') {
+    return `/docs/providers/${anchor}`
+  }
+
   if (publishedRepoPaths.has(resolved)) {
     const withoutMd = resolved.replace(/\.md$/i, '')
-    return `/${withoutMd}${anchor}`
+    const vpAnchor = anchor.replace(/^#(\d)/, '#_$1')
+    return `/${withoutMd}${vpAnchor}`
   }
 
   // Only link out to GitHub for excluded repo files (e.g. docs/evidence/, docs/spikes/, source files)
@@ -147,9 +158,12 @@ export function collectPublishedDocs(repoRoot = REPO_ROOT) {
     for (const item of fs.readdirSync(absDir, { withFileTypes: true })) {
       if (!item.isFile() || !item.name.endsWith('.md')) continue
       const sourceRel = path.posix.join('docs', sub, item.name)
-      const destRel = sourceRel === 'docs/upgrading/README.md'
-        ? 'docs/upgrading/index.md'
-        : sourceRel
+      let destRel = sourceRel
+      if (sourceRel === 'docs/upgrading/README.md') {
+        destRel = 'docs/upgrading/index.md'
+      } else if (sourceRel === 'docs/providers/README.md') {
+        destRel = 'docs/providers/index.md'
+      }
       entries.push({ sourceRel, destRel })
     }
   }
@@ -191,6 +205,8 @@ export function syncSite(repoRoot = REPO_ROOT, siteDir = SITE_DIR) {
   const docs = collectPublishedDocs(repoRoot)
   const publishedSet = new Set(docs.map(d => d.sourceRel))
 
+  const llmsEntries = []
+
   for (const { sourceRel, destRel } of docs) {
     const absSrc = path.join(repoRoot, sourceRel)
     const absDest = path.join(siteDir, destRel)
@@ -198,7 +214,29 @@ export function syncSite(repoRoot = REPO_ROOT, siteDir = SITE_DIR) {
     const raw = fs.readFileSync(absSrc, 'utf8')
     const transformed = transformMarkdown(raw, sourceRel, publishedSet, repoRoot)
     fs.writeFileSync(absDest, transformed, 'utf8')
+
+    if (!INTERNAL_ONLY_DOCS.has(sourceRel)) {
+      const h1 = raw.split(/\r?\n/).find(l => l.startsWith('# '))?.slice(2).trim() || path.basename(destRel, '.md')
+      const urlPath = destRel.endsWith('/index.md')
+        ? `/${destRel.slice(0, -'index.md'.length)}`
+        : `/${destRel.replace(/\.md$/i, '.html')}`
+      llmsEntries.push({ title: h1, url: `https://phleet.org${urlPath}` })
+    }
   }
+
+  // 4. Generate llms.txt index for AI coding assistants.
+  const llmsLines = [
+    '# Phleet Documentation',
+    '',
+    '> Self-hosted multi-agent AI platform built on Docker, RabbitMQ, Temporal, Qdrant, and MySQL.',
+    '',
+    '## Docs',
+    '',
+    '- [Documentation Overview](https://phleet.org/docs/)',
+    ...llmsEntries.map(e => `- [${e.title}](${e.url})`),
+    '',
+  ]
+  fs.writeFileSync(path.join(outPublicDir, 'llms.txt'), llmsLines.join('\n'), 'utf8')
 
   return { docCount: docs.length }
 }

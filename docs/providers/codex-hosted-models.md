@@ -40,8 +40,8 @@ Z.ai's subscription terms (§4) decide who and what may use the quota. Read them
 ## 3. Setup
 
 1. Subscribe to a GLM Coding Plan and create an API key for it.
-2. Put the key in `.env` as `ZAI_CODING_PLAN_API_KEY=`. `setup.sh` offers it as an optional masked
-   prompt when codex is selected.
+2. Put the key in `.env` as `ZAI_CODING_PLAN_API_KEY=` (or save it in the dashboard under
+   **Credentials**).
 3. Attach `ZAI_CODING_PLAN_API_KEY` to the agent as an **Env Ref** in the dashboard.
 4. Set the agent's provider to `codex`, its model to `zai/glm-5.3`, and its effort to `low` or
    `high` (§5).

@@ -1,16 +1,15 @@
 # Upgrade notes
 
-Read the note that applies before upgrading an existing installation. Day-to-day upgrading is `./upgrade.sh`, described in the [setup guide](../setup.md#upgrade-phleet).
+Read the note that applies before upgrading an existing installation. Day-to-day upgrading is `phleet upgrade`, described in the [setup guide](../setup.md#6-upgrade-phleet).
 
 ## Antigravity API-key launch removed
 
 Start and restart now verify that the inspected container has the expected read-only
 `/app/appsettings.json` bind, backed by the same `Provisioning:BaseDir` path on the Docker host
-and visible to the orchestrator. If an older Claude or Codex container lacks this layout,
-reprovision it with the current layout before starting it. Reprovisioning a saved Antigravity
-(`gemini`) record still refuses until subscription qualification passes; changing the saved
-provider alone does not let you start the old container. See the
-[Antigravity migration notes](../providers/gemini.md).
+and visible to the orchestrator. If an older container lacks this layout, reprovision it with the
+current layout before starting it. Antigravity (`gemini`) agents now run on Google AI subscription
+OAuth via ACP (`phleet auth gemini`); legacy API-key setups are no longer supported. See the
+[Antigravity provider guide](../providers/gemini.md).
 
 ## Mandatory signed MCP identity
 
@@ -25,14 +24,14 @@ binaries restores unsigned exposure. Follow the full [migration and undo procedu
 ## Temporal and Qdrant leave the agents' network
 
 Temporal (server, UI, database) and Qdrant move off `fleet-net` to networks no agent joins.
-`./upgrade.sh` recreates them on a generated stack. A deployment with its own compose file makes the
+`phleet upgrade` recreates them on a generated stack. A deployment with its own compose file makes the
 change by hand, and anything that reached Temporal, its UI, its database or Qdrant by Docker name
 from `fleet-net` stops working. Steps, checks and rollback:
 [docs/agent-identity.md](../agent-identity.md#moving-an-existing-install).
 
 ## Loopback ports and the Qdrant pin
 
-Before upgrading past the loopback-ports change, read **[docs/upgrading/internal-ports-loopback.md](internal-ports-loopback.md)**: Temporal, its UI, fleet-memory and fleet-bridge stop being reachable from other machines, and Qdrant is pinned, so `upgrade.sh` refuses to move Qdrant by more than one minor release, or backwards.
+Before upgrading past the loopback-ports change, read **[docs/upgrading/internal-ports-loopback.md](internal-ports-loopback.md)**: Temporal, its UI, fleet-memory and fleet-bridge stop being reachable from other machines, and Qdrant is pinned, so `phleet upgrade` refuses to move Qdrant by more than one minor release, or backwards.
 
 ## Memory search re-index
 

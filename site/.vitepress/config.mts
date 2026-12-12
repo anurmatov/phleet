@@ -36,7 +36,8 @@ export default defineConfig({
     nav: [
       { text: 'Docs', link: '/docs/', activeMatch: '^/docs/' },
       { text: 'Setup', link: '/docs/setup' },
-      { text: 'Architecture', link: '/docs/architecture' },
+      { text: 'CLI', link: '/docs/cli' },
+      { text: 'Providers', link: '/docs/providers/' },
       { text: 'Changelog', link: '/docs/changelog' },
       { text: 'Releases', link: 'https://github.com/anurmatov/phleet/releases' },
     ],
@@ -44,35 +45,36 @@ export default defineConfig({
     sidebar: {
       '/docs/': [
         {
-          text: 'Getting Started',
+          text: 'Start Here',
           items: [
             { text: 'Overview', link: '/docs/' },
-            { text: 'Setup & CLI', link: '/docs/setup' },
+            { text: 'Setup & Installation', link: '/docs/setup' },
+            { text: 'CLI Reference', link: '/docs/cli' },
             { text: 'Architecture', link: '/docs/architecture' },
-            { text: 'Configuration', link: '/docs/configuration' },
             { text: 'Platform Support', link: '/docs/platform-support' },
+          ],
+        },
+        {
+          text: 'Core Concepts',
+          items: [
+            { text: 'Agents, Roles & Contexts', link: '/docs/agents' },
+            { text: 'Workflows & Visual Editor', link: '/docs/workflows' },
+            { text: 'Memory Search', link: '/docs/memory-search' },
+            { text: 'Configuration', link: '/docs/configuration' },
+            { text: 'Output Styles', link: '/docs/output-styles' },
           ],
         },
         {
           text: 'AI Providers',
           items: [
-            { text: 'Harness Defaults', link: '/docs/providers/harness-defaults' },
-            { text: 'Provider Sessions', link: '/docs/provider-sessions' },
+            { text: 'Overview', link: '/docs/providers/' },
             { text: 'Gemini / Antigravity', link: '/docs/providers/gemini' },
             { text: 'Local Models', link: '/docs/providers/local-models' },
             { text: 'Claude Local Models', link: '/docs/providers/claude-local-models' },
             { text: 'Codex Local Models', link: '/docs/providers/codex-local-models' },
             { text: 'Codex Hosted Models', link: '/docs/providers/codex-hosted-models' },
-          ],
-        },
-        {
-          text: 'Security & Access',
-          items: [
-            { text: 'Sign-in', link: '/docs/sign-in' },
-            { text: 'Agent Identity', link: '/docs/agent-identity' },
-            { text: 'ACL Rollout', link: '/docs/acl-rollout' },
-            { text: 'Secret Placeholders', link: '/docs/secret-placeholders' },
-            { text: 'Datastore Client Auth', link: '/docs/datastore-client-auth' },
+            { text: 'Harness Defaults', link: '/docs/providers/harness-defaults' },
+            { text: 'Provider Sessions', link: '/docs/provider-sessions' },
           ],
         },
         {
@@ -80,34 +82,43 @@ export default defineConfig({
           items: [
             { text: 'Telegram', link: '/docs/telegram' },
             { text: 'Primary-Human Priority', link: '/docs/primary-human-priority' },
-            { text: 'Comms Deployment', link: '/docs/comms-deployment' },
-            { text: 'Comms Journal', link: '/docs/comms-journal' },
-            { text: 'Conversation Protocol', link: '/docs/conversation-protocol' },
-            { text: 'First-Party API', link: '/docs/first-party-api' },
             { text: 'Phone Setup Code', link: '/docs/phone-setup-code' },
             { text: 'Push Notifications', link: '/docs/push-notifications' },
-            { text: 'Output Styles', link: '/docs/output-styles' },
+            { text: 'Web Chat & Comms', link: '/docs/comms-deployment' },
           ],
         },
         {
-          text: 'Workflows & Memory',
+          text: 'Security & Identity',
           items: [
-            { text: 'Memory Search', link: '/docs/memory-search' },
-            { text: 'Durable Delegation', link: '/docs/durable-delegation' },
-            { text: 'Autonomous Delivery', link: '/docs/autonomous-delivery' },
-            { text: 'Human Input Requests', link: '/docs/human-input-requests' },
-            { text: 'Workflow Event Values', link: '/docs/workflow-event-values' },
-            { text: 'Workflow Failure Notifier', link: '/docs/workflow-failure-notifier' },
+            { text: 'Sign-in', link: '/docs/sign-in' },
+            { text: 'Agent Identity', link: '/docs/agent-identity' },
+            { text: 'Secret Placeholders', link: '/docs/secret-placeholders' },
+            { text: 'Datastore Client Auth', link: '/docs/datastore-client-auth' },
+            { text: 'ACL Rollout', link: '/docs/acl-rollout' },
           ],
         },
         {
           text: 'Operations & Releases',
           items: [
             { text: 'Upgrading', link: '/docs/upgrading/' },
-            { text: 'Internal Ports Loopback', link: '/docs/upgrading/internal-ports-loopback' },
+            { text: 'Internal Ports & Qdrant Pin', link: '/docs/upgrading/internal-ports-loopback' },
             { text: 'Troubleshooting', link: '/docs/troubleshooting' },
             { text: 'Releases', link: '/docs/releases' },
             { text: 'Changelog', link: '/docs/changelog' },
+          ],
+        },
+        {
+          text: 'Reference & Internals',
+          collapsed: true,
+          items: [
+            { text: 'Autonomous Delivery', link: '/docs/autonomous-delivery' },
+            { text: 'Durable Delegation', link: '/docs/durable-delegation' },
+            { text: 'Human Input Requests', link: '/docs/human-input-requests' },
+            { text: 'Workflow Event Values', link: '/docs/workflow-event-values' },
+            { text: 'Workflow Failure Notifier', link: '/docs/workflow-failure-notifier' },
+            { text: 'First-Party API', link: '/docs/first-party-api' },
+            { text: 'Conversation Protocol', link: '/docs/conversation-protocol' },
+            { text: 'Comms Journal', link: '/docs/comms-journal' },
             { text: 'Development', link: '/docs/development' },
           ],
         },
@@ -132,6 +143,9 @@ export default defineConfig({
         }
         if (relativePath === 'docs/upgrading/index.md') {
           return 'https://github.com/anurmatov/phleet/edit/main/docs/upgrading/README.md'
+        }
+        if (relativePath === 'docs/providers/index.md') {
+          return 'https://github.com/anurmatov/phleet/edit/main/docs/providers/README.md'
         }
         return `https://github.com/anurmatov/phleet/edit/main/${relativePath}`
       },

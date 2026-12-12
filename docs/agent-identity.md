@@ -7,8 +7,8 @@ switch. All four servers refuse startup with `agent_identity_misconfigured` if t
 
 ## Credentials and authority
 
-`setup.sh` generates a missing durable `FLEET_AGENT_IDENTITY_KEY` once. Existing installations
-must preserve their key: `upgrade.sh` validates it before changing files, pulling, building or
+`phleet init` generates a missing durable `FLEET_AGENT_IDENTITY_KEY` once. Existing installations
+must preserve their key: `phleet upgrade` validates it before changing files, pulling, building or
 recreating anything, and never generates a replacement. All four services need the same key.
 Comma-separated base64url keys of at least 32 decoded bytes support rotation: the first signs,
 all verify. Rotation and caller reprovisioning require an operator-controlled maintenance window.
@@ -138,7 +138,7 @@ pieces of work.
 
 ### Moving an existing install
 
-A stack whose compose file is generated from the example gets this from `./upgrade.sh`, which
+A stack whose compose file is generated from the example gets this from `phleet upgrade`, which
 writes the new file and recreates the services whose networks changed. A deployment with its own
 compose file gets nothing from merging this and makes the same change by hand:
 

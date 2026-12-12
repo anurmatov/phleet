@@ -7,9 +7,10 @@ central credential-seeding and refresh pattern as Claude and Codex.
 
 ## Authentication and token refresh
 
-1. Sign in once with `agy login --no-browser` on a headless host (or copy
-   `~/.gemini/antigravity-cli/antigravity-oauth-token`) into `./fleet/.gemini-credentials.json`
-   (`chmod 600`). `./setup.sh` copies this automatically when `gemini` is selected.
+1. Run `phleet auth gemini` (runs `agy login --no-browser` inside the pinned agent image and writes
+   `.gemini-credentials.json` with `chmod 600` in your state directory; pass `--from-host` to import
+   an existing `~/.gemini/antigravity-cli/antigravity-oauth-token`). `phleet auth gemini` also
+   registers the 30-minute refresh schedule and syncs the fresh token to running agents.
 2. `fleet-orchestrator` mounts:
    - `./workspaces/<container>/gemini:/root/.gemini` (persistent CLI home so ACP sessions survive
      reprovision), and

@@ -59,18 +59,18 @@ unchanged.
 
 ## Enable it
 
-1. Set `FLEET_SECRETS_ENABLED=true` in the fleet `.env`.
-2. Run `./upgrade.sh` (or `./setup.sh`). It builds `fleet:secrets`, starts the `secrets` compose
-   profile, creates `fleet-secrets-net` and waits for the forwarder to create its CA.
+1. Run `phleet enable secrets` (sets `FLEET_SECRETS_ENABLED=true` in `.env` and creates the
+   `secret-proxy/` state directories).
+2. Run `phleet up` (or `phleet upgrade`). It starts the `secrets` compose profile, creates
+   `fleet-secrets-net`, and waits for the forwarder to create its CA.
 3. Create bindings (below), attach the keys to agents as Env Refs, and reprovision those agents.
 
 The network uses `10.213.96.0/22` with the forwarder at `10.213.96.2`. If that overlaps a network on
 the host, set `FLEET_SECRETS_SUBNET` and `FLEET_SECRETS_ADDRESS` before the first start. An agent's
 address is the subnet base plus 16 plus its database id, so a /22 serves agent ids up to 1006.
 
-To turn it off again: remove the bound Env Refs or the bindings first, set
-`FLEET_SECRETS_ENABLED=false`, run `./upgrade.sh`, then remove the leftover container with
-`docker compose --profile secrets rm -sf fleet-secrets` in the fleet directory. While a bound Env
+To turn it off again: remove the bound Env Refs or the bindings first, run `phleet disable secrets`,
+and then run `phleet up` (which removes inactive profile containers automatically). While a bound Env
 Ref remains, its agent refuses to provision (`secret_proxy_disabled`) rather than receive the value.
 
 ## Bind a secret
@@ -395,13 +395,13 @@ container, so a refusal leaves a working agent working. The one exception is
 | `FLEET_SECRETS_SUBNET` | `10.213.96.0/22` | `fleet-secrets-net`; orchestrator `SecretProxy__Subnet` |
 | `FLEET_SECRETS_ADDRESS` | `10.213.96.2` | The forwarder's address; orchestrator `SecretProxy__Address` |
 
-All three are read at startup. A change needs `./upgrade.sh`, and a changed subnet also needs every
+All three are read at startup. A change needs `phleet up` (or `phleet upgrade`), and a changed subnet also needs every
 granted agent reprovisioned.
 
-`FLEET_SECRETS_ENABLED` is `true` or `false`, in any letter case, with or without quotes. `setup.sh`,
-`upgrade.sh` and the orchestrator read it the same way, so the scripts start the forwarder for
+`FLEET_SECRETS_ENABLED` is `true` or `false`, in any letter case, with or without quotes. `phleet`
+and the orchestrator read it the same way, so the CLI starts the forwarder for
 exactly the values the orchestrator enables it for. Any other value (`yes`, `1`, `on`) is refused:
-the scripts stop before changing anything, and the orchestrator reports
+`phleet` stops before changing anything, and the orchestrator reports
 `secret_proxy_setting_invalid`. It is never read as off.
 
 Replacing the CA: stop `fleet-secrets`, remove both files in `secret-proxy/ca/`, start it, then

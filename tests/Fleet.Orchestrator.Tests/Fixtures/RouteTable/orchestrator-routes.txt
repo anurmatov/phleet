@@ -103,6 +103,7 @@ Post /api/schedules/{ns}/unpause/{**id}
 Post /api/services/restart
 Post /api/setup/github/save
 Post /api/setup/github/validate
+Post /api/setup/telegram/save
 Post /api/setup/telegram/validate
 Post /api/workflow-definitions
 Post /api/workflow-definitions/{name}/toggle-active

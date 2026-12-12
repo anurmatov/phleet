@@ -188,7 +188,7 @@ export class FakeFleet {
       '/api/repositories': [{ name: 'fleet-repo', fullName: 'example/fleet-repo', isActive: true }],
       '/api/comms/journal/status': { status: 'disabled' },
       '/api/credentials/connections': {
-        telegram: { configured: true, groupChatEnabled: false, maskedCtoBotToken: '12…ab', maskedNotifierBotToken: null, groupChatId: null, userId: '1001', lastValidatedUtc: null },
+        telegram: { configured: true, groupChatEnabled: true, maskedCtoBotToken: '•••abcd', maskedNotifierBotToken: '•••efgh', groupChatId: '-1234', userId: '1002', lastValidatedUtc: null, ctoAgent: 'alpha' },
         gitHub: { configured: true, maskedAppId: '12…', maskedPrivateKey: '--…', lastValidatedUtc: null },
       },
       '/api/config/all': { FLEET_CTO_AGENT: 'alpha' },
@@ -224,6 +224,9 @@ export class FakeFleet {
   private versionedList(kind: string) { return kind === 'instructions' ? this.instructions : this.contexts }
 
   private write(method: string, path: string, body: Record<string, unknown> | null): unknown {
+    if (method === 'POST' && path === '/api/setup/telegram/validate') return { valid: true }
+    if (method === 'POST' && path === '/api/setup/telegram/save') return { saved: true }
+
     let m = path.match(/^\/api\/(instructions|project-contexts)(?:\/([^/]+)(?:\/(versions|toggle-active|rollback)(?:\/(\d+))?)?)?$/)
     if (m) {
       const list = this.versionedList(m[1])

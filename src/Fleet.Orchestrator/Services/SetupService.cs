@@ -129,11 +129,12 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
             new RichTelegramStatusDto(
                 telegramConfigured,
                 IsConfigured(env, "FLEET_GROUP_CHAT_ID"),
-                Mask("TELEGRAM_CTO_BOT_TOKEN"),
-                Mask("TELEGRAM_NOTIFIER_BOT_TOKEN"),
+                IsConfigured(env, "TELEGRAM_CTO_BOT_TOKEN") ? Mask("TELEGRAM_CTO_BOT_TOKEN") : null,
+                IsConfigured(env, "TELEGRAM_NOTIFIER_BOT_TOKEN") ? Mask("TELEGRAM_NOTIFIER_BOT_TOKEN") : null,
                 env.TryGetValue("FLEET_GROUP_CHAT_ID", out var gr) && !string.IsNullOrEmpty(gr) ? gr : null,
                 userId,
-                ParseUtc("TELEGRAM_LAST_VALIDATED_UTC")),
+                ParseUtc("TELEGRAM_LAST_VALIDATED_UTC"),
+                env.GetValueOrDefault("FLEET_CTO_AGENT")),
             new RichGitHubStatusDto(
                 githubConfigured,
                 Mask("GITHUB_APP_ID"),
@@ -241,37 +242,86 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 
     // ── Telegram ──────────────────────────────────────────────────────────────
 
-    public async Task<TelegramValidateResult> ValidateTelegramAsync(
-        TelegramSetupRequest req, CancellationToken ct)
+    private const string CtoTokenKey = "TELEGRAM_CTO_BOT_TOKEN";
+    private const string NotifierTokenKey = "TELEGRAM_NOTIFIER_BOT_TOKEN";
+
+    private static string? SuppliedToken(string? token) =>
+        string.IsNullOrWhiteSpace(token) ? null : token.Trim();
+
+    private static (string? Cto, string? Notifier) ResolveTelegramTokens(
+        TelegramSetupRequest req, Dictionary<string, string> env)
     {
-        Bot? ctoBot = null, notifierBot = null;
-        GroupInfo? groupInfo = null;
+        var cto = SuppliedToken(req.CtoBotToken) ?? SuppliedToken(env.GetValueOrDefault(CtoTokenKey));
+        var notifier = SuppliedToken(req.NotifierBotToken) ?? SuppliedToken(env.GetValueOrDefault(NotifierTokenKey)) ?? cto;
+        return (cto, notifier);
+    }
 
-        if (req.CtoBotToken is { Length: > 0 } ctoTok)
+    public async Task SaveTelegramAsync(TelegramSetupRequest req, ConfigService config, CancellationToken ct)
+    {
+        Dictionary<string, string> before = [];
+        await EnvFile.EditAsync(_envFilePath, lines =>
         {
-            if (!IsBotTokenFormat(ctoTok))
-                return TelegramValidateResult.Fail("cto_token_invalid", "Token format invalid");
-            var (ok, info, err) = await CallTelegramGetMeAsync(ctoTok, ct);
-            if (!ok) return TelegramValidateResult.Fail("cto_token_invalid", err ?? "");
-            ctoBot = info;
-        }
+            before = EnvFile.Parse(lines);
+            var (cto, notifier) = ResolveTelegramTokens(req, before);
+            if (cto is null || !IsBotTokenFormat(cto))
+                throw new ArgumentException("A valid CTO bot token is required.");
+            if (notifier is null || !IsBotTokenFormat(notifier))
+                throw new ArgumentException("Notifier bot token format is invalid.");
 
-        if (req.NotifierBotToken is { Length: > 0 } notTok)
+            var updates = new Dictionary<string, string>
+            {
+                [CtoTokenKey] = cto,
+                [NotifierTokenKey] = notifier,
+            };
+            foreach (var (key, id) in new[] { ("FLEET_GROUP_CHAT_ID", req.GroupChatId), ("TELEGRAM_USER_ID", req.UserId) })
+            {
+                if (id is null) continue;
+                var value = id.Trim();
+                if (value.Length != 0 && (!Regex.IsMatch(value, @"^-?[0-9]+$") || !long.TryParse(value, out _)))
+                    throw new ArgumentException($"{key} must be a numeric ID.");
+                updates[key] = value;
+            }
+            return EnvFile.Upsert(lines, updates);
+        }, ct);
+        await config.ReloadCoreAsync(before, ct);
+    }
+
+    public async Task<TelegramValidateResult> ValidateTelegramAsync(TelegramSetupRequest req, CancellationToken ct)
+    {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        return await ValidateTelegramAsync(req, http, ct);
+    }
+
+    internal async Task<TelegramValidateResult> ValidateTelegramAsync(
+        TelegramSetupRequest req, HttpClient http, CancellationToken ct)
+    {
+        var env = EnvFile.Read(_envFilePath);
+        var (cto, notifier) = ResolveTelegramTokens(req, env);
+        if (cto is null || !IsBotTokenFormat(cto))
+            return TelegramValidateResult.Fail("cto_token_invalid", "Token format invalid");
+        if (notifier is null || !IsBotTokenFormat(notifier))
+            return TelegramValidateResult.Fail("notifier_token_invalid", "Token format invalid");
+
+        var (ctoOk, ctoBot, ctoError) = await CallTelegramGetMeAsync(http, cto, ct);
+        if (!ctoOk) return TelegramValidateResult.Fail("cto_token_invalid", ctoError ?? "");
+
+        var notifierBot = ctoBot;
+        if (notifier != cto)
         {
-            if (!IsBotTokenFormat(notTok))
-                return TelegramValidateResult.Fail("notifier_token_invalid", "Token format invalid");
-            var (ok, info, err) = await CallTelegramGetMeAsync(notTok, ct);
-            if (!ok) return TelegramValidateResult.Fail("notifier_token_invalid", err ?? "");
+            var (ok, info, error) = await CallTelegramGetMeAsync(http, notifier, ct);
+            if (!ok) return TelegramValidateResult.Fail("notifier_token_invalid", error ?? "");
             notifierBot = info;
         }
 
-        if (req.GroupChatId is { Length: > 0 } gid && gid != "0")
+        GroupInfo? groupInfo = null;
+        var gid = (req.GroupChatId ?? env.GetValueOrDefault("FLEET_GROUP_CHAT_ID"))?.Trim();
+        if (gid is { Length: > 0 } && gid != "0")
         {
-            if (!Regex.IsMatch(gid, @"^-?\d+$"))
+            if (!Regex.IsMatch(gid, @"^-?[0-9]+$") || !long.TryParse(gid, out _))
                 return TelegramValidateResult.Fail("group_chat_invalid", "groupChatId must be a numeric string");
 
-            var (ok, info, err) = await CallTelegramGetChatAsync(req.CtoBotToken ?? "", gid, ct);
-            if (!ok) return TelegramValidateResult.Fail("group_chat_invalid", err ?? "");
+            var (ok, info, error) = await CallTelegramGetChatAsync(http, cto, gid, ct);
+            if (!ok) return TelegramValidateResult.Fail("group_chat_invalid", error ?? "");
             groupInfo = info;
         }
 
@@ -377,29 +427,16 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
     internal static string[] UpsertEnvLines(string[] lines, Dictionary<string, string> updates) =>
         EnvFile.Upsert(lines, updates);
 
-    // ── CTO token key resolution ──────────────────────────────────────────────
-
-    /// <summary>
-    /// Derives the .env key that holds the CTO agent's personal bot token.
-    /// The CTO bot token is always stored under the well-known key TELEGRAM_CTO_BOT_TOKEN.
-    /// This key is set during setup before any agent is named, so it cannot depend on
-    /// the agent's short name. Additional per-agent bot tokens use the
-    /// TELEGRAM_{SHORTNAME}_BOT_TOKEN pattern via PEER_AGENT_DERIVED_KEYS.
-    /// </summary>
-    private static string ResolveCtoTokenKey(Dictionary<string, string> _) =>
-        "TELEGRAM_CTO_BOT_TOKEN";
-
     // ── Telegram API helpers ──────────────────────────────────────────────────
 
     private static bool IsBotTokenFormat(string token) =>
         Regex.IsMatch(token, @"^\d{5,}:[A-Za-z0-9_-]{35,}$");
 
     private static async Task<(bool ok, Bot? info, string? error)> CallTelegramGetMeAsync(
-        string token, CancellationToken ct)
+        HttpClient http, string token, CancellationToken ct)
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
             var resp = await http.GetAsync($"https://api.telegram.org/bot{token}/getMe", ct);
             if (!resp.IsSuccessStatusCode)
                 return (false, null, $"Telegram returned {(int)resp.StatusCode}");
@@ -415,18 +452,18 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         {
             return (false, null, "Telegram API unreachable (timeout)");
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return (false, null, ex.Message);
+            // HTTP exception messages may include the request URL, which contains the token.
+            return (false, null, "Telegram API request failed");
         }
     }
 
     private static async Task<(bool ok, GroupInfo? info, string? error)> CallTelegramGetChatAsync(
-        string token, string chatId, CancellationToken ct)
+        HttpClient http, string token, string chatId, CancellationToken ct)
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
             var resp = await http.GetAsync(
                 $"https://api.telegram.org/bot{token}/getChat?chat_id={Uri.EscapeDataString(chatId)}", ct);
             if (!resp.IsSuccessStatusCode)
@@ -443,9 +480,10 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         {
             return (false, null, "Telegram API unreachable (timeout)");
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            return (false, null, ex.Message);
+            // HTTP exception messages may include the request URL, which contains the token.
+            return (false, null, "Telegram API request failed");
         }
     }
 
@@ -576,7 +614,8 @@ public sealed record RichTelegramStatusDto(
     string? MaskedNotifierBotToken,
     string? GroupChatId,
     string? UserId,
-    DateTime? LastValidatedUtc);
+    DateTime? LastValidatedUtc,
+    string? CtoAgent);
 
 public sealed record RichGitHubStatusDto(
     bool Configured,

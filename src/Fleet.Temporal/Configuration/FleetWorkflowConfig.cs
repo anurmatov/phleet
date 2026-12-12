@@ -35,12 +35,12 @@ public static class FleetWorkflowConfig
     /// True once <c>PeerConfigHostedService</c> has fetched this bridge's configuration from the
     /// orchestrator: the coordinator agent (the escalation target) and the group chat id are the
     /// deployment's, not the defaults the process started with. Anything that sends on behalf of a
-    /// workflow outside an activity waits for it; activities cannot start before it, because the
-    /// workers start after the bootstrap.
+    /// workflow outside an activity waits for it. Workers can start before the coordinator exists
+    /// so first-run setup and auth refresh can proceed.
     /// </summary>
     public static bool PeerConfigLoaded => Volatile.Read(ref _peerConfigLoaded) == 1;
 
-    /// <summary>Called once by <c>PeerConfigHostedService</c> when its bootstrap has succeeded.</summary>
+    /// <summary>Called by <c>PeerConfigHostedService</c> once a coordinator is available.</summary>
     public static void MarkPeerConfigLoaded() => Interlocked.Exchange(ref _peerConfigLoaded, 1);
 
     /// <summary>

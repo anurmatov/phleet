@@ -21,9 +21,14 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
     private readonly ILogger<PeerConfigHostedService> _logger;
 
     public PeerConfigHostedService(ILogger<PeerConfigHostedService> logger)
+        : this(logger, PeerConfigClient.FromEnvironment(logger))
+    {
+    }
+
+    internal PeerConfigHostedService(ILogger<PeerConfigHostedService> logger, PeerConfigClient client)
     {
         _logger = logger;
-        _client = PeerConfigClient.FromEnvironment(logger);
+        _client = client;
         _client.OnChanged = OnConfigSnapshotReceived;
     }
 
@@ -31,19 +36,10 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
     {
         await _client.BootstrapAsync(cancellationToken);
 
-        // Fail fast if FLEET_CTO_AGENT was not resolved — workflow escalations and UWE
-        // template expressions that reference {{config.CtoAgent}} will silently route nowhere.
         if (string.IsNullOrWhiteSpace(FleetWorkflowConfig.Instance.CtoAgent))
-            throw new InvalidOperationException(
-                "FLEET_CTO_AGENT is not set in .env — fleet-temporal-bridge cannot route workflow " +
-                "escalations or resolve {{config.CtoAgent}} template expressions. " +
-                "Set FLEET_CTO_AGENT in .env and restart.");
-
-        // EscalationTarget is now an alias for CtoAgent — no separate check needed.
-
-        // From here the escalation target and the group chat id are the deployment's. Durable
-        // delegation holds its relay sends (a timeout notice above all) until this is set.
-        FleetWorkflowConfig.MarkPeerConfigLoaded();
+            _logger.LogWarning("FLEET_CTO_AGENT is not set. Durable-delegation relay sends will wait for peer configuration.");
+        else
+            MarkPeerConfigReady();
 
         await _client.SubscribeAsync(cancellationToken);
     }
@@ -77,6 +73,15 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
             _logger.LogInformation("AUTHTOKENREFRESH client IDs received via peer-config (applied on next restart)");
         }
 
+        MarkPeerConfigReady();
         return Task.CompletedTask;
+    }
+
+    private static void MarkPeerConfigReady()
+    {
+        // Apply all routing values before releasing queued relay sends.
+        if (!FleetWorkflowConfig.PeerConfigLoaded &&
+            !string.IsNullOrWhiteSpace(FleetWorkflowConfig.Instance.CtoAgent))
+            FleetWorkflowConfig.MarkPeerConfigLoaded();
     }
 }

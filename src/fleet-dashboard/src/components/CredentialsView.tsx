@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { apiFetch, apiGet, apiSend, errorMessage } from '../utils'
 import { ConnectGitHubModal, ConnectTelegramModal } from './SetupBanner'
+import type { RichTelegramStatus } from '../telegramSetup'
 import SecretBindingsSection from './SecretBindingsSection'
 import DevicesSection from './DevicesSection'
 import Icon from './Icon'
@@ -118,16 +119,6 @@ function ConfigEditModal({ editKey, onClose, onSaved }: ConfigEditModalProps) {
 }
 
 // ── Original types (below) ────────────────────────────────────────────────────
-
-interface RichTelegramStatus {
-  configured: boolean
-  groupChatEnabled: boolean
-  maskedCtoBotToken: string | null
-  maskedNotifierBotToken: string | null
-  groupChatId: string | null
-  userId: string | null
-  lastValidatedUtc: string | null
-}
 
 interface RichGitHubStatus {
   configured: boolean
@@ -695,7 +686,7 @@ export default function CredentialsView({ onSetupConnected }: CredentialsViewPro
         />
       )}
       {connecting === 'telegram' && (
-        <ConnectTelegramModal onClose={() => setConnecting(null)} onConnected={connected} />
+        <ConnectTelegramModal current={connections?.telegram} onClose={() => setConnecting(null)} onConnected={connected} />
       )}
       {connecting === 'github' && (
         <ConnectGitHubModal onClose={() => setConnecting(null)} onConnected={connected} configured={connections?.gitHub.configured ?? false} />

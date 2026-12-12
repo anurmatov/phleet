@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 import { FakeFleet, EDITED_DEFINITION, configOf, versioned } from './support/fakeFleet'
 import { HANDBOOK_VERSIONS, RELEASE_VERSIONS, largeDefinition } from '../src/fixtures/versionFixtures'
 import { FakeChat, PIXEL } from './support/fakeChat'
+import { WELCOME_GREETING_PROMPT } from '../src/setupWizard'
 
 // What the dashboard's views do, driven through the production App against a substituted
 // orchestrator (tests/support/fakeFleet.ts). These pin behaviour, not structure: where the state
@@ -1191,6 +1192,83 @@ test.describe('comparing versions on a phone', () => {
       await expect(comparison.getByRole('button', { name })).toBeInViewport()
     }
   })
+})
+
+// First-run wizard over mocked APIs, including the agent refresh before the first heartbeat.
+async function openFirstRun(page: Page, chatAvailable?: boolean) {
+  const fleet = new FakeFleet()
+  fleet.agents = []
+  const chat = new FakeChat()
+  chat.agents = [{ agentName: 'cto', displayName: 'CTO', replySupported: true }]
+  fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
+    telegram: { configured: false, groupChatEnabled: false },
+    gitHub: { configured: false },
+    chatAvailable,
+    providers: { claude: { connected: true, expired: false, expiresAt: null } },
+  } }
+  fleet.refuse['GET /api/agent-templates/cto'] = { status: 200, json: {
+    tools: [{ toolName: 'Read' }], mcpEndpoints: [],
+    instructions: [{ name: 'base', loadOrder: 1 }, { name: 'co-cto', loadOrder: 2 }],
+  } }
+  await fleet.install(page)
+  await chat.install(page)
+  return { fleet, chat }
+}
+
+test('first-run: waits through the first agent refresh and opens Chat with one greeting', async ({ page }) => {
+  const { fleet, chat } = await openFirstRun(page, true)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  const refreshed = page.waitForResponse(async response => {
+    if (!response.url().endsWith('/api/agents') || response.request().method() !== 'GET') return false
+    const list = await response.json() as { agentName: string }[]
+    return list.some(agent => agent.agentName === 'cto')
+  })
+  await page.getByRole('button', { name: 'Launch agent' }).click()
+  await refreshed
+  await expect(page.getByText('Waiting for first heartbeat…')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Start chatting' })).toHaveCount(0)
+  expect(fleet.writes('POST', '/api/agents')[0].body).toMatchObject({
+    instructions: [{ instructionName: 'base', loadOrder: 1 }, { instructionName: 'co-cto', loadOrder: 2 }],
+  })
+  expect(fleet.writes('PUT', '/api/agents')).toHaveLength(0)
+
+  fleet.pushAgent('cto', { effectiveStatus: 'idle' })
+  await page.getByRole('button', { name: 'Start chatting' }).click()
+  await expect(page.locator('.chat-thread-title')).toHaveText('CTO')
+  const greeting = () => chat.writes('POST', /c-cto\/submissions$/)
+  await expect.poll(() => greeting().map(call => (call.body as { text: string }).text)).toEqual([WELCOME_GREETING_PROMPT])
+})
+
+test('first-run: retry template fetch, then recover a saved agent without creating it again', async ({ page }) => {
+  const { fleet } = await openFirstRun(page, true)
+  const template = fleet.refuse['GET /api/agent-templates/cto']
+  fleet.refuse['GET /api/agent-templates/cto'] = { status: 503, json: { error: 'Unavailable' } }
+  fleet.refuse['POST /api/agents'] = { status: 207, json: { message: 'Saved but startup failed.', agentName: 'cto' } }
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await expect(page.getByRole('button', { name: 'Launch agent' })).toBeDisabled()
+  await expect(page.getByRole('alert')).toContainText('Could not load the Co-CTO template.')
+  fleet.refuse['GET /api/agent-templates/cto'] = template
+  await page.getByRole('button', { name: 'Retry template' }).click()
+  await page.getByRole('button', { name: 'Launch agent' }).click()
+  fleet.pushAgent('cto', { effectiveStatus: 'dead' })
+  await expect(page.getByRole('alert')).toHaveText('Saved but startup failed.')
+  await expect(page.getByRole('button', { name: 'Launch agent' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Open dashboard' }).click()
+  await expect(agentRow(page, 'cto')).toBeVisible()
+  expect(fleet.writes('POST', '/api/agents')).toHaveLength(1)
+})
+
+test('first-run: unknown Web Chat availability does not allow skipping Telegram', async ({ page }) => {
+  await openFirstRun(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.getByRole('heading', { name: 'Optional integrations' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Continue' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Skip for now' })).toHaveCount(0)
 })
 
 // ── Chat ────────────────────────────────────────────────────────────────────────────────────────

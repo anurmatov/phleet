@@ -51,6 +51,8 @@ import CredentialsView from './components/CredentialsView'
 import MemoryView from './components/MemoryView'
 import { MemoryIdCacheProvider } from './context/MemoryIdCacheContext'
 import SetupBanner from './components/SetupBanner'
+import SetupWizard from './components/SetupWizard'
+import { WIZARD_DISMISSED_KEY, shouldShowSetupWizard } from './setupWizard'
 
 // App holds what every page shares: which page is showing, the agent and workflow lists the socket
 // keeps current, and the alerts raised from them. Each page's own state lives in a hook beside it
@@ -65,6 +67,12 @@ const STUCK_TASK_MS = 30 * 60 * 1000
 
 export default function App() {
   const [agents, setAgents] = useState<Record<string, AgentState>>({})
+  const [agentsLoaded, setAgentsLoaded] = useState(false)
+  const [wizardDismissed, setWizardDismissed] = useState<boolean>(() => {
+    try { return window.localStorage.getItem(WIZARD_DISMISSED_KEY) === '1' } catch { return false }
+  })
+  const [wizardActive, setWizardActive] = useState(false)
+  const [pendingWelcomeAgent, setPendingWelcomeAgent] = useState<string | null>(null)
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([])
   const [wsStatus, setWsStatus] = useState<WsStatus>('connecting')
   const [lastUpdated, setLastUpdated] = useState('')
@@ -174,6 +182,7 @@ export default function App() {
     apiGet<AgentState[]>('/api/agents')
       .then(list => {
         setAgents(prev => reconcileAgents(prev, list))
+        setAgentsLoaded(true)
         setLastUpdated(new Date().toLocaleTimeString())
       })
       .catch(() => {})
@@ -373,6 +382,41 @@ export default function App() {
   const instructions = instr.items
   const projectContexts = ctx.items
 
+  const dismissWizard = useCallback(() => {
+    setWizardActive(false)
+    setWizardDismissed(true)
+    try { window.localStorage.setItem(WIZARD_DISMISSED_KEY, '1') } catch { /* ignore */ }
+  }, [])
+
+  const finishWizard = useCallback((agentName: string, shouldOpenChat: boolean) => {
+    setWizardActive(false)
+    setWizardDismissed(true)
+    try { window.localStorage.removeItem(WIZARD_DISMISSED_KEY) } catch { /* ignore */ }
+    refreshAgents()
+    if (shouldOpenChat) {
+      setPendingWelcomeAgent(agentName)
+      openChat(agentName)
+    } else {
+      setActiveView('agents')
+    }
+  }, [refreshAgents, openChat, setActiveView])
+
+  const showWizard = shouldShowSetupWizard({ agentsLoaded, agentCount: sorted.length, dismissed: wizardDismissed, active: wizardActive })
+  // Latch on entry: the first saved agent arrives before its heartbeat and chat handoff.
+  if (showWizard && !wizardActive) setWizardActive(true)
+  if (showWizard) {
+    return (
+      <SetupWizard
+        status={catalog.setupStatus}
+        agents={agents}
+        onRefreshStatus={catalog.loadSetupStatus}
+        onRefreshAgents={refreshAgents}
+        onSkip={dismissWizard}
+        onComplete={finishWizard}
+      />
+    )
+  }
+
   return (
   <MemoryIdCacheProvider>
     <div className="app-layout">
@@ -460,6 +504,8 @@ export default function App() {
           <ChatView
             initialAgent={viewParam}
             fleetAgents={agents}
+            autoWelcomeAgent={pendingWelcomeAgent}
+            onAutoWelcomeSent={() => setPendingWelcomeAgent(null)}
             onOpenAgent={name => { setActiveView('agents'); onHighlight(name) }}
           />
         )}

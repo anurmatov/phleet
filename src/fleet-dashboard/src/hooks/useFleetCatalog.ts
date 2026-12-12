@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { OutputStyleSummary, PromptSizeLimits, ScheduleSummary, SignalDef, WorkflowTypeInfo } from '../types'
+import type { SetupStatus } from '../setupWizard'
 import { apiGet } from '../utils'
 
-export interface SetupStatus {
-  telegram: { configured: boolean; groupChatEnabled: boolean }
-  gitHub: { configured: boolean }
-}
+export type { SetupStatus }
 
 /**
  * Reference data several pages read and none of them owns: which signals a workflow type accepts,

@@ -47,6 +47,7 @@ public sealed class WriteParityTests : IAsyncLifetime
     private readonly List<string> _dockerCalls = [];
     private int _aclBroadcasts;
     private string? _containerInspect;
+    private Action? _beforeContainerCreate;
 
     public async Task InitializeAsync()
     {
@@ -84,7 +85,7 @@ public sealed class WriteParityTests : IAsyncLifetime
         });
         services.AddSingleton(new DockerService(
             NullLogger<DockerService>.Instance,
-            new HttpClient(new AcceptingDockerApi(_dockerCalls, () => _containerInspect)) { BaseAddress = new Uri("http://localhost") }));
+            new HttpClient(new AcceptingDockerApi(_dockerCalls, () => _containerInspect, () => _beforeContainerCreate)) { BaseAddress = new Uri("http://localhost") }));
         services.AddSingleton(new JournalTokenService(config));
         services.AddSingleton<ContainerProvisioningService>();
         services.AddSingleton(new AgentRegistry(null!, NullLogger<AgentRegistry>.Instance));
@@ -346,6 +347,37 @@ public sealed class WriteParityTests : IAsyncLifetime
         Assert.Equal("telegram_not_configured", (await rest.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
         Assert.StartsWith("Cannot provision agent: Telegram bot token is not configured.", mcp);
         Assert.Empty(await DbAsync(db => db.Agents.ToListAsync()));
+    }
+
+    [Fact]
+    public async Task Create_WithInstructions_RendersThemBeforeTheFirstContainerStarts()
+    {
+        _telegram.OwnerUserId = null;
+        _app.Configuration["AgentIdentity:Key"] = Convert.ToBase64String(new byte[32]).TrimEnd('=');
+        await SeedInstructionAsync("base", 1);
+        await SeedInstructionAsync("co-cto", 2);
+        var checkedAtCreate = false;
+        _beforeContainerCreate = () =>
+        {
+            var generated = Path.Combine(_app.Configuration["Provisioning:BaseDir"]!, "workspaces", "fleet-cto", ".generated");
+            Assert.Equal("content 1", File.ReadAllText(Path.Combine(generated, "roles", "_base", "system.md")));
+            Assert.Equal("content 2", File.ReadAllText(Path.Combine(generated, "roles", "co-cto", "system.md")));
+            checkedAtCreate = true;
+        };
+
+        var response = await _client.PostAsJsonAsync("/api/agents", new
+        {
+            name = "cto", role = "co-cto", model = "sonnet",
+            instructions = new[]
+            {
+                new { instructionName = "base", loadOrder = 1 },
+                new { instructionName = "co-cto", loadOrder = 2 },
+            },
+        });
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.True(checkedAtCreate);
+        Assert.Equal([1, 2], await DbAsync(db => db.AgentInstructions.OrderBy(i => i.LoadOrder).Select(i => i.LoadOrder).ToListAsync()));
     }
 
     [Fact]
@@ -810,7 +842,7 @@ public sealed class WriteParityTests : IAsyncLifetime
     }
 
     /// <summary>Accepts a stop, start or restart of any container, and has no container to inspect or remove.</summary>
-    private sealed class AcceptingDockerApi(List<string> calls, Func<string?> inspect) : HttpMessageHandler
+    private sealed class AcceptingDockerApi(List<string> calls, Func<string?> inspect, Func<Action?> beforeCreate) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -819,6 +851,15 @@ public sealed class WriteParityTests : IAsyncLifetime
             if (request.Method == HttpMethod.Get && path.EndsWith("/json", StringComparison.Ordinal) &&
                 inspect() is { } json)
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json) });
+            if (request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath.EndsWith("/containers/create", StringComparison.Ordinal)
+                && beforeCreate() is { } observe)
+            {
+                observe();
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Created)
+                {
+                    Content = new StringContent("""{"Id":"0123456789abcdef0123"}""", Encoding.UTF8, "application/json"),
+                });
+            }
             var accepted = request.Method == HttpMethod.Post
                 && (path.Contains("/stop", StringComparison.Ordinal) || path.Contains("/start", StringComparison.Ordinal) || path.Contains("/restart", StringComparison.Ordinal));
             return Task.FromResult(new HttpResponseMessage(accepted ? HttpStatusCode.NoContent : HttpStatusCode.NotFound));

@@ -29,6 +29,7 @@ if (args.Length > 0 && args[0] == AntigravityInteractiveTurn.Command)
 }
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Logging.ConfigureAgentLogging(builder.Configuration);
 
 builder.Services.AddAgentCoreServices(builder.Configuration);
 

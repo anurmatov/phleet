@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Models;
@@ -46,6 +47,23 @@ public sealed class GeminiExecutor : IAgentExecutor
     private static readonly TimeSpan CancelDrainTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan InjectWriteTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ProcessExitTimeout = TimeSpan.FromSeconds(5);
+    private const int ToolArgsLogPreviewMaxChars = 200;
+    private const int MaxRedactInputChars = 2048;
+    private const int MaxRedactDepth = 16;
+    private static readonly string[] SensitiveArgKeyMarkers =
+        ["secret", "token", "password", "passwd", "apikey", "api_key", "api-key", "authorization", "credential", "cookie"];
+    private static readonly Regex UrlCredentialsRegex = new(
+        @"(?<![A-Za-z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)",
+        RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex AuthSchemeRegex = new(
+        @"\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex KeyValueSecretRegex = new(
+        @"(\b[A-Za-z0-9_.-]*(?:password|passwd|token|secret|api[_-]?key|authorization|credential|cookie)[A-Za-z0-9_.-]*(?:\\?[""'])?\s*[:=]\s*)(?:\\?""(?:\\.|[^""\\])*(?:\\?""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;&|""'}\]]+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex FlagSecretRegex = new(
+        @"(--[A-Za-z0-9_-]*(?:password|passwd|token|secret|api[_-]?key)\s+)(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;&|""']+)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private readonly AgentOptions _config;
     private readonly PromptBuilder _promptBuilder;
@@ -225,6 +243,10 @@ public sealed class GeminiExecutor : IAgentExecutor
                 };
                 yield break;
             }
+
+            _logger.LogInformation(
+                "Gemini turn started (session {SessionId}, message #{Count}, {Chars} chars)",
+                sessionId, _messageCount + 1, task.Length);
 
             // Stream session/update notifications while session/prompt is in flight.
             var segmentText = new StringBuilder();
@@ -409,6 +431,19 @@ public sealed class GeminiExecutor : IAgentExecutor
                 finalText = $"Gemini turn ended with stopReason '{stopReason}'.";
 
             var stats = BuildExecutionStats(usageObj, contextWindow, durationMs);
+
+            if (usageObj is not null)
+            {
+                _logger.LogInformation(
+                    "Gemini turn completed (session {SessionId}, stopReason={StopReason}, duration={DurationMs}ms, in={InputTokens}, out={OutputTokens}, cacheRead={CacheReadTokens})",
+                    sessionId, stopReason, durationMs, stats.InputTokens, stats.OutputTokens, stats.CacheReadTokens);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "Gemini turn completed (session {SessionId}, stopReason={StopReason}, duration={DurationMs}ms)",
+                    sessionId, stopReason, durationMs);
+            }
 
             if (usageTurn is not null)
             {
@@ -1208,7 +1243,7 @@ public sealed class GeminiExecutor : IAgentExecutor
         return blocks;
     }
 
-    private static AgentProgress? ProcessUpdate(
+    private AgentProgress? ProcessUpdate(
         JsonObject updateParams,
         string sessionId,
         StringBuilder segmentText,
@@ -1254,6 +1289,8 @@ public sealed class GeminiExecutor : IAgentExecutor
                 var name = update["name"]?.GetValue<string>();
                 var toolName = string.IsNullOrWhiteSpace(name) ? "tool" : name;
                 var toolArgs = FormatToolArgs(update);
+                var argsPreview = FormatToolArgsForLog(update, toolArgs, _config.ToolArgsTruncateLength);
+                _logger.LogInformation("[gemini tool_use:{Tool}] {Args}", toolName, argsPreview);
 
                 string? narration = null;
                 if (segmentText.Length > 0)
@@ -1304,6 +1341,108 @@ public sealed class GeminiExecutor : IAgentExecutor
             return obj.ToJsonString();
         }
         return update["title"]?.GetValue<string>() ?? "";
+    }
+
+    internal static string FormatToolArgsForLog(JsonObject update, string toolArgs, int configuredLimit)
+    {
+        string raw;
+        try
+        {
+            var input = update["args"] ?? update["rawInput"];
+            if (input is JsonObject obj
+                && obj["CommandLine"]?.GetValue<string>() is not { Length: > 0 }
+                && obj["command"]?.GetValue<string>() is not { Length: > 0 }
+                && obj["Path"]?.GetValue<string>() is not { Length: > 0 }
+                && obj["path"]?.GetValue<string>() is not { Length: > 0 })
+            {
+                raw = RedactJsonNode(obj, 0)?.ToJsonString() ?? "";
+            }
+            else
+            {
+                raw = ScrubInlineSecrets(toolArgs);
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "[REDACTED]";
+        }
+
+        var singleLine = raw.Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace('\r', ' ')
+            .Replace('\n', ' ')
+            .Trim();
+        var limit = configuredLimit > 0
+            ? Math.Min(configuredLimit, ToolArgsLogPreviewMaxChars)
+            : ToolArgsLogPreviewMaxChars;
+        return singleLine.Length > limit
+            ? singleLine[..TextTruncation.SafeCutIndex(singleLine, limit)] + "…"
+            : singleLine;
+    }
+
+    private static JsonNode? RedactJsonNode(JsonNode? node, int depth)
+    {
+        if (node is null)
+            return null;
+        if (depth >= MaxRedactDepth)
+            return JsonValue.Create("[REDACTED]");
+
+        if (node is JsonObject obj)
+        {
+            var sanitized = new JsonObject();
+            foreach (var (key, value) in obj)
+            {
+                sanitized[key] = IsSensitiveArgKey(key)
+                    ? JsonValue.Create("[REDACTED]")
+                    : RedactJsonNode(value, depth + 1);
+            }
+            return sanitized;
+        }
+
+        if (node is JsonArray arr)
+        {
+            var sanitized = new JsonArray();
+            foreach (var item in arr)
+                sanitized.Add(RedactJsonNode(item, depth + 1));
+            return sanitized;
+        }
+
+        if (node is JsonValue val && val.TryGetValue<string>(out var s))
+            return JsonValue.Create(ScrubInlineSecrets(s));
+
+        return node.DeepClone();
+    }
+
+    private static string ScrubInlineSecrets(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return text;
+
+        var bounded = text.Length > MaxRedactInputChars
+            ? text[..TextTruncation.SafeCutIndex(text, MaxRedactInputChars)] + "…"
+            : text;
+
+        try
+        {
+            var scrubbed = UrlCredentialsRegex.Replace(bounded, "$1[REDACTED]$3");
+            scrubbed = AuthSchemeRegex.Replace(scrubbed, "$1 [REDACTED]");
+            scrubbed = KeyValueSecretRegex.Replace(scrubbed, "$1[REDACTED]");
+            scrubbed = FlagSecretRegex.Replace(scrubbed, "$1[REDACTED]");
+            return scrubbed;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "[REDACTED]";
+        }
+    }
+
+    private static bool IsSensitiveArgKey(string key)
+    {
+        foreach (var marker in SensitiveArgKeyMarkers)
+        {
+            if (key.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private static ExecutionStats BuildExecutionStats(

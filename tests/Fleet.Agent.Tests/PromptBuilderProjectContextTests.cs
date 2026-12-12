@@ -97,13 +97,20 @@ public sealed class PromptBuilderProjectContextTests : IDisposable
     [Theory]
     [InlineData("claude", null, true)]
     [InlineData("claude", "--disallowedTools Read,Bash", false)]
+    [InlineData("claude", "--disallowed-tools Read,Bash", false)]
+    [InlineData("claude", "--disallowedTools Read\n--disallowed-tools Bash", false)]
+    [InlineData("claude", "--settings settings.json", false)]
+    [InlineData("claude", "--settings=settings.json", false)]
     [InlineData("claude", "--disallowedTools Bash Read", false)]
     [InlineData("claude", "--tools Glob\n--disallowedTools Read,Bash", false)]
     [InlineData("claude", "--tools Glob", true)] // The effective --tools list keeps the bound built-ins.
     [InlineData("claude", "--disallowedTools Bash", true)] // Read is still available.
     [InlineData("claude", "--disallowedTools Read(*)", false)] // Scoped permissions are conservative.
     [InlineData("claude", "--max-turns 50", true)] // Unrelated harness flags keep indexing enabled.
-    [InlineData("codex", null, true)] // Codex always has built-in file-read access.
+    [InlineData("codex", null, true)]
+    [InlineData("codex", "features.shell_tool=true", true)]
+    [InlineData("codex", "features.shell_tool=false", false)]
+    [InlineData("codex", "features.shell_tool=FaLsE", false)]
     [InlineData("gemini", null, true)] // Gemini (agy) always has built-in file-read access.
     public void Large_project_contexts_use_the_bound_effective_harness(string provider, string? extra, bool indexed)
     {

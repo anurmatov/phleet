@@ -208,7 +208,12 @@ public sealed class PromptBuilder(
     private bool CanReadProjectFiles()
     {
         var provider = AgentProviders.Normalize(harness?.Plan?.Provider ?? _config.Provider);
-        if (provider is AgentProviders.Codex or AgentProviders.Gemini)
+        if (provider == AgentProviders.Codex)
+            return harness?.Plan?.CodexThreadConfig?.Any(setting =>
+                string.Equals(setting.Name, "features.shell_tool", StringComparison.OrdinalIgnoreCase)
+                && (setting.Value is false || setting.Value is string value
+                    && string.Equals(value, "false", StringComparison.OrdinalIgnoreCase))) != true;
+        if (provider == AgentProviders.Gemini)
             return true;
         if (provider != AgentProviders.Claude)
             return false;
@@ -216,13 +221,15 @@ public sealed class PromptBuilder(
             return _config.AllowedTools.Any(t =>
                 string.Equals(t, "Read", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(t, "Bash", StringComparison.OrdinalIgnoreCase));
+        if (args.Any(arg => arg == "--settings" || arg.StartsWith("--settings=", StringComparison.Ordinal)))
+            return false; // External settings can change permissions.
 
         string[] available = ["Read", "Bash"]; // Both are built in when --tools is absent.
         var denied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < args.Count; i++)
         {
             var flag = args[i];
-            if (flag is not (HarnessExtra.ToolsFlag or HarnessExtra.DisallowedToolsFlag))
+            if (flag is not (HarnessExtra.ToolsFlag or HarnessExtra.DisallowedToolsFlag or "--disallowed-tools"))
                 continue;
             if (++i == args.Count)
                 return false;

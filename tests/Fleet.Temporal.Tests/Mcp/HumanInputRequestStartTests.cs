@@ -72,7 +72,7 @@ public class HumanInputRequestStartTests
         client.StartWorkflowAsync(Arg.Any<string>(), Arg.Do<IReadOnlyCollection<object?>>(a => args = a), Arg.Do<WorkflowOptions>(o => options = o))
             .Returns(new WorkflowHandle(client, Id, null, "run-1", null));
         var tool = new TemporalWorkflowTools(factory, registry, Substitute.For<CtoAgentConfigService>(), Substitute.For<IWorkflowGateStateReader>(),
-            accessor, NullLogger<TemporalWorkflowTools>.Instance);
+            accessor, NullLogger<TemporalWorkflowTools>.Instance, Substitute.For<IScheduleManagerLookup>());
         var response = await tool.StartWorkflowAsync(HumanInputRequestContract.WorkflowType, Id, json);
         if (!accepted)
         {

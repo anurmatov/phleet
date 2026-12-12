@@ -81,6 +81,9 @@ public static class ScheduleEndpoints
             var scheduleId = string.IsNullOrWhiteSpace(req.ScheduleId)
                 ? $"{req.WorkflowType!.ToLowerInvariant().Replace('_', '-')}-{Guid.NewGuid().ToString("N")[..8]}"
                 : req.ScheduleId!;
+            // #670: agent-managed schedules live under ids only the temporal bridge creates, for their owner.
+            if (AgentSchedules.IsReserved(scheduleId))
+                return Results.BadRequest(new { error = $"scheduleId must not start with '{AgentSchedules.IdPrefix}': reserved for agent-managed schedules" });
             var taskQueue = string.IsNullOrWhiteSpace(req.TaskQueue) ? req.Namespace : req.TaskQueue;
 
             // Parse optional input JSON

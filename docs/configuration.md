@@ -138,3 +138,20 @@ Each `WorkflowSummary` (`/api/workflows`, dashboard socket, iOS app) includes `p
 ## Turn stall timeout
 
 `Agent:TurnStallTimeoutMinutes` (agent, default `180`, `0` = off, `1..10080`; out of range exits 1 at startup) limits how long a running turn may go without an executor event on any provider. It bounds silence, not total duration (`TurnRun` resets it on every event). Set `Agent__TurnStallTimeoutMinutes` via an Env Ref until the orchestrator exposes a field. Do not lower the default without rechecking silent cases listed in `TurnStallTimeout`.
+
+## Agent-managed schedules (#670)
+
+An agent's `temporal_create_schedule` is created as `agent:<agent>:<schedule_id>` (`AgentSchedules`
+in `Fleet.Contracts`). The bridge records the verified caller in the schedule memo
+`FleetScheduleOwner`, never from a tool argument. The agent may schedule only
+`FireAndForgetTaskWorkflow`/`TaskDelegationWorkflow` with `TargetAgent` equal to itself.
+Ids starting with `agent:` (any case) are refused on every other create path: a bridge service
+caller, orchestrator REST `POST /api/schedules` and the seed file (`TemporalClientRegistry`).
+An agent's `temporal_delete_schedule` needs both its own id space and a memo naming it; legacy or
+unscoped schedules stay operator-managed. Because nobody else can create in that space, an id an
+owner has checked cannot be replaced before its delete; no lock is involved.
+The operator-only agent field `manageAllSchedules` lifts the owner and self-target checks. It is
+set through REST `PUT /api/agents/{name}/config`, defaults to false and is refused for MCP writes.
+The bridge reads it per call from `GET /api/agents/{name}/config`; any failure counts as false.
+An opted-in agent's own creates still land in its own space. It grants no tool and widens no
+namespace.

@@ -733,6 +733,11 @@ public sealed class TemporalClientRegistry(
         string cronExpression, object? input, string? memo, bool paused,
         CancellationToken ct = default)
     {
+        // #670: every orchestrator create path (REST, the seed file) passes here; agent ids are the bridge's.
+        if (AgentSchedules.IsReserved(scheduleId))
+            throw new ArgumentException(
+                $"Schedule ids starting with '{AgentSchedules.IdPrefix}' are reserved for agent-managed schedules.", nameof(scheduleId));
+
         var client = await GetClientAsync(@namespace, ct);
         if (client is null)
             throw new InvalidOperationException($"No Temporal client for namespace '{@namespace}'");

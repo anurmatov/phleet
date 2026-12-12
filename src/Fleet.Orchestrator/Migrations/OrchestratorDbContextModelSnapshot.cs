@@ -117,6 +117,12 @@ namespace Fleet.Orchestrator.Migrations
                         .HasColumnType("varchar(500)")
                         .HasColumnName("AnthropicBaseUrl");
 
+                    b.Property<bool>("ManageAllSchedules")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("tinyint(1)")
+                        .HasDefaultValue(false)
+                        .HasColumnName("manage_all_schedules");
+
                     b.Property<int>("MaxTurns")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")

@@ -55,7 +55,7 @@ Read the relevant doc before modifying that subsystem — detailed contracts and
 | Area | Doc |
 |------|-----|
 | System architecture & service topology | [docs/architecture.md](docs/architecture.md) |
-| Setup, config keys, size warnings, usage feed, run links, stall timeout | [docs/configuration.md](docs/configuration.md), [docs/setup.md](docs/setup.md) |
+| Setup, config keys, size warnings, usage feed, run links, stall timeout, agent-managed schedules | [docs/configuration.md](docs/configuration.md), [docs/setup.md](docs/setup.md) |
 | Provider sessions & reprovision `session=auto\|fresh` | [docs/provider-sessions.md](docs/provider-sessions.md) |
 | Harness defaults & `harnessExtra` | [docs/providers/harness-defaults.md](docs/providers/harness-defaults.md) |
 | Local & hosted models (Claude local, Codex local, `zai/`, Gemini) | [docs/providers/local-models.md](docs/providers/local-models.md), [claude-local-models.md](docs/providers/claude-local-models.md), [codex-local-models.md](docs/providers/codex-local-models.md), [codex-hosted-models.md](docs/providers/codex-hosted-models.md), [gemini.md](docs/providers/gemini.md) |

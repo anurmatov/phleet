@@ -78,6 +78,7 @@ builder.Services.AddSingleton<TaskCompletionRegistry>();
 builder.Services.AddSingleton<WorkflowTypeRegistry>();
 builder.Services.AddSingleton<CtoAgentConfigService>();
 builder.Services.AddSingleton<IWorkflowGateStateReader, WorkflowGateStateReader>();
+builder.Services.AddSingleton<IScheduleManagerLookup, OrchestratorScheduleManagerLookup>();
 builder.Services.AddSingleton<IWorkflowDispatcher, TemporalWorkflowDispatcher>();
 
 // Durable delegation — off unless DurableDelegation:Enabled=true. When on, a delegation is a record

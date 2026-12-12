@@ -49,6 +49,11 @@ public class Agent
     public bool JournalEnabled { get; set; } = false;
     public bool JournalCrossChatEnabled { get; set; } = false;
     /// <summary>
+    /// #670: lifts the bridge's owner and self-target schedule restrictions for this agent. Operator
+    /// only (REST); it grants no tool and widens no namespace.
+    /// </summary>
+    public bool ManageAllSchedules { get; set; } = false;
+    /// <summary>
     /// Lets a signed-in person chat with this agent from the dashboard and the app (#530). On by
     /// default, for new and existing agents; the owner turns it off per agent.
     /// </summary>

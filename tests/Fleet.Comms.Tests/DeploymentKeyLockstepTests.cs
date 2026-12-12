@@ -56,7 +56,7 @@ public class DeploymentKeyLockstepTests
     [InlineData("fleet_comms_auth")]
     public void A_removed_name_is_wired_nowhere(string name)
     {
-        foreach (var file in new[] { "docker-compose.example.yml", ".env.example", "setup.sh" })
+        foreach (var file in new[] { "docker-compose.example.yml", ".env.example", "cli/internal/profiles/profiles.go" })
             Assert.DoesNotContain(name, Read(file), StringComparison.Ordinal);
     }
 
@@ -158,16 +158,17 @@ public class DeploymentKeyLockstepTests
     }
 
     /// <summary>
-    /// Both scripts unset every journal key before they read <c>.env</c>, so a stale export in the
-    /// operator's shell cannot override the recorded decision — for the read-all grant (#394), a
-    /// forgotten export would silently widen a reader's scope on the next recreate.
+    /// The CLI strips every <c>FLEET_*</c> variable from the inherited environment before invoking
+    /// Docker, so a stale export in the operator's shell can never override <c>.env</c>.
     /// </summary>
     [Theory]
     [MemberData(nameof(JournalKeys))]
-    public void Every_journal_key_is_unset_by_setup_and_upgrade(string key)
+    public void Every_journal_key_is_stripped_before_docker_calls(string key)
     {
-        Assert.Contains(key, UnsetNames(Read("setup.sh")));
-        Assert.Contains(key, UnsetNames(Read("upgrade.sh")));
+        Assert.StartsWith("FLEET_", key, StringComparison.Ordinal);
+        var dockerGo = Read("cli/internal/docker/docker.go");
+        Assert.Contains("\"FLEET_\",", dockerGo, StringComparison.Ordinal);
+        Assert.Contains("c.Env = CleanEnv(os.Environ())", dockerGo, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -192,30 +193,6 @@ public class DeploymentKeyLockstepTests
         Assert.Equal(["fleet-comms"], withGrant);
         Assert.Contains(
             "Comms__Journal__ReadAllSubjects=${FLEET_COMMS_JOURNAL_READ_ALL_SUBJECTS:-}", compose, StringComparison.Ordinal);
-    }
-
-    /// <summary>Every name an <c>unset</c> statement (with its <c>\</c> continuations) names.</summary>
-    private static IReadOnlySet<string> UnsetNames(string script)
-    {
-        var names = new HashSet<string>(StringComparer.Ordinal);
-        var lines = script.Split('\n');
-
-        for (var i = 0; i < lines.Length; i++)
-        {
-            if (!lines[i].StartsWith("unset ", StringComparison.Ordinal)) continue;
-
-            for (var j = i; j < lines.Length; j++)
-            {
-                var line = lines[j].TrimEnd();
-                foreach (var word in line.TrimEnd('\\').Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                    names.Add(word);
-
-                if (!line.EndsWith('\\')) break;
-            }
-        }
-
-        names.Remove("unset");
-        return names;
     }
 
     /// <summary>The journal media keys (#388). Same two rules as the journal keys.</summary>
@@ -624,9 +601,9 @@ public class DeploymentKeyLockstepTests
         foreach (var key in new[] { "FLEET_COMMS_MEDIA_STORE", "FLEET_COMMS_SEAWEEDFS_SIGNING_KEY" })
         {
             Assert.Contains("#" + key + "=", Read(".env.example"));
-            Assert.Contains(key, Read("setup.sh"));
-            Assert.Contains(key, Read("upgrade.sh"));
+            Assert.Contains(key, Read("cli/internal/profiles/profiles.go"));
         }
+        Assert.DoesNotContain("FLEET_COMMS_SEAWEEDFS_SIGNING_KEY", Read("cli/internal/state/state.go"));
     }
 
     [Fact]

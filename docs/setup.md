@@ -4,109 +4,80 @@ The short version is in the [README](../README.md#quickstart). This page is the 
 
 ## 1. Prerequisites
 
-- **Docker + Docker Compose** (Docker 24+ recommended)
-- **~8 GB RAM and ~20 GB free disk** for the full stack (MySQL, Qdrant, Temporal Postgres, the share store, agent containers)
-- **Two Telegram bots** created via [@BotFather](https://t.me/BotFather):
-  - a **CTO bot** — dedicated to the co-CTO agent's DMs with you (`TELEGRAM_CTO_BOT_TOKEN`)
-  - a **notifier bot** — shared by every other agent for DMs and group-chat relay (`TELEGRAM_NOTIFIER_BOT_TOKEN`)
+- **Docker + Docker Compose v2** (Docker 24+ recommended)
+- **~4–8 GB RAM and ~20 GB free disk** for the core stack (optional `voice` and `browser` profiles need extra RAM)
+- **An AI provider**:
+  - Cloud subscriptions (**Claude**, **Codex**, or **Gemini / Antigravity**) — authenticated via `phleet auth <provider>` inside the pinned agent image (no host CLI install required).
+  - Or a **local model server** (Ollama / LM Studio) configured directly in the browser wizard.
+- **Optional integrations** (skip during first run if you want to start in built-in Web Chat):
+  - **Telegram bots** via [@BotFather](https://t.me/BotFather) (a CTO bot + notifier bot, plus an optional group chat ID) — enable with `phleet enable telegram` and connect in the wizard or **Credentials**.
+  - **GitHub App** ([create one](https://github.com/settings/apps)) so agents can clone private repos, push branches, and open PRs.
 
-  A single token works if you only ever run the co-CTO, but once a second agent exists you need the split — Telegram allows only one long-poller per token (see [Troubleshooting](troubleshooting.md)).
-- **A Telegram group** (optional) for observing agent activity. Create a group, add both bots as members, then forward any message from the group to [@userinfobot](https://t.me/userinfobot) — it replies with the group's negative integer ID. Paste it into `.env` as `FLEET_GROUP_CHAT_ID`. Leaving it blank disables group routing.
-- **A GitHub App** with repo access ([create one](https://github.com/settings/apps)). You'll need its App ID and a downloaded private key (`.pem` file) — `setup.sh` asks for the path, base64-encodes the key, and stores it as `GITHUB_APP_PEM` in `./fleet/.env`. Containers decode it to `/tmp/github-app-key.pem` at runtime; there's no persistent key file on the host outside `.env`.
-
-## 2. Run the setup wizard
+## 2. Install `phleet` and initialize the stack
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash
-cd phleet
+phleet init
 ```
 
-The installer needs Bash, curl, jq, and an interactive terminal. It verifies
-the source archive and runs the tagged setup wizard with matching prebuilt
-images. Add `-s -- --version v0.1.0` after `bash` to select a release. Add
-`--build` after `--` to build locally. From a source checkout, use
-`./setup.sh --build` instead.
-
-The wizard keeps runtime state under `./fleet/`, including configuration,
-workspaces, credentials, and generated Compose. If tagged setup fails after
-extraction, retry from `./phleet` with `./setup.sh --version <same-tag>`
-(and `--build` if selected).
-
-## 3. Open the dashboard
-
-Once setup finishes, the dashboard is live at:
-
-**👉 http://localhost:3700**
-
-Sign-in is controlled by `ORCHESTRATOR_AUTH_TOKEN` in `./fleet/.env` — `setup.sh` generates it for
-you. The dashboard asks for it once per browser and then keeps a session; the token is never built
-into the page. Internal services calling the orchestrator directly need it as a bearer for writes, as
-before. To check a token without changing anything, `GET /api/operator-token` with the bearer answers
-`{"status":"accepted"}` or `401` (`"not_required"` when no token is configured). See
-[`docs/sign-in.md`](sign-in.md).
-To connect the [iOS app](https://github.com/anurmatov/phleet-ios) to this dashboard, open
-**Credentials → Devices → Connect a phone** and scan the setup code; see
-[`docs/phone-setup-code.md`](phone-setup-code.md).
-
-## 4. Create your co-CTO agent
-
-`seed.example.json` ships with **no agents**. Your first agent — the co-CTO — is created interactively via the dashboard's SetupBanner. Click the **CTO template card** and follow the prompts. Once provisioning completes, you should receive a welcome DM from the CTO bot. **If you don't, send `/start` to your CTO bot first** — Telegram requires the user to initiate the conversation before a bot can DM them.
-
-<p align="center">
-  <img src="../.github/assets/phleet-welcome-dm.jpg" alt="The welcome DM from the co-CTO after provisioning" width="380">
-  <br>
-  <em>The co-CTO introduces itself with available tools, workflows, and what it can do.</em>
-</p>
-
-Once the co-CTO is up, DM it in Telegram and ask it to grow the rest of the fleet for you.
-
-## Start/stop the stack later
-
-`setup.sh` starts the services for you. To start/stop them later:
+- `install.sh` downloads and SHA-256 verifies the `phleet` binary for your OS/architecture. Pass `-s -- --version v0.1.0` to pin a release.
+- `phleet init` stores state in `~/.phleet/` by default (auto-detecting `./fleet/` when `./fleet/.env` already exists, or pass `--dir PATH` / `PHLEET_DIR`).
+- To build images from a local checkout instead of pulling GHCR images:
 
 ```bash
-cd fleet
-docker compose --profile share-seaweedfs up -d   # or share-minio: the store FLEET_SHARE_STORE names
-docker compose --profile share-seaweedfs down
+go run ./cli/cmd/phleet init --build
 ```
 
-Add the same `--profile` flags `setup.sh` printed for any optional service you turned on (Comms, secrets).
+## 3. Open the dashboard and finish onboarding
 
-All stateful services bind-mount their data under `./fleet/` — no named Docker volumes. Back up or wipe the whole installation by archiving or removing that single directory.
+Open **http://localhost:3700** and sign in with `ORCHESTRATOR_AUTH_TOKEN` from `~/.phleet/.env` (see [`docs/sign-in.md`](sign-in.md)).
 
-## Share store
+When no agents exist yet, the **3-step First-Run Setup Wizard** guides you through:
+1. **AI Provider** — run `phleet auth claude`, `phleet auth codex`, or `phleet auth gemini` in your terminal (the page detects credentials automatically and registers the 30-minute OAuth refresh schedule), or choose a local Ollama / LM Studio server.
+2. **Optional Integrations** — connect Telegram and/or GitHub App now so your first agent wires them on initial provision, or click **Skip for now** to use built-in Web Chat.
+3. **Launch First Agent** — starts your Co-CTO agent and opens built-in Web Chat with an automatic greeting.
 
-Agents share files, and `send_message` reads them, through an S3-compatible store at `fleet-minio:9000`
-(buckets `share` and `telegram-media`, keys `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY`). `setup.sh` or
-`upgrade.sh` records which store runs in `FLEET_SHARE_STORE`, once (#399):
+To connect the [iOS app](https://github.com/anurmatov/phleet-ios), open **Credentials → Devices → Connect a phone** and scan the setup code; see [`docs/phone-setup-code.md`](phone-setup-code.md).
+
+## 4. Managing the stack and optional profiles
+
+Core services (`rabbitmq`, `qdrant`, `fleet-mysql`, `temporal-postgresql`, `temporal-server`, `fleet-memory`, `fleet-bridge`, `fleet-orchestrator`, `fleet-temporal-bridge`, `fleet-dashboard`, `fleet-share` [SeaweedFS], plus `fleet-comms` + `comms-mysql` for built-in Web Chat) start by default. Heavy or optional capabilities are opt-in profiles:
+
+| Profile | Services | Enable command |
+|---|---|---|
+| `comms` | `fleet-comms`, `comms-mysql` (default ON) | `phleet enable comms` |
+| `comms-media` | `comms-seaweedfs` (or legacy MinIO) | `phleet enable comms-media` |
+| `telegram` | `fleet-telegram` | `phleet enable telegram` |
+| `voice` | `fleet-whisper`, `fleet-kokoro-tts` | `phleet enable voice` |
+| `browser` | `fleet-playwright` | `phleet enable browser` |
+| `secrets` | `fleet-secrets` | `phleet enable secrets` |
+| `temporal-ui` | `temporal-ui` | `phleet enable temporal-ui` |
+
+After enabling or disabling a profile, run `phleet up` to apply. Use `phleet status` and `phleet doctor` to inspect running containers, provider tokens, and Qdrant version compatibility.
+
+## 5. Share store
+
+Agents share files, and `send_message` reads them, through an S3-compatible store at `fleet-minio:9000` (buckets `share` and `telegram-media`, keys `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY`). `phleet init` / `phleet upgrade` records which store runs in `FLEET_SHARE_STORE` once (#399):
 
 | Value | When | Service |
 |---|---|---|
 | `seaweedfs` | no `fleet_minio_data` volume (a fresh install) | `fleet-share`: pinned SeaweedFS, volume `share_seaweedfs_data`, signing key `FLEET_SHARE_SEAWEEDFS_SIGNING_KEY` |
 | `minio` | the `fleet_minio_data` volume exists | `fleet-minio`: unchanged; its images are no longer published, so they must still be on the host |
 
-- A recorded value is never changed by the scripts, and nothing is copied between the two stores. Changing it
-  by hand leaves the other store's files where they are.
-- If Docker cannot list volumes, the scripts stop without recording a value or stopping anything.
-- On `seaweedfs`, an object can be read without a key (GET only); uploading, deleting and listing need the
-  keys. `telegram-media` objects expire after 7 days. The port is published on `127.0.0.1` only.
-- An existing MinIO host keeps exactly the access it had, including MinIO's anonymous upload to `share`.
+- A recorded value is never changed by `phleet`, and nothing is copied between the two stores.
+- If Docker cannot list volumes, `phleet` stops without recording a value or stopping anything.
+- On `seaweedfs`, an object can be read without a key (GET only); uploading, deleting, and listing require the keys. `telegram-media` objects expire after 7 days. The port is published on `127.0.0.1` only.
 
-## Upgrade Phleet
+## 6. Upgrade Phleet
 
 ```bash
-./upgrade.sh                       # latest published stable release
-./upgrade.sh --version v0.1.0      # select a release
-./upgrade.sh --version v0.1.0 --build
-./upgrade.sh --build --no-cache    # rebuild the current source checkout
+phleet upgrade                     # deploy the installed CLI version
+phleet upgrade v0.1.1              # requires the v0.1.1 CLI
+phleet upgrade --build             # rebuild from a local source checkout
 ```
 
-The upgrader verifies the selected release and prepares its images before
-stopping services. It uses the same state directory, Compose project, and
-volumes. Keep `fleet/releases/` with the installation: the active Compose
-file references init scripts from the selected bundle. Existing agent containers
-are not recreated; explicitly reprovision an agent to use the new default
-image. Agents with an explicit image keep that override.
+Install the CLI for your target release before upgrading. This keeps the embedded Compose and deploy scripts matched to the image tags. `phleet down` stops the stack without removing its containers or volumes, so Qdrant's version remains verifiable on the next start.
 
-Check the [upgrade notes](upgrading/README.md) before upgrading an existing
-installation. See the [release checklist](releases.md) for publication.
+`phleet upgrade` enforces Qdrant's one-minor-at-a-time rule and pulls/builds all required images **before** stopping the running stack, rolling back `docker-compose.yml` if any preflight or image pull fails. Existing agent containers are not recreated automatically; reprovision an agent in the dashboard to move it to the new agent image.
+
+Check the [upgrade notes](upgrading/README.md) before upgrading an existing installation. See the [release checklist](releases.md) for publication.

@@ -92,8 +92,39 @@ jobs:
           path: digests/*
           if-no-files-found: error
 
+  build-cli:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Cross-compile phleet CLI binaries
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            [[ "$os" != windows ]] || ext=".exe"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build \
+              -trimpath -ldflags "-s -w -X main.version=$TAG" \
+              -o "dist/phleet-${os}-${arch}${ext}" ./cli/cmd/phleet
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-binaries
+          path: dist/phleet-*
+          if-no-files-found: error
+
   publish:
-    needs: build
+    needs: [build, build-cli]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -114,6 +145,10 @@ jobs:
           pattern: digest-*
           merge-multiple: true
           path: digests
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-binaries
+          path: cli-dist
       - name: Publish multi-arch indexes and GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -124,7 +159,9 @@ jobs:
 
           archive="phleet-$TAG.tar.gz"
           git archive --format=tar HEAD | gzip -n > "$archive"
-          sha256sum "$archive" > SHA256SUMS
+          cp cli-dist/phleet-* .
+          assets=("$archive" phleet-{linux,darwin,windows}-*)
+          sha256sum "${assets[@]}" > SHA256SUMS
           python3 scripts/release-notes.py "$TAG" > release-notes.md
 
           : > image-digests.txt
@@ -151,7 +188,7 @@ jobs:
           fi
           # The release first: :latest moves only once the installer can select this version.
           gh release create "$TAG" --verify-tag "${flags[@]}" --title "$TAG" --notes-file release-notes.md \
-            "$archive" SHA256SUMS image-digests.txt
+            "${assets[@]}" SHA256SUMS image-digests.txt
 
   # Separate so a failed promotion can be re-run alone ("Re-run failed jobs") without rebuilding or
   # republishing: it moves :latest to the digests the published release records, and only while

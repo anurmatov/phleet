@@ -1,0 +1,775 @@
+package app
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/anurmatov/phleet/cli/internal/auth"
+	"github.com/anurmatov/phleet/cli/internal/creds"
+	"github.com/anurmatov/phleet/cli/internal/docker"
+	"github.com/anurmatov/phleet/cli/internal/envfile"
+	"github.com/anurmatov/phleet/cli/internal/profiles"
+	"github.com/anurmatov/phleet/cli/internal/release"
+	"github.com/anurmatov/phleet/cli/internal/state"
+)
+
+// App holds injectable dependencies so every command can be unit-tested without real Docker or network.
+type App struct {
+	Version        string
+	Docker         *docker.Client
+	Stdout         io.Writer
+	Stderr         io.Writer
+	Cwd            string
+	HomeDir        string
+	EnvPhleetDir   string
+	OrchestratorIP string // default "http://127.0.0.1:3600"
+}
+
+// NewDefault constructs a production App wired to os.Stdout/os.Stderr and the real Docker CLI.
+func NewDefault(version string) *App {
+	cwd, _ := os.Getwd()
+	home, _ := os.UserHomeDir()
+	return &App{
+		Version: version,
+		Docker: &docker.Client{
+			Runner: docker.ExecRunner{},
+			Stdout: os.Stdout,
+			Stderr: os.Stderr,
+		},
+		Stdout:         os.Stdout,
+		Stderr:         os.Stderr,
+		Cwd:            cwd,
+		HomeDir:        home,
+		EnvPhleetDir:   os.Getenv("PHLEET_DIR"),
+		OrchestratorIP: "http://127.0.0.1:3600",
+	}
+}
+
+// Run dispatches CLI arguments and returns a process exit code.
+func (a *App) Run(args []string) int {
+	if len(args) == 0 {
+		a.printUsage()
+		return 0
+	}
+	cmd := args[0]
+	rest := args[1:]
+
+	var err error
+	switch cmd {
+	case "-h", "--help", "help":
+		a.printUsage()
+		return 0
+	case "version", "--version", "-v":
+		fmt.Fprintf(a.Stdout, "phleet %s\n", a.Version)
+		return 0
+	case "init":
+		err = a.cmdInit(rest)
+	case "auth":
+		err = a.cmdAuth(rest)
+	case "up":
+		err = a.cmdUp(rest)
+	case "down":
+		err = a.cmdDown(rest)
+	case "status":
+		err = a.cmdStatus(rest)
+	case "doctor":
+		err = a.cmdDoctor(rest)
+	case "enable":
+		err = a.cmdToggleProfile(rest, true)
+	case "disable":
+		err = a.cmdToggleProfile(rest, false)
+	case "upgrade":
+		err = a.cmdUpgrade(rest)
+	default:
+		fmt.Fprintf(a.Stderr, "Unknown command: %s\n\n", cmd)
+		a.printUsage()
+		return 2
+	}
+
+	if err != nil {
+		fmt.Fprintf(a.Stderr, "Error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func (a *App) printUsage() {
+	fmt.Fprint(a.Stdout, `phleet — Multi-agent AI platform CLI
+
+Usage:
+  phleet init [--dir PATH] [--version vX.Y.Z] [--build] [--source DIR] [--no-start]
+  phleet auth <claude|codex|gemini|status> [--from-host] [--dir PATH]
+  phleet up [--dir PATH]
+  phleet down [--dir PATH]
+  phleet status [--dir PATH]
+  phleet doctor [--dir PATH]
+  phleet enable <profile> [--dir PATH]
+  phleet disable <profile> [--dir PATH]
+  phleet upgrade [vX.Y.Z] [--build] [--source DIR] [--dir PATH] [--skip-restart]
+  phleet version
+
+Profiles:
+  comms (default ON), comms-media, telegram, voice, browser, secrets, temporal-ui
+
+State directory:
+  Uses --dir, then $PHLEET_DIR, then ./fleet (if ./fleet/.env exists), else ~/.phleet.
+`)
+}
+
+func (a *App) resolveTag(explicit string, build bool) (string, error) {
+	tag := strings.TrimSpace(explicit)
+	if build {
+		if tag != "" {
+			return "", fmt.Errorf("--version cannot be combined with --build")
+		}
+		return "", nil
+	}
+	if tag == "" {
+		tag = a.Version
+	}
+	if !release.ValidTag(tag) {
+		return "", fmt.Errorf("no matching release assets for tag %q; install the release's phleet binary or use --build", tag)
+	}
+	if tag != a.Version {
+		return "", fmt.Errorf("phleet %s cannot deploy %s with its embedded assets; install the %s phleet binary first", a.Version, tag, tag)
+	}
+	return tag, nil
+}
+
+func (a *App) cmdInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	verFlag := fs.String("version", "", "Release tag to deploy (e.g. v0.1.0)")
+	buildFlag := fs.Bool("build", false, "Build images from local checkout instead of pulling GHCR images")
+	sourceFlag := fs.String("source", ".", "Source checkout directory when --build is set")
+	noStart := fs.Bool("no-start", false, "Generate state directory and .env without starting containers")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	stateDir, err := state.ResolveDir(*dirFlag, a.EnvPhleetDir, a.Cwd, a.HomeDir)
+	if err != nil {
+		return err
+	}
+	envPath := filepath.Join(stateDir, ".env")
+	_, statErr := os.Stat(envPath)
+	isFresh := os.IsNotExist(statErr)
+
+	tag, err := a.resolveTag(*verFlag, *buildFlag)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return err
+	}
+	env, err := envfile.Load(envPath)
+	if err != nil {
+		return err
+	}
+	if err := state.BootstrapEnv(env, stateDir, isFresh); err != nil {
+		return err
+	}
+	if tag != "" {
+		_ = env.Set("PHLEET_VERSION", tag)
+	}
+	if *buildFlag {
+		_ = env.Set("PHLEET_BUILD_MODE", "true")
+	}
+	if err := env.Save(envPath); err != nil {
+		return err
+	}
+
+	profs, err := profiles.Resolve(env)
+	if err != nil {
+		return err
+	}
+	secretsOn := contains(profs, "secrets")
+	if err := state.Materialize(stateDir, tag, *buildFlag, secretsOn); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(a.Stdout, "Initialized Phleet state in %s\n", stateDir)
+	if *noStart {
+		return nil
+	}
+
+	if err := a.Docker.CheckAvailable(); err != nil {
+		return err
+	}
+	project := state.ProjectName(env)
+	profs, err = a.prepareShareStore(env, envPath, project)
+	if err != nil {
+		return err
+	}
+	profileArgs := profiles.ComposeArgs(profs)
+
+	if err := a.Docker.CheckQdrantUpgrade(stateDir, project, profileArgs); err != nil {
+		return err
+	}
+
+	if *buildFlag {
+		if err := a.buildLocalImages(*sourceFlag, profs); err != nil {
+			return err
+		}
+	}
+
+	agentImg := state.AgentImageRef(tag, *buildFlag)
+	if err := a.Docker.PullMissingImages(stateDir, project, profileArgs, agentImg); err != nil {
+		return err
+	}
+
+	if err := a.bringUp(stateDir, project, env, profs); err != nil {
+		return err
+	}
+
+	a.printWelcomeSummary(env, stateDir)
+	return nil
+}
+
+func (a *App) cmdUp(args []string) error {
+	fs := flag.NewFlagSet("up", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	stateDir, env, profs, err := a.loadInitialized(*dirFlag)
+	if err != nil {
+		return err
+	}
+	if err := a.Docker.CheckAvailable(); err != nil {
+		return err
+	}
+	project := state.ProjectName(env)
+	profs, err = a.prepareShareStore(env, filepath.Join(stateDir, ".env"), project)
+	if err != nil {
+		return err
+	}
+	profileArgs := profiles.ComposeArgs(profs)
+	if err := a.Docker.CheckQdrantUpgrade(stateDir, project, profileArgs); err != nil {
+		return err
+	}
+	buildMode := strings.EqualFold(env.Unquoted("PHLEET_BUILD_MODE"), "true")
+	agentImg := state.AgentImageRef(env.Unquoted("PHLEET_VERSION"), buildMode)
+	if err := a.Docker.PullMissingImages(stateDir, project, profileArgs, agentImg); err != nil {
+		return err
+	}
+	if err := a.bringUp(stateDir, project, env, profs); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Stdout, "Phleet stack is up. Dashboard: http://localhost:%s\n", dashboardPort(env))
+	return nil
+}
+
+func (a *App) cmdDown(args []string) error {
+	fs := flag.NewFlagSet("down", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	stateDir, env, _, err := a.loadInitialized(*dirFlag)
+	if err != nil {
+		return err
+	}
+	// Keep the stopped Qdrant container as evidence of the volume's last writer.
+	return a.Docker.ComposeRun(stateDir, state.ProjectName(env), []string{"--profile", "*"}, "stop")
+}
+
+func (a *App) cmdStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	stateDir, env, profs, err := a.loadInitialized(*dirFlag)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Stdout, "State dir:  %s\n", stateDir)
+	fmt.Fprintf(a.Stdout, "Dashboard:  http://localhost:%s\n", dashboardPort(env))
+	if len(profs) > 0 {
+		fmt.Fprintf(a.Stdout, "Profiles:   %s\n", strings.Join(profs, ", "))
+	} else {
+		fmt.Fprintln(a.Stdout, "Profiles:   core only")
+	}
+	fmt.Fprintln(a.Stdout, "\nAI Providers:")
+	a.printCredStatuses(stateDir)
+	fmt.Fprintln(a.Stdout, "\nContainers:")
+	return a.Docker.ComposeRun(stateDir, state.ProjectName(env), profiles.ComposeArgs(profs), "ps")
+}
+
+func (a *App) cmdDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ok := true
+	check := func(label string, err error) {
+		if err != nil {
+			ok = false
+			fmt.Fprintf(a.Stdout, "  [FAIL] %s: %v\n", label, err)
+		} else {
+			fmt.Fprintf(a.Stdout, "  [OK]   %s\n", label)
+		}
+	}
+
+	fmt.Fprintln(a.Stdout, "Phleet Doctor")
+	check("Docker & Compose v2", a.Docker.CheckAvailable())
+
+	stateDir, err := state.ResolveDir(*dirFlag, a.EnvPhleetDir, a.Cwd, a.HomeDir)
+	check("State directory ("+stateDir+")", err)
+	if err == nil {
+		envPath := filepath.Join(stateDir, ".env")
+		if _, statErr := os.Stat(envPath); statErr != nil {
+			check(".env file", fmt.Errorf("missing — run `phleet init`"))
+		} else {
+			env, loadErr := envfile.Load(envPath)
+			check(".env readable", loadErr)
+			if loadErr == nil {
+				profs, profErr := profiles.Resolve(env)
+				check("Profile configuration", profErr)
+				if profErr == nil {
+					check("Qdrant release compatibility", a.Docker.CheckQdrantUpgrade(stateDir, state.ProjectName(env), profiles.ComposeArgs(profs)))
+				}
+			}
+		}
+		fmt.Fprintln(a.Stdout, "\nAI Provider credentials:")
+		a.printCredStatuses(stateDir)
+	}
+	if !ok {
+		return fmt.Errorf("one or more checks failed")
+	}
+	return nil
+}
+
+func (a *App) cmdToggleProfile(args []string, enable bool) error {
+	verb := "enable"
+	if !enable {
+		verb = "disable"
+	}
+	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	// Allow either `phleet enable voice --dir ...` or `phleet enable --dir ... voice`.
+	var profileArg string
+	var flagArgs []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			flagArgs = append(flagArgs, args[i])
+			if args[i] == "--dir" && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+		} else if profileArg == "" {
+			profileArg = args[i]
+		}
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if profileArg == "" {
+		return fmt.Errorf("usage: phleet %s <%s>", verb, strings.Join(profiles.OptionalProfiles, "|"))
+	}
+
+	stateDir, env, _, err := a.loadInitialized(*dirFlag)
+	if err != nil {
+		return err
+	}
+	if enable {
+		if err := profiles.Enable(env, profileArg); err != nil {
+			return err
+		}
+	} else {
+		if err := profiles.Disable(env, profileArg); err != nil {
+			return err
+		}
+	}
+	if err := env.Save(filepath.Join(stateDir, ".env")); err != nil {
+		return err
+	}
+	if enable && profileArg == "secrets" {
+		for _, sub := range []string{"secret-proxy", "secret-proxy/state", "secret-proxy/ca", "secret-proxy/ssh"} {
+			p := filepath.Join(stateDir, sub)
+			_ = os.MkdirAll(p, 0o700)
+			_ = os.Chmod(p, 0o700)
+		}
+	}
+	fmt.Fprintf(a.Stdout, "Profile %q %sd in %s/.env. Run `phleet up` to apply.\n", profileArg, verb, stateDir)
+	return nil
+}
+
+func (a *App) cmdAuth(args []string) error {
+	fs := flag.NewFlagSet("auth", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	fromHost := fs.Bool("from-host", false, "Import existing host credentials instead of running interactive container login")
+	var sub string
+	var flagArgs []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			flagArgs = append(flagArgs, args[i])
+			if args[i] == "--dir" && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+		} else if sub == "" {
+			sub = args[i]
+		}
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if sub == "" {
+		sub = "status"
+	}
+
+	stateDir, err := state.ResolveDir(*dirFlag, a.EnvPhleetDir, a.Cwd, a.HomeDir)
+	if err != nil {
+		return err
+	}
+	if sub == "status" {
+		a.printCredStatuses(stateDir)
+		return nil
+	}
+
+	provider, err := creds.ParseProvider(sub)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return err
+	}
+	env, _ := envfile.Load(filepath.Join(stateDir, ".env"))
+
+	if *fromHost {
+		if err := auth.CopyFromHost(a.HomeDir, stateDir, provider); err != nil {
+			return err
+		}
+	} else {
+		if err := a.Docker.CheckAvailable(); err != nil {
+			return err
+		}
+		buildMode := strings.EqualFold(env.Unquoted("PHLEET_BUILD_MODE"), "true")
+		tag := env.Unquoted("PHLEET_VERSION")
+		if !buildMode && tag == "" {
+			if resolved, rErr := a.resolveTag("", false); rErr == nil {
+				tag = resolved
+			}
+		}
+		agentImg := state.AgentImageRef(tag, buildMode)
+		if err := auth.LoginInContainer(a.Docker, agentImg, stateDir, provider); err != nil {
+			return err
+		}
+	}
+
+	fmt.Fprintf(a.Stdout, "Connected %s credentials in %s\n", provider, filepath.Join(stateDir, creds.FileName(provider)))
+
+	// Best-effort schedule registration if orchestrator is already running.
+	if tok := env.Unquoted("ORCHESTRATOR_AUTH_TOKEN"); tok != "" {
+		created, sErr := auth.RegisterRefreshSchedule(a.OrchestratorIP, tok, provider)
+		if sErr != nil {
+			fmt.Fprintf(a.Stdout, "  Note: could not register auto-refresh schedule now (%v) — start Phleet and run `phleet auth %s` or create it in Schedules.\n", sErr, provider)
+		} else if created {
+			fmt.Fprintf(a.Stdout, "  Registered 30-minute OAuth refresh schedule (auth-token-refresh-%s-30m).\n", provider)
+		} else {
+			fmt.Fprintf(a.Stdout, "  OAuth refresh schedule (auth-token-refresh-%s-30m) already active.\n", provider)
+		}
+	}
+	return nil
+}
+
+func (a *App) cmdUpgrade(args []string) error {
+	fs := flag.NewFlagSet("upgrade", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	verFlag := fs.String("version", "", "Target release tag (e.g. v0.1.1)")
+	buildFlag := fs.Bool("build", false, "Build images from local checkout instead of pulling GHCR images")
+	sourceFlag := fs.String("source", ".", "Source checkout directory when --build is set")
+	skipRestart := fs.Bool("skip-restart", false, "Prepare images and compose file without restarting containers")
+
+	var positionalVer string
+	var flagArgs []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			flagArgs = append(flagArgs, args[i])
+			if (args[i] == "--dir" || args[i] == "--version" || args[i] == "--source") && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+		} else if positionalVer == "" {
+			positionalVer = args[i]
+		}
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	targetTag := *verFlag
+	if targetTag == "" {
+		targetTag = positionalVer
+	}
+
+	stateDir, env, _, err := a.loadInitialized(*dirFlag)
+	if err != nil {
+		return err
+	}
+	if err := a.Docker.CheckAvailable(); err != nil {
+		return err
+	}
+
+	tag, err := a.resolveTag(targetTag, *buildFlag)
+	if err != nil {
+		return err
+	}
+
+	if err := state.BootstrapEnv(env, stateDir, false); err != nil {
+		return err
+	}
+	if tag != "" {
+		_ = env.Set("PHLEET_VERSION", tag)
+		_ = env.Set("PHLEET_BUILD_MODE", "false")
+	}
+	if *buildFlag {
+		_ = env.Set("PHLEET_BUILD_MODE", "true")
+	}
+
+	project := state.ProjectName(env)
+	shareStore, err := a.Docker.RecordShareStore(env, project)
+	if err != nil {
+		return err
+	}
+	if shareStore == "minio" {
+		if err := a.Docker.VerifyMinioImagesPresent(); err != nil {
+			return err
+		}
+	}
+	if err := profiles.EnsureShareStoreKeys(env, shareStore); err != nil {
+		return err
+	}
+
+	profs, err := profiles.Resolve(env)
+	if err != nil {
+		return err
+	}
+	profileArgs := profiles.ComposeArgs(profs)
+
+	// Stage new compose file beside the active one so a failed pull or Qdrant check leaves
+	// the running stack and existing docker-compose.yml untouched.
+	composePath := filepath.Join(stateDir, "docker-compose.yml")
+	prevCompose, hadPrev := os.ReadFile(composePath)
+
+	if err := state.Materialize(stateDir, tag, *buildFlag, contains(profs, "secrets")); err != nil {
+		return err
+	}
+	rollbackCompose := func() {
+		if hadPrev == nil {
+			_ = os.WriteFile(composePath, prevCompose, 0o644)
+		}
+	}
+
+	// Qdrant guard BEFORE any stop or pull.
+	if err := a.Docker.CheckQdrantUpgrade(stateDir, project, profileArgs); err != nil {
+		rollbackCompose()
+		return err
+	}
+
+	// Build or pull ALL required images BEFORE `down` so a registry outage never takes the stack offline.
+	if *buildFlag {
+		if err := a.buildLocalImages(*sourceFlag, profs); err != nil {
+			rollbackCompose()
+			return err
+		}
+	}
+	agentImg := state.AgentImageRef(tag, *buildFlag)
+	if err := a.Docker.PullMissingImages(stateDir, project, profileArgs, agentImg); err != nil {
+		rollbackCompose()
+		return err
+	}
+
+	if err := env.Save(filepath.Join(stateDir, ".env")); err != nil {
+		rollbackCompose()
+		return err
+	}
+
+	if *skipRestart {
+		fmt.Fprintln(a.Stdout, "Upgrade prepared (--skip-restart). Run `phleet up` to apply.")
+		return nil
+	}
+
+	if err := a.Docker.ComposeRun(stateDir, project, []string{"--profile", "*"}, "down"); err != nil {
+		return err
+	}
+	if err := a.bringUp(stateDir, project, env, profs); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Stdout, "Phleet upgraded successfully. Dashboard: http://localhost:%s\n", dashboardPort(env))
+	return nil
+}
+
+func (a *App) bringUp(stateDir, project string, env *envfile.File, profs []string) error {
+	profileArgs := profiles.ComposeArgs(profs)
+	if err := a.Docker.RemoveInactiveServices(stateDir, project, profileArgs); err != nil {
+		return err
+	}
+
+	// Apply Fleet.Comms migrations via one-shot DDL container before starting fleet-comms.
+	if contains(profs, "comms") && strings.TrimSpace(env.Unquoted("FLEET_COMMS_CONVERSATION_DB")) != "" {
+		if err := a.Docker.ComposeRun(stateDir, project, profileArgs, "up", "-d", "--pull", "never", "comms-mysql"); err != nil {
+			return fmt.Errorf("starting comms-mysql: %w", err)
+		}
+		if err := a.Docker.WaitHealthy("comms-mysql", 90*time.Second); err != nil {
+			return err
+		}
+		if err := a.Docker.ComposeRun(stateDir, project, profileArgs, "run", "--rm", "fleet-comms-ops", "conversations", "migrate"); err != nil {
+			return fmt.Errorf("applying Fleet.Comms database migrations: %w", err)
+		}
+	}
+
+	if err := a.Docker.ComposeRun(stateDir, project, profileArgs, "up", "-d", "--pull", "never"); err != nil {
+		return err
+	}
+
+	// Wait for core orchestrator health so dashboard + `phleet auth` work right away.
+	if err := a.Docker.WaitHealthy("fleet-orchestrator", 90*time.Second); err != nil {
+		fmt.Fprintf(a.Stderr, "Warning: %v (check `docker logs fleet-orchestrator`)\n", err)
+	}
+	return nil
+}
+
+type localBuildTarget struct {
+	component  string
+	dockerfile string
+	context    string
+	profile    string // empty = core
+}
+
+var localBuildTargets = []localBuildTarget{
+	{"agent", "Dockerfile", ".", ""},
+	{"orchestrator", "src/Fleet.Orchestrator/Dockerfile", ".", ""},
+	{"bridge", "src/Fleet.Bridge/Dockerfile", ".", ""},
+	{"memory", "src/Fleet.Memory/Dockerfile", ".", ""},
+	{"temporal-bridge", "Dockerfile.temporal", ".", ""},
+	{"dashboard", "src/fleet-dashboard/Dockerfile", ".", ""},
+	{"comms", "src/Fleet.Comms/Dockerfile", ".", "comms"},
+	{"telegram", "src/Fleet.Telegram/Dockerfile", ".", "telegram"},
+	{"whisper", "whisper/Dockerfile", "whisper", "voice"},
+	{"secrets", "src/Fleet.SecretProxy/Dockerfile", ".", "secrets"},
+}
+
+func (a *App) buildLocalImages(sourceDir string, profs []string) error {
+	for _, t := range localBuildTargets {
+		if t.profile != "" && !contains(profs, t.profile) {
+			continue
+		}
+		if t.component == "memory" {
+			prepare := exec.Command("bash", "-c", `source scripts/lib/release-images.sh && phleet_model .`)
+			prepare.Dir, prepare.Stdout, prepare.Stderr = sourceDir, a.Stdout, a.Stderr
+			if err := prepare.Run(); err != nil {
+				return fmt.Errorf("preparing ONNX assets for fleet:memory: %w", err)
+			}
+		}
+		fmt.Fprintf(a.Stdout, "  Building fleet:%s...\n", t.component)
+		err := a.Docker.Runner.Run(sourceDir, a.Stdout, a.Stderr,
+			"build", "-f", t.dockerfile, "-t", "fleet:"+t.component, t.context)
+		if err != nil {
+			return fmt.Errorf("building fleet:%s: %w", t.component, err)
+		}
+	}
+	return nil
+}
+
+func (a *App) prepareShareStore(env *envfile.File, envPath, project string) ([]string, error) {
+	shareStore, err := a.Docker.RecordShareStore(env, project)
+	if err != nil {
+		return nil, err
+	}
+	if shareStore == "minio" {
+		if err := a.Docker.VerifyMinioImagesPresent(); err != nil {
+			return nil, err
+		}
+	}
+	if err := profiles.EnsureShareStoreKeys(env, shareStore); err != nil {
+		return nil, err
+	}
+	if err := env.Save(envPath); err != nil {
+		return nil, err
+	}
+	return profiles.Resolve(env)
+}
+
+func (a *App) loadInitialized(flagDir string) (string, *envfile.File, []string, error) {
+	stateDir, err := state.ResolveDir(flagDir, a.EnvPhleetDir, a.Cwd, a.HomeDir)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	envPath := filepath.Join(stateDir, ".env")
+	if _, err := os.Stat(envPath); os.IsNotExist(err) {
+		return "", nil, nil, fmt.Errorf("no Phleet deployment found at %s (run `phleet init` first)", stateDir)
+	}
+	env, err := envfile.Load(envPath)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	profs, err := profiles.Resolve(env)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return stateDir, env, profs, nil
+}
+
+func (a *App) printCredStatuses(stateDir string) {
+	for _, st := range creds.InspectAll(stateDir, time.Now().UTC()) {
+		label := "not connected"
+		if st.Connected && st.Expired {
+			label = "expired (run `phleet auth " + string(st.Provider) + "`)"
+		} else if st.Connected {
+			label = "connected"
+			if st.ExpiresAt != nil {
+				label += " (access token exp " + st.ExpiresAt.Format("2006-01-02 15:04 UTC") + ")"
+			}
+		}
+		fmt.Fprintf(a.Stdout, "  %-8s %s\n", string(st.Provider)+":", label)
+	}
+}
+
+func (a *App) printWelcomeSummary(env *envfile.File, stateDir string) {
+	port := dashboardPort(env)
+	fmt.Fprintln(a.Stdout, "")
+	fmt.Fprintln(a.Stdout, "Phleet is ready!")
+	fmt.Fprintf(a.Stdout, "  Dashboard:  http://localhost:%s\n", port)
+	fmt.Fprintf(a.Stdout, "  State dir:  %s\n", stateDir)
+	fmt.Fprintf(a.Stdout, "  Sign-in:    paste ORCHESTRATOR_AUTH_TOKEN from %s/.env\n", stateDir)
+	fmt.Fprintln(a.Stdout, "")
+	fmt.Fprintln(a.Stdout, "Next steps:")
+	fmt.Fprintln(a.Stdout, "  1. Open the dashboard and sign in to launch the First-Run Setup Wizard.")
+	fmt.Fprintln(a.Stdout, "  2. Connect an AI provider when prompted:  phleet auth claude | codex | gemini")
+	fmt.Fprintln(a.Stdout, "     (or pick Local Ollama / LM Studio directly in the browser)")
+	fmt.Fprintln(a.Stdout, "")
+}
+
+func dashboardPort(env *envfile.File) string {
+	if p := strings.TrimSpace(env.Unquoted("FLEET_DASHBOARD_PORT")); p != "" {
+		return p
+	}
+	return "3700"
+}
+
+func contains(list []string, target string) bool {
+	for _, s := range list {
+		if s == target {
+			return true
+		}
+	}
+	return false
+}

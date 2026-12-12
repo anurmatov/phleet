@@ -80,7 +80,7 @@ export default function SetupWizard({
     return () => { current = false }
   }, [templateAttempt])
 
-  // Poll for newly copied credentials while the user is on Step 1.
+  // Poll for newly stored credentials while the user is on Step 1.
   useEffect(() => {
     if (step !== 1) return
     onRefreshStatus()
@@ -209,9 +209,8 @@ export default function SetupWizard({
           <div className="wizard-body">
             <h1 className="wizard-title">Connect an AI provider</h1>
             <p className="wizard-subtitle">
-              On the Fleet host, sign in, then set <code>FLEET_BASE_DIR</code> to your Fleet data directory
-              (usually <code>./fleet</code> next to <code>setup.sh</code>) and copy the credentials as shown below.
-              If Claude stores credentials in the macOS Keychain, rerun <code>./setup.sh</code> and select Claude.
+              Run the sign-in command on the Fleet host. If you initialized a custom state
+              directory, pass the same <code>--dir</code> to <code>phleet auth</code>.
               You can also connect a local model server instead.
             </p>
 
@@ -240,19 +239,19 @@ export default function SetupWizard({
                       </span>
                     </div>
 
-                    {!ready && [provider.authCommand, provider.credentialCopy].map(command => (
-                      <div key={command} className="wizard-cmd-row" onClick={e => e.stopPropagation()}>
-                        <code className="wizard-cmd">{command}</code>
+                    {!ready && (
+                      <div className="wizard-cmd-row" onClick={e => e.stopPropagation()}>
+                        <code className="wizard-cmd">{provider.authCommand}</code>
                         <button
                           type="button"
                           className="wfd-cancel-btn wizard-copy-btn"
-                          onClick={() => copyCommand(command)}
+                          onClick={() => copyCommand(provider.authCommand)}
                         >
-                          <Icon name={copiedCmd === command ? 'check' : 'copy'} size={14} />
-                          <span>{copiedCmd === command ? 'Copied' : 'Copy'}</span>
+                          <Icon name={copiedCmd === provider.authCommand ? 'check' : 'copy'} size={14} />
+                          <span>{copiedCmd === provider.authCommand ? 'Copied' : 'Copy'}</span>
                         </button>
                       </div>
-                    ))}
+                    )}
                   </div>
                 )
               })}

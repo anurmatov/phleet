@@ -249,11 +249,9 @@ public sealed class DurableDelegationSwitchTests
         var compose = Read("docker-compose.example.yml");
         Assert.Contains("DurableDelegation__Enabled=${FLEET_DURABLE_DELEGATION_ENABLED:-false}", compose);
         Assert.Contains("${FLEET_BASE_DIR}/temporal-bridge:/var/lib/fleet-temporal-bridge", compose);
-        Assert.Contains("FLEET_DURABLE_DELEGATION_ENABLED=false", Read("setup.sh"));
-        var upgrade = Read("upgrade.sh");
-        Assert.Contains("add_missing_env_var FLEET_DURABLE_DELEGATION_ENABLED false", upgrade);
-        // .env is the record of the decision: a stale shell export must not override it.
-        Assert.Matches(@"(?m)^unset .*\bFLEET_DURABLE_DELEGATION_ENABLED\b", upgrade);
+        Assert.Contains("\"FLEET_DURABLE_DELEGATION_ENABLED\", \"false\"", Read("cli/internal/state/state.go"));
+        // .env is the record of the decision: the CLI strips FLEET_* before every Docker call.
+        Assert.Contains("\"FLEET_\",", Read("cli/internal/docker/docker.go"));
         Assert.Matches("\"DurableDelegation\": \\{\\s+\"Enabled\": false", Read("src/Fleet.Temporal/appsettings.json"));
         Assert.False(new DurableDelegationOptions().Enabled);
 

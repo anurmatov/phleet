@@ -57,20 +57,15 @@ public sealed partial class ServiceCredentialWiringTests
     }
 
     /// <summary>
-    /// Compose prefers the shell's value to <c>.env</c>'s. Both scripts drop the shell's before
-    /// their first Docker call, so <c>.env</c> is what a service is started with.
+    /// Compose prefers the shell's value to <c>.env</c>'s. The CLI strips every <c>FLEET_*</c>
+    /// variable from Docker subprocesses, so <c>.env</c> is always what a service starts with.
     /// </summary>
-    [Theory]
-    [InlineData("setup.sh")]
-    [InlineData("upgrade.sh")]
-    public void SetupAndUpgrade_DropAnExportedValue_BeforeTheirFirstDockerCall(string script)
+    [Fact]
+    public void Cli_DropsExportedValues_BeforeEveryDockerCall()
     {
-        var lines = Read(script).Split('\n');
-        var unset = Array.FindIndex(lines, l => l == "unset FLEET_QDRANT_URL FLEET_QDRANT_API_KEY FLEET_TEMPORAL_BEARER_TOKEN");
-        var firstDocker = Array.FindIndex(lines, l => Regex.IsMatch(l, @"^[^#]*\bdocker\b"));
-
-        Assert.True(unset >= 0, $"{script} does not unset the three variables");
-        Assert.True(firstDocker > unset, $"{script} calls docker (line {firstDocker + 1}) before it unsets them (line {unset + 1})");
+        var dockerGo = Read("cli/internal/docker/docker.go");
+        Assert.Contains("\"FLEET_\",", dockerGo, StringComparison.Ordinal);
+        Assert.Contains("c.Env = CleanEnv(os.Environ())", dockerGo, StringComparison.Ordinal);
     }
 
     /// <summary>The example names each variable, commented out, and gives no value for a credential.</summary>

@@ -38,7 +38,7 @@ public static class AuthEndpoints
     public const string CheckTokenPurpose = SignIn.CheckTokenPurpose;
     public const string CheckTokenSubject = SignIn.CheckTokenSubject;
 
-    public sealed record BrowserSessionBody(string? Token, string? DeviceName);
+    public sealed record BrowserSessionBody(string? Token, string? DeviceName, string? Code = null);
     public sealed record EnrollmentBody(string? DeviceName);
     public sealed record RegisterDeviceBody(string? EnrollmentCode, string? DeviceName);
     public sealed record TokenBody(string? DeviceId, string? DeviceSecret);
@@ -75,22 +75,49 @@ public static class AuthEndpoints
 
         // ── browsers ─────────────────────────────────────────────────────────
 
-        app.MapPost("/api/auth/browser-session", async (HttpContext http, [FromBody] BrowserSessionBody? body,
-            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth, CancellationToken ct) =>
+        app.MapPost("/api/auth/browser-codes", (HttpContext http,
+            [FromServices] CallerAuthenticator authenticator, [FromServices] BrowserSignInCodeStore codes) =>
         {
-            // The bootstrap token is the deployment's own secret. With none configured the
-            // orchestrator gates nothing, and a session is issued to whoever asks: it adds no
-            // access, it only gives the page a credential to present to the chat service.
-            if (authenticator.IsRequired && !authenticator.IsServiceToken(body?.Token?.Trim()))
+            var principal = ManagingPrincipal(http, authenticator);
+            if (principal is null) return Forbidden();
+
+            var (code, expiresInSeconds) = codes.Issue(principal);
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(new { code, expiresInSeconds });
+        });
+
+        app.MapPost("/api/auth/browser-session", async (HttpContext http, [FromBody] BrowserSessionBody? body,
+            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth,
+            [FromServices] BrowserSignInCodeStore codes, CancellationToken ct) =>
+        {
+            var hasToken = !string.IsNullOrWhiteSpace(body?.Token);
+            var hasCode = !string.IsNullOrWhiteSpace(body?.Code);
+            if (hasToken && hasCode)
                 return Unauthorized();
 
-            var result = await auth.SignInBrowserAsync(UserRecord.OwnerId, body?.DeviceName, ct);
+            string principalId;
+            if (hasCode)
+            {
+                if (!codes.TryConsume(body!.Code, out principalId))
+                    return Unauthorized();
+            }
+            else
+            {
+                // The bootstrap token is the deployment's own secret. With none configured the
+                // orchestrator gates nothing, and a session is issued to whoever asks: it adds no
+                // access, it only gives the page a credential to present to the chat service.
+                if (authenticator.IsRequired && !authenticator.IsServiceToken(body?.Token?.Trim()))
+                    return Unauthorized();
+                principalId = UserRecord.OwnerId;
+            }
+
+            var result = await auth.SignInBrowserAsync(principalId, body?.DeviceName, ct);
             if (!result.Succeeded)
                 return result.Error == AuthError.DeviceLimit ? DeviceLimit() : Unauthorized();
 
             var session = result.Value!;
             SessionCookies.Set(http, session.SessionToken, session.ExpiresAt);
-            return Results.Ok(new { signedIn = true, kind = "browser", userId = UserRecord.OwnerId, deviceId = session.DeviceId });
+            return Results.Ok(new { signedIn = true, kind = "browser", userId = principalId, deviceId = session.DeviceId });
         }).RequireRateLimiting(RateLimitPolicy);
 
         app.MapDelete("/api/auth/browser-session", async (HttpContext http,

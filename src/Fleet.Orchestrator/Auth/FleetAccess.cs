@@ -26,6 +26,7 @@ public static class FleetAccess
         else
             services.TryAddSingleton<IAuthStore, InMemoryAuthStore>();
         services.AddSingleton<AuthService>();
+        services.AddSingleton<BrowserSignInCodeStore>();
         services.AddSingleton<CallerAuthenticator>();
         return services;
     }

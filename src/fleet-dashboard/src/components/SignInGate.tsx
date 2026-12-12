@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { SIGNED_OUT_EVENT, apiFetch } from '../utils'
-import { describeBrowser, readSession, signInProblem, type SessionState } from '../session'
+import {
+  describeBrowser, extractSignInCode, readSession, signInCodeProblem, signInProblem,
+  type SessionState,
+} from '../session'
 
 type GateState = SessionState | { status: 'checking' }
 
@@ -15,30 +18,94 @@ async function fetchSession(): Promise<SessionState> {
   }
 }
 
+async function establishOpenSession(): Promise<void> {
+  // Nothing is gated, but the chat service still wants a credential from this page. Asking
+  // costs nothing and needs no token; a refusal changes nothing about what the page may do.
+  try {
+    await apiFetch('/api/auth/browser-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: describeBrowser(navigator.userAgent) }),
+    })
+  } catch { /* the page loads either way */ }
+}
+
+// Single-flight guard for the one-time `#signin=` fragment so React StrictMode's double-effect
+// mount never strips the code on the first pass and loses it on the second, or redeems it twice.
+let pendingHashSignIn: Promise<{ session: SessionState; signInError: string }> | null = null
+
+function takeSignInHash(): string | null {
+  const code = extractSignInCode(window.location.hash)
+  if (code) {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  }
+  return code
+}
+
+async function resolveWithSignInCode(code: string): Promise<{ session: SessionState; signInError: string }> {
+  const current = await fetchSession()
+  if (current.status === 'open') {
+    await establishOpenSession()
+    return { session: current, signInError: '' }
+  }
+  if (current.status !== 'signed-out') {
+    return { session: current, signInError: '' }
+  }
+  try {
+    // Plain fetch: a refusal here is an answer about the one-time code, not a revoked session.
+    const response = await fetch('/api/auth/browser-session', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, deviceName: describeBrowser(navigator.userAgent) }),
+    })
+    if (!response.ok) {
+      return { session: { status: 'signed-out' }, signInError: signInCodeProblem(response.status) }
+    }
+    return { session: await fetchSession(), signInError: '' }
+  } catch {
+    return { session: { status: 'unreachable', httpStatus: 0 }, signInError: '' }
+  }
+}
+
 /**
  * Stands in front of the whole page. Nothing behind it is rendered, and so nothing behind it is
  * fetched, until the orchestrator says this browser is signed in or that it gates nothing.
  */
 export default function SignInGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<GateState>({ status: 'checking' })
+  const [signInError, setSignInError] = useState('')
 
-  const check = useCallback(async () => {
-    const session = await fetchSession()
-    if (session.status === 'open') {
-      // Nothing is gated, but the chat service still wants a credential from this page. Asking
-      // costs nothing and needs no token; a refusal changes nothing about what the page may do.
-      try {
-        await apiFetch('/api/auth/browser-session', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ deviceName: describeBrowser(navigator.userAgent) }),
-        })
-      } catch { /* the page loads either way */ }
+  const check = useCallback(async (acceptHash = false, isCancelled?: () => boolean) => {
+    if (acceptHash) {
+      if (!pendingHashSignIn) {
+        const code = takeSignInHash()
+        if (code) pendingHashSignIn = resolveWithSignInCode(code)
+      }
+      if (pendingHashSignIn) {
+        const result = await pendingHashSignIn
+        if (isCancelled?.()) return
+        pendingHashSignIn = null
+        setSignInError(result.signInError)
+        setState(result.session)
+        return
+      }
     }
+    const session = await fetchSession()
+    if (isCancelled?.()) return
+    if (session.status === 'open') {
+      await establishOpenSession()
+      if (isCancelled?.()) return
+    }
+    setSignInError('')
     setState(session)
   }, [])
 
-  useEffect(() => { void check() }, [check])
+  useEffect(() => {
+    let cancelled = false
+    void check(true, () => cancelled)
+    return () => { cancelled = true }
+  }, [check])
 
   // A 401 anywhere means this browser may have been signed out — revoked from another device, or
   // its session lapsed. The session route says which; only its answer changes what is shown.
@@ -49,7 +116,10 @@ export default function SignInGate({ children }: { children: ReactNode }) {
       pending = true
       try {
         const session = await fetchSession()
-        if (session.status === 'signed-out') setState(session)
+        if (session.status === 'signed-out') {
+          setSignInError('')
+          setState(session)
+        }
       } finally { pending = false }
     }
     window.addEventListener(SIGNED_OUT_EVENT, onUnauthorized)
@@ -75,16 +145,21 @@ export default function SignInGate({ children }: { children: ReactNode }) {
             </button>
           </>
         )}
-        {state.status === 'signed-out' && <SignInForm onSignedIn={() => { setState({ status: 'checking' }); void check() }} />}
+        {state.status === 'signed-out' && (
+          <SignInForm
+            initialError={signInError}
+            onSignedIn={() => { setSignInError(''); setState({ status: 'checking' }); void check() }}
+          />
+        )}
       </div>
     </div>
   )
 }
 
-function SignInForm({ onSignedIn }: { onSignedIn: () => void }) {
+function SignInForm({ initialError, onSignedIn }: { initialError?: string; onSignedIn: () => void }) {
   const [token, setToken] = useState('')
   const [deviceName, setDeviceName] = useState(() => describeBrowser(navigator.userAgent))
-  const [error, setError] = useState('')
+  const [error, setError] = useState(initialError ?? '')
   const [busy, setBusy] = useState(false)
 
   async function submit(event: FormEvent) {

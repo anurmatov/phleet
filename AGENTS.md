@@ -19,7 +19,8 @@ Docker/integration harnesses (run when touching the corresponding area):
 - `bash tests/memory-qdrant/run.sh` / `secured.sh` — real Qdrant index & auth tests
 - `bash tests/secret-proxy/run.sh` / `mcp-headers.sh` — secret placeholder forwarder & MCP header tests
 - `bash tests/antigravity-cli/run.sh` — pinned `agy` CLI config & update-disable tests
-- `bash tests/entrypoint-prepare/run.sh` — `entrypoint.sh` / `prepare` refusal & config tests
+- `dotnet test tests/Fleet.Agent.Tests --filter EntrypointPrepare` — startup, refusal, and key-isolation tests
+- `bash tests/entrypoint-codex/run.sh` — Codex config generation and TOML parsing (build Fleet.Agent first)
 
 ## Architecture and Core Seams
 

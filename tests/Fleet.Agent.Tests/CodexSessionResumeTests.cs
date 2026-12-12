@@ -94,7 +94,7 @@ public partial class CodexExecutorTests
 
     /// <summary>
     /// Run the real entrypoint's provider branch between two executor starts. Configuration
-    /// generation is stubbed here (covered by entrypoint-prepare), and the app-server is still
+    /// generation is stubbed here (covered by EntrypointPrepareTests), and the app-server is still
     /// the stand-in: this guards bootstrap file retention, not real Codex or Docker acceptance.
     /// </summary>
     [Fact]

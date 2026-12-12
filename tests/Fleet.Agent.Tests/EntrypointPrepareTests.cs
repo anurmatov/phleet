@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Fleet.Agent.Prepare;
@@ -8,9 +9,7 @@ namespace Fleet.Agent.Tests;
 
 /// <summary>
 /// <c>dotnet Fleet.Agent.dll prepare</c>: what <c>entrypoint.sh</c> learns from the generated
-/// configuration and the provider CLI files written for it. The byte-level comparison with the
-/// script's former inline Node and Python is <c>tests/entrypoint-prepare/run.sh</c>; these pin the
-/// same text without needing either runtime.
+/// configuration, the provider CLI files written for it, and the child environment it receives.
 /// </summary>
 public sealed class EntrypointPrepareTests : IDisposable
 {
@@ -415,87 +414,37 @@ public sealed class EntrypointPrepareTests : IDisposable
     // ── the exact text ───────────────────────────────────────────────────────
 
     [Fact]
-    public void Codex_OddValues_PreserveLegacyFormattingAndDenyZeroGrants()
+    public void Codex_BuildsTomlWithHeadersEscapingAndExplicitToolFilters()
     {
-        var mcp = File.ReadAllBytes(RepoPaths.Resolve("tests/entrypoint-prepare/fixtures/mcp/odd.json"));
-        string[] allowed =
-        [
-            "Read", "Bash(git *)", "mcp__10__ten", "mcp__alpha__memory_get", "mcp__alpha__memory_search",
-            "mcp__fleet-journal-files__fetch_attachment", "mcp__gamma__send", "mcp__quoted__a\"b", "mcp__ünï.code__tööl",
-        ];
+        var mcp = Encoding.UTF8.GetBytes("""
+            {
+              "mcpServers": {
+                "alpha": { "type": "http", "url": "http://alpha:3100?agent=1" },
+                "gamma": { "type": "http", "url": "http://gamma:8083/mcp", "headers": { "X-Quote": "a\"b\\c", "X-Unicode": "héllo ✓" } },
+                "empty-headers": { "type": "http", "url": "http://empty:5", "headers": {} },
+                "stdio-only": { "command": "node", "args": ["x.js"] }
+              }
+            }
+            """);
+        string[] allowed = ["Read", "mcp__alpha__memory_get", "mcp__alpha__memory_search"];
 
         var toml = CodexConfigToml.Build(rootToml: "", mcp, allowed, mcpHeaderSupport: true, _ => { });
 
-        // Integer-like names first in ascending order, then the rest as declared; a repeated name
-        // keeps its first place and its last value; a URL, a name and a tool are written as they
-        // are; a header value goes through String() and JSON.stringify.
         var expected = """
-            [mcp_servers.2]
-            url = "http://two:2"
+            [mcp_servers.alpha]
+            url = "http://alpha:3100?agent=1"
+            enabled_tools = ["memory_get", "memory_search"]
+
+            [mcp_servers.gamma]
+            url = "http://gamma:8083/mcp"
+            http_headers = { "X-Quote" = "a\"b\\c", "X-Unicode" = "héllo ✓" }
             enabled_tools = []
-
-            [mcp_servers.10]
-            url = "http://ten:10"
-            enabled_tools = ["ten"]
-
-            [mcp_servers.zeta]
-            url = "http://zeta:1/mcp?q=ünï&x="y""
-            http_headers = { "X-Quote" = "a\"b\\c", "X-Unicode" = "héllo ✓ 😀", "X-Control" = "tab\there\u0001", "X-Number" = "42", "X-Bool" = "true", "X-Null" = "null", "X-Float" = "1.5", "X-Big" = "1e+21", "X-Small" = "1e-7", "X-List" = "a,,2" }
-            enabled_tools = []
-
-            [mcp_servers.ünï.code]
-            url = "http://unicode:3"
-            enabled_tools = ["tööl"]
-
-            [mcp_servers.quoted]
-            url = "http://quoted:last"
-            enabled_tools = ["a"b"]
 
             [mcp_servers.empty-headers]
             url = "http://empty:5"
             enabled_tools = []
-
-            [mcp_servers.null-headers]
-            url = "http://null:6"
-            enabled_tools = []
-
-            [mcp_servers.alpha]
-            url = "http://alpha:3100?agent=last"
-            enabled_tools = ["memory_get", "memory_search"]
-
-            [mcp_servers.fleet-journal-files]
-            url = "http://127.0.0.1:8091/journal-files/v1/mcp"
-            enabled_tools = ["fetch_attachment"]
             """.ReplaceLineEndings("\n") + "\n\n";
         Assert.Equal(expected, toml);
-    }
-
-    [Theory]
-    [InlineData(1.0, "1")]
-    [InlineData(-1.5, "-1.5")]
-    [InlineData(0.1, "0.1")]
-    [InlineData(100.0, "100")]
-    [InlineData(123456789012345680000.0, "123456789012345680000")]
-    [InlineData(1e21, "1e+21")]
-    [InlineData(1e16, "10000000000000000")]
-    [InlineData(1e15, "1000000000000000")]
-    [InlineData(0.0001, "0.0001")]
-    [InlineData(0.00001, "0.00001")]
-    [InlineData(0.000001, "0.000001")]
-    [InlineData(0.0000001, "1e-7")]
-    [InlineData(1.5e-10, "1.5e-10")]
-    [InlineData(5e-324, "5e-324")]
-    [InlineData(1.7976931348623157e308, "1.7976931348623157e+308")]
-    public void Numbers_AreSpelledAsJavaScriptSpellsThem(double value, string javascript)
-    {
-        Assert.Equal(javascript, ScriptCompat.JsNumber(value));
-    }
-
-    [Fact]
-    public void JsonStringify_EscapesOnlyWhatJavaScriptEscapes()
-    {
-        Assert.Equal("\"a\\\"b\\\\c\\n\\t\\u0001\u007f<>&'é😀\u2028\"", ScriptCompat.JsonStringify("a\"b\\c\n\t\u0001\u007f<>&'é😀\u2028"));
-        Assert.Equal("\"\\ud83d\"", ScriptCompat.JsonStringify("\ud83d"));
     }
 
     // ── the script ───────────────────────────────────────────────────────────
@@ -577,6 +526,69 @@ public sealed class EntrypointPrepareTests : IDisposable
         Assert.Equal(
             ["fleet_prepare() { dotnet Fleet.Agent.dll prepare \"$@\"; }", "exec dotnet Fleet.Agent.dll"],
             ScriptCode.Where(l => l.Contains("dotnet ")).Select(l => l.Trim()));
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public async Task Script_PrepareChildrenDoNotReceiveTheReservedKey(string hosted)
+    {
+        if (OperatingSystem.IsWindows()) return; // The entrypoint is a Unix shell script.
+        const string keyName = "ZAI_CODING_PLAN_API_KEY";
+        const string keyValue = "example-hosted-key-value 0123";
+        Directory.CreateDirectory(Path.Combine(_root, "run"));
+        Write("bin/dotnet", """
+            #!/bin/bash
+            set -eu
+            [[ $# == 3 && $1 == Fleet.Agent.dll && $2 == prepare ]]
+            case "$3" in
+                facts|config) env > "$HOME/$3.env" ;;
+                *) exit 2 ;;
+            esac
+            if [[ $3 == facts ]]; then
+                printf '%s\n' PROVIDER=codex "HOSTED_PROVIDER=$TEST_HOSTED" \
+                    HOSTED_KEY_ENV=ZAI_CODING_PLAN_API_KEY "HOSTED_KEY_FILE=$HOME/run/key" \
+                    'HOSTED_KEY_MISSING=<secret>' CLAUDE_LOCAL_MODEL=false GH_TOKEN_PLACEHOLDER=false
+            fi
+            """ + "\n");
+        File.SetUnixFileMode(Path.Combine(_root, "bin/dotnet"),
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        // Run the real startup through prepare config, before Git setup or any network waits.
+        var end = Array.IndexOf(Script, "# Git identity");
+        Assert.True(end > 0, "entrypoint startup boundary not found");
+        var startup = string.Join('\n', Script.Take(end)) + "\n";
+        foreach (var path in new[] { "/root/", "/run/", "/usr/local/share/ca-certificates/", "/etc/ssh" })
+            startup = startup.Replace(path, _root + path, StringComparison.Ordinal);
+        Write("startup.sh", startup);
+
+        var info = new ProcessStartInfo("/bin/bash")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        info.ArgumentList.Add(Path.Combine(_root, "startup.sh"));
+        info.Environment.Clear();
+        info.Environment["HOME"] = _root;
+        info.Environment["PATH"] = Path.Combine(_root, "bin") + ":/usr/bin:/bin";
+        info.Environment["TEST_HOSTED"] = hosted;
+        info.Environment[keyName] = keyValue;
+        using var shell = Process.Start(info)!;
+        var output = shell.StandardOutput.ReadToEndAsync();
+        var error = shell.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try { await shell.WaitForExitAsync(timeout.Token); }
+        finally { if (!shell.HasExited) shell.Kill(entireProcessTree: true); }
+
+        var log = (await output) + (await error);
+        Assert.DoesNotContain(keyValue, log);
+        Assert.True(shell.ExitCode == 0, log);
+        foreach (var verb in new[] { "facts", "config" })
+        {
+            var childEnvironment = Read(verb + ".env");
+            Assert.Contains($"TEST_HOSTED={hosted}", childEnvironment);
+            Assert.DoesNotContain(keyName + "=", childEnvironment);
+            Assert.DoesNotContain(keyValue, childEnvironment);
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

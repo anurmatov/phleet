@@ -34,7 +34,7 @@ if ! _PREPARE_FACTS="$(fleet_prepare facts)"; then
 fi
 PROVIDER="" HOSTED_PROVIDER="" HOSTED_KEY_ENV="" HOSTED_KEY_FILE="" HOSTED_KEY_MISSING=""
 CLAUDE_LOCAL_MODEL="" GH_TOKEN_PLACEHOLDER=""
-# The names are EntrypointPrepare.FactNames; EntrypointPrepareScriptTests keeps the two equal.
+# The names are EntrypointPrepare.FactNames; EntrypointPrepareTests keeps the two equal.
 # phleet:prepare-facts
 while IFS='=' read -r _FACT_NAME _FACT_VALUE; do
     case "$_FACT_NAME" in

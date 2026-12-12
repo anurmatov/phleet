@@ -390,7 +390,8 @@ Revert the change to roll back. For a fresh SeaweedFS install, first set
 `FLEET_COMMS_MEDIA_ENDPOINT=`; older scripts otherwise select MinIO while retaining a SeaweedFS URL.
 Keep all saved keys and `comms_seaweedfs_data`. Legacy installs are unchanged by the revert.
 
-[#399](https://github.com/anurmatov/phleet/issues/399) owns the core share-store replacement.
+[#399](https://github.com/anurmatov/phleet/issues/399) replaced the core share store on fresh installs with the
+pinned SeaweedFS `fleet-share` (see [setup](setup.md#share-store)).
 Full unmodified cold-host acceptance (AC4b, AC6b, AC11b of #397) is gated on that issue;
 #397 stays open until those pass. Cold-host AC4a explicitly excludes only `fleet-minio` and
 `fleet-minio-init`; cached-image runs are existing-install evidence, never cold-host evidence.

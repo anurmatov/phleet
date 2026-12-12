@@ -49,8 +49,11 @@ unset FLEET_COMMS_MEDIA_ENDPOINT FLEET_COMMS_MEDIA_BUCKET FLEET_COMMS_MEDIA_BACK
       FLEET_COMMS_MEDIA_ACCESS_KEY FLEET_COMMS_MEDIA_SECRET_KEY \
       FLEET_COMMS_MINIO_ROOT_USER FLEET_COMMS_MINIO_ROOT_PASSWORD \
       FLEET_COMMS_MEDIA_STORE FLEET_COMMS_SEAWEEDFS_SIGNING_KEY
+# The share store choice (#399) is recorded in .env too.
+unset FLEET_SHARE_STORE FLEET_SHARE_SEAWEEDFS_SIGNING_KEY
 
 source "$SCRIPT_DIR/scripts/lib/comms-profiles.sh"
+source "$SCRIPT_DIR/scripts/lib/share-store.sh"
 source "$SCRIPT_DIR/scripts/lib/qdrant-upgrade.sh"
 
 COMPOSE_EXAMPLE="$SCRIPT_DIR/docker-compose.example.yml"
@@ -137,6 +140,13 @@ comms_backfill_store_key "$ENV_FILE"
 resolved=$(comms_resolve_profiles "$ENV_FILE")
 COMMS_PROFILE_ARGS=()
 [[ -z "$resolved" ]] || read -r -a COMMS_PROFILE_ARGS <<< "$resolved"
+# The share store (#399), recorded once: an install from before it has MinIO data in its volume and
+# keeps MinIO. Same argument list, so `down` and `up` both select it.
+SHARE_STORE=$(share_record_store "$ENV_FILE" "$COMPOSE_PROJECT") \
+  || { fail 'Share store not decided; nothing was stopped. Fix Docker access, or set FLEET_SHARE_STORE=minio|seaweedfs in .env.'; exit 1; }
+share_ensure_signing_key "$ENV_FILE" "$SHARE_STORE"
+COMMS_PROFILE_ARGS+=(--profile "share-$SHARE_STORE")
+echo "Share store: $SHARE_STORE"
 # fleet-secrets is an opt-in profile too. It rides in the same argument list so every lifecycle
 # command below selects it; with the default (false) nothing here changes.
 [[ "$SECRETS_ENABLED" != true ]] || COMMS_PROFILE_ARGS+=(--profile secrets)
@@ -163,6 +173,7 @@ sed -E \
   -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' \
   -e 's|\./deploy/comms-mysql-init:|../deploy/comms-mysql-init:|' \
   -e 's|\./deploy/comms-minio-init:|../deploy/comms-minio-init:|' \
+  -e 's|\./deploy/fleet-share:|../deploy/fleet-share:|' \
   -e "s|:-\./fleet/media-backup}|:-${media_backup_default}}|" \
   "$COMPOSE_EXAMPLE" > "$COMPOSE_NEXT"
 case "$MEDIA_STORE" in
@@ -191,6 +202,18 @@ if ! QDRANT_DECISION=$(qdrant_upgrade_decision "$QDRANT_SEEN" "$QDRANT_TARGET");
   exit 1
 fi
 ok "Qdrant release check passed ($QDRANT_DECISION). Compose target: ${QDRANT_TARGET:-unknown}"
+
+# The share store's image, still before anything is stopped.
+case "$SHARE_STORE" in
+  seaweedfs)
+    (cd "$FLEET_BASE_DIR" && docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_NEXT" --env-file .env --profile share-seaweedfs pull fleet-share) \
+      || { fail 'Could not pull the pinned fleet-share image from docker-compose.example.yml'; exit 1; }
+    ;;
+  minio)
+    share_minio_images_present \
+      || { fail 'The MinIO share store images (minio/minio, minio/mc) are not on this host and are no longer published. Restore them; nothing was stopped and the minio_data volume is untouched.'; exit 1; }
+    ;;
+esac
 
 if docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" ps --quiet 2>/dev/null | head -1 | grep -q .; then
   # `--profile comms` on down too, so an enabled service is actually stopped. When disabling, the

@@ -32,11 +32,12 @@ case "$1" in
     case "$1" in
       ps) echo synthetic-running ;;
       pull)
-        python3 - "$CONFIG" <<'PYCODE'
+        # comms-seaweedfs and fleet-share (#399) both run the one pinned image.
+        python3 - "$CONFIG" "${@: -1}" <<'PYCODE'
 import json, sys
 with open(sys.argv[1]) as stream:
     config = json.load(stream)
-assert config["services"]["comms-seaweedfs"]["image"] == "chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d"
+assert config["services"][sys.argv[2]]["image"] == "chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d"
 PYCODE
         [[ "${FAIL_PULL:-false}" != true ]]
         ;;
@@ -66,6 +67,8 @@ FLEET_COMMS_ENABLED=$([[ "$mode" == disabled ]] && echo false || echo true)
 FLEET_COMMS_MEDIA_ENDPOINT=http://comms-seaweedfs:8333
 FLEET_COMMS_MEDIA_STORE=seaweedfs
 FLEET_AGENT_IDENTITY_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+FLEET_SHARE_STORE=seaweedfs
+FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=0000000000000000000000000000000000000000000000000000000000000000
 ENV
   cp "$DIR/repo/fleet/.env" "$DIR/before"
   # Old generated definitions must not determine the new pin/services.
@@ -76,9 +79,10 @@ ENV
   cmp "$DIR/before" "$DIR/repo/fleet/.env"
   grep -q 'Fleet upgrade complete' "$DIR/output"
   grep -q ' down$' "$CALLS"
+  grep -q ' --profile share-seaweedfs pull fleet-share$' "$CALLS"
   if [[ "$mode" == disabled ]]; then
     grep -q ' rm -sf fleet-comms ' "$CALLS"
-    ! grep -q ' pull ' "$CALLS"
+    ! grep -q ' pull comms' "$CALLS"
   else
     grep -q ' pull comms-seaweedfs$' "$CALLS"
     ! grep -q ' rm -sf ' "$CALLS"

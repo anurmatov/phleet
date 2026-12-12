@@ -29,6 +29,7 @@ jobs:
       codex_schema: ${{ steps.filter.outputs.codex_schema }}
       agent_image: ${{ steps.filter.outputs.agent_image }}
       minio_init: ${{ steps.filter.outputs.minio_init }}
+      share: ${{ steps.filter.outputs.share }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -41,7 +42,7 @@ jobs:
         run: |
           set -euo pipefail
           all_true() {
-            for k in dotnet dashboard dashboard_proxy comms orchestrator_migrations memory whisper antigravity_cli codex_schema agent_image minio_init; do
+            for k in dotnet dashboard dashboard_proxy comms orchestrator_migrations memory whisper antigravity_cli codex_schema agent_image minio_init share; do
               echo "$k=true" >> "$GITHUB_OUTPUT"
             done
           }
@@ -75,6 +76,7 @@ jobs:
           echo "codex_schema=$(has '^(Dockerfile|src/Fleet\.Agent/Services/Codex|src/Fleet\.Shared/Harness|tests/codex-harness-keys/)')" >> "$GITHUB_OUTPUT"
           echo "agent_image=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.(Agent|Shared|Contracts|Protocol|Journal\.Client|Conversations\.Contracts|SecretProxy)|tests/(secret-proxy|antigravity-cli)/)')" >> "$GITHUB_OUTPUT"
           echo "minio_init=$(has '^(deploy/comms-minio-init/|scripts/check-minio-init-deps\.sh)')" >> "$GITHUB_OUTPUT"
+          echo "share=$(has '^(deploy/fleet-share/|scripts/(lib/share-store|smoke-share-store|test-share-store|lib/comms-profiles|check-minio-init-deps)\.sh|setup\.sh|upgrade\.sh|docker-compose\.example\.yml|\.env\.example|Dockerfile)')" >> "$GITHUB_OUTPUT"
 
   build-and-test:
     name: Build and Test
@@ -1322,3 +1324,34 @@ jobs:
           bash scripts/check-minio-init-deps.sh --allow weed deploy/comms-seaweedfs/init-bucket.sh
       - name: Exact-image security and object-plane smoke (M1-M9)
         run: bash scripts/smoke-comms-media-store.sh
+
+  share-store-smoke:
+    # #399: the fresh-install share store, on a runner that holds no minio/* image.
+    name: Share store (pinned SeaweedFS)
+    needs: [changes]
+    if: needs.changes.outputs.share == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SEAWEEDFS_IMAGE: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+      # CI-only MIT grpcurl, never installed in a runtime service.
+      GRPCURL_IMAGE: fullstorydev/grpcurl:v1.9.3@sha256:085e183ca334eb4e81ca81ee12cbb2b2737505d1d77f5e33dabc5d066593d998
+    steps:
+      - uses: actions/checkout@v4
+      - name: Store choice in setup.sh and upgrade.sh
+        run: bash scripts/test-share-store.sh
+      - name: Store scripts need only shell and weed
+        run: |
+          bash scripts/check-minio-init-deps.sh --allow weed deploy/fleet-share/start.sh
+          bash scripts/check-minio-init-deps.sh --allow weed deploy/fleet-share/init.sh
+      - name: Pre-pull pinned images with retries
+        run: |
+          for img in "$SEAWEEDFS_IMAGE" "$GRPCURL_IMAGE"; do
+            for attempt in 1 2 3; do
+              docker pull "$img" && break
+              [ "$attempt" -eq 3 ] && exit 1
+              sleep 5
+            done
+          done
+      - name: Cold-host share store smoke (S1-S8)
+        run: bash scripts/smoke-share-store.sh

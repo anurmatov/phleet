@@ -934,7 +934,8 @@ services:
     image: ghcr.io/anurmatov/phleet-dashboard:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-dashboard
     ports:
-      - "3700:80"
+      # FLEET_DASHBOARD_PORT moves the dashboard; `phleet open` finds the port Compose published.
+      - "${FLEET_DASHBOARD_PORT:-3700}:80"
     mem_limit: 64m
     restart: unless-stopped
     depends_on:

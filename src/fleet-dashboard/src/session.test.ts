@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  describeBrowser, deviceTitle, isWrite, readDevices, readSession, signInProblem,
+  describeBrowser, deviceTitle, extractSignInCode, isWrite, readDevices, readSession,
+  signInCodeProblem, signInProblem,
 } from './session.ts'
 
 test('a signed-in answer is read with its fields', () => {
@@ -46,6 +47,27 @@ test('every sign-in refusal has its own words', () => {
   const messages = statuses.map(signInProblem)
   assert.equal(new Set(messages).size, statuses.length)
   assert.ok(messages.every(m => m.length > 0))
+})
+
+test('extractSignInCode only matches valid one-time #signin fragments', () => {
+  const valid = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcdE'
+  assert.equal(extractSignInCode(`#signin=${valid}`), valid)
+  assert.equal(extractSignInCode(''), null)
+  assert.equal(extractSignInCode('#'), null)
+  assert.equal(extractSignInCode('#agents'), null)
+  assert.equal(extractSignInCode('#chat/agent1'), null)
+  assert.equal(extractSignInCode('#signin='), null)
+  assert.equal(extractSignInCode('#signin=too-short'), null)
+  assert.equal(extractSignInCode(`#signin=${valid}&extra=1`), null)
+  assert.equal(extractSignInCode(`#signin=${valid}!`), null)
+})
+
+test('signInCodeProblem explains expired links on 401 and delegates other statuses', () => {
+  const expired = signInCodeProblem(401)
+  assert.notEqual(expired, signInProblem(401))
+  assert.match(expired, /expired|already used/i)
+  assert.equal(signInCodeProblem(429), signInProblem(429))
+  assert.equal(signInCodeProblem(503), signInProblem(503))
 })
 
 test('a browser is named from its user agent', () => {

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -115,5 +116,39 @@ func TestExpiredAccessOnlyImportLeavesPreviousCredentials(t *testing.T) {
 	actual, err := os.ReadFile(file)
 	if err != nil || string(actual) != string(previous) {
 		t.Fatal("previous credentials changed")
+	}
+}
+
+func TestRequestBrowserSignInCode(t *testing.T) {
+	var gotAuth, gotPath, gotMethod string
+	status := http.StatusOK
+	body := `{"code":"oneTimeSyntheticCode_1234567890","expiresInSeconds":120}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotPath = r.URL.Path
+		gotMethod = r.Method
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	code, err := RequestBrowserSignInCode(srv.URL, "svc-token")
+	if err != nil || code != "oneTimeSyntheticCode_1234567890" {
+		t.Fatalf("got code=%q err=%v", code, err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/api/auth/browser-codes" || gotAuth != "Bearer svc-token" {
+		t.Fatalf("unexpected request: %s %s auth=%q", gotMethod, gotPath, gotAuth)
+	}
+
+	status = http.StatusNotFound
+	body = `{"error":"not found"}`
+	if _, err := RequestBrowserSignInCode(srv.URL, "svc-token"); !errors.Is(err, ErrBrowserCodesUnsupported) {
+		t.Fatalf("expected ErrBrowserCodesUnsupported on 404, got %v", err)
+	}
+
+	status = http.StatusUnauthorized
+	body = `{"error":"unauthorized"}`
+	if _, err := RequestBrowserSignInCode(srv.URL, "bad-token"); err == nil || errors.Is(err, ErrBrowserCodesUnsupported) {
+		t.Fatalf("expected generic error on 401, got %v", err)
 	}
 }

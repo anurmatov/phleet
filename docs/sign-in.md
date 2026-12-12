@@ -61,7 +61,8 @@ Apple cannot be recalled.
 | Route | Credential | Answer |
 |---|---|---|
 | `GET /api/auth/session` | any | who is signed in, the kind (`browser` or `app`), and whether sign-in is required; `401` when signed out |
-| `POST /api/auth/browser-session` `{token, deviceName?}` | none (the body carries the service bearer) | the session cookie; `401` |
+| `POST /api/auth/browser-codes` | cookie or service bearer | `{code, expiresInSeconds}` — 2 minutes, one use, in-memory only (`Cache-Control: no-store`); used by `phleet init` / `phleet open` to open `#signin=<code>` without exposing `ORCHESTRATOR_AUTH_TOKEN` |
+| `POST /api/auth/browser-session` `{token \| code, deviceName?}` | none (the body carries the service bearer or one-time browser code) | the session cookie; `401` |
 | `DELETE /api/auth/browser-session` | cookie | signs this browser out and revokes it |
 | `POST /api/auth/enrollments` `{deviceName?}` | cookie or service bearer | `{enrollmentCode, expiresInSeconds}` — 15 minutes, one use |
 | `POST /api/auth/devices` `{enrollmentCode, deviceName?}` | none | `{deviceId, deviceSecret}`; `401`; `409 device_limit` (20 active devices) |

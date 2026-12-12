@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anurmatov/phleet/cli/internal/docker"
 )
@@ -22,12 +26,19 @@ type mockRunner struct {
 	volumes           string
 	volErr            error
 	hasMinio          bool
+	// ports answers `docker compose port <service> <port>`; a service missing here is not running.
+	ports map[string]string
 }
 
 func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 	cmd := strings.Join(args, " ")
 	m.calls = append(m.calls, cmd)
 	switch {
+	case len(args) >= 3 && args[len(args)-3] == "port":
+		if p, ok := m.ports[args[len(args)-2]]; ok {
+			return p + "\n", nil
+		}
+		return "", errors.New("service is not running")
 	case strings.HasPrefix(cmd, "info "):
 		return "27.0.0", nil
 	case cmd == "compose version":
@@ -97,12 +108,14 @@ func newTestApp(t *testing.T, r *mockRunner) (*App, *bytes.Buffer, *bytes.Buffer
 	home := t.TempDir()
 	cwd := t.TempDir()
 	return &App{
-		Version: "v0.1.0",
-		Docker:  &docker.Client{Runner: r, Stdout: &out, Stderr: &errBuf},
-		Stdout:  &out,
-		Stderr:  &errBuf,
-		Cwd:     cwd,
-		HomeDir: home,
+		Version:        "v0.1.0",
+		Docker:         &docker.Client{Runner: r, Stdout: &out, Stderr: &errBuf},
+		Stdout:         &out,
+		Stderr:         &errBuf,
+		Cwd:            cwd,
+		HomeDir:        home,
+		CanOpenBrowser: func() bool { return false },
+		WaitDashboard:  func(string, time.Duration) error { return nil },
 	}, &out, &errBuf
 }
 
@@ -333,4 +346,278 @@ printf vocab > models/fleet-memory/all-MiniLM-L6-v2-vocab.txt
 	if err := a.buildLocalImages(dir, nil); err != nil || !built {
 		t.Fatalf("memory build=%v err=%v", built, err)
 	}
+}
+
+func TestInitAutoOpensSignedInDashboardAndNeverPrintsCode(t *testing.T) {
+	const syntheticCode = "syntheticBrowserCode_0123456789abcdef"
+	var gotAuth string
+	mintCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/auth/browser-codes" {
+			mintCalls++
+			gotAuth = r.Header.Get("Authorization")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":"` + syntheticCode + `","expiresInSeconds":120}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	r := &mockRunner{ports: runningPorts(t, srv, "3700")}
+	a, out, errBuf := newTestApp(t, r)
+	a.CanOpenBrowser = func() bool { return true }
+	var waitedURL, openedURL string
+	a.WaitDashboard = func(u string, _ time.Duration) error {
+		waitedURL = u
+		return nil
+	}
+	a.OpenBrowser = func(u string) error {
+		openedURL = u
+		return nil
+	}
+
+	if code := a.Run([]string{"init"}); code != 0 {
+		t.Fatalf("init exited %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errBuf.String())
+	}
+	if waitedURL != "http://127.0.0.1:3700/" {
+		t.Fatalf("expected dashboard readiness check on 127.0.0.1:3700, got %q", waitedURL)
+	}
+	if mintCalls != 1 || !strings.HasPrefix(gotAuth, "Bearer ") || len(gotAuth) < 20 {
+		t.Fatalf("expected 1 authenticated browser-codes call, calls=%d auth=%q", mintCalls, gotAuth)
+	}
+	if openedURL != "http://localhost:3700/#signin="+syntheticCode {
+		t.Fatalf("unexpected opened URL: %q", openedURL)
+	}
+	if strings.Contains(out.String(), syntheticCode) || strings.Contains(errBuf.String(), syntheticCode) {
+		t.Fatal("one-time sign-in code must never be printed to stdout or stderr")
+	}
+	if !strings.Contains(out.String(), "opened and signed in automatically") {
+		t.Fatalf("expected auto-open message in stdout:\n%s", out.String())
+	}
+}
+
+func TestInitNoOpenAndFallbackBehavior(t *testing.T) {
+	t.Run("no-open skips minting and browser launch", func(t *testing.T) {
+		mintCalls := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mintCalls++
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		r := &mockRunner{ports: runningPorts(t, srv, "3700")}
+		a, _, errBuf := newTestApp(t, r)
+		a.CanOpenBrowser = func() bool { return true }
+		opened := false
+		a.OpenBrowser = func(string) error { opened = true; return nil }
+
+		if code := a.Run([]string{"init", "--no-open"}); code != 0 {
+			t.Fatalf("init --no-open failed: %s", errBuf.String())
+		}
+		if mintCalls != 0 || opened {
+			t.Fatalf("expected no minting or browser open, mintCalls=%d opened=%v", mintCalls, opened)
+		}
+	})
+
+	t.Run("older orchestrator 404 falls back to plain URL", func(t *testing.T) {
+		srv := httptest.NewServer(http.NotFoundHandler())
+		defer srv.Close()
+
+		r := &mockRunner{ports: runningPorts(t, srv, "3700")}
+		a, out, errBuf := newTestApp(t, r)
+		a.CanOpenBrowser = func() bool { return true }
+		var openedURL string
+		a.OpenBrowser = func(u string) error { openedURL = u; return nil }
+
+		if code := a.Run([]string{"init"}); code != 0 {
+			t.Fatalf("init failed: %s", errBuf.String())
+		}
+		if openedURL != "http://localhost:3700" {
+			t.Fatalf("expected plain URL fallback on 404, got %q", openedURL)
+		}
+		if strings.Contains(errBuf.String(), "404") {
+			t.Fatalf("404 fallback should be silent, stderr: %s", errBuf.String())
+		}
+		if !strings.Contains(out.String(), "ORCHESTRATOR_AUTH_TOKEN") {
+			t.Fatalf("expected sign-in hint in stdout:\n%s", out.String())
+		}
+	})
+
+	t.Run("browser launch error does not fail init and never leaks code", func(t *testing.T) {
+		const syntheticCode = "secretOneTimeCode_9876543210"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"code":"` + syntheticCode + `","expiresInSeconds":120}`))
+		}))
+		defer srv.Close()
+
+		r := &mockRunner{ports: runningPorts(t, srv, "3700")}
+		a, out, errBuf := newTestApp(t, r)
+		a.CanOpenBrowser = func() bool { return true }
+		a.OpenBrowser = func(string) error { return errors.New("launcher missing") }
+
+		if code := a.Run([]string{"init"}); code != 0 {
+			t.Fatalf("init should succeed even when browser open fails: %s", errBuf.String())
+		}
+		if strings.Contains(out.String(), syntheticCode) || strings.Contains(errBuf.String(), syntheticCode) {
+			t.Fatal("sign-in code leaked in output after browser error")
+		}
+	})
+}
+
+func TestOpenCommand(t *testing.T) {
+	const syntheticCode = "openCmdSyntheticCode_abcdef123456"
+	mintCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/auth/browser-codes" {
+			mintCalls++
+			_, _ = w.Write([]byte(`{"code":"` + syntheticCode + `","expiresInSeconds":120}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	r := &mockRunner{ports: runningPorts(t, srv, "3700")}
+	a, out, errBuf := newTestApp(t, r)
+	if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+		t.Fatalf("init --no-start failed: %s", errBuf.String())
+	}
+
+	// Headless / SSH does not mint a code.
+	out.Reset()
+	errBuf.Reset()
+	if code := a.Run([]string{"open"}); code != 0 {
+		t.Fatalf("open headless failed: %s", errBuf.String())
+	}
+	if mintCalls != 0 || !strings.Contains(out.String(), "SSH or headless") {
+		t.Fatalf("expected headless message with 0 mint calls, calls=%d out=%s", mintCalls, out.String())
+	}
+
+	// Desktop `phleet open` mints code and opens signed-in fragment URL.
+	a.CanOpenBrowser = func() bool { return true }
+	var openedURL string
+	a.OpenBrowser = func(u string) error { openedURL = u; return nil }
+	out.Reset()
+	errBuf.Reset()
+	if code := a.Run([]string{"open"}); code != 0 {
+		t.Fatalf("open desktop failed: %s", errBuf.String())
+	}
+	if mintCalls != 1 || openedURL != "http://localhost:3700/#signin="+syntheticCode {
+		t.Fatalf("unexpected open result: mintCalls=%d url=%q", mintCalls, openedURL)
+	}
+	if strings.Contains(out.String(), syntheticCode) || strings.Contains(errBuf.String(), syntheticCode) {
+		t.Fatal("open printed one-time code")
+	}
+
+	// `phleet open --no-signin` opens plain URL without minting.
+	openedURL = ""
+	out.Reset()
+	if code := a.Run([]string{"open", "--no-signin"}); code != 0 {
+		t.Fatalf("open --no-signin failed: %s", errBuf.String())
+	}
+	if mintCalls != 1 || openedURL != "http://localhost:3700" {
+		t.Fatalf("expected plain URL with no extra mint, mintCalls=%d url=%q", mintCalls, openedURL)
+	}
+}
+
+// runningPorts is a running deployment: its dashboard published on dashboardPort, its orchestrator
+// on the port of srv (which stands in for it).
+func runningPorts(t *testing.T, srv *httptest.Server, dashboardPort string) map[string]string {
+	t.Helper()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"fleet-dashboard": "0.0.0.0:" + dashboardPort, "fleet-orchestrator": "127.0.0.1:" + u.Port()}
+}
+
+// #698 review: the bearer goes only to the selected deployment's running orchestrator. A stopped
+// deployment sends nothing, even to a listener on the address the CLI used to assume.
+func TestOpenStoppedDeploymentMakesNoAuthenticatedRequest(t *testing.T) {
+	requests := 0
+	unrelated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(`{"code":"unrelatedListenerCode_0123456789","expiresInSeconds":120}`))
+	}))
+	defer unrelated.Close()
+
+	for _, tc := range []struct {
+		name  string
+		ports map[string]string
+	}{
+		{"whole deployment stopped", nil},
+		{"orchestrator stopped", map[string]string{"fleet-dashboard": "0.0.0.0:3700"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &mockRunner{ports: tc.ports}
+			a, _, errBuf := newTestApp(t, r)
+			a.OrchestratorIP = unrelated.URL
+			if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+				t.Fatalf("init --no-start failed: %s", errBuf.String())
+			}
+			a.CanOpenBrowser = func() bool { return true }
+			var openedURL string
+			a.OpenBrowser = func(u string) error { openedURL = u; return nil }
+			if code := a.Run([]string{"open"}); code != 0 {
+				t.Fatalf("open failed: %s", errBuf.String())
+			}
+			if requests != 0 {
+				t.Fatalf("expected no authenticated request, got %d", requests)
+			}
+			if openedURL != "http://localhost:3700" {
+				t.Fatalf("expected the plain URL, got %q", openedURL)
+			}
+		})
+	}
+}
+
+// #698 review: the handoff uses the port Compose actually published, and attaches a code only
+// after the dashboard answered there.
+func TestOpenUsesPublishedDashboardPortAndNeedsReadiness(t *testing.T) {
+	const syntheticCode = "publishedPortSyntheticCode_0123456789"
+	mintCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mintCalls++
+		_, _ = w.Write([]byte(`{"code":"` + syntheticCode + `","expiresInSeconds":120}`))
+	}))
+	defer srv.Close()
+
+	t.Run("non-default published port", func(t *testing.T) {
+		mintCalls = 0
+		r := &mockRunner{ports: runningPorts(t, srv, "4700")}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+			t.Fatalf("init --no-start failed: %s", errBuf.String())
+		}
+		a.CanOpenBrowser = func() bool { return true }
+		var waitedURL, openedURL string
+		a.WaitDashboard = func(u string, _ time.Duration) error { waitedURL = u; return nil }
+		a.OpenBrowser = func(u string) error { openedURL = u; return nil }
+		if code := a.Run([]string{"open"}); code != 0 {
+			t.Fatalf("open failed: %s", errBuf.String())
+		}
+		if waitedURL != "http://127.0.0.1:4700/" || openedURL != "http://localhost:4700/#signin="+syntheticCode || mintCalls != 1 {
+			t.Fatalf("waited %q, opened %q, mint calls %d", waitedURL, openedURL, mintCalls)
+		}
+	})
+
+	t.Run("readiness failure opens the plain URL without minting", func(t *testing.T) {
+		mintCalls = 0
+		r := &mockRunner{ports: runningPorts(t, srv, "4700")}
+		a, out, errBuf := newTestApp(t, r)
+		a.CanOpenBrowser = func() bool { return true }
+		a.WaitDashboard = func(string, time.Duration) error { return errors.New("dashboard did not answer") }
+		var openedURL string
+		a.OpenBrowser = func(u string) error { openedURL = u; return nil }
+		if code := a.Run([]string{"init"}); code != 0 {
+			t.Fatalf("init failed: %s", errBuf.String())
+		}
+		if openedURL != "http://localhost:4700" || mintCalls != 0 {
+			t.Fatalf("expected plain URL and no mint, opened %q, mint calls %d", openedURL, mintCalls)
+		}
+		if strings.Contains(out.String()+errBuf.String(), syntheticCode) {
+			t.Fatal("sign-in code printed")
+		}
+	})
 }

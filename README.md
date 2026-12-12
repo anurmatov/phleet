@@ -54,17 +54,17 @@ curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | 
 phleet init
 ```
 
-`install.sh` downloads and SHA-256 verifies the standalone `phleet` binary (macOS & Linux; Windows binaries are attached to GitHub Releases). `phleet init` generates secrets, initializes `~/.phleet/` (or detects an existing `./fleet/.env`), pulls pinned GHCR images, and starts the core stack with built-in Web Chat. Use `phleet init --build` inside a source checkout to build locally.
+`install.sh` downloads and SHA-256 verifies the standalone `phleet` binary (macOS & Linux; Windows binaries are attached to GitHub Releases). `phleet init` generates secrets, initializes `~/.phleet/` (or detects an existing `./fleet/.env`), pulls pinned GHCR images, starts the core stack with built-in Web Chat, and automatically opens the dashboard signed in via a one-time local link (pass `--no-open` to skip). Use `phleet init --build` inside a source checkout to build locally.
 
-1. Open the dashboard at **http://localhost:3700** and sign in with `ORCHESTRATOR_AUTH_TOKEN` from `~/.phleet/.env`.
-2. Follow the **3-step Setup Wizard**: authenticate an AI provider (`phleet auth claude|codex|gemini`, or pick Ollama / LM Studio), optionally connect Telegram or GitHub, and launch your first Co-CTO agent.
-3. Start chatting immediately in built-in **Web Chat** (or Telegram if connected).
+1. Follow the **3-step Setup Wizard** in the browser window that opens (or run `phleet open` anytime; on headless/SSH hosts open **http://localhost:3700** and sign in with `ORCHESTRATOR_AUTH_TOKEN` from `~/.phleet/.env`): authenticate an AI provider (`phleet auth claude|codex|gemini`, or pick Ollama / LM Studio), optionally connect Telegram or GitHub, and launch your first Co-CTO agent.
+2. Start chatting immediately in built-in **Web Chat** (or Telegram if connected).
 
 Existing installations must first follow the [mandatory identity migration](docs/agent-identity.md#existing-install-migration); upgrade requires the preserved shared signing key and verified signed callers.
 
 Day-to-day CLI commands:
 
 ```bash
+phleet open                        # open the dashboard signed in automatically
 phleet up / phleet down            # start or stop the stack
 phleet status / phleet doctor      # health, provider tokens, and preflight checks
 phleet auth claude|codex|gemini    # headless provider login + 30m auto-refresh schedule

@@ -1,9 +1,11 @@
 package app
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anurmatov/phleet/cli/internal/auth"
+	"github.com/anurmatov/phleet/cli/internal/browser"
 	"github.com/anurmatov/phleet/cli/internal/creds"
 	"github.com/anurmatov/phleet/cli/internal/docker"
 	"github.com/anurmatov/phleet/cli/internal/envfile"
@@ -29,6 +32,9 @@ type App struct {
 	HomeDir        string
 	EnvPhleetDir   string
 	OrchestratorIP string // default "http://127.0.0.1:3600"
+	CanOpenBrowser func() bool
+	OpenBrowser    func(url string) error
+	WaitDashboard  func(url string, timeout time.Duration) error
 }
 
 // NewDefault constructs a production App wired to os.Stdout/os.Stderr and the real Docker CLI.
@@ -48,6 +54,9 @@ func NewDefault(version string) *App {
 		HomeDir:        home,
 		EnvPhleetDir:   os.Getenv("PHLEET_DIR"),
 		OrchestratorIP: "http://127.0.0.1:3600",
+		CanOpenBrowser: browser.CanOpenHost,
+		OpenBrowser:    browser.Open,
+		WaitDashboard:  waitForDashboard,
 	}
 }
 
@@ -70,6 +79,8 @@ func (a *App) Run(args []string) int {
 		return 0
 	case "init":
 		err = a.cmdInit(rest)
+	case "open":
+		err = a.cmdOpen(rest)
 	case "auth":
 		err = a.cmdAuth(rest)
 	case "up":
@@ -103,7 +114,8 @@ func (a *App) printUsage() {
 	fmt.Fprint(a.Stdout, `phleet — Multi-agent AI platform CLI
 
 Usage:
-  phleet init [--dir PATH] [--version vX.Y.Z] [--build] [--source DIR] [--no-start]
+  phleet init [--dir PATH] [--version vX.Y.Z] [--build] [--source DIR] [--no-start] [--no-open]
+  phleet open [--dir PATH] [--no-signin]
   phleet auth <claude|codex|gemini|status> [--from-host] [--dir PATH]
   phleet up [--dir PATH]
   phleet down [--dir PATH]
@@ -150,6 +162,7 @@ func (a *App) cmdInit(args []string) error {
 	buildFlag := fs.Bool("build", false, "Build images from local checkout instead of pulling GHCR images")
 	sourceFlag := fs.String("source", ".", "Source checkout directory when --build is set")
 	noStart := fs.Bool("no-start", false, "Generate state directory and .env without starting containers")
+	noOpen := fs.Bool("no-open", false, "Do not automatically open the dashboard in a browser after startup")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -230,7 +243,44 @@ func (a *App) cmdInit(args []string) error {
 		return err
 	}
 
-	a.printWelcomeSummary(env, stateDir)
+	opened := openNone
+	if !*noOpen {
+		opened = a.tryAutoOpenDashboard(stateDir, project, env)
+	}
+	a.printWelcomeSummary(env, stateDir, opened)
+	return nil
+}
+
+func (a *App) cmdOpen(args []string) error {
+	fs := flag.NewFlagSet("open", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	noSignIn := fs.Bool("no-signin", false, "Open the dashboard URL without creating a one-time sign-in link")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	stateDir, env, _, err := a.loadInitialized(*dirFlag)
+	if err != nil {
+		return err
+	}
+	project := state.ProjectName(env)
+	if !a.canOpenBrowser() {
+		baseURL, _ := a.dashboardURL(stateDir, project, env, false)
+		fmt.Fprintf(a.Stdout, "Dashboard: %s\n", baseURL)
+		fmt.Fprintf(a.Stdout, "Cannot open a browser in this session (SSH or headless). Open %s in your browser and sign in with ORCHESTRATOR_AUTH_TOKEN from %s/.env.\n", baseURL, stateDir)
+		return nil
+	}
+
+	targetURL, signedIn := a.dashboardURL(stateDir, project, env, !*noSignIn)
+	baseURL := strings.SplitN(targetURL, "/#", 2)[0]
+	if err := a.openBrowser(targetURL); err != nil {
+		return fmt.Errorf("could not open browser (%w) — open %s manually", err, baseURL)
+	}
+	if signedIn {
+		fmt.Fprintf(a.Stdout, "Opened %s in your browser (signed in automatically).\n", baseURL)
+	} else {
+		fmt.Fprintf(a.Stdout, "Opened %s in your browser.\n", baseURL)
+	}
 	return nil
 }
 
@@ -743,16 +793,132 @@ func (a *App) printCredStatuses(stateDir string) {
 	}
 }
 
-func (a *App) printWelcomeSummary(env *envfile.File, stateDir string) {
+type openOutcome int
+
+const (
+	openNone openOutcome = iota
+	openPlain
+	openSignedIn
+)
+
+func (a *App) canOpenBrowser() bool {
+	return a.CanOpenBrowser != nil && a.CanOpenBrowser()
+}
+
+func (a *App) openBrowser(url string) error {
+	if a.OpenBrowser == nil {
+		return errors.New("browser launcher not configured")
+	}
+	return a.OpenBrowser(url)
+}
+
+// dashboardURL is the selected deployment's dashboard, on the loopback port its running
+// fleet-dashboard publishes, with a one-time sign-in code only once that dashboard has answered
+// there and the deployment's own running orchestrator minted the code. The bearer token is sent
+// only to the port that orchestrator publishes; any failure gives the plain URL and no code.
+func (a *App) dashboardURL(stateDir, project string, env *envfile.File, wantSignIn bool) (string, bool) {
+	port, err := a.Docker.PublishedLoopbackPort(stateDir, project, "fleet-dashboard", "80")
+	if err != nil {
+		baseURL := fmt.Sprintf("http://localhost:%s", dashboardPort(env))
+		if wantSignIn {
+			fmt.Fprintf(a.Stderr, "Note: %v; opening %s without signing in.\n", err, baseURL)
+		}
+		return baseURL, false
+	}
+	baseURL := fmt.Sprintf("http://localhost:%s", port)
+	if !wantSignIn {
+		return baseURL, false
+	}
+	if a.WaitDashboard == nil {
+		return baseURL, false
+	}
+	if err := a.WaitDashboard(fmt.Sprintf("http://127.0.0.1:%s/", port), 15*time.Second); err != nil {
+		fmt.Fprintf(a.Stderr, "Note: %v; opening %s without signing in.\n", err, baseURL)
+		return baseURL, false
+	}
+	tok := strings.TrimSpace(env.Unquoted("ORCHESTRATOR_AUTH_TOKEN"))
+	if tok == "" {
+		return baseURL, false
+	}
+	orchestratorPort, err := a.Docker.PublishedLoopbackPort(stateDir, project, "fleet-orchestrator", "3600")
+	if err != nil {
+		fmt.Fprintf(a.Stderr, "Note: %v; opening %s without signing in.\n", err, baseURL)
+		return baseURL, false
+	}
+	code, err := auth.RequestBrowserSignInCode("http://127.0.0.1:"+orchestratorPort, tok)
+	if err != nil {
+		if !errors.Is(err, auth.ErrBrowserCodesUnsupported) {
+			fmt.Fprintf(a.Stderr, "Note: could not create one-time sign-in link (%v); opening %s.\n", err, baseURL)
+		}
+		return baseURL, false
+	}
+	return baseURL + "/#signin=" + code, true
+}
+
+func (a *App) tryAutoOpenDashboard(stateDir, project string, env *envfile.File) openOutcome {
+	if !a.canOpenBrowser() {
+		return openNone
+	}
+	targetURL, signedIn := a.dashboardURL(stateDir, project, env, true)
+	baseURL := strings.SplitN(targetURL, "/#", 2)[0]
+	if err := a.openBrowser(targetURL); err != nil {
+		fmt.Fprintf(a.Stderr, "Note: could not open browser automatically (%v); open %s manually.\n", err, baseURL)
+		return openNone
+	}
+	if signedIn {
+		return openSignedIn
+	}
+	return openPlain
+}
+
+func waitForDashboard(rawURL string, timeout time.Duration) error {
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		resp, err := client.Get(rawURL)
+		if err == nil {
+			_ = resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+				return nil
+			}
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return fmt.Errorf("dashboard at %s did not become ready within %s: %w", rawURL, timeout, err)
+			}
+			return fmt.Errorf("dashboard at %s returned HTTP %d", rawURL, resp.StatusCode)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+func (a *App) printWelcomeSummary(env *envfile.File, stateDir string, opened openOutcome) {
 	port := dashboardPort(env)
 	fmt.Fprintln(a.Stdout, "")
 	fmt.Fprintln(a.Stdout, "Phleet is ready!")
 	fmt.Fprintf(a.Stdout, "  Dashboard:  http://localhost:%s\n", port)
 	fmt.Fprintf(a.Stdout, "  State dir:  %s\n", stateDir)
-	fmt.Fprintf(a.Stdout, "  Sign-in:    paste ORCHESTRATOR_AUTH_TOKEN from %s/.env\n", stateDir)
+	switch opened {
+	case openSignedIn:
+		fmt.Fprintln(a.Stdout, "  Browser:    opened and signed in automatically")
+	case openPlain:
+		fmt.Fprintf(a.Stdout, "  Browser:    opened http://localhost:%s\n", port)
+		fmt.Fprintf(a.Stdout, "  Sign-in:    run `phleet open` or paste ORCHESTRATOR_AUTH_TOKEN from %s/.env\n", stateDir)
+	default:
+		fmt.Fprintf(a.Stdout, "  Sign-in:    run `phleet open` or paste ORCHESTRATOR_AUTH_TOKEN from %s/.env\n", stateDir)
+	}
 	fmt.Fprintln(a.Stdout, "")
 	fmt.Fprintln(a.Stdout, "Next steps:")
-	fmt.Fprintln(a.Stdout, "  1. Open the dashboard and sign in to launch the First-Run Setup Wizard.")
+	if opened == openSignedIn {
+		fmt.Fprintln(a.Stdout, "  1. Finish the First-Run Setup Wizard in the browser window that just opened.")
+	} else {
+		fmt.Fprintln(a.Stdout, "  1. Open the dashboard (`phleet open`) to launch the First-Run Setup Wizard.")
+	}
 	fmt.Fprintln(a.Stdout, "  2. Connect an AI provider when prompted:  phleet auth claude | codex | gemini")
 	fmt.Fprintln(a.Stdout, "     (or pick Local Ollama / LM Studio directly in the browser)")
 	fmt.Fprintln(a.Stdout, "")

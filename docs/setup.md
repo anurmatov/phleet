@@ -30,7 +30,7 @@ go run ./cli/cmd/phleet init --build
 
 ## 3. Open the dashboard and finish onboarding
 
-Open **http://localhost:3700** and sign in with `ORCHESTRATOR_AUTH_TOKEN` from `~/.phleet/.env` (see [`docs/sign-in.md`](sign-in.md)).
+On desktop machines, `phleet init` waits for the dashboard and automatically opens **http://localhost:3700** signed in via a short-lived, single-use code (pass `--no-open` to skip, or run `phleet open` anytime to open a signed-in browser session). On headless or SSH hosts, open **http://localhost:3700** and sign in with `ORCHESTRATOR_AUTH_TOKEN` from `~/.phleet/.env` (see [`docs/sign-in.md`](sign-in.md)).
 
 When no agents exist yet, the **3-step First-Run Setup Wizard** guides you through:
 1. **AI Provider** — run `phleet auth claude`, `phleet auth codex`, or `phleet auth gemini` in your terminal (the page detects credentials automatically and registers the 30-minute OAuth refresh schedule), or choose a local Ollama / LM Studio server.

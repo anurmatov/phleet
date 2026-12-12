@@ -77,6 +77,7 @@ Post /api/agents/{name}/start
 Post /api/agents/{name}/stop
 Post /api/agents/{name}/telegram-groups
 Post /api/agents/{name}/telegram-users
+Post /api/auth/browser-codes
 Post /api/auth/browser-session
 Post /api/auth/devices
 Post /api/auth/devices/{deviceId}/revoke

@@ -83,8 +83,9 @@ for (const optIn of [false, true]) {
     await expect(modal.getByPlaceholder('123456789', { exact: true })).toHaveValue('1002')
 
     const wiring = modal.getByRole('checkbox', { name: 'Add Telegram settings to alpha and reprovision it' })
-    await expect(wiring).toBeChecked()
-    if (!optIn) await wiring.uncheck()
+    await expect(wiring).toBeVisible()
+    await expect(wiring).not.toBeChecked()
+    if (optIn) await wiring.check()
     await modal.getByRole('button', { name: 'Test connection' }).click()
     await modal.getByRole('button', { name: 'Save changes' }).click()
     await expect(modal).toHaveCount(0)

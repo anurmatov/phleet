@@ -41,13 +41,26 @@ public sealed class TelegramSetupTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("  ")]
-    public async Task SavingOneBotConnectsTelegramWithoutExposingEitherToken(string? notifier)
+    [InlineData(null, false)]
+    [InlineData("  ", false)]
+    [InlineData(null, true)]
+    public async Task SavingOneBotConnectsTelegramWithoutExposingEitherToken(string? notifier, bool useExample)
     {
+        if (useExample)
+        {
+            var root = new DirectoryInfo(AppContext.BaseDirectory);
+            while (root is not null && !File.Exists(Path.Combine(root.FullName, "Fleet.sln"))) root = root.Parent;
+            Assert.NotNull(root);
+            File.Copy(Path.Combine(root.FullName, ".env.example"), EnvPath);
+        }
         var (setup, config) = Create();
+        var req = new TelegramSetupRequest(CtoToken, notifier, "-123", "456");
+        var handler = new TelegramHandler();
+        using var http = new HttpClient(handler);
 
-        await setup.SaveTelegramAsync(new(CtoToken, notifier, "-123", "456"), config, CancellationToken.None);
+        Assert.True((await setup.ValidateTelegramAsync(req, http, CancellationToken.None)).Valid);
+        Assert.Equal(new[] { $"/bot{CtoToken}/getMe", $"/bot{CtoToken}/getChat?chat_id=-123" }, handler.Requests);
+        await setup.SaveTelegramAsync(req, config, CancellationToken.None);
 
         var env = EnvFile.Read(EnvPath);
         Assert.Equal(CtoToken, env["TELEGRAM_CTO_BOT_TOKEN"]);

@@ -13,10 +13,10 @@ test('only a co-cto is eligible for optional Telegram wiring', () => {
   assert.equal(findCoCto([other, coordinator, { ...coordinator, agentName: 'agent3' }], 'agent2'), 'agent2')
 })
 
-test('opt-in defaults on only when the co-cto has no bot ref', () => {
-  assert.deepEqual(coCtoTelegramOffer({ ...wired, envRefs: ['UNRELATED'] }, '123', '-456'), { show: true, checked: true })
-  assert.deepEqual(coCtoTelegramOffer(wired, '123', '-456'), { show: false, checked: false })
-  assert.deepEqual(coCtoTelegramOffer(wired, '123', '-789'), { show: true, checked: false })
+test('offer wiring only for a missing bot ref or ID', () => {
+  assert.equal(coCtoTelegramOffer({ ...wired, envRefs: ['UNRELATED'] }, '123', '-456'), true)
+  assert.equal(coCtoTelegramOffer(wired, '123', '-456'), false)
+  assert.equal(coCtoTelegramOffer(wired, '123', '-789'), true)
 })
 
 test('wiring adds the CTO ref and missing IDs without removing existing configuration', () => {

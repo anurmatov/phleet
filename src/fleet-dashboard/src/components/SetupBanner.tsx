@@ -74,7 +74,7 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
   const [agentCheckFailed, setAgentCheckFailed] = useState(false)
   const hasCtoToken = !!(ctoBotToken.trim() || current.maskedCtoBotToken)
   const formBusy = testState === 'testing' || saveState === 'saving'
-  const offer = coCto && coCtoTelegramOffer(coCto.config, userId, groupChatId)
+  const offerWiring = coCto && coCtoTelegramOffer(coCto.config, userId, groupChatId)
 
   useEffect(() => {
     let active = true
@@ -82,7 +82,6 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
       .then(agent => {
         if (!active || !agent) return
         setCoCto(agent)
-        setWireCoCto(coCtoTelegramOffer(agent.config, null, null).checked)
       })
       .catch(() => { if (active) setAgentCheckFailed(true) })
       .finally(() => { if (active) setCheckingAgent(false) })
@@ -157,7 +156,7 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
     try {
       await apiSend('/api/setup/telegram/save', 'POST', buildPayload())
       settingsSaved = true
-      if (wireCoCto && offer?.show && coCto) {
+      if (wireCoCto && offerWiring && coCto) {
         const agent = await loadCoCto(current.ctoAgent)
         if (!agent || agent.name !== coCto.name) {
           setSaveState('error')
@@ -292,7 +291,7 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
             </div>
           </div>
 
-          {offer?.show && coCto && (
+          {offerWiring && coCto && (
             <label className="setup-modal-footer-note">
               <input type="checkbox" disabled={formBusy} checked={wireCoCto} onChange={e => setWireCoCto(e.target.checked)} />
               {' '}Add Telegram settings to {coCto.name} and reprovision it

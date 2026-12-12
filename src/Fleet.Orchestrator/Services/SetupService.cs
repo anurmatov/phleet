@@ -252,7 +252,8 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         TelegramSetupRequest req, Dictionary<string, string> env)
     {
         var cto = SuppliedToken(req.CtoBotToken) ?? SuppliedToken(env.GetValueOrDefault(CtoTokenKey));
-        var notifier = SuppliedToken(req.NotifierBotToken) ?? SuppliedToken(env.GetValueOrDefault(NotifierTokenKey)) ?? cto;
+        var savedNotifier = IsConfigured(env, NotifierTokenKey) ? env[NotifierTokenKey] : null;
+        var notifier = SuppliedToken(req.NotifierBotToken) ?? savedNotifier ?? cto;
         return (cto, notifier);
     }
 

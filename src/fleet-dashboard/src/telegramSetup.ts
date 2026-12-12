@@ -36,10 +36,7 @@ function missingId(ids: number[], id: string | null) {
 
 export function coCtoTelegramOffer(config: TelegramAgentConfig, userId: string | null, groupId: string | null) {
   const hasBot = config.envRefs.some(ref => /^TELEGRAM_.+_BOT_TOKEN$/i.test(ref))
-  return {
-    show: !hasBot || missingId(config.telegramUsers, userId) || missingId(config.telegramGroups, groupId),
-    checked: !hasBot,
-  }
+  return !hasBot || missingId(config.telegramUsers, userId) || missingId(config.telegramGroups, groupId)
 }
 
 export function coCtoTelegramPatch(config: TelegramAgentConfig, userId: string, groupId: string) {

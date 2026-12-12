@@ -16,7 +16,7 @@ namespace Fleet.Shared;
 /// from its own environment, then fetches values from <c>GET /api/config/values?keys=…</c>
 /// on the orchestrator with exponential backoff retry.
 ///
-/// After bootstrap the client subscribes to <c>config.changed</c> events on the
+/// The client subscribes to <c>config.changed</c> events on the
 /// <c>fleet.orchestrator</c> RabbitMQ topic exchange and self-filters: if any changedKey
 /// matches a literal subscription or a template regex, the client refetches its slice
 /// and invokes the caller-supplied <see cref="OnChanged"/> callback.
@@ -175,7 +175,7 @@ public sealed class PeerConfigClient : IAsyncDisposable
 
     /// <summary>
     /// Subscribes to <c>config.changed</c> on the <c>fleet.orchestrator</c> exchange.
-    /// Call after <see cref="BootstrapAsync"/> returns.
+    /// Subscribe before <see cref="BootstrapAsync"/> to avoid missing a change during startup.
     /// </summary>
     public async Task SubscribeAsync(CancellationToken ct = default)
     {

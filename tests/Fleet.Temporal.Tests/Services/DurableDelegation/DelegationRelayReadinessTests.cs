@@ -62,6 +62,29 @@ public sealed class DelegationRelayReadinessTests : IDisposable
     }
 
     [Fact]
+    public async Task CoordinatorCreatedWhileSubscriptionBinds_IsInTheInitialSnapshot()
+    {
+        Reset("", loaded: false);
+        var logger = NullLogger<PeerConfigHostedService>.Instance;
+        var client = new PeerConfigClient("http://localhost", "", "", "", [], [], logger);
+        await using var service = new PeerConfigHostedService(logger, client);
+        var coordinator = "";
+
+        await service.StartAsync(
+            subscribeAsync: _ =>
+            {
+                // The config changes before the queue is bound, so no event reaches the bridge.
+                coordinator = "coordinator";
+                return Task.CompletedTask;
+            },
+            bootstrapAsync: _ => client.OnChanged!(new(new() { ["FLEET_CTO_AGENT"] = coordinator }, new())),
+            cancellationToken: CancellationToken.None);
+
+        Assert.Equal("coordinator", FleetWorkflowConfig.Instance.CtoAgent);
+        Assert.True(Relay().Ready);
+    }
+
+    [Fact]
     public async Task StartupWithoutACoordinator_HoldsTheRelayUntilAConfigUpdate()
     {
         Reset("", loaded: false);

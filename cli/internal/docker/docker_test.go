@@ -65,30 +65,39 @@ func (f *fakeRunner) RunInteractive(_ string, args ...string) error {
 func TestCheckQdrantUpgradeProbesVolumeWithoutContainer(t *testing.T) {
 	const container = `container inspect qdrant --format {{ index .Config.Labels "org.opencontainers.image.version" }}`
 	const probe = "run --rm --pull=never --network=none --mount type=volume,source=fleet_qdrant_data,target=/probe,readonly,volume-nocopy --entrypoint /bin/sh qdrant/qdrant:v1.20.0 -c ls -A /probe"
+	const listed = "other_volume\nfleet_qdrant_data\n"
 	for _, tt := range []struct {
-		name       string
-		inspectErr error
-		output     string
-		err        error
-		want       qdrant.ObservationKind
+		name    string
+		volumes string
+		listErr error
+		output  string
+		err     error
+		want    qdrant.ObservationKind
+		probed  bool
 	}{
-		{name: "empty", want: qdrant.ObservedFresh},
-		{name: "hidden entry", output: ".initialized\n", want: qdrant.ObservedVolume},
-		{name: "whitespace entry", output: " \n", want: qdrant.ObservedVolume},
-		{name: "probe failure", err: errors.New("image not available"), want: qdrant.ObservedVolume},
-		{name: "absent volume", inspectErr: errors.New("docker volume inspect fleet_qdrant_data: Error response from daemon: get fleet_qdrant_data: No such volume"), want: qdrant.ObservedFresh},
-		{name: "inspection timeout", inspectErr: errors.New("docker volume inspect fleet_qdrant_data: context deadline exceeded"), want: qdrant.ObservedVolume},
+		// #704: Docker's "Error: No such volume: fleet_qdrant_data" is never parsed; the listing decides.
+		{name: "absent volume", volumes: "other_volume\n", want: qdrant.ObservedFresh},
+		{name: "no volumes at all", want: qdrant.ObservedFresh},
+		{name: "look-alike names only", volumes: "fleet_qdrant_data_backup\nold_fleet_qdrant_data\r\n", want: qdrant.ObservedFresh},
+		{name: "listing fails", listErr: errors.New("Cannot connect to the Docker daemon"), want: qdrant.ObservedVolume},
+		{name: "present and empty", volumes: listed, want: qdrant.ObservedFresh, probed: true},
+		{name: "present, listed with CRLF", volumes: "fleet_qdrant_data\r\n", want: qdrant.ObservedFresh, probed: true},
+		{name: "present with data", volumes: listed, output: "collection\n", want: qdrant.ObservedVolume, probed: true},
+		{name: "present with a hidden entry", volumes: listed, output: ".initialized\n", want: qdrant.ObservedVolume, probed: true},
+		{name: "present with a whitespace entry", volumes: listed, output: " \n", want: qdrant.ObservedVolume, probed: true},
+		{name: "present, probe fails", volumes: listed, err: errors.New("image not available"), want: qdrant.ObservedVolume, probed: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &fakeRunner{
 				outputs: map[string]string{
 					"compose -p fleet -f docker-compose.yml --env-file .env config --images qdrant": "qdrant/qdrant:v1.20.0\n",
-					probe: tt.output,
+					"volume ls -q": tt.volumes,
+					probe:          tt.output,
 				},
 				errs: map[string]error{
-					container:                          errors.New("no such container"),
-					"volume inspect fleet_qdrant_data": tt.inspectErr,
-					probe:                              tt.err,
+					container:      errors.New("no such container"),
+					"volume ls -q": tt.listErr,
+					probe:          tt.err,
 				},
 			}
 			c := &Client{Runner: r}
@@ -104,12 +113,12 @@ func TestCheckQdrantUpgradeProbesVolumeWithoutContainer(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), "storage exists") {
 				t.Fatalf("expected unverified storage refusal, got %v", err)
 			}
-			if tt.inspectErr != nil {
-				if len(r.calls) != 3 || r.calls[2] != "volume inspect fleet_qdrant_data" {
-					t.Fatalf("expected no probe after an inspection error, got %q", r.calls)
-				}
-			} else if len(r.calls) != 4 || r.calls[3] != probe {
-				t.Fatalf("expected read-only, no-pull probe after inspections, got %q", r.calls)
+			want := []string{"compose -p fleet -f docker-compose.yml --env-file .env config --images qdrant", container, "volume ls -q"}
+			if tt.probed {
+				want = append(want, probe)
+			}
+			if strings.Join(r.calls, "\n") != strings.Join(want, "\n") {
+				t.Fatalf("calls = %q, want %q", r.calls, want)
 			}
 		})
 	}

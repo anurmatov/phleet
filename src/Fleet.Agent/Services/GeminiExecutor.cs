@@ -46,6 +46,9 @@ public sealed class GeminiExecutor : IAgentExecutor
     private static readonly TimeSpan CancelDrainTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan InjectWriteTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ProcessExitTimeout = TimeSpan.FromSeconds(5);
+    private const int ToolArgsLogPreviewMaxChars = 200;
+    private static readonly string[] SensitiveArgKeyMarkers =
+        ["secret", "token", "password", "apikey", "api_key", "authorization", "credential", "cookie"];
 
     private readonly AgentOptions _config;
     private readonly PromptBuilder _promptBuilder;
@@ -225,6 +228,10 @@ public sealed class GeminiExecutor : IAgentExecutor
                 };
                 yield break;
             }
+
+            _logger.LogInformation(
+                "Gemini turn started (session {SessionId}, message #{Count}, {Chars} chars)",
+                sessionId, _messageCount + 1, task.Length);
 
             // Stream session/update notifications while session/prompt is in flight.
             var segmentText = new StringBuilder();
@@ -408,6 +415,19 @@ public sealed class GeminiExecutor : IAgentExecutor
                 finalText = $"Gemini turn ended with stopReason '{stopReason}'.";
 
             var stats = BuildExecutionStats(usageObj, contextWindow, durationMs);
+
+            if (usageObj is not null)
+            {
+                _logger.LogInformation(
+                    "Gemini turn completed (session {SessionId}, stopReason={StopReason}, duration={DurationMs}ms, in={InputTokens}, out={OutputTokens}, cacheRead={CacheReadTokens})",
+                    sessionId, stopReason, durationMs, stats.InputTokens, stats.OutputTokens, stats.CacheReadTokens);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "Gemini turn completed (session {SessionId}, stopReason={StopReason}, duration={DurationMs}ms)",
+                    sessionId, stopReason, durationMs);
+            }
 
             if (usageTurn is not null)
             {
@@ -1206,7 +1226,7 @@ public sealed class GeminiExecutor : IAgentExecutor
         return blocks;
     }
 
-    private static AgentProgress? ProcessUpdate(
+    private AgentProgress? ProcessUpdate(
         JsonObject updateParams,
         string sessionId,
         StringBuilder segmentText,
@@ -1245,6 +1265,8 @@ public sealed class GeminiExecutor : IAgentExecutor
                 var name = update["name"]?.GetValue<string>();
                 var toolName = string.IsNullOrWhiteSpace(name) ? "tool" : name;
                 var toolArgs = FormatToolArgs(update);
+                var argsPreview = FormatToolArgsForLog(update, toolArgs, _config.ToolArgsTruncateLength);
+                _logger.LogInformation("[gemini tool_use:{Tool}] {Args}", toolName, argsPreview);
 
                 string? narration = null;
                 if (segmentText.Length > 0)
@@ -1295,6 +1317,48 @@ public sealed class GeminiExecutor : IAgentExecutor
             return obj.ToJsonString();
         }
         return update["title"]?.GetValue<string>() ?? "";
+    }
+
+    internal static string FormatToolArgsForLog(JsonObject update, string toolArgs, int configuredLimit)
+    {
+        var raw = toolArgs;
+        var input = update["args"] ?? update["rawInput"];
+        if (input is JsonObject obj
+            && obj["CommandLine"]?.GetValue<string>() is not { Length: > 0 }
+            && obj["command"]?.GetValue<string>() is not { Length: > 0 }
+            && obj["Path"]?.GetValue<string>() is not { Length: > 0 }
+            && obj["path"]?.GetValue<string>() is not { Length: > 0 })
+        {
+            var sanitized = new JsonObject();
+            foreach (var (key, value) in obj)
+            {
+                sanitized[key] = IsSensitiveArgKey(key)
+                    ? JsonValue.Create("[REDACTED]")
+                    : value?.DeepClone();
+            }
+            raw = sanitized.ToJsonString();
+        }
+
+        var singleLine = raw.Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace('\r', ' ')
+            .Replace('\n', ' ')
+            .Trim();
+        var limit = configuredLimit > 0
+            ? Math.Min(configuredLimit, ToolArgsLogPreviewMaxChars)
+            : ToolArgsLogPreviewMaxChars;
+        return singleLine.Length > limit
+            ? singleLine[..TextTruncation.SafeCutIndex(singleLine, limit)] + "…"
+            : singleLine;
+    }
+
+    private static bool IsSensitiveArgKey(string key)
+    {
+        foreach (var marker in SensitiveArgKeyMarkers)
+        {
+            if (key.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private static ExecutionStats BuildExecutionStats(

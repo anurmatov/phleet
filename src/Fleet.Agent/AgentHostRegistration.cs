@@ -39,6 +39,36 @@ namespace Fleet.Agent;
 public static class AgentHostRegistration
 {
     /// <summary>
+    /// Default category log levels applied when not explicitly overridden in configuration
+    /// (for example when the orchestrator bind-mounts a generated <c>appsettings.json</c> without a
+    /// <c>Logging</c> section). Explicit <c>Logging:LogLevel:*</c> or <c>Logging__LogLevel__*</c>
+    /// overrides always win (#686).
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<string, LogLevel> DefaultCategoryLogLevels =
+        new Dictionary<string, LogLevel>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["System.Net.Http.HttpClient"] = LogLevel.Warning,
+            ["Microsoft.AspNetCore"] = LogLevel.Warning,
+        };
+
+    /// <summary>
+    /// Applies default category log filters for noisy HTTP client and ASP.NET Core diagnostics
+    /// while keeping <c>Fleet.*</c> at <see cref="LogLevel.Information"/> and preserving explicit
+    /// <c>Logging:LogLevel:*</c> configuration or environment variable overrides (#686).
+    /// </summary>
+    public static ILoggingBuilder ConfigureAgentLogging(
+        this ILoggingBuilder logging, IConfiguration configuration)
+    {
+        foreach (var (category, level) in DefaultCategoryLogLevels)
+        {
+            if (string.IsNullOrWhiteSpace(configuration[$"Logging:LogLevel:{category}"]))
+                logging.AddFilter(category, level);
+        }
+
+        return logging;
+    }
+
+    /// <summary>
     /// Options binding and the services both modes need. Called before either
     /// <see cref="AddAgentCliServices"/> or <see cref="AddAgentDaemonServices"/>.
     /// </summary>

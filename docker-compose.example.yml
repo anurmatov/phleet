@@ -157,9 +157,13 @@ services:
     networks:
       - fleet-temporal-net
 
-  # ── MinIO (optional — for agent file sharing) ──────────────────────────────
+  # ── Share store (agent file sharing, send_message files) ────────────────────
+  # One of two, recorded once in FLEET_SHARE_STORE by setup.sh/upgrade.sh (#399): `minio` where the
+  # MinIO volume already holds data, `seaweedfs` on a fresh install. Both answer at fleet-minio:9000
+  # with the MINIO_* keys, so agents and fleet-telegram do not see which one runs.
 
   fleet-minio:
+    profiles: ["share-minio"]
     # NOT pinned, on purpose. MinIO no longer publishes this image: the registry refuses an
     # anonymous pull of any tag, `latest` included. A host that still has `minio/minio` in its
     # local image store keeps running it under this name; a pinned tag would be an image that
@@ -186,6 +190,7 @@ services:
       - fleet-net
 
   fleet-minio-init:
+    profiles: ["share-minio"]
     image: minio/mc
     container_name: fleet-minio-init
     depends_on:
@@ -198,6 +203,47 @@ services:
     restart: on-failure
     networks:
       - fleet-net
+
+  # Fresh installs: Apache-2.0 SeaweedFS, the same pinned, CI-tested digest as comms-seaweedfs.
+  # Its own volume; minio_data is never read, written or migrated.
+  fleet-share:
+    profiles: ["share-seaweedfs"]
+    image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+    container_name: fleet-share
+    entrypoint: ["/bin/sh", "/fleet-share/start.sh"]
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-}
+      # Given ONLY to this container: it protects the store's administrative gRPC.
+      WEED_JWT_FILER_SIGNING_KEY: ${FLEET_SHARE_SEAWEEDFS_SIGNING_KEY:-}
+    ports:
+      - "127.0.0.1:9000:9000"
+    volumes:
+      - share_seaweedfs_data:/data
+      - ./deploy/fleet-share:/fleet-share:ro
+    mem_limit: 512m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      fleet-net:
+        aliases: [fleet-minio]
+
+  fleet-share-init:
+    profiles: ["share-seaweedfs"]
+    image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+    container_name: fleet-share-init
+    entrypoint: ["/bin/sh", "/fleet-share/init.sh"]
+    network_mode: "service:fleet-share"
+    depends_on:
+      fleet-share:
+        condition: service_healthy
+    volumes:
+      - ./deploy/fleet-share:/fleet-share:ro
+    restart: on-failure
 
   # ── AI services (speech + voice) ──────────────────────────────────────────
 
@@ -904,6 +950,7 @@ volumes:
   temporal_pg_data:
   fleet_mysql_data:
   minio_data:
+  share_seaweedfs_data:
 
 networks:
   # The network agents are on. Whatever is on it, an agent's shell can reach, so a service that

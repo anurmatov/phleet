@@ -115,6 +115,10 @@ public sealed class ConfigServiceDenylistTests : IDisposable
     [InlineData("FLEET_COMMS_MINIO_ROOT_PASSWORD")]
     [InlineData("fleet_comms_media_secret_key")]
     [InlineData("FLEET_COMMS_MEDIA_BUCKET")]
+    // #399: the share store's signing key, which MINIO_ does not cover either.
+    [InlineData("FLEET_SHARE_SEAWEEDFS_SIGNING_KEY")]
+    [InlineData("fleet_share_seaweedfs_signing_key")]
+    [InlineData("FLEET_SHARE_STORE")]
     public void Every_media_key_is_denylisted(string key)
     {
         Assert.True(ConfigService.IsDenylisted(key));

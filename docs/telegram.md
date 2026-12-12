@@ -11,7 +11,7 @@
 
 The shared `fleet-telegram` `send_message` tool accepts optional `file_url` and `file_type` (`auto`, `photo`, or `document`) to send photos (up to 10 MiB) or documents (up to 50 MiB) fetched from internal MinIO (`Minio:Endpoint`, default `http://fleet-minio:9000`).
 
-- Accepts MinIO keys (`telegram-media/agent/file.png` or `fleet/telegram-media/agent/file.png`), internal MinIO URLs, or an optional `Minio:PublicUrl`.
+- Accepts share store keys (`telegram-media/agent/file.png` or `fleet/telegram-media/agent/file.png`), internal store URLs (`http://fleet-minio:9000/...`), or an optional `Minio:PublicUrl`.
 - Arbitrary external URLs, redirects, and path traversal are rejected.
 - `fleet/telegram-media` is internal-only (never exposed by nginx) with a 7-day auto-expiry rule.
 - Captions up to 1024 characters attach to the photo/document; longer text is sent as a follow-up message.

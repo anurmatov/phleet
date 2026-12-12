@@ -117,6 +117,8 @@ unset FLEET_COMMS_MEDIA_ENDPOINT FLEET_COMMS_MEDIA_BUCKET FLEET_COMMS_MEDIA_BACK
       FLEET_COMMS_MEDIA_ACCESS_KEY FLEET_COMMS_MEDIA_SECRET_KEY \
       FLEET_COMMS_MINIO_ROOT_USER FLEET_COMMS_MINIO_ROOT_PASSWORD \
       FLEET_COMMS_MEDIA_STORE FLEET_COMMS_SEAWEEDFS_SIGNING_KEY
+# The share store choice (#399) is recorded in .env too.
+unset FLEET_SHARE_STORE FLEET_SHARE_SEAWEEDFS_SIGNING_KEY
 
 ENV_EXAMPLE="$SCRIPT_DIR/.env.example"
 COMPOSE_EXAMPLE="$SCRIPT_DIR/docker-compose.example.yml"
@@ -126,6 +128,7 @@ SEED_EXAMPLE="$SCRIPT_DIR/seed.example.json"
 COMPOSE_PROJECT="fleet"
 
 source "$SCRIPT_DIR/scripts/lib/comms-profiles.sh"
+source "$SCRIPT_DIR/scripts/lib/share-store.sh"
 source "$SCRIPT_DIR/scripts/lib/qdrant-upgrade.sh"
 source "$SCRIPT_DIR/scripts/lib/release-images.sh"
 IMAGE_TAG=""
@@ -749,6 +752,16 @@ fi
 # flag that obviously works.
 configure_comms
 
+# ── Share store (#399) ────────────────────────────────────────────────────────
+# Recorded once: MinIO where its volume already holds data, SeaweedFS otherwise. The profile rides in
+# the same argument list as Comms, so every lifecycle command below selects it.
+SHARE_STORE=$(share_record_store "$ENV_FILE" "$COMPOSE_PROJECT") \
+  || { fail 'Share store not decided; nothing was started. Fix Docker access, or set FLEET_SHARE_STORE=minio|seaweedfs in .env.'; exit 1; }
+share_ensure_signing_key "$ENV_FILE" "$SHARE_STORE" \
+  || { fail 'No share store signing key; nothing was started.'; exit 1; }
+COMMS_PROFILE_ARGS+=(--profile "share-$SHARE_STORE")
+echo "Share store: $SHARE_STORE"
+
 _cto_val=$(read_env_var "$ENV_FILE" "FLEET_CTO_AGENT")
 if [[ -z "$_cto_val" || "$_cto_val" == "changeme" || "$_cto_val" == "phleet" ]]; then
   if ! $DRY_RUN; then
@@ -1036,6 +1049,16 @@ else
         fi
         ;;
     esac
+    case "$SHARE_STORE" in
+      seaweedfs)
+        (cd "$FLEET_BASE_DIR" && docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" --env-file .env --profile share-seaweedfs pull fleet-share) \
+          || { fail 'Could not pull the pinned fleet-share image from docker-compose.example.yml'; exit 1; }
+        ;;
+      minio)
+        share_minio_images_present \
+          || { fail 'The MinIO share store images (minio/minio, minio/mc) are not on this host and are no longer published. Restore them; the minio_data volume is untouched.'; exit 1; }
+        ;;
+    esac
     if [[ "$_comms_enabled" == "true" ]]; then
       # The conversation schema, applied BEFORE the service starts, and only ever from here.
       #
@@ -1077,7 +1100,7 @@ else
     poll_health "fleet-orchestrator"    30  "fleet-orchestrator"
     poll_health "fleet-temporal-bridge" 20  "fleet-temporal-bridge"
     poll_health "fleet-telegram"        20  "fleet-telegram"
-    poll_health "fleet-minio"           15  "fleet-minio"
+    poll_health "$(share_container "$SHARE_STORE")" 15 "$(share_container "$SHARE_STORE")"
     # Optional AI services — warn on timeout but don't fail setup (model downloads can be slow on first run)
     poll_health "fleet-whisper"         120 "fleet-whisper" false || warn "fleet-whisper not ready yet — it may still be downloading the model. Check: docker logs fleet-whisper"
     # fleet-kokoro-tts has no healthcheck endpoint; compose starts it alongside other services

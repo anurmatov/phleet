@@ -13,7 +13,7 @@ no agent joins ([docs/agent-identity.md](agent-identity.md#networks)):
 - `qdrant` — vector store for Fleet Memory (on `fleet-memory-net`, with `fleet-memory`)
 - `temporal-postgresql` — Temporal persistence (on `fleet-temporal-net`)
 - `temporal-server` + `temporal-ui` — workflow engine (on `fleet-temporal-net`, with the orchestrator and the Temporal bridge)
-- `fleet-minio` (+ `fleet-minio-init`) — S3-compatible store for inter-agent file sharing
+- `fleet-share` (+ `fleet-share-init`, SeaweedFS) on a fresh install, or `fleet-minio` (+ `fleet-minio-init`) where MinIO already holds the files — S3-compatible store for inter-agent file sharing, reached as `fleet-minio:9000` either way ([setup](setup.md#share-store))
 - `fleet-memory` — semantic memory MCP server
 - `fleet-playwright` — browser automation MCP server
 - `fleet-orchestrator` — agent registry + lifecycle manager

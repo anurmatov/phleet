@@ -131,6 +131,8 @@ FLEET_DURABLE_DELEGATION_ENABLED=false
 FLEET_PUSH_ENABLED=false
 FLEET_AGENT_IDENTITY_ENFORCE=false
 FLEET_SECRETS_ENABLED=false
+FLEET_SHARE_STORE=seaweedfs
+FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=0000000000000000000000000000000000000000000000000000000000000000
 ENV
 sed '/^FLEET_AGENT_IDENTITY_ENFORCE=/d' "$ENV" > "$DIR/before"
 : > "$CALLS"
@@ -140,7 +142,9 @@ rmline=$(grep ' rm -sf ' "$CALLS")
 for service in fleet-comms fleet-comms-ops comms-mysql comms-minio comms-minio-init comms-seaweedfs comms-seaweedfs-init; do
   [[ " $rmline " == *" $service "* ]]
 done
-! grep -Eq ' down .* -v| rm .* -v|image inspect| pull |fleet:comms' "$CALLS"
+! grep -Eq ' down .* -v| rm .* -v|image inspect| pull comms|fleet:comms' "$CALLS"
+# The share store (#399) is not Comms: its pinned image is still pulled.
+grep -q ' --profile share-seaweedfs pull fleet-share$' "$CALLS"
 # Secret placeholders are off here: no profile, no image, on any lifecycle command.
 ! grep -Eq 'profile secrets|fleet:secrets' "$CALLS"
 echo 'PASS disabled Comms removes containers but preserves keys and volumes'

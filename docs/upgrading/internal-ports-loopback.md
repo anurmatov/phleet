@@ -72,7 +72,8 @@ never moved. Each is now pinned to the release its floating tag resolved to when
 
 `minio/minio` and `minio/mc` are **not** pinned. MinIO no longer publishes them: the registry refuses
 an anonymous pull of every tag. A host that still holds the images keeps running them under the
-unpinned name, and a pinned tag would be an image it cannot fetch.
+unpinned name, and a pinned tag would be an image it cannot fetch. A fresh install does not use
+them: its share store is the pinned SeaweedFS `fleet-share` ([setup](../setup.md#share-store), #399).
 
 ### ⚠️ Qdrant: the release you run decides what you may start
 

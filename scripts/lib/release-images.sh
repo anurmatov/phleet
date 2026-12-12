@@ -54,7 +54,7 @@ phleet_render_compose() {
   fi
   sed -E \
     -e "s|$image_pattern|$image_ref|g" \
-    -e "s~\./deploy/(comms-(mysql-init|minio-init|seaweedfs)):~$source_ref/deploy/\1:~" \
+    -e "s~\./deploy/(comms-(mysql-init|minio-init|seaweedfs)|fleet-share):~$source_ref/deploy/\1:~" \
     -e "s|:-\./fleet/media-backup}|:-${backup}}|" \
     "$template"
 }

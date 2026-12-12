@@ -5,7 +5,7 @@ The short version is in the [README](../README.md#quickstart). This page is the 
 ## 1. Prerequisites
 
 - **Docker + Docker Compose** (Docker 24+ recommended)
-- **~8 GB RAM and ~20 GB free disk** for the full stack (MySQL, Qdrant, Temporal Postgres, MinIO, agent containers)
+- **~8 GB RAM and ~20 GB free disk** for the full stack (MySQL, Qdrant, Temporal Postgres, the share store, agent containers)
 - **Two Telegram bots** created via [@BotFather](https://t.me/BotFather):
   - a **CTO bot** — dedicated to the co-CTO agent's DMs with you (`TELEGRAM_CTO_BOT_TOKEN`)
   - a **notifier bot** — shared by every other agent for DMs and group-chat relay (`TELEGRAM_NOTIFIER_BOT_TOKEN`)
@@ -66,11 +66,31 @@ Once the co-CTO is up, DM it in Telegram and ask it to grow the rest of the flee
 
 ```bash
 cd fleet
-docker compose up -d
-docker compose down
+docker compose --profile share-seaweedfs up -d   # or share-minio: the store FLEET_SHARE_STORE names
+docker compose --profile share-seaweedfs down
 ```
 
+Add the same `--profile` flags `setup.sh` printed for any optional service you turned on (Comms, secrets).
+
 All stateful services bind-mount their data under `./fleet/` — no named Docker volumes. Back up or wipe the whole installation by archiving or removing that single directory.
+
+## Share store
+
+Agents share files, and `send_message` reads them, through an S3-compatible store at `fleet-minio:9000`
+(buckets `share` and `telegram-media`, keys `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY`). `setup.sh` or
+`upgrade.sh` records which store runs in `FLEET_SHARE_STORE`, once (#399):
+
+| Value | When | Service |
+|---|---|---|
+| `seaweedfs` | no `fleet_minio_data` volume (a fresh install) | `fleet-share`: pinned SeaweedFS, volume `share_seaweedfs_data`, signing key `FLEET_SHARE_SEAWEEDFS_SIGNING_KEY` |
+| `minio` | the `fleet_minio_data` volume exists | `fleet-minio`: unchanged; its images are no longer published, so they must still be on the host |
+
+- A recorded value is never changed by the scripts, and nothing is copied between the two stores. Changing it
+  by hand leaves the other store's files where they are.
+- If Docker cannot list volumes, the scripts stop without recording a value or stopping anything.
+- On `seaweedfs`, an object can be read without a key (GET only); uploading, deleting and listing need the
+  keys. `telegram-media` objects expire after 7 days. The port is published on `127.0.0.1` only.
+- An existing MinIO host keeps exactly the access it had, including MinIO's anonymous upload to `share`.
 
 ## Upgrade Phleet
 

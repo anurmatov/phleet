@@ -7,6 +7,9 @@ trap 'rm -rf "$DIR"' EXIT
 mkdir -p "$DIR/scripts/lib" "$DIR/fleet" "$DIR/bin"
 cp "$ROOT/setup.sh" "$ROOT/upgrade.sh" "$DIR/"
 cp "$ROOT"/scripts/lib/*.sh "$DIR/scripts/lib/"
+mkdir -p "$DIR/models/fleet-memory"
+printf stub > "$DIR/models/fleet-memory/all-MiniLM-L6-v2.onnx"
+printf stub > "$DIR/models/fleet-memory/all-MiniLM-L6-v2-vocab.txt"
 cp "$ROOT/scripts/mint-identity-token.sh" "$DIR/scripts/"
 cp "$ROOT/docker-compose.example.yml" "$DIR/"
 export CALLS="$DIR/calls"
@@ -82,7 +85,7 @@ for value in '' invalid AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA,invalid; do
   printf 'FLEET_COMMS_ENABLED=false\nFLEET_AGENT_IDENTITY_KEY=%s\nFLEET_AGENT_IDENTITY_ENFORCE=false\n' "$value" > "$ENV"
   cp "$ENV" "$DIR/before"
   : > "$CALLS"
-  rc=0; bash "$DIR/upgrade.sh" --skip-restart > "$DIR/output" 2>&1 || rc=$?
+  rc=0; bash "$DIR/upgrade.sh" --build --skip-restart > "$DIR/output" 2>&1 || rc=$?
   [[ "$rc" == 1 ]]
   cmp "$ENV" "$DIR/before"
   [[ ! -s "$CALLS" ]]
@@ -96,7 +99,7 @@ FLEET_COMMS_ENABLED=true
 FLEET_COMMS_MEDIA_ENDPOINT=http://comms-minio:9000
 ENV
 : > "$CALLS"
-rc=0; bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1 || rc=$?
+rc=0; bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1 || rc=$?
 [[ "$rc" == 1 ]]
 grep -q 'legacy MinIO media images are not on this host' "$DIR/output"
 ! grep -Eq ' down$| rm | up ' "$CALLS"
@@ -110,7 +113,7 @@ FLEET_COMMS_MEDIA_ENDPOINT=http://store
 FLEET_COMMS_MEDIA_STORE=invalid
 ENV
 : > "$CALLS"
-rc=0; bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1 || rc=$?
+rc=0; bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1 || rc=$?
 [[ "$rc" == 2 ]]
 ! grep -q '^compose ' "$CALLS"
 echo 'PASS invalid store fails before compose'
@@ -131,7 +134,7 @@ FLEET_SECRETS_ENABLED=false
 ENV
 sed '/^FLEET_AGENT_IDENTITY_ENFORCE=/d' "$ENV" > "$DIR/before"
 : > "$CALLS"
-bash "$DIR/upgrade.sh" --skip-restart > "$DIR/output" 2>&1
+bash "$DIR/upgrade.sh" --build --skip-restart > "$DIR/output" 2>&1
 cmp "$ENV" "$DIR/before"
 rmline=$(grep ' rm -sf ' "$CALLS")
 for service in fleet-comms fleet-comms-ops comms-mysql comms-minio comms-minio-init comms-seaweedfs comms-seaweedfs-init; do
@@ -144,7 +147,7 @@ echo 'PASS disabled Comms removes containers but preserves keys and volumes'
 # Upgrades append missing defaults, keep a present value, and never
 # glue a key onto a last line that has no newline.
 printf 'FLEET_AGENT_IDENTITY_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nFLEET_COMMS_ENABLED=false\nFLEET_PUSH_ENABLED=true' > "$ENV"
-bash "$DIR/upgrade.sh" --skip-restart > "$DIR/output" 2>&1
+bash "$DIR/upgrade.sh" --build --skip-restart > "$DIR/output" 2>&1
 grep -qx 'FLEET_PUSH_ENABLED=true' "$ENV"
 grep -qx 'FLEET_DURABLE_DELEGATION_ENABLED=false' "$ENV"
 ! grep -q '^FLEET_AGENT_IDENTITY_ENFORCE=' "$ENV"
@@ -152,7 +155,7 @@ echo 'PASS upgrade adds missing default keys and keeps present values'
 # The key is generated once: a second upgrade keeps it, and it is never printed.
 identity_key=$(grep '^FLEET_AGENT_IDENTITY_KEY=' "$ENV")
 ! grep -qF "${identity_key#*=}" "$DIR/output"
-bash "$DIR/upgrade.sh" --skip-restart > "$DIR/output" 2>&1
+bash "$DIR/upgrade.sh" --build --skip-restart > "$DIR/output" 2>&1
 [[ "$(grep '^FLEET_AGENT_IDENTITY_KEY=' "$ENV")" == "$identity_key" ]]
 [[ "$(grep -c '^FLEET_AGENT_IDENTITY_KEY=' "$ENV")" == 1 ]]
 ! grep -qF "${identity_key#*=}" "$DIR/output"
@@ -161,7 +164,7 @@ echo 'PASS upgrade preserves the required identity key and never prints it'
 # recorded true is never flipped. Off again: neither appears.
 sed -i.bak 's/^FLEET_SECRETS_ENABLED=false$/FLEET_SECRETS_ENABLED=true/' "$ENV"
 : > "$CALLS"
-bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1 && { echo 'expected the missing CA to fail the upgrade' >&2; exit 1; }
+bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1 && { echo 'expected the missing CA to fail the upgrade' >&2; exit 1; }
 grep -q 'fleet-secrets did not create its CA' "$DIR/output"
 grep -Eq '^compose .* --profile secrets down$' "$CALLS"
 grep -Eq '^compose .* --profile secrets up -d$' "$CALLS"
@@ -171,7 +174,7 @@ grep -qx 'FLEET_SECRETS_ENABLED=true' "$ENV"
 # With the CA in place (the running service creates it) the same upgrade succeeds.
 printf 'synthetic certificate\n' > "$DIR/fleet/secret-proxy/ca/ca.crt"
 : > "$CALLS"
-bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1
+bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1
 grep -q 'reprovision each agent that references a bound secret' "$DIR/output"
 # The orchestrator accepts true in any letter case, and Compose strips quotes before it sees the
 # value. The scripts must select the forwarder for exactly the same values, or the orchestrator
@@ -179,7 +182,7 @@ grep -q 'reprovision each agent that references a bound secret' "$DIR/output"
 for spelling in TRUE True '"true"' "'TRUE'"; do
   sed -i.bak "s/^FLEET_SECRETS_ENABLED=.*$/FLEET_SECRETS_ENABLED=$spelling/" "$ENV"
   : > "$CALLS"
-  bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1
+  bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1
   grep -Eq '^compose .* --profile secrets down$' "$CALLS"
   grep -Eq '^compose .* --profile secrets up -d$' "$CALLS"
   grep -Eq '^build .* -t fleet:secrets ' "$CALLS"
@@ -192,7 +195,7 @@ for invalid in yes 1 on enabled; do
   sed -i.bak "s/^FLEET_SECRETS_ENABLED=.*$/FLEET_SECRETS_ENABLED=$invalid/" "$ENV"
   cp "$ENV" "$DIR/before"
   : > "$CALLS"
-  rc=0; bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1 || rc=$?
+  rc=0; bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1 || rc=$?
   [[ "$rc" == 1 ]]
   grep -q 'FLEET_SECRETS_ENABLED in .env must be true or false' "$DIR/output"
   cmp "$ENV" "$DIR/before"
@@ -211,7 +214,7 @@ cmp "$ENV" "$DIR/before"
 echo 'PASS setup refuses an invalid FLEET_SECRETS_ENABLED before any prompt or change'
 sed -i.bak 's/^FLEET_SECRETS_ENABLED=.*$/FLEET_SECRETS_ENABLED=false/' "$ENV"
 : > "$CALLS"
-bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1
+bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1
 ! grep -Eq 'profile secrets|fleet:secrets' "$CALLS"
 echo 'PASS upgrade selects the secrets profile only when FLEET_SECRETS_ENABLED=true'
 
@@ -224,7 +227,7 @@ FLEET_COMMS_MEDIA_STORE=seaweedfs
 ENV
 sed -i.bak '/case "\$\*" in/a\  *" pull "*) exit 1 ;;' "$DIR/bin/docker"
 : > "$CALLS"
-rc=0; bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1 || rc=$?
+rc=0; bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1 || rc=$?
 [[ "$rc" == 1 ]]
 grep -q ' pull comms-seaweedfs' "$CALLS"
 ! grep -Eq ' down$| rm | up ' "$CALLS"

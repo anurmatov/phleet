@@ -8,6 +8,9 @@ trap 'rm -rf "$DIR"' EXIT
 mkdir -p "$DIR/repo/scripts/lib" "$DIR/repo/fleet" "$DIR/bin"
 cp "$ROOT/setup.sh" "$ROOT/upgrade.sh" "$ROOT/docker-compose.example.yml" "$DIR/repo/"
 cp "$ROOT"/scripts/lib/*.sh "$DIR/repo/scripts/lib/"
+mkdir -p "$DIR/repo/models/fleet-memory"
+printf stub > "$DIR/repo/models/fleet-memory/all-MiniLM-L6-v2.onnx"
+printf stub > "$DIR/repo/models/fleet-memory/all-MiniLM-L6-v2-vocab.txt"
 cp "$ROOT/scripts/mint-identity-token.sh" "$DIR/repo/scripts/"
 REAL_DOCKER=$(command -v docker)
 export REAL_DOCKER CALLS="$DIR/calls" CONFIG="$DIR/config.json"
@@ -71,7 +74,7 @@ ENV
   # Old generated definitions must not determine the new pin/services.
   printf 'services:\n  old-service:\n    image: busybox\n' > "$DIR/repo/fleet/docker-compose.yml"
   : > "$CALLS"
-  bash "$DIR/repo/upgrade.sh" --skip-restart > "$DIR/output" 2>&1 || { cat "$DIR/output" >&2; exit 1; }
+  bash "$DIR/repo/upgrade.sh" --build --skip-restart > "$DIR/output" 2>&1 || { cat "$DIR/output" >&2; exit 1; }
   [[ ! -e "$DIR/repo/.env" ]]
   cmp "$DIR/before" "$DIR/repo/fleet/.env"
   grep -q 'Fleet upgrade complete' "$DIR/output"
@@ -94,7 +97,7 @@ for backup_dir in fleet/media-backup media-backup; do
   backup="$DIR/repo/fleet/$backup_dir"
   mkdir -p "$backup"
   printf 'synthetic backup\n' > "$backup/existing-backup"
-  bash "$DIR/repo/upgrade.sh" --skip-restart > "$DIR/output" 2>&1 || { cat "$DIR/output" >&2; exit 1; }
+  bash "$DIR/repo/upgrade.sh" --build --skip-restart > "$DIR/output" 2>&1 || { cat "$DIR/output" >&2; exit 1; }
   (cd "$DIR/repo/fleet" && "$REAL_DOCKER" compose -p fleet -f docker-compose.yml --env-file .env \
     --profile comms-ops --profile comms-media-seaweedfs config --format json > "$CONFIG")
   python3 - "$CONFIG" "$backup" <<'PYCODE'
@@ -115,7 +118,7 @@ printf 'services:\n  old-service:\n    image: busybox\n' > "$DIR/repo/fleet/dock
 cp "$DIR/repo/fleet/docker-compose.yml" "$DIR/old-compose"
 : > "$CALLS"
 rc=0
-FAIL_PULL=true bash "$DIR/repo/upgrade.sh" --skip-restart > "$DIR/output" 2>&1 || rc=$?
+FAIL_PULL=true bash "$DIR/repo/upgrade.sh" --build --skip-restart > "$DIR/output" 2>&1 || rc=$?
 [[ "$rc" == 1 ]]
 cmp "$DIR/old-compose" "$DIR/repo/fleet/docker-compose.yml"
 ! grep -Eq ' down$| rm |^build ' "$CALLS"

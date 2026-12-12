@@ -53,12 +53,15 @@ You need:
 - **A GitHub App** with access to your repos: its App ID and private key file.
 
 ```bash
-git clone https://github.com/anurmatov/phleet.git
-cd phleet
-./setup.sh
+curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash
 ```
 
-`setup.sh` asks for the tokens, builds the images and starts the stack. All runtime state goes under `./fleet/`, which is gitignored.
+Run this in an interactive terminal with Bash, curl, and jq. It verifies the
+latest stable release archive, extracts it to `./phleet`, pulls its GHCR
+images, and runs the setup wizard. Use `bash -s -- --version v0.1.0` to select
+a tag or add `--build` to build from that release locally. All runtime state
+goes under `./phleet/fleet/`. For a source checkout instead, run
+`./setup.sh --build`.
 
 1. Open the dashboard at **http://localhost:3700** and sign in with `ORCHESTRATOR_AUTH_TOKEN` from `./fleet/.env`.
 2. Click the **CTO template card** and follow the prompts.
@@ -66,7 +69,7 @@ cd phleet
 
 Existing installations must first follow the [mandatory identity migration](docs/agent-identity.md#existing-install-migration); upgrade requires the preserved shared signing key and verified signed callers.
 
-Later, `cd fleet && docker compose up -d` (or `down`) starts and stops the stack, and `./upgrade.sh` rebuilds and restarts it after a `git pull`. Check the [upgrade notes](docs/upgrading/README.md) before upgrading an existing installation.
+Later, `cd fleet && docker compose up -d` (or `down`) starts and stops the stack, and `./upgrade.sh --version v0.1.0` installs a named release without a `git pull` (omit the version for latest stable). Check the [upgrade notes](docs/upgrading/README.md) before upgrading an existing installation.
 
 The full walk-through, including the optional Telegram group and how to fully reset, is in [docs/setup.md](docs/setup.md).
 

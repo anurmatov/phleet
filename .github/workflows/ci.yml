@@ -64,7 +64,7 @@ jobs:
 
           has() { echo "$files" | grep -Eq "$1" && echo "true" || echo "false"; }
 
-          echo "dotnet=$(has '^(src/Fleet\.|tests/Fleet\.|tests/entrypoint-|tests/scripts/|tests/gh-auth-wrapper/|scripts/|Dockerfile|entrypoint\.sh|docker-compose\.example\.yml|\.env\.example|setup\.sh|upgrade\.sh)')" >> "$GITHUB_OUTPUT"
+          echo "dotnet=$(has '^(src/Fleet\.|tests/Fleet\.|tests/entrypoint-|tests/scripts/|tests/gh-auth-wrapper/|scripts/|Dockerfile|entrypoint\.sh|docker-compose\.example\.yml|\.env\.example|install\.sh|setup\.sh|upgrade\.sh)')" >> "$GITHUB_OUTPUT"
           echo "dashboard=$(has '^src/fleet-dashboard/')" >> "$GITHUB_OUTPUT"
           echo "dashboard_proxy=$(has '^(src/fleet-dashboard/(nginx\.conf|Dockerfile)|tests/dashboard-proxy/)')" >> "$GITHUB_OUTPUT"
           echo "comms=$(has '^(src/Fleet\.(Comms|Conversations|Journal\.Client|Protocol|Shared|Contracts)|deploy/comms-|scripts/.*comms|setup\.sh|upgrade\.sh|docker-compose\.example\.yml|\.env\.example|tests/Fleet\.(Comms|Conversations)\.Tests/)')" >> "$GITHUB_OUTPUT"

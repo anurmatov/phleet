@@ -84,8 +84,9 @@ internal static class ScheduleView
     }
 
     /// <summary>
-    /// A calendar as cron: minute hour day-of-month month day-of-week, led by the second when it is
-    /// not 0 and followed by the year when one is set.
+    /// A calendar as a Temporal cron string: five fields (minute hour day-of-month month
+    /// day-of-week), six with the year when one is set, and seven (second first, year last, <c>*</c>
+    /// when unrestricted) when the second is not 0. Six fields are always minute..year.
     /// </summary>
     internal static string CalendarToCron(ScheduleCalendarSpec c)
     {
@@ -94,10 +95,16 @@ internal static class ScheduleView
             Field(c.Minute, 0, 59), Field(c.Hour, 0, 23), Field(c.DayOfMonth, 1, 31), Field(c.Month, 1, 12), Field(c.DayOfWeek, 0, 6),
         };
         var second = Field(c.Second, 0, 59);
+        var year = c.Year.Count > 0 ? Field(c.Year, int.MinValue, int.MaxValue) : null;
         if (second != "0")
+        {
             fields.Insert(0, second);
-        if (c.Year.Count > 0)
-            fields.Add(Field(c.Year, int.MinValue, int.MaxValue));
+            fields.Add(year ?? "*");
+        }
+        else if (year is not null)
+        {
+            fields.Add(year);
+        }
         return string.Join(' ', fields);
     }
 

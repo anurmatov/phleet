@@ -77,10 +77,14 @@ export function scheduleCadence(s: ScheduleSummary): CadenceItem[] {
   ]
 }
 
-/** "limited · N left" once the detail says so; otherwise whether the schedule has any trigger. */
-export function recurrenceBadge(s: ScheduleSummary, detail: ScheduleDetail | null): string {
-  if (detail?.limitedActions) return `limited · ${detail.remainingActions ?? 0} left`
-  return scheduleCadence(s).length > 0 ? 'recurring' : 'manual'
+/**
+ * "manual" without a trigger. Otherwise the badge needs the action limit, which only the detail
+ * carries: null (no badge) until it is loaded, so a limited schedule is never shown as recurring.
+ */
+export function recurrenceBadge(s: ScheduleSummary, detail: ScheduleDetail | null): string | null {
+  if (scheduleCadence(s).length === 0) return 'manual'
+  if (detail?.limitedActions === undefined) return null
+  return detail.limitedActions ? `limited · ${detail.remainingActions ?? 0} left` : 'recurring'
 }
 
 export interface ScheduleInputView {

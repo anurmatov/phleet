@@ -30,7 +30,10 @@ public sealed class ScheduleViewTests
         { Calendar(hour: R((9, 9, 1), (17, 17, 1)), dayOfMonth: R((1, 1, 1))), "0 9,17 1 * *" },
         // A single value as the SDK builds it: end and step left unset.
         { Calendar(minute: R((5, 0, 0)), hour: R((6, 0, 0))), "5 6 * * *" },
+        // Temporal reads six fields as minute..year, so a nonzero second always takes all seven.
+        { Calendar(second: R((30, 30, 1)), hour: R((6, 6, 1))), "30 0 6 * * * *" },
         { Calendar(second: R((30, 30, 1)), hour: R((6, 6, 1)), year: R((2027, 2027, 1))), "30 0 6 * * * 2027" },
+        { Calendar(hour: R((6, 6, 1)), year: R((2027, 2027, 1))), "0 6 * * * 2027" },
     };
 
     private static ScheduleCalendarSpec Calendar(
@@ -169,6 +172,24 @@ public sealed class ScheduleViewEndpointTests : IAsyncLifetime
         Assert.Equal("agent1", listed.GetProperty("owner").GetString());
         Assert.Equal("weekday check", listed.GetProperty("memo").GetString());
         Assert.Equal(JsonValueKind.String, listed.GetProperty("nextRunTime").ValueKind);
+    }
+
+    [Fact]
+    public async Task ADailyScheduleWithSeconds_RoundTripsAsSevenFields()
+    {
+        var ns = _env.Client.Options.Namespace;
+        var id = $"seconds-{Guid.NewGuid():N}";
+        // Daily at 06:00:30: what the server parses this as is what the API must show back.
+        await _env.Client.CreateScheduleAsync(id, new Schedule(
+            ScheduleActionStartWorkflow.Create("SomeWorkflow", [], new WorkflowOptions(id: $"wf-{id}", taskQueue: "queue1")),
+            new ScheduleSpec { CronExpressions = ["30 0 6 * * * *"] }));
+
+        var (detail, _) = await GetAsync($"/api/schedules/{ns}/{Uri.EscapeDataString(id)}");
+
+        Assert.Equal("30 0 6 * * * *", detail.GetProperty("cronExpression").GetString());
+        var runs = detail.GetProperty("nextRunTimes").EnumerateArray().Select(t => t.GetDateTime().ToUniversalTime()).ToList();
+        Assert.All(runs, t => Assert.Equal(new TimeSpan(6, 0, 30), t.TimeOfDay));
+        Assert.Equal(TimeSpan.FromDays(1), runs[1] - runs[0]);
     }
 
     [Fact]

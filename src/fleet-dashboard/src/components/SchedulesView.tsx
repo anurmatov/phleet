@@ -85,6 +85,7 @@ function ScheduleCard({ schedule, onRefresh }: ScheduleCardProps) {
   }
 
   const cadence = scheduleCadence(schedule)
+  const badge = recurrenceBadge(schedule, detail)
 
   return (
     <div className={`sched-row${schedule.paused ? ' paused' : ''}${expanded ? ' expanded' : ''}`}>
@@ -110,7 +111,7 @@ function ScheduleCard({ schedule, onRefresh }: ScheduleCardProps) {
           <span className={`pill wf-status-badge ${schedule.paused ? 'wf-status-paused' : 'wf-status-running'}`}>
             {schedule.paused ? 'paused' : 'active'}
           </span>
-          <span className="pill">{recurrenceBadge(schedule, detail)}</span>
+          {badge && <span className="pill sched-recurrence">{badge}</span>}
           <span className="pill wf-ns-badge">{schedule.namespace}</span>
           {schedule.workflowType && <span className="sched-type">{schedule.workflowType}</span>}
           {schedule.memo && <span className="sched-memo">{schedule.memo}</span>}

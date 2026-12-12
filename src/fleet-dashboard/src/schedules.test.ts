@@ -36,9 +36,13 @@ test('every trigger is listed: calendars as words with their cron, then interval
   assert.deepEqual(scheduleCadence(summary()), [])
 })
 
-test('the badge says recurring, limited with what is left, or manual', () => {
+test('the badge waits for the action limit before saying recurring or limited', () => {
   const s = summary({ cronExpressions: ['0 6 * * *'] })
-  assert.equal(recurrenceBadge(s, null), 'recurring')
+  // The list carries no limit: unknown is not shown as recurring.
+  assert.equal(recurrenceBadge(s, null), null)
+  // An orchestrator from before #681 sends no limit in the detail either.
+  assert.equal(recurrenceBadge(s, { ...s } as ScheduleDetail), null)
+  assert.equal(recurrenceBadge(s, { ...s, limitedActions: false } as ScheduleDetail), 'recurring')
   assert.equal(recurrenceBadge(s, { ...s, limitedActions: true, remainingActions: 2 } as ScheduleDetail), 'limited · 2 left')
   assert.equal(recurrenceBadge(summary({ cronExpressions: [], intervals: [] }), null), 'manual')
 })

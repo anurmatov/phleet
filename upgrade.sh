@@ -27,8 +27,6 @@ unset FLEET_QDRANT_VERSION
 # fleet-memory reaches Qdrant at: an exported one must never stand in for what .env says.
 unset FLEET_QDRANT_URL FLEET_QDRANT_API_KEY FLEET_TEMPORAL_BEARER_TOKEN
 # Epic grants (#436): .env is the record of the decision, never a stale shell export.
-unset FLEET_EPIC_GRANTS_ENABLED FLEET_EPIC_GRANTS_MAX_DAYS FLEET_EPIC_GRANTS_DENIED_REPOS FLEET_AUTONOMY_ENABLED
-unset FLEET_EPIC_WATCHER_ENABLED FLEET_EPIC_WATCHER_INTERVAL_SECONDS
 unset FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED FLEET_DURABLE_DELEGATION_ENABLED
 # Agent identity: the key in .env signs every agent's token, so an exported one must never stand in.
 unset FLEET_AGENT_IDENTITY_KEY FLEET_AGENT_IDENTITY_ENFORCE
@@ -121,12 +119,6 @@ add_missing_env_var() {
 # orchestrator and a stack that disagree about whether the forwarder exists.
 SECRETS_ENABLED=$(fleet_secrets_enabled "$ENV_FILE") \
   || { fail "FLEET_SECRETS_ENABLED in .env must be true or false. Nothing was changed."; exit 1; }
-add_missing_env_var FLEET_EPIC_WATCHER_ENABLED false
-add_missing_env_var FLEET_EPIC_WATCHER_INTERVAL_SECONDS 300
-add_missing_env_var FLEET_EPIC_GRANTS_ENABLED false
-add_missing_env_var FLEET_EPIC_GRANTS_MAX_DAYS 14
-add_missing_env_var FLEET_EPIC_GRANTS_DENIED_REPOS ""
-add_missing_env_var FLEET_AUTONOMY_ENABLED false
 add_missing_env_var FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED false
 add_missing_env_var FLEET_DURABLE_DELEGATION_ENABLED false
 add_missing_env_var FLEET_PUSH_ENABLED false

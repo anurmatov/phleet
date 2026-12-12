@@ -115,7 +115,7 @@ rc=0; bash "$DIR/upgrade.sh" > "$DIR/output" 2>&1 || rc=$?
 ! grep -q '^compose ' "$CALLS"
 echo 'PASS invalid store fails before compose'
 # Comms disabled, even with an endpoint: remove every optional service but keep keys/volumes.
-# The epic watcher/grant keys and the agent identity key are present, so upgrade has nothing to add
+# All default keys and the agent identity key are present, so upgrade has nothing to add
 # and must not touch .env.
 cat > "$ENV" <<'ENV'
 FLEET_AGENT_IDENTITY_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
@@ -123,12 +123,6 @@ FLEET_COMMS_ENABLED=false
 FLEET_COMMS_MEDIA_ENDPOINT=http://comms-minio:9000
 FLEET_COMMS_MEDIA_STORE=minio
 FLEET_COMMS_MEDIA_SECRET_KEY=preserve-secret
-FLEET_EPIC_WATCHER_ENABLED=false
-FLEET_EPIC_WATCHER_INTERVAL_SECONDS=300
-FLEET_EPIC_GRANTS_ENABLED=false
-FLEET_EPIC_GRANTS_MAX_DAYS=14
-FLEET_EPIC_GRANTS_DENIED_REPOS=
-FLEET_AUTONOMY_ENABLED=false
 FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED=false
 FLEET_DURABLE_DELEGATION_ENABLED=false
 FLEET_PUSH_ENABLED=false
@@ -147,14 +141,14 @@ done
 # Secret placeholders are off here: no profile, no image, on any lifecycle command.
 ! grep -Eq 'profile secrets|fleet:secrets' "$CALLS"
 echo 'PASS disabled Comms removes containers but preserves keys and volumes'
-# Epic watcher/grant upgrades append missing defaults, keep a present value, and never
-# glues a key onto a last line that has no newline.
-printf 'FLEET_AGENT_IDENTITY_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nFLEET_COMMS_ENABLED=false\nFLEET_EPIC_GRANTS_MAX_DAYS=7' > "$ENV"
+# Upgrades append missing defaults, keep a present value, and never
+# glue a key onto a last line that has no newline.
+printf 'FLEET_AGENT_IDENTITY_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\nFLEET_COMMS_ENABLED=false\nFLEET_PUSH_ENABLED=true' > "$ENV"
 bash "$DIR/upgrade.sh" --skip-restart > "$DIR/output" 2>&1
-grep -qx 'FLEET_EPIC_GRANTS_MAX_DAYS=7' "$ENV"
-grep -qx 'FLEET_EPIC_WATCHER_ENABLED=false' "$ENV"
+grep -qx 'FLEET_PUSH_ENABLED=true' "$ENV"
+grep -qx 'FLEET_DURABLE_DELEGATION_ENABLED=false' "$ENV"
 ! grep -q '^FLEET_AGENT_IDENTITY_ENFORCE=' "$ENV"
-echo 'PASS upgrade adds missing epic watcher/grant keys with defaults and keeps present values'
+echo 'PASS upgrade adds missing default keys and keeps present values'
 # The key is generated once: a second upgrade keeps it, and it is never printed.
 identity_key=$(grep '^FLEET_AGENT_IDENTITY_KEY=' "$ENV")
 ! grep -qF "${identity_key#*=}" "$DIR/output"
@@ -163,11 +157,6 @@ bash "$DIR/upgrade.sh" --skip-restart > "$DIR/output" 2>&1
 [[ "$(grep -c '^FLEET_AGENT_IDENTITY_KEY=' "$ENV")" == 1 ]]
 ! grep -qF "${identity_key#*=}" "$DIR/output"
 echo 'PASS upgrade preserves the required identity key and never prints it'
-sed -i.bak 's/^FLEET_AUTONOMY_ENABLED=false$/FLEET_AUTONOMY_ENABLED=true/' "$ENV"
-bash "$DIR/upgrade.sh" --skip-restart > "$DIR/output" 2>&1
-[[ "$(grep -c '^FLEET_AUTONOMY_ENABLED=' "$ENV")" == 1 ]]
-grep -qx 'FLEET_AUTONOMY_ENABLED=true' "$ENV"
-echo 'PASS upgrade preserves existing autonomy values'
 # Secret placeholders on: the profile is on every lifecycle command, the image is built, and the
 # recorded true is never flipped. Off again: neither appears.
 sed -i.bak 's/^FLEET_SECRETS_ENABLED=false$/FLEET_SECRETS_ENABLED=true/' "$ENV"

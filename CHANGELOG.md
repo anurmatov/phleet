@@ -7,6 +7,10 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
-- Package the public stack as versioned amd64 and arm64 images. The installer
-  and upgrader verify the tagged source archive and pull matching images by
-  default; use `--build` to build locally.
+## [0.1.0] - 2026-12-12
+
+- **Install and upgrade:** The standalone Go `phleet` CLI provides `init`, `up`, `down`, `upgrade`, `auth`, `open`, and `status`. `install.sh` verifies the release binary against its SHA-256 checksum. The CLI pulls versioned Linux amd64 and arm64 images from GHCR by default, with a local build option. To upgrade, install the target release's CLI first; it checks Qdrant compatibility and prepares images before stopping the stack.
+- **First run:** `phleet init` opens the signed-in dashboard on supported hosts, and `phleet open` opens it again on demand. The three-step wizard connects a provider, offers optional Telegram setup, and launches the first Co-CTO in built-in Web Chat. Telegram can use a single bot and wire it to the Co-CTO.
+- **AI providers:** Use Claude, Codex, Gemini via Antigravity ACP, local Ollama or LM Studio, or Z.ai GLM. Containerized `phleet auth` for Claude, Codex, and Gemini syncs fresh credentials to running agents immediately. **Credentials** shows token health and refresh status; the **Agents** page warns when a configured provider's token expires or its refresh fails.
+- **Workflows and roles:** Fresh installs seed a smaller set of UWE workflows for human-approved or autonomous delivery and refreshed `_base`, `co-cto`, `developer`, and `reviewer` role instructions.
+- **Website and branding:** The static [phleet.org](https://phleet.org) site builds `/docs/` directly from repository docs and publishes an `/llms.txt` index. The README, dashboard, and favicon share the Phleet confluence mark.

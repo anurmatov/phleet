@@ -69,7 +69,7 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'error'>('idle')
   const [saveMsg, setSaveMsg] = useState('')
   const [coCto, setCoCto] = useState<Awaited<ReturnType<typeof loadCoCto>>>(null)
-  const [wireCoCto, setWireCoCto] = useState(false)
+  const [wireCoCto, setWireCoCto] = useState(true)
   const [checkingAgent, setCheckingAgent] = useState(true)
   const [agentCheckFailed, setAgentCheckFailed] = useState(false)
   const hasCtoToken = !!(ctoBotToken.trim() || current.maskedCtoBotToken)
@@ -156,7 +156,7 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
     try {
       await apiSend('/api/setup/telegram/save', 'POST', buildPayload())
       settingsSaved = true
-      if (wireCoCto && offerWiring && coCto) {
+      if (!checkingAgent && wireCoCto && offerWiring && coCto) {
         const agent = await loadCoCto(current.ctoAgent)
         if (!agent || agent.name !== coCto.name) {
           setSaveState('error')

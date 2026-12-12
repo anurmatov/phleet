@@ -182,7 +182,7 @@ test('every field the dashboard declares on an agent config is one the config ro
     telegramSendOnly: false, provider: 'claude', codexSandboxMode: null, outputStyle: null,
     localBaseUrl: null, anthropicBaseUrl: null, contextWindow: null, harnessExtra: null, tools: [],
     projects: [], mcpEndpoints: [], networks: [], envRefs: [], telegramUsers: [], telegramGroups: [],
-    canReceiveChatRequests: false, requestReceivedMessage: null, mountDockerSock: false, instructions: [],
+    canReceiveChatRequests: false, requestReceivedMessage: null, mountDockerSock: false, manageAllSchedules: false, instructions: [],
   }
   const sent = configResponseJsonNames()
   assert.deepEqual(unknownKeys(Object.keys(config), sent), [])
@@ -198,15 +198,16 @@ test('the config dialog sends only fields the config route accepts', () => {
   const cases = Object.keys(recorded)
   assert.ok(cases.length > 0)
   for (const name of cases) {
-    // An edited harnessExtra and a moved chat switch, so the two conditional keys are sent too.
-    const edits: ConfigEdits = { ...recorded[name].edits, harnessExtra: 'edited', chatEnabled: true }
-    const save = configSaveBody(edits, null, false)
+    // Exercise the conditional keys by editing them.
+    const edits: ConfigEdits = { ...recorded[name].edits, harnessExtra: 'edited', chatEnabled: true, manageAllSchedules: true }
+    const save = configSaveBody(edits, null, false, false)
     assert.ok(save.ok, name)
     // `hostPort` is sent and not bound: the dialog has no field for it and the route ignores the
     // key. Listed, not removed, because the body is pinned by the #460 fixture; a second such
     // key fails here.
     assert.deepEqual(unknownKeys(Object.keys(save.body), accepted), ['hostPort'], name)
     assert.ok('harnessExtra' in save.body && 'chatEnabled' in save.body, name)
+    assert.equal(save.body.manageAllSchedules, true, name)
   }
   // The route takes no display name; the dialog used to send the key (always undefined).
   assert.equal(accepted.has('displayName'), false)

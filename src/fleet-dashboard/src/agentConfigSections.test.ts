@@ -75,9 +75,9 @@ test('AC-D1: every field of the old modal is in exactly one section, the one the
     assert.equal(homes.length, 1, `${label} (${key}) is in ${homes.length} sections`)
     assert.equal(homes[0].section, section, label)
   }
-  // The only additions are the Chat switch (#530) and the two #460 Part 3 fields.
+  // Fields added after the old modal was recorded.
   const added = placed.map(p => p.key).filter(k => !Object.values(TODAY).some(t => t.key === k))
-  assert.deepEqual(added, ['chatEnabled', 'effectiveHarness', 'harnessExtra'])
+  assert.deepEqual(added, ['chatEnabled', 'effectiveHarness', 'manageAllSchedules', 'harnessExtra'])
   assert.deepEqual(CONFIG_SECTIONS.map(s => s.label), ['General', 'Model & runtime', 'Instructions & projects', 'Tools & MCP', 'Telegram', 'Advanced'])
 })
 
@@ -130,6 +130,24 @@ test('#530: the Chat switch is sent only when it was moved', () => {
   // An orchestrator older than the switch reports nothing; that reads as off.
   const fromOlder = configSaveBody({ ...base, chatEnabled: true }, null, undefined)
   assert.ok(fromOlder.ok && fromOlder.body.chatEnabled === true)
+})
+
+test('manageAllSchedules is sent only when changed, including when turning it off', () => {
+  const base = edits('claude-cloud')
+  for (const [saved, edited, expected] of [
+    [undefined, undefined, undefined],
+    [undefined, false, undefined],
+    [undefined, true, true],
+    [false, false, undefined],
+    [true, true, undefined],
+    [false, true, true],
+    [true, false, false],
+  ] as const) {
+    const save = configSaveBody({ ...base, manageAllSchedules: edited }, null, undefined, saved)
+    assert.ok(save.ok)
+    assert.equal('manageAllSchedules' in save.body, expected !== undefined)
+    assert.equal(save.body.manageAllSchedules, expected)
+  }
 })
 
 test('sections: a provider sees only its fields; no section is ever empty for a real provider', () => {
@@ -190,6 +208,7 @@ test('rendered dialog: six tabs with counts, one visible panel, every label in i
       }
       assert.ok(byPanel.model.includes('Effective settings'), provider)
       assert.ok(label('Extra harness settings').test(byPanel.advanced), provider)
+      assert.ok(label('Manage all Temporal schedules').test(byPanel.advanced), provider)
       assert.ok(html.indexOf('<div class="config-modal-footer">') > html.lastIndexOf('</section>'), 'footer after the panels')
     }
     assert.ok(codex.includes('tool_output_token_limit = 12000'), 'Codex placeholder')

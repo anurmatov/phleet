@@ -15,10 +15,10 @@ export type ConfigSaveBody =
  * The request body for `edits`. `savedHarnessExtra` is the stored `harnessExtra` the dialog loaded:
  * the field is sent only when it was edited, so every other save sends exactly what it sent before
  * #460, and an older orchestrator never sees the key. `savedChatEnabled` (#530) follows the same
- * rule: `chatEnabled` is sent only when the switch was moved.
+ * rule, as does `savedManageAllSchedules`: both switches are sent only when changed.
  */
 export function configSaveBody(
-  edits: ConfigEdits, savedHarnessExtra: string | null | undefined, savedChatEnabled?: boolean,
+  edits: ConfigEdits, savedHarnessExtra: string | null | undefined, savedChatEnabled?: boolean, savedManageAllSchedules?: boolean,
 ): ConfigSaveBody {
   const provider = (edits.provider ?? 'claude').trim()
   // Model, local server URL (sent as `localBaseUrl` only) and context window, with the empty-URL rule;
@@ -73,5 +73,7 @@ export function configSaveBody(
   // whole save. Sending the switch only when it moved keeps every other save unaffected by it.
   if (typeof edits.chatEnabled === 'boolean' && edits.chatEnabled !== (savedChatEnabled ?? false))
     body.chatEnabled = edits.chatEnabled
+  if (typeof edits.manageAllSchedules === 'boolean' && edits.manageAllSchedules !== (savedManageAllSchedules ?? false))
+    body.manageAllSchedules = edits.manageAllSchedules
   return { ok: true, body }
 }

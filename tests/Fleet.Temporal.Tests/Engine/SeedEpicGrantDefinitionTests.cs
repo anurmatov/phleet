@@ -22,7 +22,7 @@ using Temporalio.Worker;
 namespace Fleet.Temporal.Tests.Engine;
 
 /// <summary>
-/// #436 AC-D — the shipped <c>seed.example.json</c> definitions, run end to end.
+/// #436 AC-D — the historical delivery definitions, run end to end as a test fixture.
 ///
 /// <para>
 /// Everything below the definitions is production code: <see cref="UniversalWorkflow"/>,
@@ -629,9 +629,9 @@ internal sealed class SeedHarness
     }
 
     /// <summary>The seed definition, through the production parse and validation path.</summary>
-    public static StepDefinition Parse(string workflow)
+    public static StepDefinition Parse(string workflow, bool usePublicSeed = false)
     {
-        var activity = new LoadWorkflowDefinitionActivity(new SeedHttpClientFactory());
+        var activity = new LoadWorkflowDefinitionActivity(new SeedHttpClientFactory(usePublicSeed: usePublicSeed));
         return activity.LoadAsync(workflow).GetAwaiter().GetResult().Root;
     }
 
@@ -645,7 +645,8 @@ internal sealed class SeedHarness
         bool allowFailure = false,
         bool localServer = false,
         Func<Call, object?[], Task<AgentTaskResult>?>? delegateOverride = null,
-        bool humanInputNamespace = false)
+        bool humanInputNamespace = false,
+        bool usePublicSeed = false)
     {
         // localServer: a real local Temporal dev server with wall-clock timers instead of the
         // time-skipping test server, for checks that must observe the server's own terminal status.
@@ -665,7 +666,7 @@ internal sealed class SeedHarness
         await env.Client.Connection.OperatorService.AddSearchAttributesAsync(register);
 
         var harness = new SeedHarness { _environment = env };
-        if (workflowType == "UwePrImplementationWorkflow")
+        if (!usePublicSeed && workflowType == "UwePrImplementationWorkflow")
         {
             var originalRespond = respond;
             var latestHead = new string('a', 40);
@@ -698,7 +699,7 @@ internal sealed class SeedHarness
         const string taskQueue = "fleet";
         var workflowId = $"seed-{Guid.NewGuid():N}";
 
-        var loader = new LoadWorkflowDefinitionActivity(new SeedHttpClientFactory(mutateSeed));
+        var loader = new LoadWorkflowDefinitionActivity(new SeedHttpClientFactory(mutateSeed, usePublicSeed));
         using var worker = new TemporalWorker(
             env.Client,
             new TemporalWorkerOptions(taskQueue) { LoggerFactory = loggerFactory }
@@ -847,18 +848,22 @@ internal sealed class SeedHarness
             .ToList();
 
     /// <summary>Serves every seed definition the way the orchestrator's REST API does.</summary>
-    private sealed class SeedHttpClientFactory(Action<JsonNode>? mutateSeed = null) : IHttpClientFactory
+    private sealed class SeedHttpClientFactory(Action<JsonNode>? mutateSeed = null, bool usePublicSeed = false) : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) =>
-            new(new SeedHandler(mutateSeed)) { BaseAddress = new Uri("http://orchestrator.test/") };
+            new(new SeedHandler(mutateSeed, usePublicSeed)) { BaseAddress = new Uri("http://orchestrator.test/") };
     }
 
-    private sealed class SeedHandler(Action<JsonNode>? mutateSeed) : HttpMessageHandler
+    private sealed class SeedHandler(Action<JsonNode>? mutateSeed, bool usePublicSeed) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var name = request.RequestUri!.Segments.Last();
-            var seed = JsonNode.Parse(File.ReadAllText(SeedPath()))!;
+            var seed = JsonNode.Parse(File.ReadAllText(usePublicSeed ? PublicSeedPath() : LegacyDeliveryPath))!;
+            // Historical delivery tests keep their original definitions. Stable seed types
+            // (for example human input) still come from the public seed.
+            if (!usePublicSeed && !seed["workflowDefinitions"]!.AsArray().Any(d => d!["name"]!.GetValue<string>() == name))
+                seed = JsonNode.Parse(File.ReadAllText(PublicSeedPath()))!;
             mutateSeed?.Invoke(seed);
             var entry = seed["workflowDefinitions"]!.AsArray().FirstOrDefault(d => d!["name"]!.GetValue<string>() == name);
             if (entry is null) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
@@ -878,7 +883,10 @@ internal sealed class SeedHarness
         }
     }
 
-    private static string SeedPath()
+    public static string LegacyDeliveryPath =>
+        Path.Combine(AppContext.BaseDirectory, "Fixtures", "seed-main", "legacy-delivery.json");
+
+    public static string PublicSeedPath()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "seed.example.json")))

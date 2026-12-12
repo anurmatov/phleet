@@ -7,7 +7,7 @@ using Temporalio.Workflows;
 namespace Fleet.Temporal.Tests.Engine;
 
 /// <summary>
-/// #280 §6 / T28 / T29 — the definition half of the fix, checked against the shipped seed.
+/// #280 §6 / T28 / T29 — the definition half of the fix, checked against the historical delivery fixture.
 ///
 /// <para>
 /// The engine can deliver a wakeup; whether one is ever SENT is a property of the gate-owning
@@ -17,8 +17,7 @@ namespace Fleet.Temporal.Tests.Engine;
 /// </para>
 ///
 /// <para>
-/// These read <c>seed.example.json</c> — the file a fresh install is built from — so seed drift
-/// from the engine cannot pass unnoticed.
+/// The legacy delivery definitions still need their exit-map coverage when loaded by existing deployments.
 /// </para>
 /// </summary>
 public sealed class GateExitMapTests
@@ -199,21 +198,11 @@ public sealed class GateExitMapTests
 
     private static IEnumerable<(string Name, JsonNode Definition)> AllDefinitions()
     {
-        var seed = JsonNode.Parse(File.ReadAllText(SeedPath()))!;
+        var seed = JsonNode.Parse(File.ReadAllText(SeedHarness.LegacyDeliveryPath))!;
         foreach (var entry in seed["workflowDefinitions"]!.AsArray())
         {
             yield return (entry!["name"]!.GetValue<string>(), entry["definition"]!);
         }
-    }
-
-    private static string SeedPath()
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "seed.example.json")))
-            dir = dir.Parent;
-
-        Assert.NotNull(dir);
-        return Path.Combine(dir!.FullName, "seed.example.json");
     }
 
     private static string? Type(JsonNode node) => node["type"]?.GetValue<string>();

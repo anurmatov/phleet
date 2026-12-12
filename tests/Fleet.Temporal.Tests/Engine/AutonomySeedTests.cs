@@ -5,16 +5,10 @@ namespace Fleet.Temporal.Tests.Engine;
 
 public sealed class AutonomySeedTests
 {
-    private static JsonObject Definition(string name)
-    {
-        for (var path=new DirectoryInfo(AppContext.BaseDirectory);path is not null;path=path.Parent)
-            if (File.Exists(Path.Combine(path.FullName,"seed.example.json")))
-            {
-                var seed=JsonNode.Parse(File.ReadAllText(Path.Combine(path.FullName,"seed.example.json")))!;
-                return seed["workflowDefinitions"]!.AsArray().Single(w=>w!["name"]!.GetValue<string>()==name)!["definition"]!.AsObject();
-            }
-        throw new InvalidOperationException("Seed not found");
-    }
+    private static JsonObject Definition(string name) =>
+        JsonNode.Parse(File.ReadAllText(SeedHarness.LegacyDeliveryPath))!["workflowDefinitions"]!.AsArray()
+            .Single(w => w!["name"]!.GetValue<string>() == name)!["definition"]!.AsObject();
+
     private static IEnumerable<JsonObject> Walk(JsonNode? node)
     {
         if (node is JsonObject obj)

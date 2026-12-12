@@ -210,12 +210,15 @@ func (c *Client) ObserveQdrant(project, target string) qdrant.Observation {
 		}
 	}
 	volume := project + "_qdrant_data"
-	if _, err := c.Runner.Output("", "volume", "inspect", volume); err != nil {
-		msg := strings.ToLower(strings.TrimSpace(err.Error()))
-		if msg == "no such volume" || strings.HasSuffix(msg, ": no such volume") {
-			return qdrant.Observation{Kind: qdrant.ObservedFresh}
-		}
+	// Listed, not inspected: Docker words a missing volume differently across versions
+	// ("Error: No such volume: <name>"), so only a successful listing without it proves it absent.
+	// A listing that fails is unknown storage.
+	names, err := c.Runner.Output("", "volume", "ls", "-q")
+	if err != nil {
 		return qdrant.Observation{Kind: qdrant.ObservedVolume}
+	}
+	if !hasLine(names, volume) {
+		return qdrant.Observation{Kind: qdrant.ObservedFresh}
 	}
 	// Compose can create the volume before starting Qdrant. Probe with the
 	// cached target image, without starting Qdrant or copying image data in.
@@ -228,6 +231,16 @@ func (c *Client) ObserveQdrant(project, target string) qdrant.Observation {
 		}
 	}
 	return qdrant.Observation{Kind: qdrant.ObservedVolume}
+}
+
+// hasLine reports whether out, one name per line, lists name exactly.
+func hasLine(out, name string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(strings.TrimRight(line, "\r")) == name {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckQdrantUpgrade asks Compose what Qdrant release it will start and checks

@@ -18,7 +18,7 @@ public class ShippedOutputStyleTests
         System.IO.Path.Combine(AppContext.BaseDirectory, "OutputStyles", "fleet-messaging.md");
 
     private static readonly string ProbePath =
-        System.IO.Path.Combine(AppContext.BaseDirectory, "OutputStyles", "output-style-probe.md");
+        System.IO.Path.Combine(AppContext.BaseDirectory, "Fixtures", "OutputStyles", "output-style-probe.md");
 
     private static string Body() => File.ReadAllText(Path_);
 
@@ -111,7 +111,7 @@ public class ShippedOutputStyleTests
         Assert.True(File.Exists(ProbePath), $"expected the verification probe at {ProbePath}");
         var body = File.ReadAllText(ProbePath);
 
-        // Verbatim the body that was run against a real container, so the shipped probe and the
+        // Verbatim the body that was run against a real container, so the fixture and the
         // evidence are the same check.
         Assert.Contains(
             "You MUST begin every single reply with the exact token ZEBRA7 and nothing before it.",
@@ -123,7 +123,7 @@ public class ShippedOutputStyleTests
     }
 
     /// <summary>
-    /// Both shipped styles survive the write-time gate the API applies (#317).
+    /// The built-in style and the test probe survive the write-time gate the API applies (#317).
     /// </summary>
     /// <remarks>
     /// Seeding writes these files straight into the table, bypassing validation. If a shipped
@@ -136,11 +136,11 @@ public class ShippedOutputStyleTests
     [InlineData("output-style-probe")]
     public void ShippedStylesPassTheWriteTimeValidator(string name)
     {
-        var path = System.IO.Path.Combine(AppContext.BaseDirectory, "OutputStyles", $"{name}.md");
+        var path = name == "output-style-probe" ? ProbePath : Path_;
 
         var error = OutputStyleValidator.Validate(name, File.ReadAllText(path));
 
-        Assert.True(error is null, $"shipped style '{name}' would be refused on save: {error}");
+        Assert.True(error is null, $"style '{name}' would be refused on save: {error}");
     }
 
     /// <summary>The probe says loudly what it is, so nobody assigns it to a production agent.</summary>

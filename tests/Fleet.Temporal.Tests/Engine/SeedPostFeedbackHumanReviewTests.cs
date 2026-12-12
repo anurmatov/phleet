@@ -442,12 +442,8 @@ public sealed class SeedPostFeedbackHumanReviewTests
 
     private static JsonObject Entry()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "seed.example.json")))
-            dir = dir.Parent;
-        Assert.NotNull(dir);
 
-        var seed = JsonNode.Parse(File.ReadAllText(Path.Combine(dir!.FullName, "seed.example.json")))!;
+        var seed = JsonNode.Parse(File.ReadAllText(SeedHarness.LegacyDeliveryPath))!;
         return Assert.Single(seed["workflowDefinitions"]!.AsArray(),
             d => d!["name"]!.GetValue<string>() == Workflow)!.AsObject();
     }

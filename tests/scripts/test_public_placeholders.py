@@ -56,11 +56,8 @@ class PublicPlaceholderTests(unittest.TestCase):
                 elif isinstance(value,list):
                     for v in value: walk(v)
             walk(json.loads(path.read_text()))
-        seed=json.loads((ROOT/'seed.example.json').read_text())
-        definitions=seed.get('workflowDefinitions',[])
-        for definition in definitions:
-            if definition.get('name') in ('UwePrImplementationWorkflow','UwePrAcceptanceWorkflow','UweAcceptanceCleanupWorkflow'):
-                check_text(json.dumps(definition))
+        for path in [ROOT/'seed.example.json', *sorted((ROOT/'src/Fleet.Orchestrator/roles').glob('*/system.md'))]:
+            check_text(path.read_text())
 
     def test_non_documentation_fixture_fails(self):
         with self.assertRaises(ValueError):

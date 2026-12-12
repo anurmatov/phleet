@@ -32,12 +32,12 @@ existing canonical delivery workflows (`UweDesignWorkflow`, `UweDesignToPrWorkfl
    - Quality is still enforced by multi-agent consensus review and green CI; delivery approval
      gates auto-resolve without pausing for a human, and `Autonomous: true` automatically
      propagates to child and fire-and-forget workflows.
-   - Pass optional `"DownstreamRepo"` (e.g. `"example-org/deploy-repo"`) and
+   - Pass optional `"DownstreamRepo"` (e.g. `"example-org/downstream"`) and
      `"DownstreamInstruction"` on `UweDesignToPrWorkflow` or `UwePrImplementationWorkflow` to
      automatically wake the CTO right after merge to open the downstream bump PR.
 2. **Switch mid-flight (`go-autonomous` signal):**
-   - Click **Go Autonomous** in the dashboard on any running delivery workflow — OR have the
-     configured CTO send `temporal_signal_workflow(workflow_id, "go-autonomous")`.
+   - When authorized, the configured CTO can send
+     `temporal_signal_workflow(workflow_id, "go-autonomous")` on a running delivery workflow.
    - Immediately resolves any currently parked delivery gate (`design-approval`, `merge-approval`,
      `doc-review`, `human-review`, `acceptance-decision`), propagates `go-autonomous` to active
      child workflows, and passes `Autonomous: true` to any downstream child/fire-and-forget
@@ -45,6 +45,12 @@ existing canonical delivery workflows (`UweDesignWorkflow`, `UweDesignToPrWorkfl
    - **Safety boundaries:** `request-input` (`UweHumanInputWorkflow`), `advisory-review`, and
      `request-approval` are **never** auto-approved. Worker agents and agent-authored
      `signal_workflow` steps are blocked from sending `go-autonomous`.
+
+On fresh installs, follow gate notifications in the **Workflows** dashboard and continue the
+conversation in Web Chat. Telegram is optional. The seeded implementation workflow requires
+independent review and green CI for the exact PR head. It does not register the optional acceptance
+workflows: use a separately configured workflow if independent acceptance is required. Existing
+saved workflow definitions are not changed by seeding.
 
 ## 3. Durable Event-Driven Continuations (`ContinuationWorkflow`)
 
@@ -57,7 +63,8 @@ chat memory.
   the configured CTO) with an **"Act on it now"** continuation turn containing
   `OnCompletedInstruction` (or `OnFailedInstruction`).
 - `UweDesignToPrWorkflow` and `UwePrImplementationWorkflow` automatically trigger downstream
-  continuation whenever `DownstreamRepo` is provided.
+  continuation after a verified merge whenever `DownstreamRepo` is provided. The design wrapper passes it to
+  the implementation child, so there is only one downstream dispatch.
 
 ## 4. Slimmed-Down `co-cto` Operating Principles
 

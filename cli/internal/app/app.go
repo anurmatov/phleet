@@ -528,13 +528,27 @@ func (a *App) cmdAuth(args []string) error {
 
 	// Best-effort schedule registration if orchestrator is already running.
 	if tok := env.Unquoted("ORCHESTRATOR_AUTH_TOKEN"); tok != "" {
-		created, sErr := auth.RegisterRefreshSchedule(a.OrchestratorIP, tok, provider)
+		// The bearer goes only to the port this stack's running orchestrator publishes, as for
+		// `phleet open`; without one, nothing is sent.
+		port, pErr := a.Docker.PublishedLoopbackPort(stateDir, state.ProjectName(env), "fleet-orchestrator", "3600")
+		if pErr != nil {
+			fmt.Fprintf(a.Stdout, "  Note: Phleet is not running (%v), so the refresh schedule was not checked and running agents were not updated — after `phleet up`, run `phleet auth %s` again or use Sync to agents on the dashboard's Credentials page.\n", pErr, provider)
+			return nil
+		}
+		orchestrator := "http://127.0.0.1:" + port
+		created, sErr := auth.RegisterRefreshSchedule(orchestrator, tok, provider)
 		if sErr != nil {
 			fmt.Fprintf(a.Stdout, "  Note: could not register auto-refresh schedule now (%v) — start Phleet and run `phleet auth %s` or create it in Schedules.\n", sErr, provider)
 		} else if created {
 			fmt.Fprintf(a.Stdout, "  Registered 30-minute OAuth refresh schedule (auth-token-refresh-%s-30m).\n", provider)
 		} else {
 			fmt.Fprintf(a.Stdout, "  OAuth refresh schedule (auth-token-refresh-%s-30m) already active.\n", provider)
+		}
+		// Best effort as well: running agents get the fresh login now instead of at their next refresh.
+		if fErr := auth.TriggerForceRefresh(orchestrator, tok, provider); fErr != nil {
+			fmt.Fprintf(a.Stdout, "  Note: could not send the new %s credentials to running agents now (%v) — they receive them on the next refresh, or use Sync to agents on the dashboard's Credentials page.\n", provider, fErr)
+		} else {
+			fmt.Fprintf(a.Stdout, "  Sending the new %s credentials to running agents.\n", provider)
 		}
 	}
 	return nil

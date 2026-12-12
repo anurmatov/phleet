@@ -1377,12 +1377,10 @@ public sealed partial class PrReadinessHoldTests
 
     // ── the raw definition ───────────────────────────────────────────────────
 
-    /// <summary>Every step object of the PR definition as shipped, root first.</summary>
+    /// <summary>Every step object of the historical PR definition, root first.</summary>
     private static IEnumerable<JsonElement> Definition()
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "seed.example.json"))) dir = dir.Parent;
-        using var seed = JsonDocument.Parse(File.ReadAllText(Path.Combine(dir!.FullName, "seed.example.json")));
+        using var seed = JsonDocument.Parse(File.ReadAllText(SeedHarness.LegacyDeliveryPath));
         var root = seed.RootElement.GetProperty("workflowDefinitions").EnumerateArray()
             .Single(d => d.GetProperty("name").GetString() == Workflow).GetProperty("definition").Clone();
         return Descendants(root);

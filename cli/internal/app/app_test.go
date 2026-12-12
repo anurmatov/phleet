@@ -2,7 +2,9 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -44,6 +46,9 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 	case cmd == "compose version":
 		return "Docker Compose version v2.29.0", nil
 	case cmd == "volume ls -q":
+		if m.qdrantVolume {
+			return m.volumes + "fleet_qdrant_data\n", m.volErr
+		}
 		return m.volumes, m.volErr
 	case strings.Contains(cmd, "config --images qdrant"):
 		return "qdrant/qdrant:v1.20.0\n", nil
@@ -54,11 +59,6 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 			return m.qdrantVer, nil
 		}
 		return "", errors.New("no such container")
-	case strings.HasPrefix(cmd, "volume inspect "):
-		if m.qdrantVolume {
-			return "fleet_qdrant_data", nil
-		}
-		return "", errors.New("no such volume")
 	case strings.HasPrefix(cmd, "run --rm --pull=never "):
 		return ".qdrant-initialized\n", nil
 	case strings.Contains(cmd, "config --services"):
@@ -620,4 +620,74 @@ func TestOpenUsesPublishedDashboardPortAndNeedsReadiness(t *testing.T) {
 			t.Fatal("sign-in code printed")
 		}
 	})
+}
+
+// #700: a fresh login reaches this stack's running agents at once, on the port its orchestrator
+// publishes; a stopped stack never fails the login and receives no authenticated request.
+func TestAuthSendsFreshCredentialsToRunningAgents(t *testing.T) {
+	var started []map[string]any
+	schedules := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/schedules":
+			schedules++
+			w.WriteHeader(http.StatusCreated)
+		case "POST /api/workflows/start":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			started = append(started, body)
+			_, _ = w.Write([]byte(`{"workflowId":"AuthTokenRefreshWorkflow-1","workflowNamespace":"fleet"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	// A listener on the address the CLI used to assume: it must never receive the bearer.
+	unrelated := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { unrelated++ }))
+	defer other.Close()
+
+	// The orchestrator published on another host port than 3600.
+	r := &mockRunner{ports: runningPorts(t, srv, "3700")}
+	a, out, errBuf := newTestApp(t, r)
+	a.OrchestratorIP = other.URL
+	if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+		t.Fatalf("init --no-start failed: %s", errBuf.String())
+	}
+	claudeDir := filepath.Join(a.HomeDir, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"),
+		[]byte(`{"claudeAiOauth":{"refreshToken":"rt_test","expiresAt":4102444800000}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	if code := a.Run([]string{"auth", "claude", "--from-host"}); code != 0 {
+		t.Fatalf("auth failed: %s", errBuf.String())
+	}
+	if schedules != 1 || len(started) != 1 || unrelated != 0 {
+		t.Fatalf("schedules=%d starts=%d unrelated=%d", schedules, len(started), unrelated)
+	}
+	input, _ := started[0]["input"].(map[string]any)
+	if started[0]["workflowType"] != "AuthTokenRefreshWorkflow" || input["ForceRefresh"] != true || fmt.Sprint(input["Providers"]) != "[claude]" {
+		t.Fatalf("unexpected refresh start: %v", started[0])
+	}
+	if !strings.Contains(out.String(), "Sending the new claude credentials to running agents.") {
+		t.Fatalf("stdout:\n%s", out.String())
+	}
+
+	// The stack is stopped: no binding, no request anywhere, and the login still succeeds.
+	r.ports = nil
+	out.Reset()
+	if code := a.Run([]string{"auth", "claude", "--from-host"}); code != 0 {
+		t.Fatalf("auth must not fail when the stack is down: %s", errBuf.String())
+	}
+	if schedules != 1 || len(started) != 1 || unrelated != 0 {
+		t.Fatalf("a stopped stack received requests: schedules=%d starts=%d unrelated=%d", schedules, len(started), unrelated)
+	}
+	if !strings.Contains(out.String(), "Phleet is not running") {
+		t.Fatalf("stdout:\n%s", out.String())
+	}
 }

@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { apiFetch, apiGet, apiSend, errorMessage } from '../utils'
+import type { SetupStatus } from '../setupWizard'
+import type { ProviderRefreshOutcome } from '../providerHealth'
+import AiProvidersSection from './AiProvidersSection'
 import { ConnectGitHubModal, ConnectTelegramModal } from './SetupBanner'
 import type { RichTelegramStatus } from '../telegramSetup'
 import SecretBindingsSection from './SecretBindingsSection'
@@ -144,6 +147,8 @@ interface CredentialFile {
 
 interface CredentialsViewProps {
   onSetupConnected: () => void
+  setupStatus: SetupStatus | null
+  providerRefresh: readonly ProviderRefreshOutcome[]
 }
 
 // ── Connection Cards ──────────────────────────────────────────────────────────
@@ -233,7 +238,7 @@ function MountModal({ fileId, fileName, onClose, onMounted }: MountModalProps) {
 
 // ── Main View ─────────────────────────────────────────────────────────────────
 
-export default function CredentialsView({ onSetupConnected }: CredentialsViewProps) {
+export default function CredentialsView({ onSetupConnected, setupStatus, providerRefresh }: CredentialsViewProps) {
   const [connections, setConnections] = useState<ConnectionsStatus | null>(null)
   const [configEntries, setConfigEntries] = useState<ConfigEntry[]>([])
   const [configLoading, setConfigLoading] = useState(true)
@@ -445,6 +450,9 @@ export default function CredentialsView({ onSetupConnected }: CredentialsViewPro
         <h1 className="view-page-title view-title">Credentials</h1>
       </div>
       <p className="view-page-intro">What the fleet signs in with, who is signed in to it, and what its agents are given.</p>
+
+      {/* ── AI Providers ────────────────────────────────────────────────────── */}
+      <AiProvidersSection status={setupStatus} refresh={providerRefresh} onChanged={onSetupConnected} />
 
       {/* ── Connections ─────────────────────────────────────────────────────── */}
       <section className="cred-section">

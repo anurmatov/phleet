@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { OutputStyleSummary, PromptSizeLimits, ScheduleSummary, SignalDef, WorkflowTypeInfo } from '../types'
 import type { SetupStatus } from '../setupWizard'
+import type { ProviderRefreshOutcome } from '../providerHealth'
 import { apiGet } from '../utils'
 
 export type { SetupStatus }
@@ -24,6 +25,7 @@ export interface FleetCatalog {
   schedulesLoaded: boolean
   loadSchedules: () => void
   setupStatus: SetupStatus | null
+  providerRefresh: ProviderRefreshOutcome[]
   loadSetupStatus: () => void
 }
 
@@ -37,6 +39,7 @@ export function useFleetCatalog(): FleetCatalog {
   const [schedulesLoading, setSchedulesLoading] = useState(false)
   const [schedulesLoaded, setSchedulesLoaded] = useState(false)
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null)
+  const [providerRefresh, setProviderRefresh] = useState<ProviderRefreshOutcome[]>([])
 
   // On failure the list stays empty and the select still offers "none", so a styled agent can
   // always be switched back off.
@@ -52,9 +55,11 @@ export function useFleetCatalog(): FleetCatalog {
       .finally(() => setSchedulesLoading(false))
   }, [])
 
-  // On failure the banner keeps what it last knew (nothing, on a first load).
+  // On failure the banner keeps what it last knew (nothing, on a first load). Each provider's
+  // latest token refresh is read with it (#700): a revoked refresh token shows there.
   const loadSetupStatus = useCallback(() => {
     apiGet<SetupStatus>('/api/setup/status').then(setSetupStatus).catch(() => {})
+    apiGet<ProviderRefreshOutcome[]>('/api/setup/providers/refresh').then(setProviderRefresh).catch(() => {})
   }, [])
 
   useEffect(() => {
@@ -68,6 +73,6 @@ export function useFleetCatalog(): FleetCatalog {
 
   return {
     signalRegistry, workflowTypes, namespaces, outputStyles, loadOutputStyles, promptSizeLimits,
-    schedules, schedulesLoading, schedulesLoaded, loadSchedules, setupStatus, loadSetupStatus,
+    schedules, schedulesLoading, schedulesLoaded, loadSchedules, setupStatus, loadSetupStatus, providerRefresh,
   }
 }

@@ -13,6 +13,22 @@ public static class SetupEndpoints
         app.MapGet("/api/setup/status", (SetupService setup) =>
             Results.Ok(setup.GetStatus()));
 
+        // #700: each provider's latest token refresh, so a revoked refresh token shows instead of
+        // failing silently. Empty when Temporal is not configured or cannot be read.
+        app.MapGet("/api/setup/providers/refresh", async (TemporalClientRegistry temporal, CancellationToken ct) =>
+        {
+            if (!temporal.IsConfigured)
+                return Results.Ok(Array.Empty<ProviderRefreshOutcome>());
+            try
+            {
+                return Results.Ok(await temporal.ListProviderRefreshOutcomesAsync(TimeSpan.FromDays(7), ct));
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                return Results.Ok(Array.Empty<ProviderRefreshOutcome>());
+            }
+        });
+
         app.MapPost("/api/setup/telegram/validate", async (
             HttpRequest request, SetupService setup, CancellationToken ct) =>
         {

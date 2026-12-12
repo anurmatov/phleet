@@ -1,0 +1,86 @@
+import { useState } from 'react'
+import { apiSend, errorMessage } from '../utils'
+import type { SetupStatus } from '../setupWizard'
+import { providerHealth, syncToAgentsRequest, type ProviderHealth, type ProviderRefreshOutcome } from '../providerHealth'
+import CopyButton from './CopyButton'
+
+function ProviderBadge({ p }: { p: ProviderHealth }) {
+  const [tone, text] = !p.connected ? ['pill-warn', 'Not connected']
+    : p.expired ? ['pill-danger', 'Expired']
+    : p.refreshError ? ['pill-danger', 'Refresh failed']
+    : ['pill-ok', 'Connected']
+  return <span className={`pill ${tone} cred-status-badge`}>{text}</span>
+}
+
+function ProviderCard({ p, onSynced }: { p: ProviderHealth; onSynced: () => void }) {
+  const [state, setState] = useState<'idle' | 'syncing' | 'ok' | 'failed'>('idle')
+  const [message, setMessage] = useState('')
+
+  async function sync() {
+    setState('syncing')
+    setMessage('')
+    try {
+      await apiSend('/api/workflows/start', 'POST', syncToAgentsRequest(p.id))
+      setState('ok')
+      setMessage('Sync started: running agents receive the current credentials in a moment.')
+      // The refresh runs for a few seconds; then its outcome is read again.
+      window.setTimeout(onSynced, 5000)
+    } catch (e) {
+      setState('failed')
+      setMessage(errorMessage(e))
+    }
+  }
+
+  return (
+    <div className="cred-card">
+      <div className="cred-card-header">
+        <span className="cred-card-name">{p.label}</span>
+        <ProviderBadge p={p} />
+      </div>
+      <div className="cred-card-body">
+        {p.connected && p.expiresAt && (
+          <div className="cred-last-validated">
+            Token {p.expired ? 'expired' : 'expires'}: {new Date(p.expiresAt).toLocaleString()}
+          </div>
+        )}
+        {p.refreshError && (
+          <div className="cred-test-result failed">
+            Last refresh failed{p.refreshFailedAt ? ` (${new Date(p.refreshFailedAt).toLocaleString()})` : ''}: {p.refreshError}
+          </div>
+        )}
+        <div className="cred-provider-command">
+          <code>{p.authCommand}</code>
+          <CopyButton text={p.authCommand} label={`Copy ${p.authCommand}`} />
+        </div>
+      </div>
+      {p.connected && (
+        <div className="cred-card-actions">
+          <button className="wfd-cancel-btn" disabled={state === 'syncing'} onClick={() => void sync()}>
+            {state === 'syncing' ? 'Syncing…' : 'Sync to agents'}
+          </button>
+        </div>
+      )}
+      {message && <div className={`cred-test-result ${state === 'ok' ? 'ok' : 'failed'}`}>{message}</div>}
+    </div>
+  )
+}
+
+/**
+ * The AI provider sign-ins (#700): each token's state and its latest refresh, the command that signs
+ * in again on the Phleet host, and "Sync to agents", which sends the current credentials to every
+ * running agent now.
+ */
+export default function AiProvidersSection({ status, refresh, onChanged }: {
+  status: SetupStatus | null
+  refresh: readonly ProviderRefreshOutcome[]
+  onChanged: () => void
+}) {
+  return (
+    <section className="cred-section">
+      <div className="cred-section-title">AI Providers</div>
+      <div className="cred-cards">
+        {providerHealth(status, refresh).map(p => <ProviderCard key={p.id} p={p} onSynced={onChanged} />)}
+      </div>
+    </section>
+  )
+}

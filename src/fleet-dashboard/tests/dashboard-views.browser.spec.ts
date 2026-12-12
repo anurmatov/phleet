@@ -2455,3 +2455,52 @@ test.describe('memory search on a 360px phone', () => {
     await expect(filters.getByLabel('Tag')).toHaveValue('заметки')
   })
 })
+
+// #700: provider token health stays current in an open dashboard. A scheduled refresh failure
+// raises the Agents warning and shows on Credentials, and a successful sync clears both, all
+// without a reload.
+test('provider health: a scheduled failure appears and a successful sync clears it without a reload', async ({ page }) => {
+  const fleet = new FakeFleet()
+  const none = { connected: false, expired: false, expiresAt: null }
+  fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
+    telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+    providers: { claude: { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }, codex: none, gemini: none },
+  } }
+  fleet.refuse['GET /api/setup/providers/refresh'] = { status: 200, json: [] }
+  fleet.refuse['POST /api/workflows/start'] = { status: 200, json: { workflowId: 'AuthTokenRefreshWorkflow-1', workflowNamespace: 'fleet' } }
+  await fleet.install(page)
+  await page.clock.install()
+  await page.goto('/#agents')
+  await expect(page.locator('.sidenav-item-label', { hasText: 'Agents' })).toBeVisible()
+  const warning = page.locator('.provider-health-banner')
+  await expect(warning).toHaveCount(0)
+
+  // The 30-minute schedule's refresh fails while the page stays open.
+  fleet.refuse['GET /api/setup/providers/refresh'] = { status: 200, json: [
+    { provider: 'claude', failed: true, error: 'invalid_grant', at: '2026-01-02T03:04:05Z', workflowId: 'wf-1' },
+  ] }
+  await page.clock.fastForward(61_000)
+  await expect(warning).toContainText('Claude (Anthropic): the token refresh failed')
+
+  await warning.getByRole('link', { name: 'Re-authenticate' }).click()
+  const card = page.locator('.cred-card', { hasText: 'Claude (Anthropic)' })
+  await expect(card.locator('.cred-status-badge')).toHaveText('Refresh failed')
+  await expect(card).toContainText('Sign-in expired or was revoked')
+
+  // A fresh login synced: the refresh now succeeds.
+  fleet.refuse['GET /api/setup/providers/refresh'] = { status: 200, json: [
+    { provider: 'claude', failed: false, error: null, at: '2026-01-02T03:10:00Z', workflowId: 'wf-2' },
+  ] }
+  await card.getByRole('button', { name: 'Sync to agents' }).click()
+  await expect(card).toContainText('Sync started')
+  expect(fleet.calls.filter(c => c.path === '/api/workflows/start').map(c => c.body)).toEqual([{
+    workflowType: 'AuthTokenRefreshWorkflow', namespace: 'fleet', taskQueue: 'fleet',
+    input: { Providers: ['claude'], ForceRefresh: true },
+  }])
+  await page.clock.fastForward(6_000)
+  await expect(card.locator('.cred-status-badge')).toHaveText('Connected')
+
+  await page.locator('.sidenav-item-label', { hasText: 'Agents' }).click()
+  await expect(page.locator('.sidenav-item-label', { hasText: 'Agents' })).toBeVisible()
+  await expect(warning).toHaveCount(0)
+})

@@ -46,7 +46,7 @@ export const workflows = [
   // One piece of work in three runs: a driver, the run it started, and that run's review.
   run({ workflowId: 'consensus-402', runId: 'r-402', workflowType: 'UweConsensusReviewWorkflow', prNumber: 409, phase: 'review-round-2', startTime: minutesAgo(12),
     parentWorkflowId: 'pr-impl-409', parentRunId: 'r-409' }),
-  run({ workflowId: 'epic-driver-400', runId: 'r-400', workflowType: 'UweCarteBlancheWorkflow', issueNumber: 400, phase: 'driving-epic', startTime: minutesAgo(33) }),
+  run({ workflowId: 'epic-driver-400', runId: 'r-400', workflowType: 'DriverWorkflow', issueNumber: 400, phase: 'driving-epic', startTime: minutesAgo(33) }),
   run({ workflowId: 'pr-impl-409', runId: 'r-409', prNumber: 409, issueNumber: 401, phase: 'implementation', startTime: minutesAgo(31),
     waiterWorkflowId: 'epic-driver-400' }),
   run({ workflowId: 'human-input-123e4567-e89b-42d3-a456-426614174000', runId: 'r-hi', workflowType: 'UweHumanInputWorkflow', repo: null,

@@ -2001,12 +2001,13 @@ test.describe('workflow tree on a 360px phone', () => {
     const base = fleet.workflows[1]
     fleet.workflows = [
       { ...base, workflowId: 'review-9', runId: 'run-review-9', workflowType: 'ConsensusReviewWorkflow', parentWorkflowId: 'wf-build-2', parentRunId: 'run-wf-build-2' },
-      { ...base, workflowId: 'driver-7', runId: 'run-driver-7', workflowType: 'UweCarteBlancheWorkflow', phase: 'driving-epic' },
+      { ...base, workflowId: 'driver-7', runId: 'run-driver-7', workflowType: 'DriverWorkflow', phase: 'driving-epic' },
       { ...base, workflowType: 'UwePrImplementationWorkflow', waiterWorkflowId: 'driver-7' },
     ] as typeof fleet.workflows
     await fleet.install(page)
     await page.goto('/#workflows')
     const rows = page.locator('.wf-table').first().locator('.wf-row')
+    await expect(rows.first().locator('.wf-type')).toHaveText('DriverWorkflow')
     await expect(rows.nth(2)).toHaveAttribute('data-depth', '2')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
     const box = (await rows.nth(2).locator('.wf-type').boundingBox())!

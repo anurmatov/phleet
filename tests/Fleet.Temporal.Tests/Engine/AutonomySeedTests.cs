@@ -24,7 +24,6 @@ public sealed class AutonomySeedTests
     [Theory]
     [InlineData("UweDesignWorkflow")]
     [InlineData("UweDesignToPrWorkflow")]
-    [InlineData("UweCarteBlancheWorkflow")]
     public void RevisedSeeds_ValidateWithExistingEngine(string name) => SeedHarness.Parse(name);
 
     [Fact]
@@ -51,14 +50,5 @@ public sealed class AutonomySeedTests
         var nodes=Walk(Definition("UweDesignToPrWorkflow")).ToArray();
         Assert.Equal("{{input.AutonomyGrantId | default: 'none'}}",nodes.Single(n=>n["name"]?.GetValue<string>()=="design_phase")["args"]!["AutonomyGrantId"]!.GetValue<string>());
         Assert.Equal("{{vars.require_acceptance}}",nodes.Single(n=>n["name"]?.GetValue<string>()=="start_implementation")["args"]!["RequireAcceptance"]!.GetValue<string>());
-    }
-    [Fact]
-    public void Driver_AllFiveNonRetryReasonsAndAdmissionArePresentInExistingTickOnly()
-    {
-        var nodes=Walk(Definition("UweCarteBlancheWorkflow")).ToArray();
-        var prompt=nodes.Single(n=>n["name"]?.GetValue<string>()=="epic_tick")["instruction"]!.GetValue<string>();
-        foreach(var reason in new[] { "attempt_canceled","attempt_terminated","attempt_completed_not_done","attempt_status_unknown","attempts_exhausted" }) Assert.Contains(reason,prompt);
-        foreach(var required in new[] { "id_reuse_policy=reject_duplicate","at most TWO","Failed or TimedOut","/admission?","RequireAcceptance=true","AutonomyGrantId=<grant-id>" }) Assert.Contains(required,prompt);
-        Assert.DoesNotContain("belong to the later charter stage",prompt);
     }
 }

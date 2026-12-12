@@ -1,46 +1,11 @@
-import { useState, useMemo } from 'react'
+import { Fragment, useState, useMemo } from 'react'
 import type { ScheduleSummary, ScheduleDetail, WorkflowTypeInfo } from '../types'
 import { apiGet, apiSend, errorMessage } from '../utils'
+import { recurrenceBadge, scheduleCadence } from '../schedules'
 import CreateScheduleModal from './CreateScheduleModal'
+import ScheduleDetailPanel from './ScheduleDetailPanel'
 import { useTick } from '../hooks/useTick'
 import Icon from './Icon'
-
-function formatRelativeOrFuture(iso: string): string {
-  const diff = new Date(iso).getTime() - Date.now()
-  if (diff > 0) {
-    const secs = Math.floor(diff / 1000)
-    if (secs < 60)  return `in ${secs}s`
-    const mins = Math.floor(secs / 60)
-    if (mins < 60)  return `in ${mins}m`
-    const hours = Math.floor(mins / 60)
-    if (hours < 24) return `in ${hours}h ${mins % 60}m`
-    return `in ${Math.floor(hours / 24)}d`
-  }
-  const secs = Math.floor(-diff / 1000)
-  if (secs < 60)  return `${secs}s ago`
-  const mins = Math.floor(secs / 60)
-  if (mins < 60)  return `${mins}m ago`
-  const hours = Math.floor(mins / 60)
-  if (hours < 24) return `${hours}h ago`
-  return `${Math.floor(hours / 24)}d ago`
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────────
-
-function cronHumanReadable(cron: string | null): string {
-  if (!cron) return ''
-  const parts = cron.trim().split(/\s+/)
-  if (parts.length < 5) return cron
-  const [min, hour, dom, , dow] = parts
-  if (min === '*' && hour === '*') return 'every minute'
-  if (min.startsWith('*/')) return `every ${min.slice(2)} minutes`
-  if (hour === '*') return `every hour at :${min.padStart(2, '0')}`
-  const hhmm = `${hour.padStart(2, '0')}:${min.padStart(2, '0')} UTC`
-  if (dom === '*' && dow === '*') return `daily at ${hhmm}`
-  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-  if (dow !== '*') return `weekly on ${days[parseInt(dow)] ?? dow} at ${hhmm}`
-  return cron
-}
 
 // ── ConfirmBar (local copy to avoid coupling) ─────────────────────────────────
 
@@ -119,7 +84,8 @@ function ScheduleCard({ schedule, onRefresh }: ScheduleCardProps) {
       .finally(() => setTimeout(() => { setActionState('idle'); setActionMsg('') }, 3000))
   }
 
-  const human = cronHumanReadable(schedule.cronExpression)
+  const cadence = scheduleCadence(schedule)
+  const badge = recurrenceBadge(schedule, detail)
 
   return (
     <div className={`sched-row${schedule.paused ? ' paused' : ''}${expanded ? ' expanded' : ''}`}>
@@ -132,13 +98,20 @@ function ScheduleCard({ schedule, onRefresh }: ScheduleCardProps) {
         <div className="sched-id">{schedule.scheduleId}</div>
         <div className="sched-when">
           <Icon name="clock" size={15} />
-          {human && <span>{human}</span>}
-          {schedule.cronExpression && <span className="sched-cron" title={human}>{schedule.cronExpression}</span>}
+          {cadence.length === 0 && <span>no schedule trigger</span>}
+          {cadence.map((c, i) => (
+            <Fragment key={i}>
+              <span>{c.text}</span>
+              {c.cron && c.cron !== c.text && <span className="sched-cron">{c.cron}</span>}
+            </Fragment>
+          ))}
+          {cadence.some(c => c.cron) && <span className="sched-tz">{schedule.timeZone ?? 'UTC'}</span>}
         </div>
         <div className="sched-meta">
           <span className={`pill wf-status-badge ${schedule.paused ? 'wf-status-paused' : 'wf-status-running'}`}>
             {schedule.paused ? 'paused' : 'active'}
           </span>
+          {badge && <span className="pill sched-recurrence">{badge}</span>}
           <span className="pill wf-ns-badge">{schedule.namespace}</span>
           {schedule.workflowType && <span className="sched-type">{schedule.workflowType}</span>}
           {schedule.memo && <span className="sched-memo">{schedule.memo}</span>}
@@ -185,34 +158,7 @@ function ScheduleCard({ schedule, onRefresh }: ScheduleCardProps) {
         <div className="sched-detail">
           {detailLoading && <div className="config-loading">Loading details…</div>}
           {detailError  && <div className="config-feedback config-feedback-error">{detailError}</div>}
-          {detail && (
-            <>
-              {detail.nextRunTime && (
-                <div className="row-detail-item">
-                  <span className="row-detail-label">next run</span>
-                  <span className="row-detail-value">{formatRelativeOrFuture(detail.nextRunTime)} · {new Date(detail.nextRunTime).toLocaleString()}</span>
-                </div>
-              )}
-              {detail.lastRunTime && (
-                <div className="row-detail-item">
-                  <span className="row-detail-label">last run</span>
-                  <span className="row-detail-value">{formatRelativeOrFuture(detail.lastRunTime)} · {new Date(detail.lastRunTime).toLocaleString()}</span>
-                </div>
-              )}
-              {detail.lastRunWorkflowId && (
-                <div className="row-detail-item">
-                  <span className="row-detail-label">last workflow</span>
-                  <span className="row-detail-value mono">{detail.lastRunWorkflowId}</span>
-                </div>
-              )}
-              {detail.input !== null && detail.input !== undefined && JSON.stringify(detail.input) !== '{}' && (
-                <div className="row-detail-item">
-                  <span className="row-detail-label">input</span>
-                  <pre className="sched-input">{JSON.stringify(detail.input, null, 2)}</pre>
-                </div>
-              )}
-            </>
-          )}
+          {detail && <ScheduleDetailPanel detail={detail} />}
         </div>
       )}
     </div>

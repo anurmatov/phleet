@@ -2,7 +2,9 @@ package app
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -618,4 +620,63 @@ func TestOpenUsesPublishedDashboardPortAndNeedsReadiness(t *testing.T) {
 			t.Fatal("sign-in code printed")
 		}
 	})
+}
+
+// #700: a fresh login reaches running agents at once; a stopped stack never fails the login.
+func TestAuthSendsFreshCredentialsToRunningAgents(t *testing.T) {
+	var started []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/schedules":
+			w.WriteHeader(http.StatusCreated)
+		case "POST /api/workflows/start":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			started = append(started, body)
+			_, _ = w.Write([]byte(`{"workflowId":"AuthTokenRefreshWorkflow-1","workflowNamespace":"fleet"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	r := &mockRunner{}
+	a, out, errBuf := newTestApp(t, r)
+	a.OrchestratorIP = srv.URL
+	if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+		t.Fatalf("init --no-start failed: %s", errBuf.String())
+	}
+	claudeDir := filepath.Join(a.HomeDir, ".claude")
+	if err := os.MkdirAll(claudeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeDir, ".credentials.json"),
+		[]byte(`{"claudeAiOauth":{"refreshToken":"rt_test","expiresAt":4102444800000}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	if code := a.Run([]string{"auth", "claude", "--from-host"}); code != 0 {
+		t.Fatalf("auth failed: %s", errBuf.String())
+	}
+	if len(started) != 1 {
+		t.Fatalf("expected one refresh start, got %d", len(started))
+	}
+	input, _ := started[0]["input"].(map[string]any)
+	if started[0]["workflowType"] != "AuthTokenRefreshWorkflow" || input["ForceRefresh"] != true || fmt.Sprint(input["Providers"]) != "[claude]" {
+		t.Fatalf("unexpected refresh start: %v", started[0])
+	}
+	if !strings.Contains(out.String(), "Sending the new claude credentials to running agents.") {
+		t.Fatalf("stdout:\n%s", out.String())
+	}
+
+	// The stack is down: the login still succeeds and says what happens instead.
+	srv.Close()
+	out.Reset()
+	if code := a.Run([]string{"auth", "claude", "--from-host"}); code != 0 {
+		t.Fatalf("auth must not fail when the stack is down: %s", errBuf.String())
+	}
+	if !strings.Contains(out.String(), "could not send the new claude credentials to running agents now") {
+		t.Fatalf("stdout:\n%s", out.String())
+	}
 }

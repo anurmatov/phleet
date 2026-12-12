@@ -193,6 +193,41 @@ public sealed class TemporalClientRegistry(
     }
 
     /// <summary>
+    /// Each provider's latest AuthTokenRefreshWorkflow outcome among the runs that completed in the
+    /// window, newest first (#700). Read from the results, where the workflow reports a provider's
+    /// failed refresh; a run whose result cannot be read is skipped.
+    /// </summary>
+    public async Task<List<ProviderRefreshOutcome>> ListProviderRefreshOutcomesAsync(TimeSpan window, CancellationToken ct = default)
+    {
+        var client = await GetClientAsync("fleet", ct);
+        if (client is null)
+            return [];
+        var since = (DateTimeOffset.UtcNow - window).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ");
+        var query = $"WorkflowType = \"AuthTokenRefreshWorkflow\" AND ExecutionStatus = \"Completed\" AND CloseTime >= \"{since}\"";
+        var runs = new List<Temporalio.Client.WorkflowExecution>();
+        await foreach (var run in client.ListWorkflowsAsync(query, new WorkflowListOptions { Limit = 20 }).WithCancellation(ct))
+            runs.Add(run);
+
+        var latest = new Dictionary<string, ProviderRefreshOutcome>(StringComparer.Ordinal);
+        foreach (var run in runs.OrderByDescending(r => r.CloseTime))
+        {
+            string result;
+            try
+            {
+                result = await client.GetWorkflowHandle(run.Id, run.RunId).GetResultAsync<string>(
+                    followRuns: false, rpcOptions: new RpcOptions { CancellationToken = ct, Timeout = TimeSpan.FromSeconds(5) });
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                continue;
+            }
+            foreach (var (provider, outcome) in ProviderRefreshOutcomes.Parse(result))
+                latest.TryAdd(provider, ProviderRefreshOutcomes.From(provider, outcome, run.CloseTime, run.Id));
+        }
+        return latest.Values.OrderBy(o => o.Provider, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>
     /// Returns all recently closed workflows (Completed, Failed, Canceled, Terminated) within the given window.
     /// Includes search attributes and CloseTime. Results are ordered by CloseTime descending, capped at 50.
     /// Returns empty list if Temporal is not configured or the query fails.

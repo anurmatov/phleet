@@ -536,6 +536,12 @@ func (a *App) cmdAuth(args []string) error {
 		} else {
 			fmt.Fprintf(a.Stdout, "  OAuth refresh schedule (auth-token-refresh-%s-30m) already active.\n", provider)
 		}
+		// Best effort as well: running agents get the fresh login now instead of at their next refresh.
+		if fErr := auth.TriggerForceRefresh(a.OrchestratorIP, tok, provider); fErr != nil {
+			fmt.Fprintf(a.Stdout, "  Note: could not send the new %s credentials to running agents now (%v) — they receive them on the next refresh, or use Sync to agents on the dashboard's Credentials page.\n", provider, fErr)
+		} else {
+			fmt.Fprintf(a.Stdout, "  Sending the new %s credentials to running agents.\n", provider)
+		}
 	}
 	return nil
 }

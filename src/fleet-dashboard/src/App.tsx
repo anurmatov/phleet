@@ -51,6 +51,7 @@ import CredentialsView from './components/CredentialsView'
 import MemoryView from './components/MemoryView'
 import { MemoryIdCacheProvider } from './context/MemoryIdCacheContext'
 import SetupBanner from './components/SetupBanner'
+import ProviderHealthBanner from './components/ProviderHealthBanner'
 import SetupWizard from './components/SetupWizard'
 import { WIZARD_DISMISSED_KEY, shouldShowSetupWizard } from './setupWizard'
 
@@ -464,12 +465,15 @@ export default function App() {
         {activeView === 'agents' && (
           <AgentsView
             banner={
-              <SetupBanner
-                status={catalog.setupStatus}
-                agentCount={Object.keys(agents).length}
-                onConnected={catalog.loadSetupStatus}
-                onNewAgentFromTemplate={create.openFromTemplate}
-              />
+              <>
+                <ProviderHealthBanner status={catalog.setupStatus} refresh={catalog.providerRefresh} />
+                <SetupBanner
+                  status={catalog.setupStatus}
+                  agentCount={Object.keys(agents).length}
+                  onConnected={catalog.loadSetupStatus}
+                  onNewAgentFromTemplate={create.openFromTemplate}
+                />
+              </>
             }
             sorted={sorted}
             actions={agentActions}
@@ -567,7 +571,8 @@ export default function App() {
         )}
 
         {activeView === 'credentials' && (
-          <CredentialsView onSetupConnected={catalog.loadSetupStatus} />
+          <CredentialsView onSetupConnected={catalog.loadSetupStatus} setupStatus={catalog.setupStatus}
+            providerRefresh={catalog.providerRefresh} />
         )}
 
         {activeView === 'memory' && (

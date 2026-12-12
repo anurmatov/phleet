@@ -193,6 +193,35 @@ func RegisterRefreshSchedule(orchestratorURL, authToken string, p creds.Provider
 	return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 }
 
+// TriggerForceRefresh starts AuthTokenRefreshWorkflow with ForceRefresh for provider p on the
+// running orchestrator, so every running agent receives the credentials just written (#700).
+func TriggerForceRefresh(orchestratorURL, authToken string, p creds.Provider) error {
+	body, _ := json.Marshal(map[string]any{
+		"workflowType": "AuthTokenRefreshWorkflow",
+		"namespace":    "fleet",
+		"taskQueue":    "fleet",
+		"input":        map[string]any{"Providers": []string{string(p)}, "ForceRefresh": true},
+	})
+	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(orchestratorURL, "/")+"/api/workflows/start", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+authToken)
+	}
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
 // RequestBrowserSignInCode mints a short-lived, single-use browser sign-in code from the
 // orchestrator so the CLI can open the dashboard signed in without exposing ORCHESTRATOR_AUTH_TOKEN.
 func RequestBrowserSignInCode(orchestratorURL, authToken string) (string, error) {

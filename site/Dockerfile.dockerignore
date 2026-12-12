@@ -1,0 +1,12 @@
+.git
+**/node_modules
+**/bin
+**/obj
+**/.env
+**/*.local
+site/dist
+site/docs
+site/public
+site/.vitepress/cache
+src/fleet-dashboard/dist
+**/test-results

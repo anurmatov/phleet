@@ -470,13 +470,26 @@ export interface MemoryStatsResponse {
   entries: MemoryReadStatsDto[]
 }
 
+// The fields marked optional are absent from an orchestrator older than #681.
 export interface ScheduleSummary {
   scheduleId: string
   namespace: string
   workflowType: string | null
   cronExpression: string | null
+  cronExpressions?: string[]
+  intervals?: string[]
+  timeZone?: string
   paused: boolean
   memo: string | null
+  owner?: string | null
+  nextRunTime?: string | null
+  lastRunTime?: string | null
+}
+
+export interface ScheduleRecentAction {
+  scheduledAt: string
+  startedAt: string
+  workflowId: string | null
 }
 
 export interface ScheduleDetail extends ScheduleSummary {
@@ -484,6 +497,17 @@ export interface ScheduleDetail extends ScheduleSummary {
   lastRunTime: string | null
   lastRunWorkflowId: string | null
   input: unknown
+  inputError?: string | null
+  taskQueue?: string | null
+  recurring?: boolean
+  limitedActions?: boolean
+  remainingActions?: number | null
+  overlapPolicy?: string | null
+  numActions?: number
+  createdAt?: string | null
+  lastUpdatedAt?: string | null
+  nextRunTimes?: string[]
+  recentActions?: ScheduleRecentAction[]
 }
 export type ReprovisionAllState = 'idle' | 'confirming' | 'running' | 'success' | 'error'
 

@@ -678,19 +678,7 @@ public sealed class TemporalClientRegistry(
 
         var results = new List<object>();
         await foreach (var s in client.ListSchedulesAsync().WithCancellation(ct))
-        {
-            var spec   = s.Schedule?.Spec;
-            var action = s.Schedule?.Action as Temporalio.Client.Schedules.ScheduleListActionStartWorkflow;
-            results.Add(new
-            {
-                scheduleId     = s.Id,
-                @namespace,
-                workflowType   = action?.Workflow,
-                cronExpression = spec?.CronExpressions.FirstOrDefault(),
-                paused         = s.Schedule?.State?.Paused ?? false,
-                memo           = s.Schedule?.State?.Note
-            });
-        }
+            results.Add(await ScheduleView.SummaryAsync(@namespace, s));
         return results;
     }
 
@@ -703,26 +691,8 @@ public sealed class TemporalClientRegistry(
         if (client is null)
             throw new InvalidOperationException($"No Temporal client for namespace '{@namespace}'");
 
-        var handle = client.GetScheduleHandle(scheduleId);
-        var desc   = await handle.DescribeAsync();
-
-        var action     = desc.Schedule.Action as Temporalio.Client.Schedules.ScheduleActionStartWorkflow;
-        var spec       = desc.Schedule.Spec;
-        var lastAction = desc.Info?.RecentActions?.LastOrDefault();
-
-        return new
-        {
-            scheduleId        = desc.Id,
-            @namespace,
-            workflowType      = action?.Workflow,
-            cronExpression    = spec?.CronExpressions.FirstOrDefault(),
-            paused            = desc.Schedule.State?.Paused ?? false,
-            memo              = desc.Schedule.State?.Note,
-            nextRunTime       = desc.Info?.NextActionTimes?.FirstOrDefault(),
-            lastRunTime       = lastAction?.ScheduledAt,
-            lastRunWorkflowId = (lastAction?.Action as Temporalio.Client.Schedules.ScheduleActionExecutionStartWorkflow)?.WorkflowId,
-            input             = action?.Args.FirstOrDefault()
-        };
+        var desc = await client.GetScheduleHandle(scheduleId).DescribeAsync();
+        return await ScheduleView.DetailAsync(@namespace, desc);
     }
 
     /// <summary>

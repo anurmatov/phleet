@@ -14,6 +14,11 @@ export function PhaseChip({ phase }: { phase: string | null | undefined }) {
   return <span className={`pill phase-chip phase-${color}`}>{label}</span>
 }
 
+export function AutonomousBadge({ autonomous }: { autonomous?: boolean }) {
+  if (!autonomous) return null
+  return <span className="pill wf-autonomous-badge" title="Running in autonomous mode">autonomous</span>
+}
+
 export function WorkflowRefs({ wf }: { wf: WorkflowSummary }) {
   // A link inside a row that is itself pressable must not also open the row.
   const stop = (e: React.MouseEvent) => e.stopPropagation()

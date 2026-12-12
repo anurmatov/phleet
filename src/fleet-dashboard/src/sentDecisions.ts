@@ -11,6 +11,7 @@ import type { WorkflowSummary } from './types'
 export interface SentDecision {
   runId: string
   phase: string | null
+  autonomous: boolean
   /** The label of the button that was sent, e.g. "Approve". */
   label: string
 }
@@ -21,7 +22,7 @@ export type SentDecisions = Readonly<Record<string, SentDecision>>
 function keyOf(wf: WorkflowSummary): string { return `${wf.namespace}/${wf.workflowId}` }
 
 export function withDecision(sent: SentDecisions, wf: WorkflowSummary, label: string): SentDecisions {
-  return { ...sent, [keyOf(wf)]: { runId: wf.runId, phase: wf.phase, label } }
+  return { ...sent, [keyOf(wf)]: { runId: wf.runId, phase: wf.phase, autonomous: Boolean(wf.autonomous), label } }
 }
 
 export function withoutDecision(sent: SentDecisions, wf: WorkflowSummary): SentDecisions {
@@ -34,15 +35,23 @@ export function withoutDecision(sent: SentDecisions, wf: WorkflowSummary): SentD
 /** The label of the decision sent for this run's current phase, or null when none was. */
 export function sentDecision(sent: SentDecisions, wf: WorkflowSummary): string | null {
   const entry = sent[keyOf(wf)]
-  return entry && entry.runId === wf.runId && entry.phase === wf.phase ? entry.label : null
+  return entry
+    && entry.runId === wf.runId
+    && entry.phase === wf.phase
+    && entry.autonomous === Boolean(wf.autonomous)
+    ? entry.label
+    : null
 }
 
-/** Drops the decisions whose run left that phase, was replaced, stopped, or left the list. */
+/** Drops the decisions whose run left that phase, switched autonomous mode, was replaced, stopped, or left the list. */
 export function pruneDecisions(sent: SentDecisions, current: WorkflowSummary[]): SentDecisions {
   const running = new Map(current.filter(wf => wf.status === 'Running').map(wf => [keyOf(wf), wf]))
   const kept = Object.entries(sent).filter(([key, entry]) => {
     const wf = running.get(key)
-    return wf !== undefined && wf.runId === entry.runId && wf.phase === entry.phase
+    return wf !== undefined
+      && wf.runId === entry.runId
+      && wf.phase === entry.phase
+      && Boolean(wf.autonomous) === entry.autonomous
   })
   return kept.length === Object.keys(sent).length ? sent : Object.fromEntries(kept)
 }

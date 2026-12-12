@@ -64,6 +64,19 @@ public class UniversalWorkflow
     internal const string CrossNamespaceIdPatchId = "uwe-cross-namespace-id-v1";
 
     /// <summary>
+    /// Patch id gating the <c>Autonomous</c> search attribute upsert (#684). Consulted only when a
+    /// run enters autonomous mode (either at start with <c>Autonomous: true</c> or on a
+    /// <c>go-autonomous</c> signal), so non-autonomous runs record no marker and keep their exact
+    /// history, while pre-#684 autonomous histories replay cleanly without emitting a new command.
+    /// </summary>
+    internal const string AutonomousSearchAttributePatchId = "uwe-autonomous-search-attr-v1";
+
+    /// <summary>
+    /// Keyword search attribute set to <c>"true"</c> when a workflow is running in autonomous mode (#684).
+    /// </summary>
+    internal const string AutonomousAttribute = "Autonomous";
+
+    /// <summary>
     /// Separates a step's name from its branch position in a task id. Chosen because it is a URL
     /// unreserved character — the id travels in the cancel route, escaped twice — and because the
     /// position after it is digits and dots only, so the id splits back at the LAST separator
@@ -183,6 +196,7 @@ public class UniversalWorkflow
     /// unpredictable point in history (#280 D-3, MUST NOT 13).
     /// </summary>
     private bool _signalBufferEnabled;
+    private bool _autonomousAttrUpserted;
 
     [WorkflowRun]
     public async Task<object?> RunAsync(IRawValue[] args)
@@ -243,6 +257,11 @@ public class UniversalWorkflow
         //    command sequence exactly; a new execution gets the fix (#280 D-3).
         _signalBufferEnabled = Workflow.Patched(SignalBufferPatchId);
 
+        // Expose autonomous mode via a replay-safe search attribute for dashboard visibility (#684).
+        // Consulted only when autonomous mode is active so non-autonomous runs record no extra marker.
+        if (_autonomousMode && !_autonomousAttrUpserted && Workflow.Patched(AutonomousSearchAttributePatchId))
+            UpsertAutonomousAttribute();
+
         // 6. Execute the step tree
         await ExecuteStepAsync(definition.Root);
 
@@ -299,6 +318,9 @@ public class UniversalWorkflow
         _autonomousMode = true;
         if (_variables.TryGetValue("workflow", out var wfObj) && wfObj is Dictionary<string, object?> wfDict)
             wfDict["autonomous"] = "true";
+
+        if (!_autonomousAttrUpserted && Workflow.Patched(AutonomousSearchAttributePatchId))
+            UpsertAutonomousAttribute();
 
         Workflow.Logger.LogInformation(
             "Autonomous mode enabled on workflow {WorkflowId}", Workflow.Info.WorkflowId);
@@ -1668,6 +1690,20 @@ public class UniversalWorkflow
     {
         Workflow.UpsertTypedSearchAttributes(
             SearchAttributeKey.CreateKeyword("Phase").ValueSet(phase));
+    }
+
+    private void UpsertAutonomousAttribute()
+    {
+        _autonomousAttrUpserted = true;
+        try
+        {
+            Workflow.UpsertTypedSearchAttributes(
+                SearchAttributeKey.CreateKeyword(AutonomousAttribute).ValueSet("true"));
+        }
+        catch
+        {
+            // Non-fatal, like Phase and GateVisit upserts.
+        }
     }
 
     private static void UpsertGateVisitAttribute(string visitId) =>

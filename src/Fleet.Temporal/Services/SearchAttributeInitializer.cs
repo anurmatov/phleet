@@ -40,6 +40,7 @@ public sealed class SearchAttributeInitializer(
             ["ReviewScrub"] = IndexedValueType.Keyword,   // #436
             ["GateRef"]     = IndexedValueType.Keyword,
             ["Acceptance"]  = IndexedValueType.Keyword,
+            ["Autonomous"]  = IndexedValueType.Keyword,
         };
 
     public async Task StartAsync(CancellationToken cancellationToken)

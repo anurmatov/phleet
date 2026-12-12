@@ -8,7 +8,7 @@ import { PHASE_LABELS } from '../constants'
 import { arrangeRuns } from '../workflowTree'
 import WorkflowHistoryPanel from './WorkflowHistoryPanel'
 import Icon from './Icon'
-import { PhaseChip, RunElbow, RunOwner, WorkflowRefs, nestedRow, shortWorkflowId } from './WorkflowBits'
+import { AutonomousBadge, PhaseChip, RunElbow, RunOwner, WorkflowRefs, nestedRow, shortWorkflowId } from './WorkflowBits'
 import DecisionSent from './DecisionSent'
 
 type CompletedStatusFilter = 'all' | 'failed' | 'completed' | 'canceled' | 'terminated'
@@ -237,6 +237,7 @@ export default function WorkflowsView({
                       {wf.workflowType}
                     </span>
                     <PhaseChip phase={wf.phase} />
+                    <AutonomousBadge autonomous={wf.autonomous} />
                     <span className="pill wf-ns-badge">{wf.namespace}</span>
                     <WorkflowRefs wf={wf} />
                     <span className="wf-age">{heartbeatAge(wf.startTime)}</span>
@@ -288,7 +289,8 @@ export default function WorkflowsView({
             const ws = wfActionState(wf)
             const wfMsg = wfActionMsg[wfKey(wf)] ?? ''
             const sentLabel = decisionSent(wf)
-            const wfClass = wfStatusClass(wf, [])
+            const sigDefs = sentLabel === null ? getSignalDefs(wf) : []
+            const wfClass = wfStatusClass(wf, sigDefs)
             const k = wfKey(wf)
             const menuOpen = wfMenuOpen[k] ?? false
             const nest = nestedRow(depth)
@@ -303,6 +305,7 @@ export default function WorkflowsView({
                 <div className="wf-meta">
                   <RunOwner elsewhere={elsewhere} />
                   <PhaseChip phase={wf.phase} />
+                  <AutonomousBadge autonomous={wf.autonomous} />
                   <span className="pill wf-ns-badge">{wf.namespace}</span>
                   {wf.taskQueue && wf.taskQueue !== wf.namespace && <span className="pill wf-queue">{wf.taskQueue}</span>}
                   {agentByWorkflow[wf.workflowId] && (
@@ -319,6 +322,16 @@ export default function WorkflowsView({
                     : shortId}
                 </div>
                 <div className="wf-actions">
+                  {sentLabel === null && sigDefs.length > 0 && (
+                    <SignalButtons
+                      wf={wf}
+                      sigDefs={sigDefs}
+                      signalStates={signalStates}
+                      signalMsg={signalMsg}
+                      signalKey={signalKey}
+                      onSignalBtnClick={handleSignalBtnClick}
+                    />
+                  )}
                   {sentLabel !== null && <DecisionSent label={sentLabel} onSendAgain={() => sendAgain(wf)} />}
                   {ws === 'idle' && (
                     <div className="wf-secondary-actions wf-actions-desktop">
@@ -399,6 +412,7 @@ export default function WorkflowsView({
                   <div className="wf-type">{wf.workflowType}</div>
                   <div className="wf-meta">
                     <span className={`pill wf-status-badge wf-status-${statusCls}`}>{statusCls}</span>
+                    <AutonomousBadge autonomous={wf.autonomous} />
                     <span className="pill wf-ns">{wf.namespace}</span>
                     <WorkflowRefs wf={wf} />
                     <span className="wf-age">

@@ -204,7 +204,7 @@ public sealed class PushEventDetector(TimeSpan agentDownGrace, OperatorStops sto
     {
         if (run.Status != "Running" || string.IsNullOrEmpty(run.Phase)) yield break;
         foreach (var signal in SignalRegistry.Get(run.WorkflowType) ?? [])
-            if (signal.ValidPhases is not null && signal.ValidPhases.Contains(run.Phase, StringComparer.Ordinal))
+            if (signal.IsHumanGate && signal.ValidPhases is not null && signal.ValidPhases.Contains(run.Phase, StringComparer.Ordinal))
                 yield return signal;
     }
 }

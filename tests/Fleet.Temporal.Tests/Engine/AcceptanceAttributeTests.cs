@@ -29,7 +29,7 @@ public class AcceptanceAttributeTests
     {
         Assert.Equal(new[] {"IssueNumber","PositionId","PrNumber"},
             SearchAttributeTypeRegistry.GetNames().Where(n => SearchAttributeTypeRegistry.GetType(n)==SearchAttributeTypeRegistry.AttributeType.Int).Order().ToArray());
-        Assert.Equal(new[] {"Acceptance","DocPrs","GateRef","GateVisit","Phase","Repo","ReviewDate","ReviewRef","ReviewScrub"},
+        Assert.Equal(new[] {"Acceptance","Autonomous","DocPrs","GateRef","GateVisit","Phase","Repo","ReviewDate","ReviewRef","ReviewScrub"},
             SearchAttributeTypeRegistry.GetNames().Where(n => SearchAttributeTypeRegistry.GetType(n)==SearchAttributeTypeRegistry.AttributeType.Keyword).Order().ToArray());
         Assert.Equal(SearchAttributeTypeRegistry.GetNames().Order(),SearchAttributeInitializer.RequiredAttributes.Keys.Order());
         foreach (var name in SearchAttributeTypeRegistry.GetNames())

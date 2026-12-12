@@ -11,15 +11,10 @@
 /* ── Brand ───────────────────────────────────────────────────────────────── */
 
 .brand-mark {
+  display: block;
   width: 22px;
   height: 22px;
   flex-shrink: 0;
-  border-radius: 7px;
-  background:
-    radial-gradient(circle at 30% 28%, var(--on-accent) 0 2.2px, transparent 2.6px),
-    radial-gradient(circle at 30% 72%, var(--on-accent) 0 2.2px, transparent 2.6px),
-    radial-gradient(circle at 72% 50%, var(--on-accent) 0 3px, transparent 3.4px),
-    var(--accent);
 }
 .brand-name {
   font-size: var(--fs-xl);

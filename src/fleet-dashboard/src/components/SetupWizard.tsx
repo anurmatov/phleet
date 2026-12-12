@@ -17,6 +17,7 @@ import {
 } from '../setupWizard'
 import type { AgentState, CodexLocalServer } from '../types'
 import { apiFetch, apiGet, errorMessage } from '../utils'
+import BrandMark from './BrandMark'
 import Icon from './Icon'
 import { ConnectGitHubModal, ConnectTelegramModal } from './SetupBanner'
 
@@ -182,8 +183,8 @@ export default function SetupWizard({
       <div className="wizard-card">
         <div className="wizard-header">
           <div className="wizard-brand">
-            <span className="brand-mark" aria-hidden="true" />
-            <span className="wizard-brand-name">fleet</span>
+            <BrandMark />
+            <span className="wizard-brand-name">phleet</span>
           </div>
           <button type="button" className="wizard-skip-link" onClick={onSkip}>
             Skip to dashboard →

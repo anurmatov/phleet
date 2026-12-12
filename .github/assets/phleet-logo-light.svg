@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 212 56" width="424" height="112" role="img" aria-labelledby="title">
+  <title id="title">phleet</title>
+  <!-- Mark: three agents flowing into one lead (64-unit grid, scaled to the wordmark). -->
+  <g transform="scale(.875)">
+    <path d="M10 14C23 14 23 28 36 28M10 50C23 50 23 36 36 36M10 32H36" fill="none" stroke="#0b0d10" stroke-width="4"/>
+    <path d="M34 32H54" fill="none" stroke="#0b0d10" stroke-width="12" stroke-linecap="round"/>
+    <circle cx="10" cy="14" r="6.5" fill="#0b0d10"/>
+    <circle cx="10" cy="32" r="6.5" fill="#0b0d10"/>
+    <circle cx="10" cy="50" r="6.5" fill="#0b0d10"/>
+  </g>
+  <!-- Wordmark: geometric lowercase "phleet" drawn as strokes (x-height 16-40, baseline 40). -->
+  <g transform="translate(70 0)" fill="none" stroke="#0b0d10" stroke-width="6">
+    <path d="M3 16V50"/>
+    <circle cx="12" cy="28" r="9"/>
+    <path d="M31 6V40M31 28A9 9 0 0 1 49 28V40"/>
+    <path d="M59 6V40"/>
+    <path d="M69 28H87A9 9 0 1 0 84.89 33.79"/>
+    <path d="M97 28H115A9 9 0 1 0 112.89 33.79"/>
+    <path d="M127 9V31A6 6 0 0 0 133 37H138M121 19H137"/>
+  </g>
+</svg>

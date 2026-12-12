@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ActiveView, ReprovisionAllState, WsStatus } from '../types'
 import { NAV_GROUPS } from '../navigation'
+import BrandMark from './BrandMark'
 import Icon, { type IconName } from './Icon'
 import SessionChoice from './SessionChoice'
 
@@ -85,8 +86,8 @@ export default function Sidenav({
 
       <nav className={`sidenav${navOpen ? ' sidenav-open' : ''}`} aria-label="Pages">
         <div className="sidenav-brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <span className="brand-name">fleet</span>
+          <BrandMark />
+          <span className="brand-name">phleet</span>
           <button className="icon-btn sidenav-close" onClick={onNavClose} aria-label="Close" title="Close">
             <Icon name="close" />
           </button>

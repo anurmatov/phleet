@@ -19,6 +19,13 @@ public sealed class PromptBuilder(
     internal const string BaseDirectoryName = "_base";
 
     /// <summary>
+    /// Combined UTF-8 byte ceiling for inlining multiple project contexts directly into the system
+    /// prompt. Multi-project agents with file-read tools whose assigned contexts exceed this get a
+    /// compact index pointing to each mounted <c>context.md</c> instead.
+    /// </summary>
+    internal const int InlineProjectContextsMaxBytes = 8_192;
+
+    /// <summary>
     /// Root the generated <c>roles/</c> and <c>projects/</c> trees are read from. Overridable for
     /// tests only — production always reads the files the orchestrator wrote beside the binary.
     /// </summary>
@@ -49,22 +56,59 @@ public sealed class PromptBuilder(
             }
         }
 
-        // Load project context
+        // Load project contexts. Inline when there is only one project, the combined size fits
+        // comfortably in the prompt, or the agent cannot read files on demand; otherwise emit a
+        // compact index pointing to each mounted context.md so multi-project agents do not carry
+        // tens of kilobytes of unrelated project dumps on every turn.
+        var projectFiles = new List<(string Name, string Path, string Content, int Bytes)>();
         foreach (var project in _config.Projects)
         {
             var projectPath = Path.Combine(ContentRoot, "projects", project, "context.md");
-            if (File.Exists(projectPath))
+            if (!File.Exists(projectPath))
+                continue;
+            var content = File.ReadAllText(projectPath);
+            projectFiles.Add((project, projectPath, content, Encoding.UTF8.GetByteCount(content)));
+        }
+
+        if (projectFiles.Count > 0)
+        {
+            var totalBytes = projectFiles.Sum(p => p.Bytes);
+            var inlineAll = projectFiles.Count == 1
+                || totalBytes <= InlineProjectContextsMaxBytes
+                || !CanReadProjectFiles();
+
+            if (inlineAll)
             {
-                sb.AppendLine($"## Project Context: {project}");
+                foreach (var (name, _, content, _) in projectFiles)
+                {
+                    sb.AppendLine($"## Project Context: {name}");
+                    sb.AppendLine();
+                    sb.AppendLine(content);
+                    sb.AppendLine();
+                }
+            }
+            else
+            {
+                sb.AppendLine("## Assigned Projects");
                 sb.AppendLine();
-                sb.AppendLine(File.ReadAllText(projectPath));
+                sb.AppendLine("Each assigned project's context is mounted read-only below. Read the relevant file before acting on a project (do not guess host IPs, deploy rules, or invariants):");
+                sb.AppendLine();
+                foreach (var (name, path, content, _) in projectFiles)
+                {
+                    var summary = ExtractSummaryLine(name, content);
+                    sb.AppendLine(string.IsNullOrEmpty(summary)
+                        ? $"- `{name}` -> `{path}`"
+                        : $"- `{name}` — {summary} -> `{path}`");
+                }
                 sb.AppendLine();
             }
         }
 
         // Inject memory instructions based on agent's tool access
-        var hasMemoryStore = _config.AllowedTools.Any(t => t.Contains("memory_store"));
-        var hasAnyMemoryTools = _config.AllowedTools.Any(t => t.Contains("memory_"));
+        var hasMemoryStore = _config.AllowedTools.Any(t =>
+            t.EndsWith("__memory_store", StringComparison.Ordinal) || t == "memory_store");
+        var hasAnyMemoryTools = _config.AllowedTools.Any(t =>
+            t.Contains("__memory_", StringComparison.Ordinal) || t.StartsWith("memory_", StringComparison.Ordinal));
 
         if (hasMemoryStore)
         {
@@ -89,53 +133,27 @@ public sealed class PromptBuilder(
             // Read-only memory access
             sb.AppendLine("## Memory Access (Read-Only)");
             sb.AppendLine();
-            sb.AppendLine("You have **read-only** access to the shared memory system. You can search,");
-            sb.AppendLine("list, and read memories, but you CANNOT store, update, or delete them.");
-            sb.AppendLine();
             if (_config.Projects.Count == 1)
             {
                 sb.AppendLine($"Your project is **{_config.Projects[0]}**.");
                 sb.AppendLine($"- When calling `memory_search` or `memory_list`, set `project` to `{_config.Projects[0]}` unless explicitly asked to search across all projects.");
-                sb.AppendLine();
             }
             else if (_config.Projects.Count > 1)
             {
                 sb.AppendLine($"Your projects are **{string.Join(", ", _config.Projects)}**.");
                 sb.AppendLine($"- When calling `memory_search` or `memory_list`, do not auto-scope to a single project — search across all projects unless the task specifies otherwise.");
-                sb.AppendLine();
             }
-            sb.AppendLine("If you discover knowledge worth persisting (decisions, lessons learned,");
-            sb.AppendLine("architecture notes, incident postmortems), output a structured block for the");
-            sb.AppendLine("CEO to relay to the co-CTO:");
-            sb.AppendLine();
-            sb.AppendLine("```");
-            sb.AppendLine("MEMORY_REQUEST");
-            sb.AppendLine($"From: {_config.Name}");
-            sb.AppendLine("Action: store | update | delete");
-            sb.AppendLine("Title: <descriptive, searchable title>");
-            sb.AppendLine($"Project: {(_config.Projects.Count == 0 ? "<project>" : _config.Projects[0])}");
-            sb.AppendLine("Content:");
-            sb.AppendLine("<structured content>");
-            sb.AppendLine("```");
+
+            var hasRequestStore = _config.AllowedTools.Any(t =>
+                t.EndsWith("__request_memory_store", StringComparison.Ordinal) || t == "request_memory_store");
+            sb.AppendLine(hasRequestStore
+                ? "- You have read-only memory access; to persist durable knowledge, call `request_memory_store`."
+                : "- You have read-only memory access; to persist durable knowledge, ask the CTO via `notify_cto`.");
         }
 
         if (hasAnyMemoryTools)
         {
-            sb.AppendLine();
-            sb.AppendLine("## Session Start: Knowledge Loading");
-            sb.AppendLine();
-            sb.AppendLine("At the beginning of every session, search memory for relevant context,");
-            sb.AppendLine("recent decisions, and open questions before starting work on the task.");
-            sb.AppendLine("When memory returns runbooks or procedures, read them fully and follow");
-            sb.AppendLine("the exact commands and paths — do not rely on assumptions or defaults.");
-            sb.AppendLine();
-            sb.AppendLine("## Following Related Memory Links");
-            sb.AppendLine();
-            sb.AppendLine("Memories may contain a `## Related` section at the bottom with links to");
-            sb.AppendLine("other memories (memory ID + title). When you read a memory and it has");
-            sb.AppendLine("related links, check them with `memory_get` if they look relevant to your");
-            sb.AppendLine("current task. This helps you discover runbooks, context, and decisions");
-            sb.AppendLine("that search alone might miss.");
+            sb.AppendLine("- Search memory when working on an unfamiliar area or checking prior decisions/runbooks, and follow relevant `## Related` links with `memory_get`.");
         }
 
         // Provisioned bot agents carry the state. Legacy bot agents have only the token.
@@ -184,6 +202,31 @@ public sealed class PromptBuilder(
         }
 
         return sb.ToString();
+    }
+
+    private bool CanReadProjectFiles() =>
+        _config.AllowedTools.Any(t =>
+            string.Equals(t, "Read", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(t, "Bash", StringComparison.OrdinalIgnoreCase));
+
+    internal static string ExtractSummaryLine(string projectName, string content)
+    {
+        foreach (var rawLine in content.Split('\n'))
+        {
+            var line = rawLine.Trim().TrimStart('#').Trim();
+            if (line.Length == 0 || line.StartsWith("<!--", StringComparison.Ordinal))
+                continue;
+            if (line.StartsWith(projectName, StringComparison.OrdinalIgnoreCase))
+            {
+                var rest = line[projectName.Length..].TrimStart();
+                if (rest.Length == 0)
+                    return string.Empty;
+                if (rest[0] is '—' or '–' or '-' or ':')
+                    line = rest[1..].TrimStart();
+            }
+            return line.Length <= 140 ? line : line[..137] + "...";
+        }
+        return string.Empty;
     }
 
     internal static string ReplyLookupBlock(string? state)

@@ -21,7 +21,7 @@ public static class DbSeeder
         TemporalClientRegistry? temporal = null,
         string? projectsDir = null,
         string? outputStylesDir = null,
-        int projectContextLimitBytes = PromptSizePolicy.DefaultLimitBytes)
+        int projectContextLimitBytes = PromptSizePolicy.DefaultProjectContextLimitBytes)
     {
         // Existing schemas have agents from the first migration. Check before any migration
         // removes the legacy column, so refusal leaves the previous image's schema intact.

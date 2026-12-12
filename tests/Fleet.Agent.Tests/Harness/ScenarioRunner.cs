@@ -330,22 +330,46 @@ internal static class ScenarioRunner
 
             case CapabilityMatrix.Gemini:
             {
-                await using var executor = ProviderFrameReplay.CreateGeminiExecutor();
+                // #673: the steer is a second session/prompt on the session.
+                var workDir = Directory.CreateTempSubdirectory("gemini-acp-stand-in-");
+                try
+                {
+                    await using var executor = ProviderFrameReplay.CreateGeminiAcpExecutor(
+                        workDir.FullName, holdFirstPrompt: !afterFinalAnswer);
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(15));
 
-                // Absence, asserted structurally AND behaviourally. GeminiExecutor declares no
-                // TryInjectMessageAsync at all — the call below binds to the INTERFACE DEFAULT,
-                // which is why the refusal is Unsupported rather than NoActiveTurn: there is
-                // nothing to steer, ever. Adding an override turns this red.
-                Assert.Null(typeof(GeminiExecutor).GetMethod(
-                    nameof(IAgentExecutor.TryInjectMessageAsync),
-                    System.Reflection.BindingFlags.Public
-                    | System.Reflection.BindingFlags.NonPublic
-                    | System.Reflection.BindingFlags.Instance
-                    | System.Reflection.BindingFlags.DeclaredOnly));
+                    if (afterFinalAnswer)
+                    {
+                        // The turn's session/prompt result closes it to injection: a real frame
+                        // causes the refusal.
+                        MidTurnInjectionResult? refused = null;
+                        await foreach (var ev in executor.ExecuteAsync("synthetic task", ct: deadline.Token))
+                        {
+                            if (ev.FinalResult is not null)
+                                refused = await executor.TryInjectMessageAsync("steer", ct: deadline.Token);
+                        }
+                        return (MatrixCells.Frames(["session/prompt"]), refused!.Status);
+                    }
 
-                var result = await ((IAgentExecutor)executor).TryInjectMessageAsync("steer", ct: ct);
-                Assert.Equal(MidTurnInjectionStatus.Unsupported, result.Status);
-                return (MatrixCells.Empty, result.Status);
+                    var toolRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var turn = Task.Run(async () =>
+                    {
+                        await foreach (var ev in executor.ExecuteAsync("synthetic task", ct: deadline.Token))
+                        {
+                            if (ev.EventType == "tool_use")
+                                toolRunning.TrySetResult();
+                        }
+                    }, deadline.Token);
+                    await toolRunning.Task.WaitAsync(deadline.Token);
+                    var result = await executor.TryInjectMessageAsync("steer", ct: deadline.Token);
+                    await turn;
+                    return (MatrixCells.Frames(["session/prompt"]), result.Status);
+                }
+                finally
+                {
+                    try { workDir.Delete(recursive: true); } catch { }
+                }
             }
 
             default:

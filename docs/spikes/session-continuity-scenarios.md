@@ -42,8 +42,8 @@ frame → `AgentProgress` → `ConversationEvent`. Results are in
 |---|---|---|---|---|---|
 | S1 | Ordinary turn: start → tool → final | L1+L2 | `ExecuteAsync` via stand-in process + event channel | `StreamTurnForTests` + notification channel | `MapEvent` + accumulator; start/terminal **inferred** |
 | S2 | Tool-only turn, no assistant text | L1+L2 | same | same | same; terminal **inferred** |
-| S3 | Same-chat steer while turn running | L1+L2 | `TryInjectMessageAsync` over the stdin seam | `WaitAndCompleteNextPendingSteerForTests` | **unsupported** — no injection primitive |
-| S4 | Steer after final-answer commitment | L1+L2 | `TurnCommittedToFinalAnswerForTests` | `TurnHasFinalAnswerPhaseForTests` | **unsupported** (as S3) |
+| S3 | Same-chat steer while turn running | L1+L2 | `TryInjectMessageAsync` over the stdin seam | `WaitAndCompleteNextPendingSteerForTests` | `TryInjectMessageAsync` against a scripted ACP stand-in (#673) |
+| S4 | Steer after final-answer commitment | L1+L2 | `TurnCommittedToFinalAnswerForTests` | `TurnHasFinalAnswerPhaseForTests` | the turn's `session/prompt` result (#673) |
 | S5 | Queued coalescing, 2..10 parts | **L2 only** | `ScriptedExecutor` — **inferred** | ” | ” |
 | S6 | 11th part (`MaxParts` = 10) | **L2 only** | `ScriptedExecutor` — **inferred** | ” | ” |
 | S9 | Executor failure surfaced mid-turn | L1+L2 | `result` with `is_error` | `turn/completed` with `status: failed` | non-zero `ExitCode` branch — **inferred** |

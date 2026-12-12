@@ -275,6 +275,75 @@ internal static class ProviderFrameReplay
     }
 
     /// <summary>
+    /// A <see cref="GeminiExecutor"/> on a scripted ACP stand-in in <paramref name="workDir"/> (#673).
+    /// It answers the handshake; with <paramref name="holdFirstPrompt"/> it holds the first
+    /// <c>session/prompt</c> behind a running tool call and, when the next prompt arrives, resolves
+    /// the held one with <c>end_turn</c> as <c>agy acp</c> does. Every other prompt is answered at once.
+    /// </summary>
+    public static GeminiExecutor CreateGeminiAcpExecutor(string workDir, bool holdFirstPrompt)
+    {
+        var script = Path.Combine(workDir, "acp_stand_in.py");
+        File.WriteAllText(script, """
+            import json, sys
+            hold = sys.argv[1] == "1"
+            held = None
+            def send(o):
+                sys.stdout.write(json.dumps(o) + "\n")
+                sys.stdout.flush()
+            def update(u):
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s_1", "update": u}})
+            for raw in sys.stdin:
+                if not raw.strip():
+                    continue
+                msg = json.loads(raw)
+                method, rid = msg.get("method"), msg.get("id")
+                if method == "initialize":
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                elif method == "session/new":
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "s_1"}})
+                elif method == "session/set_config_option":
+                    send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                elif method == "session/prompt":
+                    if hold:
+                        hold, held = False, rid
+                        update({"sessionUpdate": "tool_call", "toolCallId": "tc_1", "name": "read_file", "status": "in_progress"})
+                        continue
+                    if held is not None:
+                        send({"jsonrpc": "2.0", "id": held, "result": {"stopReason": "end_turn"}})
+                        held = None
+                    update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Synthetic answer A."}})
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+            """);
+
+        var options = Options.Create(new AgentOptions
+        {
+            Name = "agent-a",
+            Role = "test",
+            WorkDir = workDir,
+            Provider = "gemini",
+            Model = "gemini-4-neon-high",
+        });
+        return new GeminiExecutor(
+            options, new PromptBuilder(options, NullLogger<PromptBuilder>.Instance),
+            NullLogger<GeminiExecutor>.Instance,
+            _ =>
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo("python3")
+                {
+                    WorkingDirectory = workDir,
+                    RedirectStandardInput = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    UseShellExecute = false,
+                };
+                psi.ArgumentList.Add("-u");
+                psi.ArgumentList.Add(script);
+                psi.ArgumentList.Add(holdFirstPrompt ? "1" : "0");
+                return System.Diagnostics.Process.Start(psi);
+            });
+    }
+
+    /// <summary>
     /// The turn-start marker Gemini synthesises inline in <c>ExecuteAsync</c> on the first
     /// parseable line. Reproduced here — faithfully, and labelled — because no seam exposes it.
     /// Every row built on it is <c>inferred</c>.

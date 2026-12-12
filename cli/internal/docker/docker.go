@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -136,6 +138,31 @@ func (c *Client) composeBaseArgs(project string, profileArgs []string) []string 
 func (c *Client) ComposeOutput(stateDir, project string, profileArgs []string, subArgs ...string) (string, error) {
 	args := append(c.composeBaseArgs(project, profileArgs), subArgs...)
 	return c.Runner.Output(stateDir, args...)
+}
+
+// PublishedLoopbackPort is the host port where the project's running service publishes
+// containerPort, reachable on this host's loopback (a 127.0.0.1 or wildcard binding). An error
+// means the service is not running, does not publish the port, or publishes it only on another
+// address: then no local port belongs to this deployment's service.
+func (c *Client) PublishedLoopbackPort(stateDir, project, service, containerPort string) (string, error) {
+	out, err := c.ComposeOutput(stateDir, project, nil, "port", service, containerPort)
+	if err != nil {
+		return "", fmt.Errorf("%s is not running: %w", service, err)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		host, port, splitErr := net.SplitHostPort(strings.TrimSpace(line))
+		if splitErr != nil {
+			continue
+		}
+		if n, convErr := strconv.Atoi(port); convErr != nil || n <= 0 || n > 65535 {
+			continue
+		}
+		switch host {
+		case "127.0.0.1", "0.0.0.0", "::":
+			return port, nil
+		}
+	}
+	return "", fmt.Errorf("%s does not publish port %s on this host's loopback", service, containerPort)
 }
 
 // ComposeRun runs a `docker compose` subcommand streaming stdout/stderr.

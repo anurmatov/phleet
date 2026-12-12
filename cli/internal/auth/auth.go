@@ -3,6 +3,7 @@ package auth
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,6 +17,10 @@ import (
 	"github.com/anurmatov/phleet/cli/internal/creds"
 	"github.com/anurmatov/phleet/cli/internal/docker"
 )
+
+// ErrBrowserCodesUnsupported is returned when the running orchestrator does not implement
+// POST /api/auth/browser-codes (HTTP 404), allowing the CLI to fall back to the plain URL.
+var ErrBrowserCodesUnsupported = errors.New("orchestrator does not support one-time browser sign-in codes")
 
 // LoginSpec describes the containerized login invocation for one provider.
 type LoginSpec struct {
@@ -186,4 +191,47 @@ func RegisterRefreshSchedule(orchestratorURL, authToken string, p creds.Provider
 		return false, nil
 	}
 	return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+}
+
+// RequestBrowserSignInCode mints a short-lived, single-use browser sign-in code from the
+// orchestrator so the CLI can open the dashboard signed in without exposing ORCHESTRATOR_AUTH_TOKEN.
+func RequestBrowserSignInCode(orchestratorURL, authToken string) (string, error) {
+	req, err := http.NewRequest(
+		http.MethodPost,
+		strings.TrimRight(orchestratorURL, "/")+"/api/auth/browser-codes",
+		bytes.NewReader([]byte("{}")),
+	)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+authToken)
+	}
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return "", ErrBrowserCodesUnsupported
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	var payload struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&payload); err != nil {
+		return "", fmt.Errorf("invalid browser-codes response: %w", err)
+	}
+	code := strings.TrimSpace(payload.Code)
+	if code == "" {
+		return "", errors.New("orchestrator returned an empty browser sign-in code")
+	}
+	return code, nil
 }

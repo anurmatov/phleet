@@ -56,6 +56,23 @@ export function signInProblem(httpStatus: number): string {
 }
 
 /**
+ * Extracts a one-time CLI sign-in code from a URL fragment (`#signin=<code>`).
+ * Leaves normal view hashes (`#agents`, `#chat/agent1`) and malformed values untouched.
+ */
+export function extractSignInCode(hash: string): string | null {
+  const match = /^#signin=([A-Za-z0-9_-]{16,128})$/.exec(hash.trim())
+  return match ? match[1] : null
+}
+
+/** Why a one-time `#signin=` link was refused. */
+export function signInCodeProblem(httpStatus: number): string {
+  if (httpStatus === 401) {
+    return 'That sign-in link has expired or was already used. Run phleet open for a fresh link, or paste ORCHESTRATOR_AUTH_TOKEN below.'
+  }
+  return signInProblem(httpStatus)
+}
+
+/**
  * A name for this browser in the Devices list, from its user agent: "Chrome on macOS".
  * A convenience only — the person can change it before signing in, and nothing is decided by it.
  */

@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/anurmatov/phleet/cli/internal/qdrant"
 )
 
 func TestCleanEnvStripsDeploymentOverrides(t *testing.T) {
@@ -58,6 +60,48 @@ func (f *fakeRunner) Run(_ string, _, _ io.Writer, args ...string) error {
 func (f *fakeRunner) RunInteractive(_ string, args ...string) error {
 	f.calls = append(f.calls, strings.Join(args, " "))
 	return nil
+}
+
+func TestCheckQdrantUpgradeProbesVolumeWithoutContainer(t *testing.T) {
+	const container = `container inspect qdrant --format {{ index .Config.Labels "org.opencontainers.image.version" }}`
+	const probe = "run --rm --pull=never --network=none --mount type=volume,source=fleet_qdrant_data,target=/probe,readonly,volume-nocopy --entrypoint /bin/sh qdrant/qdrant:v1.20.0 -c ls -A /probe"
+	for _, tt := range []struct {
+		name   string
+		output string
+		err    error
+		want   qdrant.ObservationKind
+	}{
+		{name: "empty", want: qdrant.ObservedFresh},
+		{name: "hidden entry", output: ".initialized\n", want: qdrant.ObservedVolume},
+		{name: "whitespace entry", output: " \n", want: qdrant.ObservedVolume},
+		{name: "probe failure", err: errors.New("image not available"), want: qdrant.ObservedVolume},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &fakeRunner{
+				outputs: map[string]string{
+					"compose -p fleet -f docker-compose.yml --env-file .env config --images qdrant": "qdrant/qdrant:v1.20.0\n",
+					probe: tt.output,
+				},
+				errs: map[string]error{container: errors.New("no such container"), probe: tt.err},
+			}
+			c := &Client{Runner: r}
+			if got := c.ObserveQdrant("fleet", "v1.20.0"); got.Kind != tt.want {
+				t.Fatalf("observation = %v, want %v", got, tt.want)
+			}
+			r.calls = nil
+			err := c.CheckQdrantUpgrade("/tmp/state", "fleet", nil)
+			if tt.want == qdrant.ObservedFresh {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "storage exists") {
+				t.Fatalf("expected unverified storage refusal, got %v", err)
+			}
+			if len(r.calls) != 4 || r.calls[3] != probe {
+				t.Fatalf("expected read-only, no-pull probe after inspections, got %q", r.calls)
+			}
+		})
+	}
 }
 
 func TestPullMissingImagesSkipsCachedAndPullsMissing(t *testing.T) {

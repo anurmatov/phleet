@@ -8,10 +8,11 @@ namespace Fleet.Agent.Services;
 
 /// <summary>
 /// Shared service that builds the system prompt from role files and project contexts.
-/// Injected by both ClaudeExecutor and CodexExecutor so both providers use identical prompts.
+/// Shared by the executors; project file references require a known file-read capability.
 /// </summary>
 public sealed class PromptBuilder(
-    IOptions<AgentOptions> config, ILogger<PromptBuilder> logger, IOptions<TelegramOptions>? telegram = null)
+    IOptions<AgentOptions> config, ILogger<PromptBuilder> logger, IOptions<TelegramOptions>? telegram = null,
+    AgentHarness? harness = null)
 {
     private readonly AgentOptions _config = config.Value;
 
@@ -204,10 +205,42 @@ public sealed class PromptBuilder(
         return sb.ToString();
     }
 
-    private bool CanReadProjectFiles() =>
-        _config.AllowedTools.Any(t =>
-            string.Equals(t, "Read", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(t, "Bash", StringComparison.OrdinalIgnoreCase));
+    private bool CanReadProjectFiles()
+    {
+        // Read the executor's effective plan, not AllowedTools (pre-approved tools, not a
+        // capability list). For other providers or an unknown plan, keep the contexts inline.
+        if (harness?.Plan is not { Provider: AgentProviders.Claude, ClaudeArgs: { } args })
+            return false;
+
+        string[] available = ["Read", "Bash"]; // Both are built in when --tools is absent.
+        string[] denied = [];
+        for (var i = 0; i < args.Count; i++)
+        {
+            var flag = args[i];
+            switch (flag)
+            {
+                case HarnessExtra.ToolsFlag:
+                case HarnessExtra.DisallowedToolsFlag:
+                    if (++i == args.Count) return false;
+                    var names = args[i].Split([',', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+                    // Scoped or otherwise unfamiliar permission rules are not proof of access.
+                    if (names.Any(n => n.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-')))
+                        return false;
+                    if (flag == HarnessExtra.ToolsFlag) available = names;
+                    else denied = names;
+                    break;
+                case HarnessExtra.StrictMcpConfigFlag:
+                case HarnessExtra.ExcludeDynamicSectionsFlag:
+                case HarnessExtra.DisableSlashCommandsFlag:
+                    break;
+                default:
+                    return false; // Arbitrary pass-through flags can change the tool policy.
+            }
+        }
+
+        return available.Any(t => t is "Read" or "Bash" &&
+            !denied.Contains(t, StringComparer.OrdinalIgnoreCase));
+    }
 
     internal static string ExtractSummaryLine(string projectName, string content)
     {

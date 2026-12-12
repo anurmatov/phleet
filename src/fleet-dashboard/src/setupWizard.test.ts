@@ -1,7 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import {
   buildFirstAgentRequest,
+  CLOUD_PROVIDERS,
   connectedCloudProviders,
   defaultWizardProvider,
   launchFirstAgent,
@@ -181,4 +186,33 @@ test('launch requires the Co-CTO template and sends instructions with create', a
     return new Response(JSON.stringify({ agentName: 'cto', message: 'The container could not start.' }), { status: 207 })
   }, built)
   assert.deepEqual(result, { agentName: 'cto', bootError: 'The container could not start.' })
+})
+
+test('credential copy updates the mounted file in place and keeps mode 0600', t => {
+  const root = mkdtempSync(join(tmpdir(), 'wizard credentials '))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const paths = {
+    claude: '.claude/.credentials.json',
+    codex: '.codex/auth.json',
+    gemini: '.gemini/antigravity-cli/antigravity-oauth-token',
+  }
+  for (const provider of CLOUD_PROVIDERS) {
+    const source = join(root, paths[provider.id])
+    mkdirSync(dirname(source), { recursive: true })
+    writeFileSync(source, '{"fixture":true}')
+    const dest = join(root, `.${provider.id}-credentials.json`)
+    writeFileSync(dest, '{}')
+    const inode = statSync(dest).ino
+    const mounted = openSync(dest, 'r')
+    try {
+      execFileSync('sh', ['-c', provider.credentialCopy], {
+        env: { ...process.env, HOME: root, FLEET_BASE_DIR: root },
+      })
+      assert.equal(statSync(dest).ino, inode, provider.id)
+      assert.equal(statSync(dest).mode & 0o777, 0o600, provider.id)
+      assert.equal(readFileSync(mounted, 'utf8'), '{"fixture":true}', provider.id)
+    } finally {
+      closeSync(mounted)
+    }
+  }
 })

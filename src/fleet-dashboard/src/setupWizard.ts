@@ -29,6 +29,11 @@ export type CloudProvider = 'claude' | 'codex' | 'gemini'
 export type WizardProviderChoice = CloudProvider | 'local'
 export type LocalHarness = 'claude' | 'codex'
 
+// Update the file already bind-mounted by the token refresher, rather than replacing it.
+function credentialCopy(provider: CloudProvider, source: string): string {
+  return `(umask 077 && dst="$FLEET_BASE_DIR/.${provider}-credentials.json" && touch "$dst" && chmod 600 "$dst" && cat < "$HOME/${source}" > "$dst")`
+}
+
 export const CLOUD_PROVIDERS: readonly {
   id: CloudProvider
   label: string
@@ -41,21 +46,21 @@ export const CLOUD_PROVIDERS: readonly {
     label: 'Claude (Anthropic)',
     subtitle: 'Claude Pro / Max subscription',
     authCommand: 'claude',
-    credentialCopy: 'install -m 600 "$HOME/.claude/.credentials.json" "$FLEET_BASE_DIR/.claude-credentials.json"',
+    credentialCopy: credentialCopy('claude', '.claude/.credentials.json'),
   },
   {
     id: 'codex',
     label: 'Codex (OpenAI)',
     subtitle: 'ChatGPT Plus / Pro subscription',
     authCommand: 'codex login',
-    credentialCopy: 'install -m 600 "$HOME/.codex/auth.json" "$FLEET_BASE_DIR/.codex-credentials.json"',
+    credentialCopy: credentialCopy('codex', '.codex/auth.json'),
   },
   {
     id: 'gemini',
     label: 'Gemini (Google)',
     subtitle: 'Google AI subscription via Antigravity CLI',
     authCommand: 'agy login --no-browser',
-    credentialCopy: 'install -m 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" "$FLEET_BASE_DIR/.gemini-credentials.json"',
+    credentialCopy: credentialCopy('gemini', '.gemini/antigravity-cli/antigravity-oauth-token'),
   },
 ]
 

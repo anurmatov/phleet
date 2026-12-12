@@ -741,7 +741,8 @@ configure_comms
 # the same argument list as Comms, so every lifecycle command below selects it.
 SHARE_STORE=$(share_record_store "$ENV_FILE" "$COMPOSE_PROJECT") \
   || { fail 'Share store not decided; nothing was started. Fix Docker access, or set FLEET_SHARE_STORE=minio|seaweedfs in .env.'; exit 1; }
-share_ensure_signing_key "$ENV_FILE" "$SHARE_STORE"
+share_ensure_signing_key "$ENV_FILE" "$SHARE_STORE" \
+  || { fail 'No share store signing key; nothing was started.'; exit 1; }
 COMMS_PROFILE_ARGS+=(--profile "share-$SHARE_STORE")
 echo "Share store: $SHARE_STORE"
 

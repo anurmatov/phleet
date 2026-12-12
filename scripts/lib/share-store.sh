@@ -22,16 +22,23 @@ share_record_store() {
       "${project}_minio_data" >&2
     return 1
   fi
-  if printf '%s\n' "$volumes" | grep -qxF "${project}_minio_data"; then store=minio; else store=seaweedfs; fi
+  # A here-string, not a pipe: under pipefail, grep -q closing early on a long list would fail the
+  # writer and read as "no MinIO volume".
+  if grep -qxF "${project}_minio_data" <<< "$volumes"; then store=minio; else store=seaweedfs; fi
   comms_env_set "$file" FLEET_SHARE_STORE "$store" >&2 || return 1
   printf '%s\n' "$store"
 }
 
 # The SeaweedFS store's signing key, generated once. A recorded key is never replaced.
 share_ensure_signing_key() {
-  local file="$1" store="$2"
+  local file="$1" store="$2" key
   [[ "$store" == seaweedfs && -z "$(_comms_env_get "$file" FLEET_SHARE_SEAWEEDFS_SIGNING_KEY)" ]] || return 0
-  comms_env_set "$file" FLEET_SHARE_SEAWEEDFS_SIGNING_KEY "$(openssl rand -hex 32)" || return 1
+  # Checked before anything is written: a failed or empty generator must not record a blank key.
+  if ! key=$(openssl rand -hex 32) || [[ ! "$key" =~ ^[0-9a-f]{64}$ ]]; then
+    printf 'Could not generate FLEET_SHARE_SEAWEEDFS_SIGNING_KEY; nothing was written.\n' >&2
+    return 1
+  fi
+  comms_env_set "$file" FLEET_SHARE_SEAWEEDFS_SIGNING_KEY "$key" || return 1
   printf 'Generated FLEET_SHARE_SEAWEEDFS_SIGNING_KEY\n'
 }
 

@@ -31,6 +31,15 @@ trap 'rm -rf "$DIR"' EXIT
   [[ "$(share_record_store "$env" fleet)" == minio ]]
   echo 'PASS the MinIO volume records minio, once'
 
+  # A match early in a list longer than a pipe buffer: grep -q stops reading at once.
+  printf 'FLEET_BASE_DIR=/x\n' > "$env"
+  VOLUMES="fleet_minio_data"$'\n'"$(printf 'unrelated_volume_%05d\n' {1..20000})"
+  (( ${#VOLUMES} > 65536 ))
+  [[ "$(share_record_store "$env" fleet)" == minio ]]
+  grep -qx 'FLEET_SHARE_STORE=minio' "$env"
+  VOLUMES=''
+  echo 'PASS an early match in a long volume list records minio'
+
   printf 'FLEET_BASE_DIR=/x\n' > "$env"; cp "$env" "$DIR/lib.before"
   rc=0; LS_FAILS=true share_record_store "$env" fleet > "$DIR/lib.out" 2> "$DIR/lib.err" || rc=$?
   [[ "$rc" == 1 && ! -s "$DIR/lib.out" ]]
@@ -54,6 +63,17 @@ trap 'rm -rf "$DIR"' EXIT
   share_ensure_signing_key "$env" seaweedfs > "$DIR/lib.out"
   [[ "$(_comms_env_get "$env" FLEET_SHARE_SEAWEEDFS_SIGNING_KEY)" == "$key" && ! -s "$DIR/lib.out" ]]
   echo 'PASS the signing key is generated once, for seaweedfs only'
+
+  # A generator that fails, or answers nothing usable, writes no key.
+  for generator in 'return 1' 'return 0' 'printf short'; do
+    eval "openssl() { $generator; }"
+    printf 'FLEET_SHARE_STORE=seaweedfs\n' > "$env"; cp "$env" "$DIR/lib.before"
+    rc=0; share_ensure_signing_key "$env" seaweedfs > /dev/null 2> "$DIR/lib.err" || rc=$?
+    [[ "$rc" == 1 ]]; cmp "$env" "$DIR/lib.before"
+    grep -q 'Could not generate FLEET_SHARE_SEAWEEDFS_SIGNING_KEY' "$DIR/lib.err"
+  done
+  unset -f openssl
+  echo 'PASS a failed key generator writes no key'
 
   printf 'FLEET_BASE_DIR=/x\n' > "$env"; cp "$env" "$DIR/lib.before"
   [[ "$(COMMS_DRY_RUN=true share_record_store "$env" fleet 2>/dev/null)" == seaweedfs ]]
@@ -163,6 +183,20 @@ VOLUMES='' upgrade
 grep -q 'invalid FLEET_SHARE_STORE=s3' "$DIR/output"
 ! grep -Eq "$LIFECYCLE" "$CALLS"
 echo 'PASS an invalid FLEET_SHARE_STORE stops upgrade before any change'
+
+# The key generator fails: no key, nothing stopped.
+fixture
+# Only `openssl rand` fails: the identity key check before it uses openssl too.
+printf '#!/usr/bin/env bash\n[[ "$1" != rand ]] || exit 1\nexec %q "$@"\n' "$(command -v openssl)" > "$DIR/bin/openssl"
+chmod +x "$DIR/bin/openssl"
+VOLUMES='' upgrade
+rm "$DIR/bin/openssl"
+[[ "$RC" == 1 ]]
+grep -q 'Could not generate FLEET_SHARE_SEAWEEDFS_SIGNING_KEY' "$DIR/output"
+grep -q 'No share store signing key; nothing was stopped' "$DIR/output"
+! grep -q '^FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=' "$ENV"
+! grep -Eq "$LIFECYCLE" "$CALLS"
+echo 'PASS a failed key generator stops upgrade before any lifecycle change'
 
 # No MinIO volume: SeaweedFS, its key, and its pinned image pulled before the stop.
 fixture

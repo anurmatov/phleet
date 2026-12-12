@@ -140,3 +140,72 @@ func TestMaterializeBuildModeUsesLocalFleetTags(t *testing.T) {
 		t.Fatal("expected local fleet:agent in build mode")
 	}
 }
+
+func TestUpgradePreservesPasswordsAndMigratesOnlyAbsentProfiles(t *testing.T) {
+	dir := t.TempDir()
+	e, err := envfile.Load(filepath.Join(dir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"FLEET_MYSQL_ROOT_PASSWORD":       "changeme",
+		"FLEET_MYSQL_PASSWORD":            "fleetpass",
+		"FLEET_COMMS_MYSQL_ROOT_PASSWORD": "changeme",
+		"FLEET_AGENT_IDENTITY_KEY":        strings.Repeat("A", 43),
+		"FLEET_COMMS_JOURNAL_KEY":         strings.Repeat("B", 43),
+		"FLEET_COMMS_ENABLED":             "true",
+		"TELEGRAM_CTO_BOT_TOKEN":          "fixture-a",
+		"TELEGRAM_NOTIFIER_BOT_TOKEN":     "fixture-b",
+	} {
+		if err := e.Set(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := BootstrapEnv(e, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if e.Get("FLEET_MYSQL_ROOT_PASSWORD") != "changeme" || e.Get("FLEET_MYSQL_PASSWORD") != "fleetpass" ||
+		e.Get("FLEET_COMMS_MYSQL_ROOT_PASSWORD") != "changeme" || e.Get("FLEET_COMMS_JOURNAL_KEY") != strings.Repeat("B", 43) {
+		t.Fatal("upgrade changed existing secrets")
+	}
+	if got := e.Get("FLEET_PROFILES"); got != "voice,browser,temporal-ui,telegram" {
+		t.Fatalf("unexpected profiles: %q", got)
+	}
+	if err := e.Set("FLEET_PROFILES", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := BootstrapEnv(e, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Get("FLEET_PROFILES"); got != "" {
+		t.Fatal("operator's empty profile list was overwritten")
+	}
+}
+
+func TestUpgradeRefusesMissingOrInvalidSigningKeys(t *testing.T) {
+	dir := t.TempDir()
+	for _, key := range []string{"FLEET_AGENT_IDENTITY_KEY", "FLEET_COMMS_JOURNAL_KEY"} {
+		for _, bad := range []string{"", "not-a-valid-key"} {
+			e, err := envfile.Load(filepath.Join(dir, ".env"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, value := range map[string]string{
+				"FLEET_AGENT_IDENTITY_KEY": strings.Repeat("A", 43),
+				"FLEET_COMMS_JOURNAL_KEY":  strings.Repeat("A", 43),
+				"FLEET_COMMS_ENABLED":      "true",
+			} {
+				if err := e.Set(name, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.Set(key, bad); err != nil {
+				t.Fatal(err)
+			}
+			err = BootstrapEnv(e, dir, false)
+			if err == nil || !strings.Contains(err.Error(), key) || e.Get(key) != bad {
+				t.Fatalf("invalid %s not refused", key)
+			}
+		}
+	}
+}

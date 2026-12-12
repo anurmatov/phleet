@@ -160,7 +160,8 @@ jobs:
           archive="phleet-$TAG.tar.gz"
           git archive --format=tar HEAD | gzip -n > "$archive"
           cp cli-dist/phleet-* .
-          sha256sum "$archive" phleet-* > SHA256SUMS
+          assets=("$archive" phleet-{linux,darwin,windows}-*)
+          sha256sum "${assets[@]}" > SHA256SUMS
           python3 scripts/release-notes.py "$TAG" > release-notes.md
 
           : > image-digests.txt
@@ -187,7 +188,7 @@ jobs:
           fi
           # The release first: :latest moves only once the installer can select this version.
           gh release create "$TAG" --verify-tag "${flags[@]}" --title "$TAG" --notes-file release-notes.md \
-            "$archive" phleet-* SHA256SUMS image-digests.txt
+            "${assets[@]}" SHA256SUMS image-digests.txt
 
   # Separate so a failed promotion can be re-run alone ("Re-run failed jobs") without rebuilding or
   # republishing: it moves :latest to the digests the published release records, and only while

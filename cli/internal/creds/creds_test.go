@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -72,5 +73,33 @@ func TestEnsurePlaceholders(t *testing.T) {
 		if info.IsDir() {
 			t.Fatalf("expected file, got dir for %s", p)
 		}
+	}
+}
+
+func TestExistingCredentialWriteKeepsInodeAndMakesFilePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permissions")
+	}
+	path := filepath.Join(t.TempDir(), "fixture")
+	if err := os.WriteFile(path, []byte("EXAMPLE=fixture\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = WriteCredentialFile(path, []byte("updated"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || after.Mode().Perm() != 0o600 {
+		t.Fatalf("file replaced or too permissive: %v", after.Mode().Perm())
 	}
 }

@@ -193,6 +193,9 @@ func (f *File) Save(path string) error {
 	_, statErr := os.Stat(path)
 	if statErr == nil {
 		// Truncate & overwrite in place to preserve existing inode for bind mounts.
+		if err := os.Chmod(path, 0o600); err != nil {
+			return err
+		}
 		fp, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			return err

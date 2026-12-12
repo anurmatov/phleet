@@ -1,6 +1,7 @@
 package state
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io/fs"
 	"os"
@@ -160,9 +161,37 @@ func extractDeployAssets(stateDir string) error {
 	})
 }
 
+// Matches the signing services: comma-separated unpadded base64url keys, at least 32 bytes each.
+func validSigningKeys(value string) bool {
+	found := false
+	for _, entry := range strings.Split(value, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		key, err := base64.RawURLEncoding.DecodeString(entry)
+		if err != nil || strings.ContainsAny(entry, "\r\n") || len(key) < 32 {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // BootstrapEnv ensures every required core secret and safe default exists in env.
 // On a fresh install (isFresh == true), enables built-in Web Chat (Fleet.Comms) by default.
 func BootstrapEnv(env *envfile.File, stateDir string, isFresh bool) error {
+	commsEnabled := strings.EqualFold(env.Unquoted("FLEET_COMMS_ENABLED"), "true")
+	if !isFresh {
+		for _, key := range []string{"FLEET_AGENT_IDENTITY_KEY", "FLEET_COMMS_JOURNAL_KEY"} {
+			if key == "FLEET_COMMS_JOURNAL_KEY" && !commsEnabled {
+				continue
+			}
+			if !validSigningKeys(env.Unquoted(key)) {
+				return fmt.Errorf("%s is missing or invalid; restore the existing signing key before upgrading", key)
+			}
+		}
+	}
 	if err := env.Set("FLEET_BASE_DIR", stateDir); err != nil {
 		return err
 	}
@@ -176,37 +205,40 @@ func BootstrapEnv(env *envfile.File, stateDir string, isFresh bool) error {
 		return err
 	}
 
-	// Database & Orchestrator tokens
-	for _, key := range []string{"FLEET_MYSQL_ROOT_PASSWORD", "FLEET_MYSQL_PASSWORD"} {
-		if !env.IsConfigured(key) {
-			pw, err := envfile.RandomHex(20)
+	if isFresh {
+		// Database & Orchestrator tokens
+		for _, key := range []string{"FLEET_MYSQL_ROOT_PASSWORD", "FLEET_MYSQL_PASSWORD"} {
+			if !env.IsConfigured(key) {
+				pw, err := envfile.RandomHex(20)
+				if err != nil {
+					return err
+				}
+				if err := env.Set(key, pw); err != nil {
+					return err
+				}
+			}
+		}
+		for _, key := range []string{"ORCHESTRATOR_AUTH_TOKEN", "ORCHESTRATOR_CONFIG_TOKEN"} {
+			if !env.IsConfigured(key) {
+				tok, err := envfile.RandomHex(32)
+				if err != nil {
+					return err
+				}
+				if err := env.Set(key, tok); err != nil {
+					return err
+				}
+			}
+		}
+		if !env.IsConfigured("FLEET_AGENT_IDENTITY_KEY") {
+			key, err := envfile.RandomBase64URL(48)
 			if err != nil {
 				return err
 			}
-			if err := env.Set(key, pw); err != nil {
+			if err := env.Set("FLEET_AGENT_IDENTITY_KEY", key); err != nil {
 				return err
 			}
 		}
-	}
-	for _, key := range []string{"ORCHESTRATOR_AUTH_TOKEN", "ORCHESTRATOR_CONFIG_TOKEN"} {
-		if !env.IsConfigured(key) {
-			tok, err := envfile.RandomHex(32)
-			if err != nil {
-				return err
-			}
-			if err := env.Set(key, tok); err != nil {
-				return err
-			}
-		}
-	}
-	if !env.IsConfigured("FLEET_AGENT_IDENTITY_KEY") {
-		key, err := envfile.RandomBase64URL(48)
-		if err != nil {
-			return err
-		}
-		if err := env.Set("FLEET_AGENT_IDENTITY_KEY", key); err != nil {
-			return err
-		}
+
 	}
 
 	// Safe opt-in feature flags default off on both fresh installs and upgrades.
@@ -235,16 +267,22 @@ func BootstrapEnv(env *envfile.File, stateDir string, isFresh bool) error {
 		if err := profiles.Enable(env, "comms"); err != nil {
 			return err
 		}
-	} else if strings.EqualFold(env.Unquoted("FLEET_COMMS_ENABLED"), "true") {
+	} else if isFresh && commsEnabled {
 		if err := profiles.EnsureCommsKeys(env); err != nil {
 			return err
 		}
 	}
 
-	// Existing upgrades that already had Telegram tokens configured keep the telegram profile on.
-	if !isFresh && !env.Has("FLEET_PROFILES") &&
-		env.IsConfigured("TELEGRAM_CTO_BOT_TOKEN") && env.IsConfigured("TELEGRAM_NOTIFIER_BOT_TOKEN") {
-		if err := profiles.Enable(env, "telegram"); err != nil {
+	// Legacy Compose ran these services by default. Preserve an explicitly saved list.
+	if !env.Has("FLEET_PROFILES") {
+		selected := ""
+		if !isFresh {
+			selected = "voice,browser,temporal-ui"
+			if env.IsConfigured("TELEGRAM_CTO_BOT_TOKEN") && env.IsConfigured("TELEGRAM_NOTIFIER_BOT_TOKEN") {
+				selected += ",telegram"
+			}
+		}
+		if err := env.Set("FLEET_PROFILES", selected); err != nil {
 			return err
 		}
 	}

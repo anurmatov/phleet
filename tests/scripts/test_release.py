@@ -103,6 +103,26 @@ esac
                 self.assertFalse((self.install_dir / "phleet").exists())
 
 
+class ReleaseAssets(unittest.TestCase):
+    def test_published_asset_names_are_unique(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        expansion = next(line.strip() for line in workflow.splitlines()
+                         if line.lstrip().startswith("assets=("))
+        with tempfile.TemporaryDirectory() as directory:
+            archive = f"phleet-{TAG}.tar.gz"
+            expected = [archive, "phleet-linux-amd64", "phleet-darwin-arm64", "phleet-windows-amd64.exe"]
+            for name in expected:
+                (Path(directory) / name).touch()
+            names = subprocess.check_output(
+                ["bash", "-c", expansion + '\nprintf "%s\\n" "${assets[@]}"'],
+                cwd=directory, env={**os.environ, "archive": archive}, text=True,
+            ).splitlines()
+            self.assertCountEqual(names, expected)
+            self.assertEqual(len(names), len(set(names)))
+        self.assertIn('sha256sum "${assets[@]}" > SHA256SUMS', workflow)
+        self.assertIn('"${assets[@]}" SHA256SUMS image-digests.txt', workflow)
+
+
 class ReleaseNotes(unittest.TestCase):
     def test_groups_tagged_conventional_commits_and_excludes_other_history(self):
         with tempfile.TemporaryDirectory() as directory:

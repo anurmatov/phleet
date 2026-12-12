@@ -3,6 +3,7 @@ package envfile
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -85,5 +86,40 @@ func TestRandomHelpers(t *testing.T) {
 	b, err := RandomBase64URL(48)
 	if err != nil || len(b) != 64 || strings.Contains(b, "=") {
 		t.Fatalf("RandomBase64URL(48) = %q, %v", b, err)
+	}
+}
+
+func TestExistingEnvWriteKeepsInodeAndMakesFilePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permissions")
+	}
+	path := filepath.Join(t.TempDir(), "fixture")
+	if err := os.WriteFile(path, []byte("EXAMPLE=fixture\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Set("EXAMPLE", "updated"); err != nil {
+		t.Fatal(err)
+	}
+	err = env.Save(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || after.Mode().Perm() != 0o600 {
+		t.Fatalf("file replaced or too permissive: %v", after.Mode().Perm())
 	}
 }

@@ -13,13 +13,15 @@ import (
 )
 
 type mockRunner struct {
-	calls     []string
-	failPull  string
-	qdrantVer string
-	hasQdrant bool
-	volumes   string
-	volErr    error
-	hasMinio  bool
+	calls             []string
+	failPull          string
+	qdrantVer         string
+	qdrantVolume      bool
+	checkMemoryAssets func(string) error
+	hasQdrant         bool
+	volumes           string
+	volErr            error
+	hasMinio          bool
 }
 
 func (m *mockRunner) Output(_ string, args ...string) (string, error) {
@@ -42,7 +44,15 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 		}
 		return "", errors.New("no such container")
 	case strings.HasPrefix(cmd, "volume inspect "):
+		if m.qdrantVolume {
+			return "fleet_qdrant_data", nil
+		}
 		return "", errors.New("no such volume")
+	case strings.Contains(cmd, "config --services"):
+		if strings.Contains(cmd, "--profile *") || strings.Contains(cmd, "--profile voice") {
+			return "qdrant\nfleet-whisper\n", nil
+		}
+		return "qdrant\n", nil
 	case cmd == "image inspect minio/minio" || cmd == "image inspect minio/mc":
 		if m.hasMinio {
 			return "sha256:minio", nil
@@ -59,9 +69,15 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 	}
 }
 
-func (m *mockRunner) Run(_ string, _, _ io.Writer, args ...string) error {
+func (m *mockRunner) Run(dir string, _, _ io.Writer, args ...string) error {
 	cmd := strings.Join(args, " ")
 	m.calls = append(m.calls, cmd)
+	if strings.HasSuffix(cmd, " down") {
+		m.hasQdrant = false
+	}
+	if strings.Contains(cmd, "-t fleet:memory") && m.checkMemoryAssets != nil {
+		return m.checkMemoryAssets(dir)
+	}
 	if len(args) >= 2 && args[0] == "pull" && args[1] == m.failPull {
 		return errors.New("simulated registry outage")
 	}
@@ -85,9 +101,6 @@ func newTestApp(t *testing.T, r *mockRunner) (*App, *bytes.Buffer, *bytes.Buffer
 		Stderr:  &errBuf,
 		Cwd:     cwd,
 		HomeDir: home,
-		LatestRelease: func() (string, error) {
-			return "v0.1.0", nil
-		},
 	}, &out, &errBuf
 }
 
@@ -165,6 +178,7 @@ func TestUpgradePullsBeforeDownAndRollsBackOnPullFailure(t *testing.T) {
 	composePath := filepath.Join(stateDir, "docker-compose.yml")
 	beforeCompose, _ := os.ReadFile(composePath)
 
+	a.Version = "v0.1.1" // run the target release's binary and embedded assets
 	// Failed pull must leave running stack untouched and restore docker-compose.yml.
 	r.calls = nil
 	r.failPull = "ghcr.io/anurmatov/phleet-agent:v0.1.1"
@@ -188,7 +202,7 @@ func TestUpgradePullsBeforeDownAndRollsBackOnPullFailure(t *testing.T) {
 	}
 	joined = strings.Join(r.calls, "\n")
 	pullIdx := strings.Index(joined, "pull ghcr.io/anurmatov/phleet-agent:v0.1.1")
-	downIdx := strings.Index(joined, " down")
+	downIdx := strings.Index(joined, "--profile * down")
 	if pullIdx < 0 || downIdx < 0 || pullIdx > downIdx {
 		t.Fatalf("expected pull before down, calls:\n%s", joined)
 	}
@@ -203,6 +217,7 @@ func TestUpgradeRefusesUnsafeQdrantJumpBeforeStoppingStack(t *testing.T) {
 
 	r.calls = nil
 	r.hasQdrant = true
+	a.Version = "v0.1.1"
 	r.qdrantVer = "v1.18.0" // >1 minor jump to v1.20.0
 	if code := a.Run([]string{"upgrade", "v0.1.1"}); code == 0 {
 		t.Fatal("expected Qdrant guard to refuse v1.18.0 -> v1.20.0")
@@ -231,5 +246,89 @@ func TestEnableDisableProfilePersistsAndShowsInStatus(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "voice") {
 		t.Fatalf("expected voice profile in status:\n%s", out.String())
+	}
+}
+
+func TestDownUpKeepsQdrantEvidenceAndStopsInactiveProfiles(t *testing.T) {
+	r := &mockRunner{hasQdrant: true, qdrantVer: "v1.20.0", qdrantVolume: true}
+	a, _, stderr := newTestApp(t, r)
+	for _, args := range [][]string{{"init", "--no-start"}, {"enable", "voice"}, {"disable", "voice"}, {"down"}, {"up"}} {
+		if a.Run(args) != 0 {
+			t.Fatalf("%v: %s", args, stderr.String())
+		}
+	}
+	calls := strings.Join(r.calls, "\n")
+	if !r.hasQdrant || !strings.Contains(calls, "--profile * stop") || strings.Contains(calls, " down") {
+		t.Fatal("down must leave the stopped Qdrant container as evidence")
+	}
+	remove, start := strings.Index(calls, "--profile * rm -s -f -- fleet-whisper"), strings.Index(calls, " up -d")
+	if remove < 0 || start < remove {
+		t.Fatal("up must remove the inactive service before starting active services")
+	}
+
+	r.calls = nil
+	r.hasQdrant = false
+	if a.Run([]string{"up"}) == 0 || !strings.Contains(stderr.String(), "storage exists") {
+		t.Fatal("volume without a known writer must still be refused")
+	}
+	if strings.Contains(strings.Join(r.calls, "\n"), " up -d") {
+		t.Fatal("unknown storage was started")
+	}
+}
+
+func TestUpgradeRefusesTargetWithMismatchedEmbeddedAssets(t *testing.T) {
+	r := &mockRunner{}
+	a, _, stderr := newTestApp(t, r)
+	if a.Run([]string{"init", "--no-start"}) != 0 {
+		t.Fatal(stderr.String())
+	}
+	p := filepath.Join(a.HomeDir, ".phleet", "docker-compose.yml")
+	before, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Run([]string{"upgrade", "--version", "v0.1.1"}) == 0 ||
+		!strings.Contains(stderr.String(), "install the v0.1.1 phleet binary first") {
+		t.Fatal(stderr.String())
+	}
+	after, err := os.ReadFile(p)
+	if err != nil || !bytes.Equal(before, after) || strings.Contains(strings.Join(r.calls, "\n"), " down") {
+		t.Fatal("mismatched target changed the deployment")
+	}
+}
+
+func TestLocalMemoryBuildPreparesONNXFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "scripts", "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	helper, err := os.ReadFile("../../../scripts/lib/release-images.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "scripts", "lib", "release-images.sh"), helper, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fakeDownload := `set -eu
+mkdir -p models/fleet-memory
+printf model > models/fleet-memory/all-MiniLM-L6-v2.onnx
+printf vocab > models/fleet-memory/all-MiniLM-L6-v2-vocab.txt
+`
+	if err := os.WriteFile(filepath.Join(dir, "scripts", "download-onnx-model.sh"), []byte(fakeDownload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	built := false
+	r := &mockRunner{checkMemoryAssets: func(src string) error {
+		built = true
+		for _, f := range []string{"all-MiniLM-L6-v2.onnx", "all-MiniLM-L6-v2-vocab.txt"} {
+			if _, err := os.Stat(filepath.Join(src, "models", "fleet-memory", f)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}}
+	a, _, _ := newTestApp(t, r)
+	if err := a.buildLocalImages(dir, nil); err != nil || !built {
+		t.Fatalf("memory build=%v err=%v", built, err)
 	}
 }

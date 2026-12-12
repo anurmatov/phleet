@@ -144,6 +144,34 @@ func (c *Client) ComposeRun(stateDir, project string, profileArgs []string, subA
 	return c.Runner.Run(stateDir, c.Stdout, c.Stderr, args...)
 }
 
+// RemoveInactiveServices stops and removes only services excluded by the selected
+// profiles. Compose rm without -v keeps every volume.
+func (c *Client) RemoveInactiveServices(stateDir, project string, profileArgs []string) error {
+	allProfiles := []string{"--profile", "*"}
+	all, err := c.ComposeOutput(stateDir, project, allProfiles, "config", "--services")
+	if err != nil {
+		return err
+	}
+	active, err := c.ComposeOutput(stateDir, project, profileArgs, "config", "--services")
+	if err != nil {
+		return err
+	}
+	enabled := make(map[string]bool)
+	for _, service := range strings.Fields(active) {
+		enabled[service] = true
+	}
+	remove := []string{"rm", "-s", "-f", "--"}
+	for _, service := range strings.Fields(all) {
+		if !enabled[service] {
+			remove = append(remove, service)
+		}
+	}
+	if len(remove) == 4 {
+		return nil
+	}
+	return c.ComposeRun(stateDir, project, allProfiles, remove...)
+}
+
 // ObserveQdrant inspects the host for a running/stopped qdrant container or its volume.
 func (c *Client) ObserveQdrant(project string) qdrant.Observation {
 	out, err := c.Runner.Output("", "container", "inspect", "qdrant",

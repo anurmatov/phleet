@@ -71,10 +71,12 @@ Agents share files, and `send_message` reads them, through an S3-compatible stor
 ## 6. Upgrade Phleet
 
 ```bash
-phleet upgrade                     # latest published stable release
-phleet upgrade v0.1.1              # select a specific release tag
+phleet upgrade                     # deploy the installed CLI version
+phleet upgrade v0.1.1              # requires the v0.1.1 CLI
 phleet upgrade --build             # rebuild from a local source checkout
 ```
+
+Install the CLI for your target release before upgrading. This keeps the embedded Compose and deploy scripts matched to the image tags. `phleet down` stops the stack without removing its containers or volumes, so Qdrant's version remains verifiable on the next start.
 
 `phleet upgrade` enforces Qdrant's one-minor-at-a-time rule and pulls/builds all required images **before** stopping the running stack, rolling back `docker-compose.yml` if any preflight or image pull fails. Existing agent containers are not recreated automatically; reprovision an agent in the dashboard to move it to the new agent image.
 

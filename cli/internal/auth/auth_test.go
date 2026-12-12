@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,5 +74,46 @@ func TestRegisterRefreshScheduleIdempotent(t *testing.T) {
 	created, err = RegisterRefreshSchedule(srv.URL, "tok123", creds.Gemini)
 	if err != nil || created {
 		t.Fatalf("second call should treat already exists as ok: created=%v err=%v", created, err)
+	}
+}
+
+func TestLoginArgsKeepsLinuxCredentialsOwnedByInvokingUser(t *testing.T) {
+	for _, provider := range creds.AllProviders {
+		spec, err := SpecFor(provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linux, rel := loginArgs(spec, "fleet:agent", "/fixture", "linux", 1234, 5678, false)
+		args := strings.Join(linux, " ")
+		if !strings.Contains(args, "--user 1234:5678 -e HOME=/tmp/phleet-auth --workdir /tmp/phleet-auth") ||
+			!strings.Contains(args, "-v /fixture:/tmp/phleet-auth") || rel != spec.HostRelPath {
+			t.Fatalf("%s has wrong Linux login arguments: %v (%s)", provider, linux, rel)
+		}
+		desktop, rel := loginArgs(spec, "fleet:agent", "/fixture", "darwin", 1234, 5678, false)
+		args = strings.Join(desktop, " ")
+		if strings.Contains(args, "--user") || !strings.Contains(args, "-v /fixture:"+spec.ContainerMount) || rel != spec.RelCredFile {
+			t.Fatalf("%s changed its Desktop login mounts: %v (%s)", provider, desktop, rel)
+		}
+		rootless, rel := loginArgs(spec, "fleet:agent", "/fixture", "linux", 1234, 5678, true)
+		if strings.Join(rootless, " ") != args || rel != spec.RelCredFile {
+			t.Fatalf("%s rootless login should keep the daemon's UID mapping: %v (%s)", provider, rootless, rel)
+		}
+	}
+}
+
+func TestExpiredAccessOnlyImportLeavesPreviousCredentials(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, creds.FileName(creds.Claude))
+	previous := []byte(`{"claudeAiOauth":{"refreshToken":"fixture"}}`)
+	if err := os.WriteFile(file, previous, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := storeValidated(dir, creds.Claude, []byte(`{"claudeAiOauth":{"accessToken":"fixture","expiresAt":1}}`))
+	if err == nil || !strings.Contains(err.Error(), "expired access token") {
+		t.Fatalf("expired token accepted: %v", err)
+	}
+	actual, err := os.ReadFile(file)
+	if err != nil || string(actual) != string(previous) {
+		t.Fatal("previous credentials changed")
 	}
 }

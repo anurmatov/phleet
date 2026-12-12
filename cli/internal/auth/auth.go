@@ -78,25 +78,37 @@ func LoginInContainer(dc *docker.Client, agentImage, stateDir string, p creds.Pr
 	defer os.RemoveAll(tmpDir)
 	_ = os.Chmod(tmpDir, 0o700)
 
-	args := []string{
-		"run", "-it", "--rm",
-		"-e", "BROWSER=false",
-		"-v", fmt.Sprintf("%s:%s", tmpDir, spec.ContainerMount),
-		"--entrypoint", "",
-		agentImage,
+	uid, gid := os.Getuid(), os.Getgid()
+	// Root inside a rootless daemon already maps to its invoking host user.
+	rootless := false
+	if runtime.GOOS == "linux" && uid != 0 {
+		options, err := dc.Runner.Output("", "info", "--format", "{{range .SecurityOptions}}{{println .}}{{end}}")
+		rootless = err == nil && strings.Contains(options, "name=rootless")
 	}
-	args = append(args, spec.Command...)
+	args, relFile := loginArgs(spec, agentImage, tmpDir, runtime.GOOS, uid, gid, rootless)
 
 	if err := dc.Runner.RunInteractive("", args...); err != nil {
 		return fmt.Errorf("%s login exited with error: %w", p, err)
 	}
 
-	raw, err := os.ReadFile(filepath.Join(tmpDir, spec.RelCredFile))
+	raw, err := os.ReadFile(filepath.Join(tmpDir, relFile))
 	if err != nil {
-		return fmt.Errorf("login finished, but %s was not created (%w)", spec.RelCredFile, err)
+		return fmt.Errorf("login finished, but %s was not created (%w)", relFile, err)
 	}
 
 	return storeValidated(stateDir, p, raw)
+}
+
+// On native Linux a rootful container writes with the host-visible UID/GID.
+func loginArgs(spec LoginSpec, image, dir, goos string, uid, gid int, rootless bool) ([]string, string) {
+	args := []string{"run", "-it", "--rm", "-e", "BROWSER=false"}
+	mount, credential := spec.ContainerMount, spec.RelCredFile
+	if goos == "linux" && uid != 0 && !rootless {
+		mount, credential = "/tmp/phleet-auth", spec.HostRelPath
+		args = append(args, "--user", fmt.Sprintf("%d:%d", uid, gid), "-e", "HOME="+mount, "--workdir", mount)
+	}
+	args = append(args, "-v", fmt.Sprintf("%s:%s", dir, mount), "--entrypoint", "", image)
+	return append(args, spec.Command...), credential
 }
 
 // CopyFromHost copies an existing host credential (or macOS keychain entry for Claude)
@@ -123,6 +135,9 @@ func CopyFromHost(homeDir, stateDir string, p creds.Provider) error {
 
 func storeValidated(stateDir string, p creds.Provider, raw []byte) error {
 	st := creds.InspectBytes(p, raw, time.Now().UTC())
+	if st.Expired {
+		return fmt.Errorf("credential file for %s contains an expired access token without a refresh token", p)
+	}
 	if !st.Connected {
 		return fmt.Errorf("credential file for %s did not contain a valid OAuth token payload", p)
 	}

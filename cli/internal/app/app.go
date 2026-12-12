@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,7 +28,6 @@ type App struct {
 	Cwd            string
 	HomeDir        string
 	EnvPhleetDir   string
-	LatestRelease  func() (string, error)
 	OrchestratorIP string // default "http://127.0.0.1:3600"
 }
 
@@ -47,7 +47,6 @@ func NewDefault(version string) *App {
 		Cwd:            cwd,
 		HomeDir:        home,
 		EnvPhleetDir:   os.Getenv("PHLEET_DIR"),
-		LatestRelease:  func() (string, error) { return release.FetchLatest("") },
 		OrchestratorIP: "http://127.0.0.1:3600",
 	}
 }
@@ -124,22 +123,23 @@ State directory:
 }
 
 func (a *App) resolveTag(explicit string, build bool) (string, error) {
+	tag := strings.TrimSpace(explicit)
 	if build {
+		if tag != "" {
+			return "", fmt.Errorf("--version cannot be combined with --build")
+		}
 		return "", nil
 	}
-	if strings.TrimSpace(explicit) != "" {
-		if !release.ValidTag(explicit) {
-			return "", fmt.Errorf("invalid Phleet release tag %q (expected vX.Y.Z)", explicit)
-		}
-		return explicit, nil
+	if tag == "" {
+		tag = a.Version
 	}
-	if release.ValidTag(a.Version) {
-		return a.Version, nil
+	if !release.ValidTag(tag) {
+		return "", fmt.Errorf("no matching release assets for tag %q; install the release's phleet binary or use --build", tag)
 	}
-	if a.LatestRelease != nil {
-		return a.LatestRelease()
+	if tag != a.Version {
+		return "", fmt.Errorf("phleet %s cannot deploy %s with its embedded assets; install the %s phleet binary first", a.Version, tag, tag)
 	}
-	return "v0.1.0", nil
+	return tag, nil
 }
 
 func (a *App) cmdInit(args []string) error {
@@ -276,11 +276,12 @@ func (a *App) cmdDown(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	stateDir, env, profs, err := a.loadInitialized(*dirFlag)
+	stateDir, env, _, err := a.loadInitialized(*dirFlag)
 	if err != nil {
 		return err
 	}
-	return a.Docker.ComposeRun(stateDir, state.ProjectName(env), profiles.ComposeArgs(profs), "down")
+	// Keep the stopped Qdrant container as evidence of the volume's last writer.
+	return a.Docker.ComposeRun(stateDir, state.ProjectName(env), []string{"--profile", "*"}, "stop")
 }
 
 func (a *App) cmdStatus(args []string) error {
@@ -606,7 +607,7 @@ func (a *App) cmdUpgrade(args []string) error {
 		return nil
 	}
 
-	if err := a.Docker.ComposeRun(stateDir, project, profileArgs, "down"); err != nil {
+	if err := a.Docker.ComposeRun(stateDir, project, []string{"--profile", "*"}, "down"); err != nil {
 		return err
 	}
 	if err := a.bringUp(stateDir, project, env, profs); err != nil {
@@ -618,6 +619,9 @@ func (a *App) cmdUpgrade(args []string) error {
 
 func (a *App) bringUp(stateDir, project string, env *envfile.File, profs []string) error {
 	profileArgs := profiles.ComposeArgs(profs)
+	if err := a.Docker.RemoveInactiveServices(stateDir, project, profileArgs); err != nil {
+		return err
+	}
 
 	// Apply Fleet.Comms migrations via one-shot DDL container before starting fleet-comms.
 	if contains(profs, "comms") && strings.TrimSpace(env.Unquoted("FLEET_COMMS_CONVERSATION_DB")) != "" {
@@ -667,6 +671,13 @@ func (a *App) buildLocalImages(sourceDir string, profs []string) error {
 	for _, t := range localBuildTargets {
 		if t.profile != "" && !contains(profs, t.profile) {
 			continue
+		}
+		if t.component == "memory" {
+			prepare := exec.Command("bash", "-c", `source scripts/lib/release-images.sh && phleet_model .`)
+			prepare.Dir, prepare.Stdout, prepare.Stderr = sourceDir, a.Stdout, a.Stderr
+			if err := prepare.Run(); err != nil {
+				return fmt.Errorf("preparing ONNX assets for fleet:memory: %w", err)
+			}
 		}
 		fmt.Fprintf(a.Stdout, "  Building fleet:%s...\n", t.component)
 		err := a.Docker.Runner.Run(sourceDir, a.Stdout, a.Stderr,

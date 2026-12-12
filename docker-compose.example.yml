@@ -435,7 +435,7 @@ services:
     container_name: fleet-playwright
     command: ["npx", "@playwright/mcp@0.0.70", "--port", "3200", "--host", "0.0.0.0", "--browser", "chromium", "--shared-browser-context", "--allowed-hosts", "*"]
     ports:
-      - "3200:3200"
+      - "${FLEET_INTERNAL_BIND_ADDRESS:-127.0.0.1}:3200:3200"
     mem_limit: 1g
     restart: unless-stopped
     healthcheck:

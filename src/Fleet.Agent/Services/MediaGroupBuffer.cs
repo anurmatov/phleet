@@ -52,37 +52,44 @@ internal sealed class MediaGroupBuffer
         Func<IncomingMessage, Task> flush)
     {
         var now = DateTimeOffset.UtcNow;
-        var state = _groups.GetOrAdd(groupKey, _ => new MediaGroupState(template, now));
-
         bool forceFlushNow;
         CancellationTokenSource? oldCts;
-        CancellationTokenSource? newCts = null;
+        CancellationToken debounce = default;
 
-        lock (state)
+        while (true)
         {
-            // Atomic: check AND add under the same lock — no race window.
-            if (state.Images.Count >= maxImages)
-                return false;
-
-            if (image is not null)
-                state.Images.Add(image);
-            var caption = template.StrippedText;
-            if (!string.IsNullOrEmpty(caption) && !state.Captions.Contains(caption))
-                state.Captions.Add(caption);
-
-            forceFlushNow = (now - state.FirstReceivedAt).TotalMilliseconds >= _maxTotalMs;
-            oldCts = state.DebounceCts;
-            if (forceFlushNow)
-                state.DebounceCts = null;
-            else
+            var state = _groups.GetOrAdd(groupKey, _ => new MediaGroupState(template, now));
+            lock (state)
             {
-                newCts = new CancellationTokenSource();
-                state.DebounceCts = newCts;
+                if (state.Flushed)
+                    continue;
+
+                // Atomic: check AND add under the same lock — no race window.
+                if (state.Images.Count >= maxImages)
+                    return false;
+
+                if (image is not null)
+                    state.Images.Add(image);
+                var caption = template.StrippedText;
+                if (!string.IsNullOrEmpty(caption) && !state.Captions.Contains(caption))
+                    state.Captions.Add(caption);
+
+                forceFlushNow = (now - state.FirstReceivedAt).TotalMilliseconds >= _maxTotalMs;
+                oldCts = state.DebounceCts;
+                if (forceFlushNow)
+                    state.DebounceCts = null;
+                else
+                {
+                    var newCts = new CancellationTokenSource();
+                    // Another addition can dispose the source as soon as we release the lock.
+                    debounce = newCts.Token;
+                    state.DebounceCts = newCts;
+                }
             }
+            break;
         }
 
-        oldCts?.Cancel();
-        oldCts?.Dispose();
+        CancelAndDispose(oldCts);
 
         if (forceFlushNow)
         {
@@ -90,7 +97,7 @@ internal sealed class MediaGroupBuffer
             return true;
         }
 
-        _ = FlushAfterDebounceAsync(groupKey, newCts!.Token, flush);
+        _ = FlushAfterDebounceAsync(groupKey, debounce, flush);
 
         return true;
     }
@@ -109,41 +116,46 @@ internal sealed class MediaGroupBuffer
         Func<IncomingMessage, Task> flush)
     {
         var now = DateTimeOffset.UtcNow;
-        var state = _groups.GetOrAdd(groupKey, _ => new MediaGroupState(template, now));
-
         bool forceFlushNow;
-        lock (state)
+        CancellationTokenSource? oldCts;
+        CancellationToken debounce = default;
+
+        while (true)
         {
-            if (image is not null)
-                state.Images.Add(image);
-            // Collect captions from all photos, deduped, for later concatenation on flush.
-            var caption = template.StrippedText;
-            if (!string.IsNullOrEmpty(caption) && !state.Captions.Contains(caption))
-                state.Captions.Add(caption);
-            forceFlushNow = (now - state.FirstReceivedAt).TotalMilliseconds >= _maxTotalMs;
+            var state = _groups.GetOrAdd(groupKey, _ => new MediaGroupState(template, now));
+            lock (state)
+            {
+                if (state.Flushed)
+                    continue;
+
+                if (image is not null)
+                    state.Images.Add(image);
+                // Collect captions from all photos, deduped, for later concatenation on flush.
+                var caption = template.StrippedText;
+                if (!string.IsNullOrEmpty(caption) && !state.Captions.Contains(caption))
+                    state.Captions.Add(caption);
+
+                forceFlushNow = (now - state.FirstReceivedAt).TotalMilliseconds >= _maxTotalMs;
+                oldCts = state.DebounceCts;
+                if (forceFlushNow)
+                    state.DebounceCts = null;
+                else
+                {
+                    var newCts = new CancellationTokenSource();
+                    // Another addition can dispose the source as soon as we release the lock.
+                    debounce = newCts.Token;
+                    state.DebounceCts = newCts;
+                }
+            }
+            break;
         }
+
+        CancelAndDispose(oldCts);
 
         if (forceFlushNow)
-        {
-            CancellationTokenSource? old;
-            lock (state) { old = state.DebounceCts; state.DebounceCts = null; }
-            old?.Cancel();
-            old?.Dispose();
             return FlushGroupAsync(groupKey, flush);
-        }
 
-        // Cancel previous debounce; start fresh 1500 ms window.
-        CancellationTokenSource? oldCts;
-        var newCts = new CancellationTokenSource();
-        lock (state)
-        {
-            oldCts = state.DebounceCts;
-            state.DebounceCts = newCts;
-        }
-        oldCts?.Cancel();
-        oldCts?.Dispose();
-
-        _ = FlushAfterDebounceAsync(groupKey, newCts.Token, flush);
+        _ = FlushAfterDebounceAsync(groupKey, debounce, flush);
 
         return Task.CompletedTask;
     }
@@ -180,23 +192,37 @@ internal sealed class MediaGroupBuffer
         IReadOnlyList<MessageImage> images;
         IncomingMessage template;
         string combinedCaption;
+        CancellationTokenSource? cts;
         lock (state)
         {
-            state.DebounceCts?.Cancel();
-            state.DebounceCts?.Dispose();
+            state.Flushed = true;
+            cts = state.DebounceCts;
+            state.DebounceCts = null;
             images = [.. state.Images];
             template = state.TemplateMessage;
             combinedCaption = string.Join(" ", state.Captions);
         }
 
+        CancelAndDispose(cts);
+
         var msg = template with { Images = images, Text = combinedCaption, StrippedText = combinedCaption };
         await flush(msg);
+    }
+
+    private static void CancelAndDispose(CancellationTokenSource? cts)
+    {
+        if (cts is null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+        try { cts.Dispose(); }
+        catch (ObjectDisposedException) { }
     }
 
     private sealed class MediaGroupState
     {
         public IncomingMessage TemplateMessage { get; }
         public List<MessageImage> Images { get; } = [];
+        public bool Flushed { get; set; }
         /// <summary>Captions from all photos in the group, deduplicated, for concatenation on flush.</summary>
         public List<string> Captions { get; } = [];
         public CancellationTokenSource? DebounceCts { get; set; }

@@ -4,6 +4,8 @@ using Fleet.Shared;
 using Fleet.Telegram.Services;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
+using Telegram.Bot;
+using Telegram.Bot.Exceptions;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 using Fleet.Shared.Mcp;
@@ -11,40 +13,19 @@ using Fleet.Shared.Mcp;
 namespace Fleet.Telegram.Tools;
 
 [McpServerToolType]
-public sealed class SendMessageTool
+public sealed class SendMessageTool(
+    BotClientFactory factory,
+    IHttpContextAccessor httpContextAccessor,
+    TelegramSender sender,
+    ILogger<SendMessageTool> logger,
+    MinioFileFetcher? minio = null,
+    ITelegramToolAccess? access = null)
 {
     public const string ToolName = "send_message";
+    public const string BotUnavailable = "bot_unavailable";
+    public const string AccessDenied = "access_denied";
+    public const string AccessUnverified = "access_unverified";
     private const int MaxCaptionLength = 1024;
-
-    private readonly BotClientFactory factory;
-    private readonly IHttpContextAccessor httpContextAccessor;
-    private readonly TelegramSender sender;
-    private readonly ILogger logger;
-    private readonly MinioFileFetcher? minio;
-
-    public SendMessageTool(
-        BotClientFactory factory,
-        IHttpContextAccessor httpContextAccessor,
-        TelegramSender sender,
-        ILogger<SendMessageTool> logger,
-        MinioFileFetcher? minio = null)
-        : this(factory, httpContextAccessor, sender, (ILogger)logger, minio)
-    {
-    }
-
-    internal SendMessageTool(
-        BotClientFactory factory,
-        IHttpContextAccessor httpContextAccessor,
-        TelegramSender sender,
-        ILogger logger,
-        MinioFileFetcher? minio = null)
-    {
-        this.factory = factory;
-        this.httpContextAccessor = httpContextAccessor;
-        this.sender = sender;
-        this.logger = logger;
-        this.minio = minio;
-    }
 
     [McpServerTool(Name = ToolName)]
     [Description("Post a text message, photo, or document to a Telegram chat. Supports a permissive Markdown-like subset (**bold**, `inline code`, fenced code blocks, [label](url) links) — automatically escaped and rendered as Telegram HTML. To attach a photo or file privately, upload it to internal MinIO (e.g. `mc cp /path/to/file fleet/telegram-media/{agent}/{file}`) and pass `file_url` (e.g. `telegram-media/{agent}/{file}`). Returns {\"ok\":true,\"message_id\":N} on success, with optional flags: \"fallback\":true (notifier bot used), \"reply_fallback\":true (reply target not found, sent standalone), \"format_fallback\":true (formatting rejected by API, resent as plain text), \"rich_fallback\":true (sendRichMessage failed, fell back to LegacyHtml or PlainText).")]
@@ -57,36 +38,16 @@ public sealed class SendMessageTool
         [Description("Optional attachment type when file_url is given: \"photo\" (inline image, max 10 MiB), \"document\" (any file, max 50 MiB), or \"auto\" (default — photo for .png/.jpg/.jpeg/.webp up to 10 MiB, document otherwise).")] string? file_type = null,
         CancellationToken cancellationToken = default)
     {
-        if (!long.TryParse(chat_id?.Trim(), out var chatIdLong))
-            return JsonSerializer.Serialize(new { ok = false, error = $"Invalid chat_id '{chat_id}' — must be a numeric value" });
-        if (chat_id != null && (chat_id.StartsWith('"') || chat_id.EndsWith('"')))
-            logger.LogWarning("chat_id was passed as a quoted string '{ChatId}' — coerced to long {Parsed}", chat_id, chatIdLong);
-
-        return await SendCoreAsync(ToolName, chatIdLong, text, parse_mode, reply_to_message_id, file_url, file_type, cancellationToken);
-    }
-
-    internal async Task<string> SendCoreAsync(
-        string toolName,
-        long chatIdLong,
-        string? text,
-        string parse_mode,
-        int? reply_to_message_id,
-        string? file_url,
-        string? file_type,
-        CancellationToken cancellationToken)
-    {
         var agent_name = AgentCallerHttp.AgentNameOf(httpContextAccessor) ?? "";
+        var verifiedAgent = agent_name.Length > 0;
         var formattingModeRaw = httpContextAccessor.HttpContext?.Request.Query["formatting_mode"].FirstOrDefault() ?? "1";
         byte.TryParse(formattingModeRaw, out var formattingModeByte);
         var formattingMode = (Fleet.Shared.FormattingMode)Math.Clamp((int)formattingModeByte, 0, 2);
 
-        var client = factory.GetClient(agent_name, out var isAgentBot);
-        if (client is null)
-        {
-            const string err = "No bot client available — notifier bot token not configured";
-            logger.LogError(err);
-            return JsonSerializer.Serialize(new { ok = false, error = err });
-        }
+        if (!long.TryParse(chat_id?.Trim(), out var chatIdLong))
+            return JsonSerializer.Serialize(new { ok = false, error = $"Invalid chat_id '{chat_id}' — must be a numeric value" });
+        if (chat_id != null && (chat_id.StartsWith('"') || chat_id.EndsWith('"')))
+            logger.LogWarning("chat_id was passed as a quoted string '{ChatId}' — coerced to long {Parsed}", chat_id, chatIdLong);
 
         var hasFile = !string.IsNullOrWhiteSpace(file_url);
         var hasText = !string.IsNullOrWhiteSpace(text);
@@ -95,9 +56,33 @@ public sealed class SendMessageTool
         if (!hasFile && !hasText)
             return JsonSerializer.Serialize(new { ok = false, error = "empty message" });
 
+        // Verified agent attachment sends (#665) require the agent's own single-attempt bot and
+        // live authorization before every outbound attempt (including any text follow-up).
+        var enforceAttachmentAuth = verifiedAgent && hasFile;
+        ITelegramBotClient? client;
+        bool isAgentBot;
+        if (enforceAttachmentAuth)
+        {
+            client = factory.GetOwnSingleAttemptClient(agent_name);
+            isAgentBot = client is not null;
+            if (client is null)
+                return JsonSerializer.Serialize(new { ok = false, error = BotUnavailable });
+        }
+        else
+        {
+            client = factory.GetClient(agent_name, out isAgentBot);
+            if (client is null)
+            {
+                const string err = "No bot client available — notifier bot token not configured";
+                logger.LogError(err);
+                return JsonSerializer.Serialize(new { ok = false, error = err });
+            }
+        }
+
         // What the agent's own bot gets accepted is reported back to the agent as one receipt when
         // this call ends (#394). requestedAt is taken here, before the first Bot API call.
-        using var call = sender.BeginCall(toolName, agent_name, client, isAgentBot);
+        using var call = sender.BeginCall(ToolName, agent_name, client, isAgentBot);
+        var scope = new SendScope(call, enforceAttachmentAuth, access, agent_name, chatIdLong);
 
         bool forcePlain = parse_mode?.Trim().Equals("PLAIN", StringComparison.OrdinalIgnoreCase) == true;
 
@@ -139,7 +124,7 @@ public sealed class SendMessageTool
             }
 
             var fileResult = await TrySendFileAsync(
-                call, chatIdLong, fetched.Bytes!, fetched.FileName, fetched.IsPhoto,
+                scope, chatIdLong, fetched.Bytes!, fetched.FileName, fetched.IsPhoto,
                 caption, captionParseMode, agent_name, reply_to_message_id, cancellationToken);
 
             if (!fileResult.ok && fileResult.parseEntitiesError && caption is not null && captionParseMode is not null)
@@ -149,7 +134,7 @@ public sealed class SendMessageTool
                 if (plainCaption.Length <= MaxCaptionLength)
                 {
                     fileResult = await TrySendFileAsync(
-                        call, chatIdLong, fetched.Bytes!, fetched.FileName, fetched.IsPhoto,
+                        scope, chatIdLong, fetched.Bytes!, fetched.FileName, fetched.IsPhoto,
                         plainCaption, null, agent_name, reply_to_message_id, cancellationToken);
                     if (fileResult.ok)
                         return BuildSuccessResponse(fileResult.messageId, fileResult.fallback, fileResult.replyFallback, formatFallback: true);
@@ -157,7 +142,7 @@ public sealed class SendMessageTool
             }
 
             if (!fileResult.ok)
-                return JsonSerializer.Serialize(new { ok = false, error = fileResult.error });
+                return scope.Fail(fileResult.error);
 
             if (!hasText || textSentAsCaption)
                 return BuildSuccessResponse(fileResult.messageId, fileResult.fallback, fileResult.replyFallback, formatFallback: false);
@@ -171,7 +156,7 @@ public sealed class SendMessageTool
         if (formattingMode == Fleet.Shared.FormattingMode.Rich && !forcePlain)
         {
             return await SendRichWithFallbackAsync(
-                call, chatIdLong, text!, agent_name, reply_to_message_id, cancellationToken);
+                scope, chatIdLong, text!, agent_name, reply_to_message_id, cancellationToken);
         }
 
         List<string> chunks;
@@ -226,7 +211,7 @@ public sealed class SendMessageTool
             if (string.IsNullOrEmpty(chunk)) continue;
 
             var replyId = !replyConsumed ? reply_to_message_id : null;
-            var result = await TrySendAsync(call, chatIdLong, chunk, pm, agent_name, replyId, cancellationToken);
+            var result = await TrySendAsync(scope, chatIdLong, chunk, pm, agent_name, replyId, cancellationToken);
 
             if (!result.ok && result.parseEntitiesError && usingHtml)
             {
@@ -247,10 +232,10 @@ public sealed class SendMessageTool
                 {
                     if (string.IsNullOrEmpty(plainChunk)) continue;
                     var pr = !replyConsumed ? reply_to_message_id : null;
-                    var plainResult = await TrySendAsync(call, chatIdLong, plainChunk, null, agent_name, pr, cancellationToken);
+                    var plainResult = await TrySendAsync(scope, chatIdLong, plainChunk, null, agent_name, pr, cancellationToken);
                     if (plainResult.ok) replyConsumed = true; // only mark consumed on success
                     if (!plainResult.ok)
-                        return JsonSerializer.Serialize(new { ok = false, error = plainResult.error });
+                        return scope.Fail(plainResult.error);
                     lastMessageId = plainResult.messageId;
                     if (plainResult.fallback) usedFallback = true;
                     if (plainResult.replyFallback) usedReplyFallback = true;
@@ -260,7 +245,7 @@ public sealed class SendMessageTool
             }
 
             if (!result.ok)
-                return JsonSerializer.Serialize(new { ok = false, error = result.error });
+                return scope.Fail(result.error);
 
             // Only mark reply consumed after a successful send
             replyConsumed = true;
@@ -294,7 +279,7 @@ public sealed class SendMessageTool
     }
 
     private async Task<(bool ok, int messageId, string error, bool fallback, bool replyFallback, bool parseEntitiesError)> TrySendFileAsync(
-        ToolSendCall call,
+        SendScope scope,
         long chatId,
         byte[] bytes,
         string fileName,
@@ -313,27 +298,34 @@ public sealed class SendMessageTool
         {
             var input = InputFile.FromStream(new MemoryStream(bytes, writable: false), fileName);
             return isPhoto
-                ? sender.SendPhotoAsync(call, chatId, input, caption, parseMode, rp, ct)
-                : sender.SendDocumentAsync(call, chatId, input, caption, parseMode, rp, ct);
+                ? sender.SendPhotoAsync(scope.Call, chatId, input, caption, parseMode, rp, ct)
+                : sender.SendDocumentAsync(scope.Call, chatId, input, caption, parseMode, rp, ct);
         }
+
+        if (await scope.RefusedAsync(ct) is { } refused)
+            return (false, 0, refused, false, false, false);
 
         try
         {
             var msg = await SendOwn(replyParams);
+            scope.Confirm(msg.Id);
             return (true, msg.Id, string.Empty, false, false, false);
         }
-        catch (Exception ex) when (IsParseEntitiesError(ex))
+        catch (Exception ex) when (IsParseEntitiesError(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning(ex, "Bot API parse-entities error on file caption for chat {ChatId}", chatId);
             return (false, 0, ex.Message, false, false, true);
         }
-        catch (Exception ex) when (IsReplyNotFound(ex))
+        catch (Exception ex) when (IsReplyNotFound(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning("Reply target {ReplyId} not found in chat {ChatId} — sending attachment standalone",
                 replyToMessageId, chatId);
+            if (await scope.RefusedAsync(ct) is { } retryRefused)
+                return (false, 0, retryRefused, false, true, false);
             try
             {
                 var msg = await SendOwn(null);
+                scope.Confirm(msg.Id);
                 return (true, msg.Id, string.Empty, false, true, false);
             }
             catch (Exception fbEx)
@@ -344,24 +336,27 @@ public sealed class SendMessageTool
         }
         catch (Exception ex) when (Is403(ex))
         {
-            var fallback = factory.GetFallbackClient();
-            if (fallback is not null && fallback != call.Client)
+            if (!scope.EnforceAttachmentAuth)
             {
-                logger.LogWarning(
-                    "Bot for agent '{AgentName}' got 403 sending file to chat {ChatId} — retrying with fallback bot",
-                    agentName, chatId);
-                try
+                var fallback = factory.GetFallbackClient();
+                if (fallback is not null && fallback != scope.Call.Client)
                 {
-                    var input = InputFile.FromStream(new MemoryStream(bytes, writable: false), fileName);
-                    var msg = isPhoto
-                        ? await sender.SendPhotoUnrecordedAsync(fallback, chatId, input, caption, parseMode, ct)
-                        : await sender.SendDocumentUnrecordedAsync(fallback, chatId, input, caption, parseMode, ct);
-                    return (true, msg.Id, string.Empty, true, false, false);
-                }
-                catch (Exception fbEx)
-                {
-                    logger.LogError(fbEx, "Fallback bot also failed sending file to chat {ChatId}", chatId);
-                    return (false, 0, fbEx.Message, true, false, false);
+                    logger.LogWarning(
+                        "Bot for agent '{AgentName}' got 403 sending file to chat {ChatId} — retrying with fallback bot",
+                        agentName, chatId);
+                    try
+                    {
+                        var input = InputFile.FromStream(new MemoryStream(bytes, writable: false), fileName);
+                        var msg = isPhoto
+                            ? await sender.SendPhotoUnrecordedAsync(fallback, chatId, input, caption, parseMode, ct)
+                            : await sender.SendDocumentUnrecordedAsync(fallback, chatId, input, caption, parseMode, ct);
+                        return (true, msg.Id, string.Empty, true, false, false);
+                    }
+                    catch (Exception fbEx)
+                    {
+                        logger.LogError(fbEx, "Fallback bot also failed sending file to chat {ChatId}", chatId);
+                        return (false, 0, fbEx.Message, true, false, false);
+                    }
                 }
             }
 
@@ -376,7 +371,7 @@ public sealed class SendMessageTool
     }
 
     private async Task<string> SendRichWithFallbackAsync(
-        ToolSendCall call, long chatId, string text,
+        SendScope scope, long chatId, string text,
         string agentName, int? replyToMessageId, CancellationToken ct)
     {
         int lastMessageId = 0;
@@ -389,12 +384,11 @@ public sealed class SendMessageTool
             : null;
 
         // ── Try sendRichMessage ─────────────────────────────────────────────
+        InputRichMessage? richMsg = null;
         try
         {
             var blocks = TelegramRichFormatter.ConvertToRichBlocks(text);
-            var richMsg = new InputRichMessage { Blocks = blocks };
-            var m = await sender.SendRichAsync(call, chatId, richMsg, text, replyParams, ct);
-            return JsonSerializer.Serialize(new { ok = true, message_id = m.Id });
+            richMsg = new InputRichMessage { Blocks = blocks };
         }
         catch (Exception ex)
         {
@@ -402,6 +396,33 @@ public sealed class SendMessageTool
                 "sendRichMessage failed for agent {Agent} chat {Chat} (failureType=rich_to_html) — falling back to LegacyHtml",
                 agentName, chatId);
             richFallback = true;
+        }
+
+        if (richMsg is not null)
+        {
+            if (await scope.RefusedAsync(ct) is { } refused)
+                return scope.Fail(refused);
+
+            try
+            {
+                var m = await sender.SendRichAsync(scope.Call, chatId, richMsg, text, replyParams, ct);
+                scope.Confirm(m.Id);
+                return JsonSerializer.Serialize(new { ok = true, message_id = m.Id });
+            }
+            catch (Exception ex) when (scope.MayFallBackAfter(ex))
+            {
+                logger.LogWarning(ex,
+                    "sendRichMessage failed for agent {Agent} chat {Chat} (failureType=rich_to_html) — falling back to LegacyHtml",
+                    agentName, chatId);
+                richFallback = true;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex,
+                    "sendRichMessage outcome unknown for agent {Agent} chat {Chat} — not resent",
+                    agentName, chatId);
+                return scope.Fail(ex.Message);
+            }
         }
 
         // ── LegacyHtml fallback ─────────────────────────────────────────────
@@ -414,9 +435,9 @@ public sealed class SendMessageTool
             {
                 if (string.IsNullOrEmpty(chunk)) continue;
                 var rp = !replyConsumed ? replyToMessageId : null;
-                var result = await TrySendAsync(call, chatId, chunk, ParseMode.Html, agentName, rp, ct);
+                var result = await TrySendAsync(scope, chatId, chunk, ParseMode.Html, agentName, rp, ct);
                 if (!result.ok)
-                    return JsonSerializer.Serialize(new { ok = false, error = result.error });
+                    return scope.Fail(result.error);
                 replyConsumed = true;
                 lastMessageId = result.messageId;
                 if (result.fallback) usedFallback = true;
@@ -440,9 +461,9 @@ public sealed class SendMessageTool
             {
                 var slice = text.Substring(offset, Math.Min(maxChunk, text.Length - offset));
                 var rp = !replyConsumed ? replyToMessageId : null;
-                var result = await TrySendAsync(call, chatId, slice, null, agentName, rp, ct);
+                var result = await TrySendAsync(scope, chatId, slice, null, agentName, rp, ct);
                 if (!result.ok)
-                    return JsonSerializer.Serialize(new { ok = false, error = result.error });
+                    return scope.Fail(result.error);
                 replyConsumed = true;
                 lastMessageId = result.messageId;
                 if (result.fallback) usedFallback = true;
@@ -463,7 +484,7 @@ public sealed class SendMessageTool
     }
 
     private async Task<(bool ok, int messageId, string error, bool fallback, bool replyFallback, bool parseEntitiesError)> TrySendAsync(
-        ToolSendCall call,
+        SendScope scope,
         long chatId,
         string text,
         ParseMode? parseMode,
@@ -475,23 +496,30 @@ public sealed class SendMessageTool
             ? new ReplyParameters { MessageId = replyToMessageId.Value }
             : null;
 
+        if (await scope.RefusedAsync(ct) is { } refused)
+            return (false, 0, refused, false, false, false);
+
         try
         {
-            var msg = await sender.SendTextAsync(call, chatId, text, parseMode, replyParams, ct);
+            var msg = await sender.SendTextAsync(scope.Call, chatId, text, parseMode, replyParams, ct);
+            scope.Confirm(msg.Id);
             return (true, msg.Id, string.Empty, false, false, false);
         }
-        catch (Exception ex) when (IsParseEntitiesError(ex))
+        catch (Exception ex) when (IsParseEntitiesError(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning(ex, "Bot API parse-entities error for chat {ChatId}", chatId);
             return (false, 0, ex.Message, false, false, true);
         }
-        catch (Exception ex) when (IsReplyNotFound(ex))
+        catch (Exception ex) when (IsReplyNotFound(ex) && scope.MayFallBackAfter(ex))
         {
             logger.LogWarning("Reply target {ReplyId} not found in chat {ChatId} — sending as standalone",
                 replyToMessageId, chatId);
+            if (await scope.RefusedAsync(ct) is { } retryRefused)
+                return (false, 0, retryRefused, false, true, false);
             try
             {
-                var msg = await sender.SendTextAsync(call, chatId, text, parseMode, replyParameters: null, ct);
+                var msg = await sender.SendTextAsync(scope.Call, chatId, text, parseMode, replyParameters: null, ct);
+                scope.Confirm(msg.Id);
                 return (true, msg.Id, string.Empty, false, true, false);
             }
             catch (Exception fbEx)
@@ -502,22 +530,25 @@ public sealed class SendMessageTool
         }
         catch (Exception ex) when (Is403(ex))
         {
-            var fallback = factory.GetFallbackClient();
-            if (fallback is not null && fallback != call.Client)
+            if (!scope.EnforceAttachmentAuth)
             {
-                logger.LogWarning(
-                    "Bot for agent '{AgentName}' got 403 on chat {ChatId} — retrying with fallback bot",
-                    agentName, chatId);
-                try
+                var fallback = factory.GetFallbackClient();
+                if (fallback is not null && fallback != scope.Call.Client)
                 {
-                    // Not recorded: the notifier bot is not in the agent's conversation (#394).
-                    var msg = await sender.SendTextUnrecordedAsync(fallback, chatId, text, parseMode, ct);
-                    return (true, msg.Id, string.Empty, true, false, false);
-                }
-                catch (Exception fbEx)
-                {
-                    logger.LogError(fbEx, "Fallback bot also failed for chat {ChatId}", chatId);
-                    return (false, 0, fbEx.Message, true, false, false);
+                    logger.LogWarning(
+                        "Bot for agent '{AgentName}' got 403 on chat {ChatId} — retrying with fallback bot",
+                        agentName, chatId);
+                    try
+                    {
+                        // Not recorded: the notifier bot is not in the agent's conversation (#394).
+                        var msg = await sender.SendTextUnrecordedAsync(fallback, chatId, text, parseMode, ct);
+                        return (true, msg.Id, string.Empty, true, false, false);
+                    }
+                    catch (Exception fbEx)
+                    {
+                        logger.LogError(fbEx, "Fallback bot also failed for chat {ChatId}", chatId);
+                        return (false, 0, fbEx.Message, true, false, false);
+                    }
                 }
             }
 
@@ -529,6 +560,35 @@ public sealed class SendMessageTool
             logger.LogError(ex, "Failed to send message to chat {ChatId}", chatId);
             return (false, 0, ex.Message, false, false, false);
         }
+    }
+
+    private sealed class SendScope(
+        ToolSendCall call, bool enforceAttachmentAuth, ITelegramToolAccess? access, string agent, long chatId)
+    {
+        private readonly List<int> _confirmed = [];
+
+        public ToolSendCall Call => call;
+        public bool EnforceAttachmentAuth => enforceAttachmentAuth;
+
+        public async Task<string?> RefusedAsync(CancellationToken ct)
+        {
+            if (!enforceAttachmentAuth) return null;
+            if (access is null) return AccessUnverified;
+            return await access.CheckAsync(agent, chatId, ct) switch
+            {
+                TelegramToolAccessVerdict.Allowed => null,
+                TelegramToolAccessVerdict.Denied => AccessDenied,
+                _ => AccessUnverified,
+            };
+        }
+
+        public void Confirm(int messageId) => _confirmed.Add(messageId);
+
+        public bool MayFallBackAfter(Exception ex) => !enforceAttachmentAuth || ex is ApiRequestException;
+
+        public string Fail(string error) => enforceAttachmentAuth && _confirmed.Count > 0
+            ? JsonSerializer.Serialize(new { ok = false, error, confirmed_message_ids = _confirmed })
+            : JsonSerializer.Serialize(new { ok = false, error });
     }
 
     private static bool Is403(Exception ex) =>

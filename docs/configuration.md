@@ -23,7 +23,7 @@ Advisory size feedback, measured in UTF-8 bytes (not tokens). A write over a lim
 | Key (env form) | Service | Default | Measures |
 |---|---|---|---|
 | `PromptSizeWarnings__InstructionBytes` | orchestrator | 10000 | one role instruction |
-| `PromptSizeWarnings__ProjectContextBytes` | orchestrator | 10000 | one project context |
+| `PromptSizeWarnings__ProjectContextBytes` | orchestrator | 4000 | one project context |
 | `Embedding__InputGuidanceBytes` (`FLEET_MEMORY_EMBEDDING_INPUT_GUIDANCE_BYTES`) | fleet-memory | 0 (off) | one memory's title and content, `{title}\n\n{content}` |
 
 `0` turns a check off. An empty value counts as unset; an invalid value falls back to the default with one startup warning. Values are read once at startup, so recreate the service after a change (`docker compose restart` re-reads nothing). A hand-managed compose file must add the fleet-memory `environment:` line itself.
@@ -86,8 +86,11 @@ Each agent entry in `seed.json` (or created via the co-CTO's `create_agent` flow
 
 ## Project contexts
 
-Every agent–project assignment loads the project's current context in full into the system
-prompt.
+Every agent–project assignment mounts the project's canonical `context.md` read-only at `/app/projects/<name>/context.md` (`AgentFileWriter` removes unassigned project and role directories on reprovision).
+
+`PromptBuilder` inlines project contexts directly into the system prompt when an agent has one project, has no file-read tools (`Read`/`Bash`), or has combined project contexts under 8 KiB. Multi-project agents with file-read tools whose combined contexts exceed 8 KiB receive a compact `## Assigned Projects` index (name, first heading summary, and mounted path) and read each `context.md` on demand.
+
+Keep each project context concise (~1.5–4 KB in plain English): stack/repos/hosts, active traps, and pointers to repo docs or `fleet-memory`. Never minify prose to beat a soft size limit.
 
 ## Secret placeholders (optional)
 
@@ -121,3 +124,17 @@ service, and what the servers themselves, the Temporal UI and the `temporal` CLI
 The orchestrator can notify the [iOS app](https://github.com/anurmatov/phleet-ios) when a gate is
 waiting, a workflow failed or an agent went down. Off by default; it needs an Apple push key in
 `.env`. See [`docs/push-notifications.md`](push-notifications.md).
+
+## Usage feed (optional)
+
+Off by default (`USAGE_ENABLED=false` → orchestrator `Usage__Enabled`, `Usage__ReceiverUrl`, `Usage__AuthToken`). Each executor opens a `UsageTurn` before provider input and completes it at that turn's terminal result through `UsageReporter`, publishing `Fleet.Contracts.AgentTurnUsage` rows to `usage.{shortName}` (queue 128, 60 s expiry, 2 s deadline). The orchestrator's `UsageRelay` (queue 512) POSTs exact frozen bytes to the receiver with a 5 s deadline, and `GET /api/usage` (`UsageReader`) passes receiver JSON through unchanged (`503 usage_disabled` / `usage_not_configured` / `usage_unavailable`). Wire sample: `tests/fixtures/wire/orchestrator.usage.json`.
+
+**MUST NOT:** put message text, tool arguments, or output in a row; send receiver bearer/URL to an agent (only `Usage__Enabled=true` when ready); re-serialize a frozen row; retry/spool/invent rows for non-terminal turns; render null as `0`; sum `cum_*` columns.
+
+## Run links
+
+Each `WorkflowSummary` (`/api/workflows`, dashboard socket, iOS app) includes `parentWorkflowId`/`parentRunId` (from Temporal list) and `waiterWorkflowId` (from the run's first history event via `WorkflowWaiterIndex`, cached once per run with a 3 s budget per snapshot and 1-minute backoff after empty/failed reads; single in-flight history read, unknown links omitted rather than blocking). **MUST NOT** log or retain any other part of workflow input. The dashboard renders the tree in `workflowTree.ts`.
+
+## Turn stall timeout
+
+`Agent:TurnStallTimeoutMinutes` (agent, default `180`, `0` = off, `1..10080`; out of range exits 1 at startup) limits how long a running turn may go without an executor event on any provider. It bounds silence, not total duration (`TurnRun` resets it on every event). Set `Agent__TurnStallTimeoutMinutes` via an Env Ref until the orchestrator exposes a field. Do not lower the default without rechecking silent cases listed in `TurnStallTimeout`.

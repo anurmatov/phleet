@@ -82,10 +82,21 @@ internal sealed class AgentFileWriter(ILogger logger)
     /// </summary>
     internal async Task WriteInstructionFilesAsync(Agent agent, string baseDir, GeneratedFiles files)
     {
-        if (files.Instructions is null)
-            return;
-
         var rolesDir = Path.Combine(baseDir, "workspaces", agent.ContainerName, ".generated", "roles");
+
+        if (files.Instructions is null)
+        {
+            if (Directory.Exists(rolesDir))
+                RemoveStaleSubdirectories(rolesDir, new HashSet<string>(StringComparer.Ordinal), "instruction", agent.Name);
+            return;
+        }
+
+        Directory.CreateDirectory(rolesDir);
+
+        var activeDirs = files.Instructions
+            .Select(i => i.Directory)
+            .ToHashSet(StringComparer.Ordinal);
+        RemoveStaleSubdirectories(rolesDir, activeDirs, "instruction", agent.Name);
 
         foreach (var instruction in files.Instructions)
         {
@@ -109,6 +120,11 @@ internal sealed class AgentFileWriter(ILogger logger)
         var projectsDir = Path.Combine(baseDir, "workspaces", agent.ContainerName, ".generated", "projects");
         Directory.CreateDirectory(projectsDir);
 
+        var activeDirs = plan.Assignments
+            .Select(a => a.ProjectName)
+            .ToHashSet(StringComparer.Ordinal);
+        RemoveStaleSubdirectories(projectsDir, activeDirs, "project", agent.Name);
+
         // A full.md is left over from a card-mode provision before cards were removed (#346). Nothing
         // reads it any more; delete every one so a formerly-card agent ends up identical to any other.
         foreach (var dir in Directory.EnumerateDirectories(projectsDir))
@@ -122,7 +138,7 @@ internal sealed class AgentFileWriter(ILogger logger)
             }
         }
 
-        if (agent.Projects.Count == 0)
+        if (plan.Assignments.Count == 0)
         {
             logger.LogInformation("No projects configured for '{Agent}' — skipping project context file generation", agent.Name);
             return;
@@ -137,6 +153,20 @@ internal sealed class AgentFileWriter(ILogger logger)
 
         logger.LogInformation(
             "Generated project context files for '{Agent}' in {Dir} ({Count} project(s))",
-            agent.Name, projectsDir, agent.Projects.Count);
+            agent.Name, projectsDir, plan.Assignments.Count);
+    }
+
+    private void RemoveStaleSubdirectories(string parentDir, HashSet<string> activeDirs, string kind, string agentName)
+    {
+        foreach (var dir in Directory.EnumerateDirectories(parentDir))
+        {
+            var name = Path.GetFileName(dir);
+            if (activeDirs.Contains(name))
+                continue;
+
+            Directory.Delete(dir, recursive: true);
+            logger.LogInformation(
+                "Removed unassigned {Kind} directory '{Name}' for '{Agent}'", kind, name, agentName);
+        }
     }
 }

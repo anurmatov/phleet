@@ -118,7 +118,7 @@ public sealed class PromptSizePolicyTests
 
         Assert.Equal(
             "Instruction 'row-a' is 10,234 UTF-8 bytes, 234 over the 10,000-byte soft limit (PromptSizeWarnings:InstructionBytes). " +
-            "Saved anyway. Every assigned agent loads this text on every turn; move reference detail into memories and link them by id.",
+            "Saved anyway. Keep this concise and readable; move code details to repo docs and operational runbooks to fleet-memory instead of minifying text.",
             report.Warning);
     }
 
@@ -130,7 +130,7 @@ public sealed class PromptSizePolicyTests
 
         Assert.Equal(
             "Project context 'row-b' is still over the 10,000-byte soft limit (PromptSizeWarnings:ProjectContextBytes): " +
-            "12,000 → 11,500 UTF-8 bytes. Saved anyway. Every assigned agent loads this text on every turn; move reference detail into memories and link them by id.",
+            "12,000 → 11,500 UTF-8 bytes. Saved anyway. Keep this concise and readable; move code details to repo docs and operational runbooks to fleet-memory instead of minifying text.",
             report.Warning);
     }
 
@@ -190,7 +190,7 @@ public sealed class PromptSizePolicyTests
         var (policy, logs) = FromConfig((PromptSizePolicy.InstructionKey, value));
 
         Assert.Equal(10_000, policy.InstructionLimitBytes);
-        Assert.Equal(10_000, policy.ProjectContextLimitBytes);
+        Assert.Equal(4_000, policy.ProjectContextLimitBytes);
         Assert.Empty(logs.Entries);
     }
 
@@ -200,9 +200,9 @@ public sealed class PromptSizePolicyTests
         var (policy, logs) = FromConfig((PromptSizePolicy.InstructionKey, "0"));
 
         Assert.Equal(0, policy.InstructionLimitBytes);
-        Assert.Equal(10_000, policy.ProjectContextLimitBytes);
+        Assert.Equal(4_000, policy.ProjectContextLimitBytes);
         Assert.Empty(logs.Entries);
-        Assert.Equal("PromptSizeWarnings: instruction=disabled projectContext=10,000", policy.StartupLine);
+        Assert.Equal("PromptSizeWarnings: instruction=disabled projectContext=4,000", policy.StartupLine);
     }
 
     [Theory]
@@ -213,7 +213,7 @@ public sealed class PromptSizePolicyTests
     {
         var (policy, logs) = FromConfig((PromptSizePolicy.ProjectContextKey, value), (PromptSizePolicy.InstructionKey, "1000"));
 
-        Assert.Equal(10_000, policy.ProjectContextLimitBytes);
+        Assert.Equal(4_000, policy.ProjectContextLimitBytes);
         Assert.Equal(1_000, policy.InstructionLimitBytes);
         var warning = Assert.Single(logs.Entries);
         Assert.Equal(LogLevel.Warning, warning.Level);
@@ -229,7 +229,7 @@ public sealed class PromptSizePolicyTests
 
         var line = Assert.Single(logs.Entries);
         Assert.Equal(LogLevel.Information, line.Level);
-        Assert.Equal("PromptSizeWarnings: instruction=1,000 projectContext=10,000", line.Message);
+        Assert.Equal("PromptSizeWarnings: instruction=1,000 projectContext=4,000", line.Message);
     }
 
     // ── Per-write log line ──────────────────────────────────────────────────

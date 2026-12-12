@@ -333,6 +333,36 @@ public sealed class GeminiAcpSteeringTests : IDisposable
     }
 
     /// <summary>
+    /// The race CI hit in the test above: the steered prompt's "cancelled" answer is already in the
+    /// turn channel when the turn next reads it, so the turn reads it before it looks at the token.
+    /// The turn is still cancelled, not ended with a result.
+    /// </summary>
+    [Fact]
+    public async Task ACancelAnsweredBeforeTheTurnReadsIt_StillCancelsTheTurn()
+    {
+        await using var executor = CreateExecutor(toolSeconds: "60,0.3");
+        using var cts = new CancellationTokenSource();
+        var paused = false;
+        var (run, _) = Start(executor, "first", cts.Token, onEvent: async ev =>
+        {
+            if (ev.EventType != "tool_use" || paused)
+                return;
+            paused = true;
+            // Paused at the tool call: the injection supersedes the first prompt, and the cancel is
+            // answered, before the turn reads on. Written: the tool call (read), the first prompt's
+            // completion and the steered prompt's "cancelled" completion.
+            Assert.Equal(MidTurnInjectionStatus.Injected, (await executor.TryInjectMessageAsync("second")).Status);
+            cts.Cancel();
+            await WaitForAsync(() => executor.TurnFramesWrittenForTest >= 3);
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TimeSpan.FromSeconds(15)));
+        var next = await ExecuteToEndAsync(executor, "after", TimeSpan.FromSeconds(15));
+        Assert.Equal("Final: after", next.FinalResult);
+        Assert.Equal(1, Count("initialize"));
+    }
+
+    /// <summary>
     /// The race from #673: the turn's prompt finishes on its own just as an injection is written.
     /// agy answers the injection as a fresh prompt; the turn waits for it, reports both answers,
     /// and leaves nothing on the wire for the next turn.

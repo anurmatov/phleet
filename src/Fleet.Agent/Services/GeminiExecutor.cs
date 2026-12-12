@@ -238,7 +238,6 @@ public sealed class GeminiExecutor : IAgentExecutor
             });
 
             var reader = turnChannel!.Reader;
-            var cancelled = false;
             // The prompt this turn waits on. agy resolves a prompt early when a later session/prompt
             // supersedes it, with the usage so far; the turn then follows the later one (#673).
             // A prompt's completion is read from the turn channel, in stdout order with the updates,
@@ -306,7 +305,6 @@ public sealed class GeminiExecutor : IAgentExecutor
 
                 if (ct.IsCancellationRequested)
                 {
-                    cancelled = true;
                     // No injection after this point. One written before it is the active prompt
                     // now, so the cancel is sent again for it.
                     current = await CloseTurnPromptsAsync() ?? current;
@@ -338,8 +336,9 @@ public sealed class GeminiExecutor : IAgentExecutor
                     yield return progress;
             }
 
-            if (cancelled)
-                ct.ThrowIfCancellationRequested();
+            // Cancelled however the loop ended: session/cancel is sent when the token fires, and its
+            // "cancelled" answer can be read, ending the turn, before the loop looks at the token.
+            ct.ThrowIfCancellationRequested();
 
             JsonObject? resultObj = null;
             string? turnError = null;

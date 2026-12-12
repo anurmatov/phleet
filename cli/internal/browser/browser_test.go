@@ -1,6 +1,14 @@
 package browser
 
-import "testing"
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
 
 func mapEnv(values map[string]string) func(string) string {
 	return func(key string) string { return values[key] }
@@ -59,5 +67,53 @@ func TestCommandFor(t *testing.T) {
 		if _, _, err := commandFor("darwin", bad); err == nil {
 			t.Fatalf("expected error for non-HTTP URL %q", bad)
 		}
+	}
+}
+
+// stubLauncher writes an executable that ignores its URL argument and runs script.
+func stubLauncher(t *testing.T, script string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub launchers are POSIX-only")
+	}
+	path := filepath.Join(t.TempDir(), "xdg-open")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// #698 review: a launcher that starts and exits with an error is a failure, never "Opened".
+func TestStartReportsALauncherThatExitsWithAnError(t *testing.T) {
+	url := "http://localhost:3700/#signin=syntheticCodeValue123456"
+	err := start(exec.Command(stubLauncher(t, "exit 3"), url), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "xdg-open failed (exit status 3)") {
+		t.Fatalf("expected the launcher's exit status, got %v", err)
+	}
+	if strings.Contains(err.Error(), "signin") {
+		t.Fatalf("the error must not carry the URL: %v", err)
+	}
+}
+
+func TestStartAcceptsALauncherThatSucceedsOrKeepsRunning(t *testing.T) {
+	url := "http://localhost:3700/"
+	if err := start(exec.Command(stubLauncher(t, "exit 0"), url), time.Second); err != nil {
+		t.Fatalf("a launcher that exits 0 succeeded, got %v", err)
+	}
+	cmd := exec.Command(stubLauncher(t, "sleep 5"), url)
+	began := time.Now()
+	if err := start(cmd, 100*time.Millisecond); err != nil {
+		t.Fatalf("a launcher still running after the grace handed the URL over, got %v", err)
+	}
+	if elapsed := time.Since(began); elapsed > 2*time.Second {
+		t.Fatalf("start blocked on a running launcher for %s", elapsed)
+	}
+	_ = cmd.Process.Kill()
+}
+
+func TestStartReportsALauncherThatCannotStart(t *testing.T) {
+	err := start(exec.Command(filepath.Join(t.TempDir(), "missing-launcher"), "http://localhost:3700/"), time.Second)
+	if err == nil || !strings.Contains(err.Error(), "could not start missing-launcher") {
+		t.Fatalf("expected a start failure, got %v", err)
 	}
 }

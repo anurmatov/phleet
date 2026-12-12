@@ -87,3 +87,45 @@ func TestPullMissingImagesSkipsCachedAndPullsMissing(t *testing.T) {
 		t.Fatalf("should not pull cached qdrant image, calls:\n%s", joined)
 	}
 }
+
+type portRunner struct {
+	out  string
+	err  error
+	args []string
+}
+
+func (r *portRunner) Output(_ string, args ...string) (string, error) {
+	r.args = args
+	return r.out, r.err
+}
+func (r *portRunner) Run(string, io.Writer, io.Writer, ...string) error { return nil }
+func (r *portRunner) RunInteractive(string, ...string) error            { return nil }
+
+func TestPublishedLoopbackPort(t *testing.T) {
+	cases := []struct {
+		name, out string
+		err       error
+		want      string
+	}{
+		{"wildcard ipv4 and ipv6", "0.0.0.0:4700\n[::]:4700\n", nil, "4700"},
+		{"loopback only", "127.0.0.1:3600\n", nil, "3600"},
+		{"ipv6 wildcard only", "[::]:3700\n", nil, "3700"},
+		{"not running", "", errors.New("exit status 1"), ""},
+		{"not published", "\n", nil, ""},
+		{"another address only", "192.0.2.10:3600\n", nil, ""},
+		{"port zero", "0.0.0.0:0\n", nil, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &portRunner{out: tc.out, err: tc.err}
+			c := &Client{Runner: r}
+			got, err := c.PublishedLoopbackPort("/state", "fleet", "fleet-dashboard", "80")
+			if got != tc.want || (tc.want == "") != (err != nil) {
+				t.Fatalf("got (%q, %v), want %q", got, err, tc.want)
+			}
+			if !strings.HasSuffix(strings.Join(r.args, " "), "compose -p fleet -f docker-compose.yml --env-file .env port fleet-dashboard 80") {
+				t.Fatalf("unexpected docker args: %v", r.args)
+			}
+		})
+	}
+}

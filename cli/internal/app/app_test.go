@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,12 +26,19 @@ type mockRunner struct {
 	volumes           string
 	volErr            error
 	hasMinio          bool
+	// ports answers `docker compose port <service> <port>`; a service missing here is not running.
+	ports map[string]string
 }
 
 func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 	cmd := strings.Join(args, " ")
 	m.calls = append(m.calls, cmd)
 	switch {
+	case len(args) >= 3 && args[len(args)-3] == "port":
+		if p, ok := m.ports[args[len(args)-2]]; ok {
+			return p + "\n", nil
+		}
+		return "", errors.New("service is not running")
 	case strings.HasPrefix(cmd, "info "):
 		return "27.0.0", nil
 	case cmd == "compose version":
@@ -354,9 +362,8 @@ func TestInitAutoOpensSignedInDashboardAndNeverPrintsCode(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	r := &mockRunner{}
+	r := &mockRunner{ports: runningPorts(t, srv, "3700")}
 	a, out, errBuf := newTestApp(t, r)
-	a.OrchestratorIP = srv.URL
 	a.CanOpenBrowser = func() bool { return true }
 	var waitedURL, openedURL string
 	a.WaitDashboard = func(u string, _ time.Duration) error {
@@ -397,9 +404,8 @@ func TestInitNoOpenAndFallbackBehavior(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		r := &mockRunner{}
+		r := &mockRunner{ports: runningPorts(t, srv, "3700")}
 		a, _, errBuf := newTestApp(t, r)
-		a.OrchestratorIP = srv.URL
 		a.CanOpenBrowser = func() bool { return true }
 		opened := false
 		a.OpenBrowser = func(string) error { opened = true; return nil }
@@ -416,9 +422,8 @@ func TestInitNoOpenAndFallbackBehavior(t *testing.T) {
 		srv := httptest.NewServer(http.NotFoundHandler())
 		defer srv.Close()
 
-		r := &mockRunner{}
+		r := &mockRunner{ports: runningPorts(t, srv, "3700")}
 		a, out, errBuf := newTestApp(t, r)
-		a.OrchestratorIP = srv.URL
 		a.CanOpenBrowser = func() bool { return true }
 		var openedURL string
 		a.OpenBrowser = func(u string) error { openedURL = u; return nil }
@@ -444,9 +449,8 @@ func TestInitNoOpenAndFallbackBehavior(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		r := &mockRunner{}
+		r := &mockRunner{ports: runningPorts(t, srv, "3700")}
 		a, out, errBuf := newTestApp(t, r)
-		a.OrchestratorIP = srv.URL
 		a.CanOpenBrowser = func() bool { return true }
 		a.OpenBrowser = func(string) error { return errors.New("launcher missing") }
 
@@ -472,9 +476,8 @@ func TestOpenCommand(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	r := &mockRunner{}
+	r := &mockRunner{ports: runningPorts(t, srv, "3700")}
 	a, out, errBuf := newTestApp(t, r)
-	a.OrchestratorIP = srv.URL
 	if code := a.Run([]string{"init", "--no-start"}); code != 0 {
 		t.Fatalf("init --no-start failed: %s", errBuf.String())
 	}
@@ -514,4 +517,105 @@ func TestOpenCommand(t *testing.T) {
 	if mintCalls != 1 || openedURL != "http://localhost:3700" {
 		t.Fatalf("expected plain URL with no extra mint, mintCalls=%d url=%q", mintCalls, openedURL)
 	}
+}
+
+// runningPorts is a running deployment: its dashboard published on dashboardPort, its orchestrator
+// on the port of srv (which stands in for it).
+func runningPorts(t *testing.T, srv *httptest.Server, dashboardPort string) map[string]string {
+	t.Helper()
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"fleet-dashboard": "0.0.0.0:" + dashboardPort, "fleet-orchestrator": "127.0.0.1:" + u.Port()}
+}
+
+// #698 review: the bearer goes only to the selected deployment's running orchestrator. A stopped
+// deployment sends nothing, even to a listener on the address the CLI used to assume.
+func TestOpenStoppedDeploymentMakesNoAuthenticatedRequest(t *testing.T) {
+	requests := 0
+	unrelated := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		_, _ = w.Write([]byte(`{"code":"unrelatedListenerCode_0123456789","expiresInSeconds":120}`))
+	}))
+	defer unrelated.Close()
+
+	for _, tc := range []struct {
+		name  string
+		ports map[string]string
+	}{
+		{"whole deployment stopped", nil},
+		{"orchestrator stopped", map[string]string{"fleet-dashboard": "0.0.0.0:3700"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &mockRunner{ports: tc.ports}
+			a, _, errBuf := newTestApp(t, r)
+			a.OrchestratorIP = unrelated.URL
+			if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+				t.Fatalf("init --no-start failed: %s", errBuf.String())
+			}
+			a.CanOpenBrowser = func() bool { return true }
+			var openedURL string
+			a.OpenBrowser = func(u string) error { openedURL = u; return nil }
+			if code := a.Run([]string{"open"}); code != 0 {
+				t.Fatalf("open failed: %s", errBuf.String())
+			}
+			if requests != 0 {
+				t.Fatalf("expected no authenticated request, got %d", requests)
+			}
+			if openedURL != "http://localhost:3700" {
+				t.Fatalf("expected the plain URL, got %q", openedURL)
+			}
+		})
+	}
+}
+
+// #698 review: the handoff uses the port Compose actually published, and attaches a code only
+// after the dashboard answered there.
+func TestOpenUsesPublishedDashboardPortAndNeedsReadiness(t *testing.T) {
+	const syntheticCode = "publishedPortSyntheticCode_0123456789"
+	mintCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mintCalls++
+		_, _ = w.Write([]byte(`{"code":"` + syntheticCode + `","expiresInSeconds":120}`))
+	}))
+	defer srv.Close()
+
+	t.Run("non-default published port", func(t *testing.T) {
+		mintCalls = 0
+		r := &mockRunner{ports: runningPorts(t, srv, "4700")}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+			t.Fatalf("init --no-start failed: %s", errBuf.String())
+		}
+		a.CanOpenBrowser = func() bool { return true }
+		var waitedURL, openedURL string
+		a.WaitDashboard = func(u string, _ time.Duration) error { waitedURL = u; return nil }
+		a.OpenBrowser = func(u string) error { openedURL = u; return nil }
+		if code := a.Run([]string{"open"}); code != 0 {
+			t.Fatalf("open failed: %s", errBuf.String())
+		}
+		if waitedURL != "http://127.0.0.1:4700/" || openedURL != "http://localhost:4700/#signin="+syntheticCode || mintCalls != 1 {
+			t.Fatalf("waited %q, opened %q, mint calls %d", waitedURL, openedURL, mintCalls)
+		}
+	})
+
+	t.Run("readiness failure opens the plain URL without minting", func(t *testing.T) {
+		mintCalls = 0
+		r := &mockRunner{ports: runningPorts(t, srv, "4700")}
+		a, out, errBuf := newTestApp(t, r)
+		a.CanOpenBrowser = func() bool { return true }
+		a.WaitDashboard = func(string, time.Duration) error { return errors.New("dashboard did not answer") }
+		var openedURL string
+		a.OpenBrowser = func(u string) error { openedURL = u; return nil }
+		if code := a.Run([]string{"init"}); code != 0 {
+			t.Fatalf("init failed: %s", errBuf.String())
+		}
+		if openedURL != "http://localhost:4700" || mintCalls != 0 {
+			t.Fatalf("expected plain URL and no mint, opened %q, mint calls %d", openedURL, mintCalls)
+		}
+		if strings.Contains(out.String()+errBuf.String(), syntheticCode) {
+			t.Fatal("sign-in code printed")
+		}
+	})
 }

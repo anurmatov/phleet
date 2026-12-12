@@ -245,7 +245,7 @@ func (a *App) cmdInit(args []string) error {
 
 	opened := openNone
 	if !*noOpen {
-		opened = a.tryAutoOpenDashboard(env)
+		opened = a.tryAutoOpenDashboard(stateDir, project, env)
 	}
 	a.printWelcomeSummary(env, stateDir, opened)
 	return nil
@@ -263,14 +263,16 @@ func (a *App) cmdOpen(args []string) error {
 	if err != nil {
 		return err
 	}
-	baseURL := fmt.Sprintf("http://localhost:%s", dashboardPort(env))
+	project := state.ProjectName(env)
 	if !a.canOpenBrowser() {
+		baseURL, _ := a.dashboardURL(stateDir, project, env, false)
 		fmt.Fprintf(a.Stdout, "Dashboard: %s\n", baseURL)
 		fmt.Fprintf(a.Stdout, "Cannot open a browser in this session (SSH or headless). Open %s in your browser and sign in with ORCHESTRATOR_AUTH_TOKEN from %s/.env.\n", baseURL, stateDir)
 		return nil
 	}
 
-	targetURL, signedIn := a.buildBrowserURL(env, baseURL, !*noSignIn)
+	targetURL, signedIn := a.dashboardURL(stateDir, project, env, !*noSignIn)
+	baseURL := strings.SplitN(targetURL, "/#", 2)[0]
 	if err := a.openBrowser(targetURL); err != nil {
 		return fmt.Errorf("could not open browser (%w) — open %s manually", err, baseURL)
 	}
@@ -810,15 +812,40 @@ func (a *App) openBrowser(url string) error {
 	return a.OpenBrowser(url)
 }
 
-func (a *App) buildBrowserURL(env *envfile.File, baseURL string, wantSignIn bool) (string, bool) {
+// dashboardURL is the selected deployment's dashboard, on the loopback port its running
+// fleet-dashboard publishes, with a one-time sign-in code only once that dashboard has answered
+// there and the deployment's own running orchestrator minted the code. The bearer token is sent
+// only to the port that orchestrator publishes; any failure gives the plain URL and no code.
+func (a *App) dashboardURL(stateDir, project string, env *envfile.File, wantSignIn bool) (string, bool) {
+	port, err := a.Docker.PublishedLoopbackPort(stateDir, project, "fleet-dashboard", "80")
+	if err != nil {
+		baseURL := fmt.Sprintf("http://localhost:%s", dashboardPort(env))
+		if wantSignIn {
+			fmt.Fprintf(a.Stderr, "Note: %v; opening %s without signing in.\n", err, baseURL)
+		}
+		return baseURL, false
+	}
+	baseURL := fmt.Sprintf("http://localhost:%s", port)
 	if !wantSignIn {
 		return baseURL, false
 	}
-	tok := strings.TrimSpace(env.Unquoted("ORCHESTRATOR_AUTH_TOKEN"))
-	if tok == "" || strings.TrimSpace(a.OrchestratorIP) == "" {
+	if a.WaitDashboard == nil {
 		return baseURL, false
 	}
-	code, err := auth.RequestBrowserSignInCode(a.OrchestratorIP, tok)
+	if err := a.WaitDashboard(fmt.Sprintf("http://127.0.0.1:%s/", port), 15*time.Second); err != nil {
+		fmt.Fprintf(a.Stderr, "Note: %v; opening %s without signing in.\n", err, baseURL)
+		return baseURL, false
+	}
+	tok := strings.TrimSpace(env.Unquoted("ORCHESTRATOR_AUTH_TOKEN"))
+	if tok == "" {
+		return baseURL, false
+	}
+	orchestratorPort, err := a.Docker.PublishedLoopbackPort(stateDir, project, "fleet-orchestrator", "3600")
+	if err != nil {
+		fmt.Fprintf(a.Stderr, "Note: %v; opening %s without signing in.\n", err, baseURL)
+		return baseURL, false
+	}
+	code, err := auth.RequestBrowserSignInCode("http://127.0.0.1:"+orchestratorPort, tok)
 	if err != nil {
 		if !errors.Is(err, auth.ErrBrowserCodesUnsupported) {
 			fmt.Fprintf(a.Stderr, "Note: could not create one-time sign-in link (%v); opening %s.\n", err, baseURL)
@@ -828,18 +855,12 @@ func (a *App) buildBrowserURL(env *envfile.File, baseURL string, wantSignIn bool
 	return baseURL + "/#signin=" + code, true
 }
 
-func (a *App) tryAutoOpenDashboard(env *envfile.File) openOutcome {
+func (a *App) tryAutoOpenDashboard(stateDir, project string, env *envfile.File) openOutcome {
 	if !a.canOpenBrowser() {
 		return openNone
 	}
-	port := dashboardPort(env)
-	if a.WaitDashboard != nil {
-		if err := a.WaitDashboard(fmt.Sprintf("http://127.0.0.1:%s/", port), 15*time.Second); err != nil {
-			fmt.Fprintf(a.Stderr, "Note: %v\n", err)
-		}
-	}
-	baseURL := fmt.Sprintf("http://localhost:%s", port)
-	targetURL, signedIn := a.buildBrowserURL(env, baseURL, true)
+	targetURL, signedIn := a.dashboardURL(stateDir, project, env, true)
+	baseURL := strings.SplitN(targetURL, "/#", 2)[0]
 	if err := a.openBrowser(targetURL); err != nil {
 		fmt.Fprintf(a.Stderr, "Note: could not open browser automatically (%v); open %s manually.\n", err, baseURL)
 		return openNone

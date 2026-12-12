@@ -20,6 +20,7 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$CALLS"
 case "$1" in
   info|build) exit 0 ;;
+  image) [[ "$2" == inspect ]] || exit 99 ;;
   compose)
     # Validate the exact project's service env_file with real Compose before
     # simulating any lifecycle call; a missing repo-root .env must fail here.
@@ -52,6 +53,7 @@ assert all(service in services for service in sys.argv[2:]), sys.argv[2:]
 PYCODE
         ;;
       down) ;;
+      config) "$REAL_DOCKER" "${args[@]}" "$@" ;;
       *) exit 99 ;;
     esac
     ;;

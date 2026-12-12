@@ -183,7 +183,7 @@ refused() { # <name> <expected decision>
 }
 proceeded() { # <name>
   [[ "$RC" == 0 ]] || { echo "FAIL $CALLER: $1: exit $RC" >&2; cat "$DIR/output" >&2; exit 1; }
-  grep -Eq '\|compose .* up -d$' "$CALLS"
+  grep -Eq '\|compose .* up -d( --pull never)?$' "$CALLS"
   [[ "$CALLER" == setup.sh ]] || grep -Eq '\|compose .* down$' "$CALLS"
   [[ "${COMPOSE_CONFIG_FAILS:-false}" == true ]] || same_target_as_compose "$1"
   echo "PASS $CALLER: $1"

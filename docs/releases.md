@@ -18,7 +18,9 @@
    release, preserving the state directory. A failed check is not a pass.
 5. Push the stable `vX.Y.Z` tag on the qualified commit. Verify the release
    assets and `:latest` indexes. Only the newest published stable version
-   moves `:latest`; installations use exact tags instead.
+   moves `:latest`, and only after its GitHub Release exists (job
+   `promote-latest`, from the release's `image-digests.txt`; if it fails,
+   re-run that job alone). Installations use exact tags instead.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash -s -- --version v0.1.0-rc.1

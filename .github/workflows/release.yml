@@ -147,13 +147,44 @@ jobs:
             published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
               --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
             newest=$(printf '%s\n%s\n' "$TAG" "$published" | grep -E '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' | sort -V | tail -n1)
-            if [[ "$TAG" == "$newest" ]]; then
-              flags=(--latest)
-              while read -r tagged digest; do
-                image="${tagged%:*}"
-                docker buildx imagetools create -t "$image:latest" "$image@$digest"
-              done < image-digests.txt
-            fi
+            [[ "$TAG" != "$newest" ]] || flags=(--latest)
           fi
+          # The release first: :latest moves only once the installer can select this version.
           gh release create "$TAG" --verify-tag "${flags[@]}" --title "$TAG" --notes-file release-notes.md \
             "$archive" SHA256SUMS image-digests.txt
+
+  # Separate so a failed promotion can be re-run alone ("Re-run failed jobs") without rebuilding or
+  # republishing: it moves :latest to the digests the published release records, and only while
+  # GitHub names this release the latest one.
+  promote-latest:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Move :latest to the published release's image indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" != *-* ]] || { echo "$TAG is a prerelease; :latest is not moved."; exit 0; }
+          # A stable release now exists, so the lookup must answer; an error fails the job.
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$latest" != "$TAG" ]]; then
+            echo "$TAG is not the latest release ($latest); :latest is not moved."
+            exit 0
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern image-digests.txt --dir "$RUNNER_TEMP"
+          while read -r tagged digest; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "Bad digest for $tagged" >&2; exit 1; }
+            image="${tagged%:*}"
+            docker buildx imagetools create -t "$image:latest" "$image@$digest"
+          done < "$RUNNER_TEMP/image-digests.txt"

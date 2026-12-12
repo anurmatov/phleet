@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BOOTSTRAP = "curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash"
 TAG = "v0.1.0"
 NEXT = "v0.1.1"
+THIRD_PARTY = "qdrant/qdrant:v1.20.0"
 
 
 class ReleaseScripts(unittest.TestCase):
@@ -30,7 +31,7 @@ class ReleaseScripts(unittest.TestCase):
         self.calls = self.root / "docker-calls"
         self.env = {**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
                     "HOME": str(home), "REPO": str(ROOT), "FIXTURES": str(self.root),
-                    "CALLS": str(self.calls)}
+                    "CALLS": str(self.calls), "THIRD_PARTY": THIRD_PARTY}
         self.command("curl", r'''
 case "${1:-}" in
   -fsSL) ;;
@@ -53,7 +54,9 @@ case "$*" in
   'compose '*' config --images qdrant') echo qdrant/qdrant:v1.20.0 ;;
   'compose '*' config --images')
     while [[ "$1" != -f ]]; do shift; done
-    sed -n 's/^ *image: \(ghcr.io\/anurmatov\/phleet-orchestrator:.*\)$/\1/p' "$2" ;;
+    sed -n 's/^ *image: \(ghcr.io\/anurmatov\/phleet-orchestrator:.*\)$/\1/p' "$2"
+    echo "$THIRD_PARTY" ;;
+  'image inspect fleet:'*) exit 0 ;;
   'image inspect '*|'container inspect '*|'volume inspect '*) exit 1 ;;
   'inspect '*) echo healthy ;;
   'pull '*) [[ "$2" != "${FAIL_IMAGE:-}" ]] ;;
@@ -184,6 +187,36 @@ esac
         self.assertNotIn(" down\n", self.calls.read_text())
         self.assertNotIn(" up -d", self.calls.read_text())
         self.assertEqual(compose.read_bytes(), before)
+
+    def test_build_upgrade_fetches_third_party_images_before_down(self):
+        self.run_pty(BOOTSTRAP)
+        install = self.root / "phleet"
+        compose = install / "fleet" / "docker-compose.yml"
+        before = compose.read_bytes()
+
+        def upgrade(fail_image=""):
+            self.calls.write_text("")
+            return subprocess.run(["bash", "upgrade.sh", "--version", NEXT, "--build"], cwd=install,
+                                  env={**self.env, "FAIL_IMAGE": fail_image},
+                                  capture_output=True, text=True, timeout=20)
+
+        # A third-party image that cannot be fetched: the running stack is left as it was.
+        got = upgrade(THIRD_PARTY)
+        self.assertNotEqual(got.returncode, 0, got.stdout + got.stderr)
+        calls = self.calls.read_text()
+        self.assertIn("-t fleet:agent ", calls)
+        self.assertIn(f"pull {THIRD_PARTY}", calls)
+        self.assertNotIn(" down\n", calls)
+        self.assertNotIn(" up -d", calls)
+        self.assertEqual(compose.read_bytes(), before)
+
+        # Fetched before the stop; built images are found, not pulled; up never pulls.
+        got = upgrade()
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        calls = self.calls.read_text()
+        self.assertLess(calls.index(f"pull {THIRD_PARTY}"), calls.index(" down\n"))
+        self.assertNotIn("pull fleet:", calls)
+        self.assertIn(" up -d --pull never", calls)
 
 
 class ReleaseNotes(unittest.TestCase):

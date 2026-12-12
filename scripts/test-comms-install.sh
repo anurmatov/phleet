@@ -167,7 +167,7 @@ sed -i.bak 's/^FLEET_SECRETS_ENABLED=false$/FLEET_SECRETS_ENABLED=true/' "$ENV"
 bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1 && { echo 'expected the missing CA to fail the upgrade' >&2; exit 1; }
 grep -q 'fleet-secrets did not create its CA' "$DIR/output"
 grep -Eq '^compose .* --profile secrets down$' "$CALLS"
-grep -Eq '^compose .* --profile secrets up -d$' "$CALLS"
+grep -Eq '^compose .* --profile secrets up -d --pull never$' "$CALLS"
 grep -Eq '^build .* -t fleet:secrets ' "$CALLS"
 grep -qx 'FLEET_SECRETS_ENABLED=true' "$ENV"
 [[ -d "$DIR/fleet/secret-proxy/state" && -d "$DIR/fleet/secret-proxy/ca" ]]
@@ -184,7 +184,7 @@ for spelling in TRUE True '"true"' "'TRUE'"; do
   : > "$CALLS"
   bash "$DIR/upgrade.sh" --build > "$DIR/output" 2>&1
   grep -Eq '^compose .* --profile secrets down$' "$CALLS"
-  grep -Eq '^compose .* --profile secrets up -d$' "$CALLS"
+  grep -Eq '^compose .* --profile secrets up -d --pull never$' "$CALLS"
   grep -Eq '^build .* -t fleet:secrets ' "$CALLS"
   grep -qxF "FLEET_SECRETS_ENABLED=$spelling" "$ENV"
 done

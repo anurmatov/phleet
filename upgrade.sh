@@ -126,8 +126,8 @@ if [[ -z "$APPLY_TAG" ]] && { [[ -n "$VERSION" ]] || ! $BUILD; }; then
 fi
 IMAGE_TAG=""
 $BUILD || IMAGE_TAG="$APPLY_TAG"
-UP_PULL_ARGS=()
-[[ -z "$IMAGE_TAG" ]] || UP_PULL_ARGS=(--pull never)
+# Every image is made local before anything is stopped (below), so `up` never fetches one.
+UP_PULL_ARGS=(--pull never)
 
 # Validate before edits, pulls, builds or lifecycle changes. Never mint a replacement key here.
 if ! FLEET_ENV_FILE="$ENV_FILE" bash "$SCRIPT_DIR/scripts/mint-identity-token.sh" --check-key >/dev/null 2>&1; then
@@ -229,9 +229,11 @@ ok "Qdrant release check passed ($QDRANT_DECISION). Compose target: ${QDRANT_TAR
 
 if $BUILD; then
   phleet_build_images "$SCRIPT_DIR" "$COMMS_ENABLED" "$SECRETS_ENABLED" "${NO_CACHE[@]}"
-else
-  phleet_pull_images "$FLEET_BASE_DIR" "$COMPOSE_PROJECT" "$COMPOSE_NEXT" "$IMAGE_TAG" "${COMMS_PROFILE_ARGS[@]}"     || { fail "Could not pull release $IMAGE_TAG; running services were not changed."; exit 1; }
 fi
+# Every image the next start uses, third-party ones included (Qdrant, MySQL, ...), is local before
+# `down`: a failed pull leaves the running stack as it was. Built images are found, not pulled.
+phleet_pull_images "$FLEET_BASE_DIR" "$COMPOSE_PROJECT" "$COMPOSE_NEXT" "$IMAGE_TAG" "${COMMS_PROFILE_ARGS[@]}" \
+  || { fail "Could not make every image local${IMAGE_TAG:+ for release $IMAGE_TAG}; running services were not changed."; exit 1; }
 
 if docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" ps --quiet 2>/dev/null | head -1 | grep -q .; then
   # `--profile comms` on down too, so an enabled service is actually stopped. When disabling, the

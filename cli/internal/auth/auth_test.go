@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -150,5 +151,40 @@ func TestRequestBrowserSignInCode(t *testing.T) {
 	body = `{"error":"unauthorized"}`
 	if _, err := RequestBrowserSignInCode(srv.URL, "bad-token"); err == nil || errors.Is(err, ErrBrowserCodesUnsupported) {
 		t.Fatalf("expected generic error on 401, got %v", err)
+	}
+}
+
+// #700: a fresh login is pushed to running agents through AuthTokenRefreshWorkflow with ForceRefresh.
+func TestTriggerForceRefresh(t *testing.T) {
+	var gotAuth, gotPath string
+	var body map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth, gotPath = r.Header.Get("Authorization"), r.Method+" "+r.URL.Path
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = w.Write([]byte(`{"workflowId":"AuthTokenRefreshWorkflow-1","workflowNamespace":"fleet"}`))
+	}))
+	if err := TriggerForceRefresh(srv.URL, "tok123", creds.Codex); err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "POST /api/workflows/start" || gotAuth != "Bearer tok123" {
+		t.Fatalf("request %q auth %q", gotPath, gotAuth)
+	}
+	input, _ := body["input"].(map[string]any)
+	if body["workflowType"] != "AuthTokenRefreshWorkflow" || body["namespace"] != "fleet" || body["taskQueue"] != "fleet" ||
+		input["ForceRefresh"] != true || fmt.Sprint(input["Providers"]) != "[codex]" {
+		t.Fatalf("unexpected body: %v", body)
+	}
+	srv.Close()
+
+	// A stopped stack: an error for the caller to report, never a panic or a hang.
+	if err := TriggerForceRefresh(srv.URL, "tok123", creds.Codex); err == nil {
+		t.Fatal("expected an error for an unreachable orchestrator")
+	}
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer refusing.Close()
+	if err := TriggerForceRefresh(refusing.URL, "tok123", creds.Codex); err == nil || err.Error() != "HTTP 503" {
+		t.Fatalf("expected HTTP 503, got %v", err)
 	}
 }

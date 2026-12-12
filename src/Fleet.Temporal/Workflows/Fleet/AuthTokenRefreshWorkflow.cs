@@ -1,6 +1,8 @@
+using Fleet.Shared;
 using Fleet.Temporal.Activities;
 using Fleet.Temporal.Models;
 using Microsoft.Extensions.Logging;
+using Temporalio.Exceptions;
 using Temporalio.Workflows;
 
 namespace Fleet.Temporal.Workflows.Fleet;
@@ -66,7 +68,7 @@ public class AuthTokenRefreshWorkflow
         catch (Exception ex)
         {
             Workflow.Logger.LogError(ex, "{Provider} token check/refresh failed", provider);
-            return $"failed: {ex.Message}";
+            return $"failed: {TokenRefreshFailure.Categorize(Cause(ex))}";
         }
 
         if (!tokenResult.Refreshed)
@@ -102,9 +104,17 @@ public class AuthTokenRefreshWorkflow
         catch (Exception ex)
         {
             Workflow.Logger.LogError(ex, "{Provider} token broadcast failed", provider);
-            return $"refreshed but broadcast failed: {ex.Message}";
+            return $"refreshed but broadcast failed: {TokenRefreshFailure.BroadcastFailed}";
         }
 
         return "refreshed and broadcast";
     }
+
+    /// <summary>
+    /// The activity's own failure, not the "Activity task failed" wrapper around it, to categorize.
+    /// Only the category reaches the result, which the dashboard shows (#700): the message itself
+    /// may hold an OAuth response body or provider CLI output.
+    /// </summary>
+    private static string Cause(Exception ex) =>
+        (ex is ActivityFailureException { InnerException: { } inner } ? inner : ex).Message;
 }

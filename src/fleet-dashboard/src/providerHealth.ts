@@ -1,0 +1,77 @@
+// AI provider token health (#700): the Credentials page's AI Providers cards and the warning banner
+// on the agents page. Kept free of JSX and `import.meta.env` so `node --test` can run it.
+import { CLOUD_PROVIDERS, providerAuthOf, type CloudProvider, type SetupStatus } from './setupWizard.ts'
+
+/**
+ * A provider's latest decisive AuthTokenRefreshWorkflow outcome (`GET /api/setup/providers/refresh`).
+ * `error` is a fixed category, never the provider's own text.
+ */
+export interface ProviderRefreshOutcome {
+  provider: string
+  failed: boolean
+  error: string | null
+  at: string | null
+  workflowId: string
+}
+
+export interface ProviderHealth {
+  id: CloudProvider
+  label: string
+  authCommand: string
+  connected: boolean
+  expired: boolean
+  expiresAt: string | null
+  /** What to do about the latest refresh, set only when it failed. */
+  refreshError: string | null
+  refreshFailedAt: string | null
+  /** A configured provider whose token expired or whose latest refresh failed. */
+  needsAttention: boolean
+}
+
+export function providerHealth(status: SetupStatus | null, outcomes: readonly ProviderRefreshOutcome[]): ProviderHealth[] {
+  return CLOUD_PROVIDERS.map(p => {
+    const auth = providerAuthOf(status, p.id)
+    const last = outcomes.find(o => o.provider === p.id)
+    const failed = last?.failed === true
+    return {
+      id: p.id,
+      label: p.label,
+      authCommand: p.authCommand,
+      connected: auth.connected,
+      expired: auth.expired,
+      expiresAt: auth.expiresAt,
+      refreshError: failed ? refreshReason(last.error) : null,
+      refreshFailedAt: failed ? last.at : null,
+      needsAttention: auth.connected && (auth.expired || failed),
+    }
+  })
+}
+
+const REASONS: Record<string, string> = {
+  invalid_grant: 'Sign-in expired or was revoked. Sign in again with the command below.',
+  unauthorized: 'The provider rejected the credentials. Sign in again with the command below.',
+  credentials_missing: 'No usable credentials were found. Sign in with the command below.',
+  rate_limited: 'The provider is limiting requests; the next scheduled refresh tries again.',
+  unavailable: 'The provider could not be reached; the next scheduled refresh tries again.',
+  broadcast_failed: 'The token was refreshed but not delivered to the agents. Use Sync to agents.',
+}
+
+/** An actionable sentence for a refresh failure category; any other value gets the general one. */
+export function refreshReason(category: string | null): string {
+  return (category && REASONS[category]) || 'The refresh failed. If it keeps failing, sign in again with the command below.'
+}
+
+/** What the banner says for one provider. */
+export function attentionText(p: ProviderHealth): string {
+  return p.expired ? `${p.label}: the token expired` : `${p.label}: the token refresh failed`
+}
+
+/** "Sync to agents": refresh now and broadcast the provider's current credential to running agents. */
+export function syncToAgentsRequest(provider: CloudProvider) {
+  return {
+    workflowType: 'AuthTokenRefreshWorkflow',
+    namespace: 'fleet',
+    taskQueue: 'fleet',
+    input: { Providers: [provider], ForceRefresh: true },
+  }
+}

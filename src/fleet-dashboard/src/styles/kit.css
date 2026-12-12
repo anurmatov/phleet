@@ -1184,3 +1184,8 @@ input[type='file']::file-selector-button {
   .eg-report-grid { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .eg-report-grid > :nth-child(odd) { margin-top: 6px; }
 }
+
+/* AI provider token health (#700) */
+.provider-health-banner { margin: 0 0 12px; }
+.cred-provider-command { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.cred-provider-command code { padding: 2px 6px; border-radius: var(--r-xs); background: var(--surface-3); font-size: var(--fs-xs); }

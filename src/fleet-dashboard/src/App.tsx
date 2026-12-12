@@ -51,6 +51,7 @@ import CredentialsView from './components/CredentialsView'
 import MemoryView from './components/MemoryView'
 import { MemoryIdCacheProvider } from './context/MemoryIdCacheContext'
 import SetupBanner from './components/SetupBanner'
+import ProviderHealthBanner from './components/ProviderHealthBanner'
 import SetupWizard from './components/SetupWizard'
 import { WIZARD_DISMISSED_KEY, shouldShowSetupWizard } from './setupWizard'
 
@@ -268,6 +269,16 @@ export default function App() {
     }
   }, [connect])
 
+  // #700: provider token health stays current while it can be shown: read again on entering Agents or
+  // Credentials and every minute there, so a scheduled refresh failure or a sync shows without a reload.
+  const loadProviderHealth = catalog.loadSetupStatus
+  useEffect(() => {
+    if (activeView !== 'agents' && activeView !== 'credentials') return
+    loadProviderHealth()
+    const timer = window.setInterval(loadProviderHealth, 60_000)
+    return () => window.clearInterval(timer)
+  }, [activeView, loadProviderHealth])
+
   // Workflow definitions and schedules are read the first time a page that shows them opens.
   useEffect(() => {
     if (activeView === 'wf-definitions' && !wfDefs.loaded) wfDefs.load()
@@ -464,12 +475,15 @@ export default function App() {
         {activeView === 'agents' && (
           <AgentsView
             banner={
-              <SetupBanner
-                status={catalog.setupStatus}
-                agentCount={Object.keys(agents).length}
-                onConnected={catalog.loadSetupStatus}
-                onNewAgentFromTemplate={create.openFromTemplate}
-              />
+              <>
+                <ProviderHealthBanner status={catalog.setupStatus} refresh={catalog.providerRefresh} />
+                <SetupBanner
+                  status={catalog.setupStatus}
+                  agentCount={Object.keys(agents).length}
+                  onConnected={catalog.loadSetupStatus}
+                  onNewAgentFromTemplate={create.openFromTemplate}
+                />
+              </>
             }
             sorted={sorted}
             actions={agentActions}
@@ -567,7 +581,8 @@ export default function App() {
         )}
 
         {activeView === 'credentials' && (
-          <CredentialsView onSetupConnected={catalog.loadSetupStatus} />
+          <CredentialsView onSetupConnected={catalog.loadSetupStatus} setupStatus={catalog.setupStatus}
+            providerRefresh={catalog.providerRefresh} />
         )}
 
         {activeView === 'memory' && (

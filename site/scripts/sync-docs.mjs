@@ -219,7 +219,7 @@ export function syncSite(repoRoot = REPO_ROOT, siteDir = SITE_DIR) {
       const h1 = raw.split(/\r?\n/).find(l => l.startsWith('# '))?.slice(2).trim() || path.basename(destRel, '.md')
       const urlPath = destRel.endsWith('/index.md')
         ? `/${destRel.slice(0, -'index.md'.length)}`
-        : `/${destRel.replace(/\.md$/i, '')}`
+        : `/${destRel.replace(/\.md$/i, '.html')}`
       llmsEntries.push({ title: h1, url: `https://phleet.org${urlPath}` })
     }
   }

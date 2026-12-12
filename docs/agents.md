@@ -37,8 +37,8 @@ Project contexts (`Project Contexts` view) give agents shared background for a r
 
 ## Tools, MCP grants & secrets
 
-- **Built-in & MCP tools:** Each agent holds an explicit tool list. Fleet MCP servers (`fleet-memory`, `fleet-temporal`, `fleet-telegram`, `fleet-playwright`) verify the caller's signed `fa1` identity token and enforce per-agent grants server-side. See [Agent Identity](agent-identity.md).
-- **Env Refs & Secret Bindings:** Environment variables from `.env` are never exposed to agents unless attached as an **Env Ref**. With the `secrets` profile enabled, bound keys are replaced by placeholders inside containers and swapped only by `fleet-secrets` on approved outbound hosts. See [Secret Placeholders](secret-placeholders.md).
+- **Built-in & MCP tools:** Each agent holds an explicit tool list. Fleet MCP servers (`fleet-memory`, `fleet-temporal`, `fleet-telegram`) verify the caller's signed `fa1` identity token and enforce per-agent grants server-side. The upstream Playwright MCP server does not enforce Phleet identity checks or grants. See [Agent Identity](agent-identity.md).
+- **Env Refs & Secret Bindings:** Use **Env Refs** to pass selected `.env` values to an agent. One exception is the GitHub App private key: if `GITHUB_APP_PEM` is configured and unbound, it is injected into every agent even without an Env Ref. To keep the key out of agent containers, bind it using the `secrets` profile and grant it only to agents that need it. Those agents receive a placeholder that `fleet-secrets` swaps on approved outbound hosts. See [Secret Placeholders](secret-placeholders.md).
 - **Harness defaults & `harnessExtra`:** Provider-specific options (thinking/effort level, context window, extra flags) follow deterministic per-mode defaults documented in [Harness Defaults](providers/harness-defaults.md).
 - **Output styles:** Control how an agent formats replies for chat vs. structured reports. See [Output Styles](output-styles.md).
 

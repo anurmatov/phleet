@@ -131,8 +131,8 @@ test('syncSite copies single-source brand assets and generates docs cleanly', ()
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'changelog.md')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'upgrading', 'index.md')))
   const llms = fs.readFileSync(path.join(SITE_DIR, 'public', 'llms.txt'), 'utf8')
-  assert.match(llms, /https:\/\/phleet\.org\/docs\/setup/)
-  assert.match(llms, /https:\/\/phleet\.org\/docs\/cli/)
-  assert.match(llms, /https:\/\/phleet\.org\/docs\/providers\//)
+  for (const href of ['/docs/setup.html', '/docs/cli.html', '/docs/', '/docs/providers/', '/docs/upgrading/']) {
+    assert.ok(llms.includes(`(https://phleet.org${href})`), `Missing ${href} in llms.txt`)
+  }
   assert.doesNotMatch(llms, /pr-acceptance/)
 })

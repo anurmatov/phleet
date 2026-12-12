@@ -4,7 +4,7 @@ The overview diagram and the five-step summary are in the [README](../README.md#
 
 ## What runs
 
-`phleet init` provisions the core stack plus built-in Web Chat (`comms`, enabled by default). Agents and most services share the `fleet-net` Docker network; Temporal, Qdrant, and the optional secret proxy sit on isolated networks that no agent joins ([docs/agent-identity.md](agent-identity.md#networks)):
+`phleet init` provisions the core stack plus built-in Web Chat (`comms`, enabled by default). Agents and most services share the `fleet-net` Docker network; no agent joins the Temporal or Qdrant datastore networks (`fleet-temporal-net` and `fleet-memory-net`). Agents with secret bindings also join `fleet-secrets-net` to reach the secret proxy. See [Agent Identity](agent-identity.md#networks).
 
 **Core services (always started):**
 

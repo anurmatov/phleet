@@ -36,7 +36,7 @@ Tracked repositories stay clean — `.env`, `docker-compose.yml`, `seed.json`, c
 | `phleet doctor` | Verify Docker/Compose v2, `.env`, profile config, Qdrant upgrade compatibility, and provider credentials |
 | `phleet enable <profile>` | Enable an optional Compose profile in `.env` |
 | `phleet disable <profile>` | Disable an optional Compose profile in `.env` |
-| `phleet upgrade [vX.Y.Z]` | Run Qdrant-safe, pull-before-down upgrade with automatic rollback on failure |
+| `phleet upgrade [vX.Y.Z]` | Pull images and check Qdrant compatibility before stopping the stack |
 | `phleet version` | Print the installed CLI version |
 
 ### `phleet init`
@@ -113,8 +113,8 @@ phleet upgrade [vX.Y.Z] [--build] [--source DIR] [--dir PATH] [--skip-restart]
 
 1. Verifies the target release tag matches the installed `phleet` binary (install the target release's `phleet` binary first so embedded Compose and deploy scripts stay aligned with image tags).
 2. Enforces Qdrant's one-minor-at-a-time upgrade guard before stopping anything.
-3. Pulls (or builds with `--build`) all required images **before** taking the stack offline, rolling back `docker-compose.yml` if any preflight or pull fails.
-4. Stops old containers, applies `Fleet.Comms` migrations when needed, and brings the upgraded stack up.
+3. Pulls (or builds with `--build`) all required images **before** taking the stack offline. If pre-shutdown validation or image preparation fails after staging the Compose file, the CLI restores the previous `docker-compose.yml`.
+4. Stops old containers, applies `Fleet.Comms` migrations when needed, and brings the upgraded stack up. If migration or startup fails after shutdown, the CLI returns an error. The operator must recover the stack; stopped services are not rolled back automatically.
 5. Pass `--skip-restart` to stage images and Compose files without restarting the running stack.
 
 Existing agent containers are not automatically recreated during `phleet upgrade` — reprovision agents from the dashboard (or **Reprovision all**) to move them onto the new `phleet-agent` image.

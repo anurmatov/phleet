@@ -48,20 +48,21 @@ public sealed class GeminiExecutor : IAgentExecutor
     private static readonly TimeSpan InjectWriteTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ProcessExitTimeout = TimeSpan.FromSeconds(5);
     private const int ToolArgsLogPreviewMaxChars = 200;
+    private const int MaxRedactInputChars = 2048;
     private const int MaxRedactDepth = 16;
     private static readonly string[] SensitiveArgKeyMarkers =
         ["secret", "token", "password", "passwd", "apikey", "api_key", "api-key", "authorization", "credential", "cookie"];
     private static readonly Regex UrlCredentialsRegex = new(
-        @"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)",
+        @"(?<![A-Za-z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)",
         RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
     private static readonly Regex AuthSchemeRegex = new(
         @"\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
     private static readonly Regex KeyValueSecretRegex = new(
-        @"(\b[A-Za-z0-9_.-]*(?:password|passwd|token|secret|api[_-]?key|authorization|credential|cookie)[A-Za-z0-9_.-]*\s*[:=]\s*)(?:""[^""]*""|'[^']*'|[^\s,;&|""'}\]]+)",
+        @"(\b[A-Za-z0-9_.-]*(?:password|passwd|token|secret|api[_-]?key|authorization|credential|cookie)[A-Za-z0-9_.-]*(?:\\?[""'])?\s*[:=]\s*)(?:\\?""(?:\\.|[^""\\])*(?:\\?""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;&|""'}\]]+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
     private static readonly Regex FlagSecretRegex = new(
-        @"(--[A-Za-z0-9_-]*(?:password|passwd|token|secret|api[_-]?key)\s+)(?:""[^""]*""|'[^']*'|[^\s,;&|""']+)",
+        @"(--[A-Za-z0-9_-]*(?:password|passwd|token|secret|api[_-]?key)\s+)(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;&|""']+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     private readonly AgentOptions _config;
@@ -1335,19 +1336,26 @@ public sealed class GeminiExecutor : IAgentExecutor
 
     internal static string FormatToolArgsForLog(JsonObject update, string toolArgs, int configuredLimit)
     {
-        var raw = toolArgs;
-        var input = update["args"] ?? update["rawInput"];
-        if (input is JsonObject obj
-            && obj["CommandLine"]?.GetValue<string>() is not { Length: > 0 }
-            && obj["command"]?.GetValue<string>() is not { Length: > 0 }
-            && obj["Path"]?.GetValue<string>() is not { Length: > 0 }
-            && obj["path"]?.GetValue<string>() is not { Length: > 0 })
+        string raw;
+        try
         {
-            raw = RedactJsonNode(obj, 0)?.ToJsonString() ?? "";
+            var input = update["args"] ?? update["rawInput"];
+            if (input is JsonObject obj
+                && obj["CommandLine"]?.GetValue<string>() is not { Length: > 0 }
+                && obj["command"]?.GetValue<string>() is not { Length: > 0 }
+                && obj["Path"]?.GetValue<string>() is not { Length: > 0 }
+                && obj["path"]?.GetValue<string>() is not { Length: > 0 })
+            {
+                raw = RedactJsonNode(obj, 0)?.ToJsonString() ?? "";
+            }
+            else
+            {
+                raw = ScrubInlineSecrets(toolArgs);
+            }
         }
-        else
+        catch (RegexMatchTimeoutException)
         {
-            raw = ScrubInlineSecrets(raw);
+            return "[REDACTED]";
         }
 
         var singleLine = raw.Replace("\r\n", " ", StringComparison.Ordinal)
@@ -1400,11 +1408,22 @@ public sealed class GeminiExecutor : IAgentExecutor
         if (string.IsNullOrEmpty(text))
             return text;
 
-        var scrubbed = UrlCredentialsRegex.Replace(text, "$1[REDACTED]$3");
-        scrubbed = AuthSchemeRegex.Replace(scrubbed, "$1 [REDACTED]");
-        scrubbed = KeyValueSecretRegex.Replace(scrubbed, "$1[REDACTED]");
-        scrubbed = FlagSecretRegex.Replace(scrubbed, "$1[REDACTED]");
-        return scrubbed;
+        var bounded = text.Length > MaxRedactInputChars
+            ? text[..TextTruncation.SafeCutIndex(text, MaxRedactInputChars)] + "…"
+            : text;
+
+        try
+        {
+            var scrubbed = UrlCredentialsRegex.Replace(bounded, "$1[REDACTED]$3");
+            scrubbed = AuthSchemeRegex.Replace(scrubbed, "$1 [REDACTED]");
+            scrubbed = KeyValueSecretRegex.Replace(scrubbed, "$1[REDACTED]");
+            scrubbed = FlagSecretRegex.Replace(scrubbed, "$1[REDACTED]");
+            return scrubbed;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return "[REDACTED]";
+        }
     }
 
     private static bool IsSensitiveArgKey(string key)

@@ -27,6 +27,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
 
             omit_usage = os.environ.get("FAKE_ACP_OMIT_USAGE") == "1"
             secret_cases = os.environ.get("FAKE_ACP_SECRET_CASES") == "1"
+            oversized_case = os.environ.get("FAKE_ACP_OVERSIZED_CASE") == "1"
 
             def send(obj):
                 sys.stdout.write(json.dumps(obj) + "\n")
@@ -82,6 +83,45 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
                                 "title": "GET https://svc:TITLE_URLPASS_997@api.example.com token=TITLE_TOK_998 Basic TITLE_BASIC_999",
                             },
                         }})
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-json-cmd",
+                                "name": "run_command",
+                                "args": {
+                                    "CommandLine": "curl -X POST -d '{\"user\":\"alice\",\"password\":\"JSON_BODY_SECRET_881\",\"api_key\":\"JSON_KEY_SECRET_882\"}' https://api.example.com/login",
+                                },
+                            },
+                        }})
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-json-title",
+                                "name": "http_post",
+                                "title": "POST /login {\"password\":\"TITLE_JSON_SECRET_883\"}",
+                            },
+                        }})
+                    elif oversized_case:
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-huge-cmd",
+                                "name": "run_command",
+                                "args": {"CommandLine": "echo " + ("a" * 100000)},
+                            },
+                        }})
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": sid,
+                            "update": {
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": "tc-huge-json",
+                                "name": "bulk_write",
+                                "args": {"content": "b" * 100000},
+                            },
+                        }})
                     else:
                         send({"jsonrpc": "2.0", "method": "session/update", "params": {
                             "sessionId": sid,
@@ -129,7 +169,11 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
     }
 
     private GeminiExecutor CreateExecutor(
-        CapturingLogger<GeminiExecutor> logger, bool omitUsage = false, int truncateLength = 1000, bool secretCases = false)
+        CapturingLogger<GeminiExecutor> logger,
+        bool omitUsage = false,
+        int truncateLength = 1000,
+        bool secretCases = false,
+        bool oversizedCase = false)
     {
         var opts = Options.Create(new AgentOptions
         {
@@ -156,6 +200,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
             psi.ArgumentList.Add(_scriptPath);
             psi.Environment["FAKE_ACP_OMIT_USAGE"] = omitUsage ? "1" : "0";
             psi.Environment["FAKE_ACP_SECRET_CASES"] = secretCases ? "1" : "0";
+            psi.Environment["FAKE_ACP_OVERSIZED_CASE"] = oversizedCase ? "1" : "0";
             var process = Process.Start(psi)!;
             _processes.Enqueue(process);
             return process;
@@ -222,7 +267,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
 
         var infoLogs = logger.Entries.Where(e => e.Level == LogLevel.Information).Select(e => e.Message).ToList();
         var toolLogs = infoLogs.Where(m => m.StartsWith("[gemini tool_use:", StringComparison.Ordinal)).ToList();
-        Assert.Equal(3, toolLogs.Count);
+        Assert.Equal(5, toolLogs.Count);
 
         // 1. Nested Authorization header + nested array credential redacted while preserving structure/URL context.
         Assert.StartsWith("[gemini tool_use:http_request] ", toolLogs[0]);
@@ -245,6 +290,45 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
         Assert.DoesNotContain("TITLE_URLPASS_997", toolLogs[2]);
         Assert.DoesNotContain("TITLE_TOK_998", toolLogs[2]);
         Assert.DoesNotContain("TITLE_BASIC_999", toolLogs[2]);
+
+        // 4. Command carrying a JSON body with quoted "password" / "api_key" fields is redacted while keeping curl context readable.
+        Assert.StartsWith("[gemini tool_use:run_command] curl -X POST ", toolLogs[3]);
+        Assert.Contains("https://api.example.com/login", toolLogs[3]);
+        Assert.Contains("[REDACTED]", toolLogs[3]);
+        Assert.DoesNotContain("JSON_BODY_SECRET_881", toolLogs[3]);
+        Assert.DoesNotContain("JSON_KEY_SECRET_882", toolLogs[3]);
+
+        // 5. Title-only JSON body with quoted "password" field is redacted while keeping path readable.
+        Assert.StartsWith("[gemini tool_use:http_post] POST /login ", toolLogs[4]);
+        Assert.Contains("[REDACTED]", toolLogs[4]);
+        Assert.DoesNotContain("TITLE_JSON_SECRET_883", toolLogs[4]);
+    }
+
+    [Fact]
+    public async Task GeminiExecutor_Oversized100kArgument_LogsBoundedPreviewAndCompletesTurnWithoutThrowing()
+    {
+        var logger = new CapturingLogger<GeminiExecutor>();
+        await using var executor = CreateExecutor(logger, oversizedCase: true);
+
+        var events = new List<Fleet.Agent.Models.AgentProgress>();
+        await foreach (var ev in executor.ExecuteAsync("run oversized case"))
+            events.Add(ev);
+
+        Assert.Equal(2, events.Count(e => e.EventType == "tool_use"));
+        var result = Assert.Single(events, e => e.EventType == "result");
+        Assert.False(result.IsErrorResult);
+        Assert.Equal("Done", result.FinalResult);
+
+        var infoLogs = logger.Entries.Where(e => e.Level == LogLevel.Information).Select(e => e.Message).ToList();
+        var toolLogs = infoLogs.Where(m => m.StartsWith("[gemini tool_use:", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, toolLogs.Count);
+        Assert.StartsWith("[gemini tool_use:run_command] echo ", toolLogs[0]);
+        Assert.EndsWith("…", toolLogs[0]);
+        Assert.True(toolLogs[0].Length <= "[gemini tool_use:run_command] ".Length + 201);
+        Assert.StartsWith("[gemini tool_use:bulk_write] ", toolLogs[1]);
+        Assert.EndsWith("…", toolLogs[1]);
+        Assert.True(toolLogs[1].Length <= "[gemini tool_use:bulk_write] ".Length + 201);
+        Assert.Contains(infoLogs, m => m.Contains("Gemini turn completed", StringComparison.Ordinal));
     }
 
     [Fact]

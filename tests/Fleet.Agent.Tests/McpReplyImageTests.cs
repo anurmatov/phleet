@@ -99,6 +99,22 @@ public sealed class McpReplyImageTests : IDisposable
     }
 
     [Fact]
+    public async Task NewCommandStreamsOnePhotoToTheOriginatingChat()
+    {
+        var rig = ReplyRig.Build(_root);
+        var uploads = new List<byte[]>();
+        rig.Bot.ObservePhoto = upload => uploads.Add(Assert.IsType<MemoryStream>(upload.Content).ToArray());
+        await rig.RunTurnAsync(GoldenRow.Chat, [new AgentProgress
+        {
+            Summary = "capture ready", EventType = "result", FinalResult = "[IMAGE:mcp]",
+            McpImages = [new([1, 2, 3], "mcp-image.png")],
+        }], source: TaskSource.NewCommand);
+
+        Assert.Equal(GoldenRow.Chat, Assert.Single(rig.Bot.Calls, call => call.Method == "sendPhoto").ChatId);
+        Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(uploads));
+    }
+
+    [Fact]
     public async Task NoDestinationOrOperationalReplyCannotSendImages()
     {
         var rig = ReplyRig.Build(_root);

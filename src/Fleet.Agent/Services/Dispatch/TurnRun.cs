@@ -681,7 +681,7 @@ internal sealed class TurnRun(
             var reply = new AgentReply(content, statsText, toolBlock)
             {
                 HtmlPrefix = htmlPrefix,
-                McpImages = chatId != 0 && source is (TaskSource.UserMessage or TaskSource.DebouncedGroupBatch)
+                McpImages = chatId != 0 && source is (TaskSource.UserMessage or TaskSource.DebouncedGroupBatch or TaskSource.NewCommand)
                     ? images : null,
             };
 

@@ -1,4 +1,5 @@
 using Fleet.Agent.Configuration;
+using Fleet.Agent.Models;
 using Fleet.Agent.Services;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -60,14 +61,14 @@ public sealed class CliRunner : BackgroundService
 
                 if (progress.IsSignificant)
                 {
-                    Console.WriteLine($"  [{progress.EventType}] {progress.Summary}");
+                    Console.WriteLine($"  [{progress.EventType}] {McpImageMarkers.Strip(progress.Summary)}");
                 }
 
                 if (progress.FinalResult is not null)
                 {
                     Console.WriteLine();
                     Console.WriteLine("=== Result ===");
-                    Console.WriteLine(progress.FinalResult);
+                    Console.WriteLine(McpImageMarkers.Strip(progress.FinalResult));
                 }
             }
 

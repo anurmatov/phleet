@@ -128,11 +128,11 @@ public sealed class GeminiAcpExecutorTests : IDisposable
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
                         "sessionId": sid, "update": tool
                     }})
+                    done_tool = {"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed"}
+                    if text == "capture":
+                        done_tool["rawOutput"] = {"content": [{"type": "image", "data": "AQID", "mimeType": "image/jpeg"}]}
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
-                        "sessionId": sid,
-                        "update": {
-                            "sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed"
-                        }
+                        "sessionId": sid, "update": done_tool
                     }})
                     if fail_prompt:
                         send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "synthetic prompt failure"}})
@@ -224,6 +224,22 @@ public sealed class GeminiAcpExecutorTests : IDisposable
             .Where(l => !string.IsNullOrWhiteSpace(l))
             .Select(l => JsonDocument.Parse(l).RootElement.Clone())
             .ToList();
+
+    [Fact]
+    public async Task AcpMcpImageResultIsCapturedEvenAfterItsToolProgressWasReported()
+    {
+        await using var executor = CreateExecutor();
+        var results = new List<AgentProgress>();
+        foreach (var prompt in new[] { "capture", "next turn" })
+        {
+            await foreach (var progress in executor.ExecuteAsync(prompt))
+                if (progress.FinalResult is not null)
+                    results.Add(progress);
+        }
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(results[0].McpImages!).Bytes);
+        Assert.Null(results[1].McpImages);
+    }
 
     [Fact]
     public async Task ExecutesTurnWithNarrationToolsUsageAndStripsApiKeys()

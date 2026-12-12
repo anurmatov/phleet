@@ -245,6 +245,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             var current = firstPrompt!;
             var promptIndex = 0;
             var resolvedIds = new HashSet<long>();
+            var mcpImages = new TurnMcpImages(_logger);
             List<JsonObject>? supersededUsage = null;
             // Answer text a finished prompt left, kept for the final result rather than becoming the
             // narration of the next prompt's first tool call.
@@ -264,7 +265,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                     _lastActivity = DateTimeOffset.UtcNow;
                     if (frame.Update is { } update)
                     {
-                        if (ProcessUpdate(update, sessionId!, segmentText, reportedTools, ref contextWindow) is { } progress)
+                        if (ProcessUpdate(update, sessionId!, segmentText, reportedTools, mcpImages, ref contextWindow) is { } progress)
                             yield return progress;
                         continue;
                     }
@@ -332,7 +333,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             {
                 _lastActivity = DateTimeOffset.UtcNow;
                 if (trailing.Update is { } update &&
-                    ProcessUpdate(update, sessionId!, segmentText, reportedTools, ref contextWindow) is { } progress)
+                    ProcessUpdate(update, sessionId!, segmentText, reportedTools, mcpImages, ref contextWindow) is { } progress)
                     yield return progress;
             }
 
@@ -429,6 +430,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                 Summary = finalText,
                 SessionId = sessionId,
                 Stats = stats,
+                McpImages = isErrorResult ? null : mcpImages.Images,
             };
         }
         finally
@@ -1211,6 +1213,7 @@ public sealed class GeminiExecutor : IAgentExecutor
         string sessionId,
         StringBuilder segmentText,
         HashSet<string> reportedTools,
+        TurnMcpImages mcpImages,
         ref long? contextWindow)
     {
         var updateSessionId = updateParams["sessionId"]?.GetValue<string>();
@@ -1237,6 +1240,12 @@ public sealed class GeminiExecutor : IAgentExecutor
             case "tool_call":
             case "tool_call_update":
             {
+                // ACP may expose the native MCP result as rawOutput. Do not interpret
+                // text, prompts, or unrelated ACP content as an image result.
+                if (update["status"]?.GetValue<string>() == "completed"
+                    && update["rawOutput"] is JsonObject rawOutput)
+                    mcpImages.Capture(rawOutput["content"] as JsonArray);
+
                 var toolCallId = update["toolCallId"]?.GetValue<string>();
                 if (!string.IsNullOrEmpty(toolCallId) && !reportedTools.Add(toolCallId))
                     return null;

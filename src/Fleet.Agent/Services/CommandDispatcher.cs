@@ -1,5 +1,6 @@
 using Fleet.Agent.Abstractions;
 using Fleet.Agent.Configuration;
+using Fleet.Agent.Models;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -136,12 +137,12 @@ public sealed class CommandDispatcher
         await foreach (var progress in _executor.SendCommandAsync(command))
         {
             if (progress.FinalResult is not null)
-                lastResult = progress.FinalResult;
+                lastResult = McpImageMarkers.Strip(progress.FinalResult);
             if (progress.Stats is not null)
                 stats = progress.Stats;
             if (progress.EventType == "error")
             {
-                await _sink.SendTextAsync(chatId, progress.Summary);
+                await _sink.SendTextAsync(chatId, McpImageMarkers.Strip(progress.Summary));
                 return;
             }
         }

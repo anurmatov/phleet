@@ -720,6 +720,7 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
 
     /// <summary>Every sendPhoto fails, forcing the photo-failed notice.</summary>
     public bool FailPhoto { get; set; }
+    internal Action<InputFileStream>? ObservePhoto { get; set; }
 
     public IReadOnlyList<BotCall> Calls
     {
@@ -804,6 +805,7 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
             {
                 var chat = p.ChatId.Identifier ?? 0;
                 var file = p.Photo is InputFileStream stream ? stream.FileName : p.Photo?.ToString();
+                if (p.Photo is InputFileStream upload) ObservePhoto?.Invoke(upload);
                 if (FailPhoto)
                 {
                     Record(new BotCall("sendPhoto", chat, null, p.Caption, p.ParseMode, p.ReplyParameters?.MessageId, null, file, false));

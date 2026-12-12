@@ -1218,9 +1218,9 @@ public sealed class CodexExecutor : IAgentExecutor
                 {
                     node = JsonNode.Parse(line);
                 }
-                catch (JsonException ex)
+                catch (JsonException)
                 {
-                    _logger.LogWarning(ex, "CodexExecutor: malformed JSON-RPC line from app-server: {Line}", line);
+                    _logger.LogWarning("CodexExecutor: malformed JSON-RPC line from app-server");
                     return;
                 }
 
@@ -1326,6 +1326,7 @@ public sealed class CodexExecutor : IAgentExecutor
             yield break;
 
         var resolvedTurnId = expectedTurnId;
+        var mcpImages = new TurnMcpImages(_logger);
 
         while (true)
         {
@@ -1420,9 +1421,15 @@ public sealed class CodexExecutor : IAgentExecutor
             if (!AppliesToTurn(@params, resolvedTurnId))
                 continue;
 
+            if (method == "item/completed" && @params["item"] is JsonObject item
+                && StringOf(item["type"]) == "mcpToolCall")
+                mcpImages.Capture((item["result"] as JsonObject)?["content"] as JsonArray);
+
             var progress = MapNotification(method, @params, resolvedTurnId!);
             if (progress is not null)
             {
+                if (progress.FinalResult is not null && !progress.IsErrorResult)
+                    progress.McpImages = mcpImages.Images;
                 yield return progress;
                 if (progress.FinalResult is not null)
                     yield break;
@@ -2240,8 +2247,8 @@ public sealed class CodexExecutor : IAgentExecutor
             var parts = new List<string>(content.Count);
             foreach (var partNode in content)
             {
-                if (partNode is JsonObject part && part["text"] is JsonValue text)
-                    parts.Add(text.GetValue<string>());
+                if (partNode is JsonObject part && StringOf(part["type"]) != "image" && StringOf(part["text"]) is { } text)
+                    parts.Add(text);
             }
             return string.Join("", parts);
         }

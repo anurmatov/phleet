@@ -639,6 +639,41 @@ public partial class CodexExecutorTests
         Assert.Contains(capturer.Messages, m => m.StartsWith($"[codex tool_use:{toolName}] ", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task McpImageResultIsOwnedByItsTurnAndNeverIncludedInProgressText()
+    {
+        const string image = """
+            {"type":"mcpToolCall","id":"capture","result":{"content":[
+              {"type":"text","text":"capture ready"},
+              {"type":"image","mimeType":"image/png","data":"AQIDBA==","text":"AQIDBA=="}
+            ]}}
+            """;
+        var logger = new CapturingLogger<CodexExecutor>();
+        var executor = CreateExecutor(logger: logger);
+        var channel = Channel.CreateUnbounded<JsonObject>();
+        executor.SetNotificationChannelForTests(channel);
+        executor.SetThreadStateForTests("thread-1", "turn-1");
+
+        void WriteImage(string turnId) => Assert.True(channel.Writer.TryWrite(new JsonObject
+        {
+            ["method"] = "item/completed",
+            ["params"] = new JsonObject { ["turnId"] = turnId, ["item"] = JsonNode.Parse(image) },
+        }));
+        WriteImage("stale-turn");
+        WriteImage("turn-1");
+        Assert.True(channel.Writer.TryWrite(ItemCompleted("turn-1", "agentMessage", "[IMAGE:mcp]")));
+        Assert.True(channel.Writer.TryWrite(TurnCompletedNoItems("turn-1")));
+        Assert.True(channel.Writer.TryWrite(TurnCompletedNoItems("turn-2")));
+        channel.Writer.TryComplete();
+
+        var progress = await CollectAsync(executor.StreamTurnForTests("turn-1"));
+        Assert.Equal("capture ready", Assert.Single(progress, p => p.EventType == "tool_result").Summary);
+        var captured = Assert.Single(progress.Last().McpImages!);
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, captured.Bytes);
+        Assert.DoesNotContain(logger.Messages, message => message.Contains("AQIDBA==", StringComparison.Ordinal));
+        Assert.Null((await CollectAsync(executor.StreamTurnForTests("turn-2"))).Last().McpImages);
+    }
+
     // Mid-turn text before a tool item of ANY mapped kind leaves as that item's narration. Before
     // the other kinds were mapped, text written ahead of a file edit waited for the next shell or
     // MCP call and was attributed to it, or was never sent at all.

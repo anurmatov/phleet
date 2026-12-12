@@ -33,6 +33,13 @@ The shared `fleet-telegram` `send_message` tool accepts optional `file_url` and 
 - **ClaudeExecutor**: forwards all images as separate content blocks in the multi-modal Claude CLI JSON payload.
 - **CodexExecutor**: forwards images with a persisted `FilePath` as `{type:"localImage",path}` entries in `turn/start`. Images without a `FilePath` are skipped with a per-batch warning. PDFs remain hint-only (`[document attachment: path]`).
 
+### Outgoing images
+
+- `[IMAGE:/absolute/path.png]` sends an existing local image on the normal text reply path.
+- `[IMAGE:mcp]` sends the latest MCP image captured in the current turn; `[IMAGE:mcp:N]` selects a 1-based capture index. These markers work with or without the stats/tool footer. Invalid or unavailable references are removed without a send.
+- Up to four PNG, JPEG, or WebP images per turn, at most 10 MiB decoded each. Codex uses native MCP results. Claude and Gemini ACP can forward results when the provider exposes inline image blocks (Claude's MCP tool result or ACP's native MCP-shaped `rawOutput`).
+- Images require an explicit marker in the answer to a Telegram user. The agent sends bytes from memory to the same Telegram chat, never to the journal or storage. Only ordinary reply text is eligible for journaling. Headless and other non-Telegram replies get neither images nor MCP markers. This does not change what the provider or tool server retains independently.
+
 ## Media attachments
 
 Every downloadable Bot API file type is persisted to `TelegramOptions.AttachmentDir`: photo, document, video, video note, audio, voice, animation, and stickers. Non-file events (locations, contacts, polls, venue shares) are not attachments.

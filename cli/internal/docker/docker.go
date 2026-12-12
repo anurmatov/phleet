@@ -172,8 +172,8 @@ func (c *Client) RemoveInactiveServices(stateDir, project string, profileArgs []
 	return c.ComposeRun(stateDir, project, allProfiles, remove...)
 }
 
-// ObserveQdrant inspects the host for a running/stopped qdrant container or its volume.
-func (c *Client) ObserveQdrant(project string) qdrant.Observation {
+// ObserveQdrant checks for a running/stopped container or volume with unknown contents.
+func (c *Client) ObserveQdrant(project, target string) qdrant.Observation {
 	out, err := c.Runner.Output("", "container", "inspect", "qdrant",
 		"--format", `{{ index .Config.Labels "org.opencontainers.image.version" }}`)
 	if err == nil {
@@ -182,10 +182,25 @@ func (c *Client) ObserveQdrant(project string) qdrant.Observation {
 			RunningVersion: strings.TrimSpace(out),
 		}
 	}
-	if _, err := c.Runner.Output("", "volume", "inspect", project+"_qdrant_data"); err == nil {
+	volume := project + "_qdrant_data"
+	if _, err := c.Runner.Output("", "volume", "inspect", volume); err != nil {
+		msg := strings.ToLower(strings.TrimSpace(err.Error()))
+		if msg == "no such volume" || strings.HasSuffix(msg, ": no such volume") {
+			return qdrant.Observation{Kind: qdrant.ObservedFresh}
+		}
 		return qdrant.Observation{Kind: qdrant.ObservedVolume}
 	}
-	return qdrant.Observation{Kind: qdrant.ObservedFresh}
+	// Compose can create the volume before starting Qdrant. Probe with the
+	// cached target image, without starting Qdrant or copying image data in.
+	if target != "" {
+		out, err := c.Runner.Output("", "run", "--rm", "--pull=never", "--network=none",
+			"--mount", "type=volume,source="+volume+",target=/probe,readonly,volume-nocopy",
+			"--entrypoint", "/bin/sh", "qdrant/qdrant:"+target, "-c", "ls -A /probe")
+		if err == nil && out == "" {
+			return qdrant.Observation{Kind: qdrant.ObservedFresh}
+		}
+	}
+	return qdrant.Observation{Kind: qdrant.ObservedVolume}
 }
 
 // CheckQdrantUpgrade asks Compose what Qdrant release it will start and checks
@@ -193,7 +208,7 @@ func (c *Client) ObserveQdrant(project string) qdrant.Observation {
 func (c *Client) CheckQdrantUpgrade(stateDir, project string, profileArgs []string) error {
 	imgOut, _ := c.ComposeOutput(stateDir, project, profileArgs, "config", "--images", "qdrant")
 	target := qdrant.ParseTargetFromImages(imgOut)
-	obs := c.ObserveQdrant(project)
+	obs := c.ObserveQdrant(project, target)
 	dec, ok := qdrant.Decide(obs, target)
 	if ok {
 		return nil

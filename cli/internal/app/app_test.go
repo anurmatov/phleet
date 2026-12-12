@@ -48,6 +48,8 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 			return "fleet_qdrant_data", nil
 		}
 		return "", errors.New("no such volume")
+	case strings.HasPrefix(cmd, "run --rm --pull=never "):
+		return ".qdrant-initialized\n", nil
 	case strings.Contains(cmd, "config --services"):
 		if strings.Contains(cmd, "--profile *") || strings.Contains(cmd, "--profile voice") {
 			return "qdrant\nfleet-whisper\n", nil
@@ -117,8 +119,8 @@ func TestInitStartsCorePlusCommsAndRunsMigrations(t *testing.T) {
 	if !strings.Contains(joined, "pull ghcr.io/anurmatov/phleet-agent:v0.1.0") {
 		t.Fatalf("expected agent image pull, calls:\n%s", joined)
 	}
-	if !strings.Contains(joined, "--profile share-seaweedfs --profile comms run --rm fleet-comms-ops conversations migrate") {
-		t.Fatalf("expected comms migration with share-seaweedfs + comms profiles, calls:\n%s", joined)
+	if !strings.Contains(joined, "--profile share-seaweedfs --profile comms run --rm -T fleet-comms-ops conversations migrate") {
+		t.Fatalf("expected non-interactive comms migration with share-seaweedfs + comms profiles, calls:\n%s", joined)
 	}
 	if !strings.Contains(joined, "--profile share-seaweedfs --profile comms up -d --pull never") {
 		t.Fatalf("expected up with --pull never, calls:\n%s", joined)

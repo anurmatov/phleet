@@ -631,7 +631,7 @@ func (a *App) bringUp(stateDir, project string, env *envfile.File, profs []strin
 		if err := a.Docker.WaitHealthy("comms-mysql", 90*time.Second); err != nil {
 			return err
 		}
-		if err := a.Docker.ComposeRun(stateDir, project, profileArgs, "run", "--rm", "fleet-comms-ops", "conversations", "migrate"); err != nil {
+		if err := a.Docker.ComposeRun(stateDir, project, profileArgs, "run", "--rm", "-T", "fleet-comms-ops", "conversations", "migrate"); err != nil {
 			return fmt.Errorf("applying Fleet.Comms database migrations: %w", err)
 		}
 	}

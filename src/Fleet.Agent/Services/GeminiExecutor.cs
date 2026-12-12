@@ -278,10 +278,19 @@ public sealed class GeminiExecutor : IAgentExecutor
                             turnOver = true;
                             break;
                         }
-                        if (current.Response.IsCompletedSuccessfully && current.Response.Result["usage"] is JsonObject partialUsage)
-                            (supersededUsage ??= []).Add(partialUsage);
-                        else if (!current.Response.IsCompletedSuccessfully)
-                            _logger.LogWarning("Gemini ACP session/prompt superseded by an injected message ended without a result");
+                        // The completion frame means the outcome is set; the response task resumes just
+                        // after, so it is awaited, never polled.
+                        try
+                        {
+                            if ((await current.Response)["usage"] is JsonObject partialUsage)
+                                (supersededUsage ??= []).Add(partialUsage);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            _logger.LogWarning(
+                                "Gemini ACP session/prompt superseded by an injected message ended without a result ({Error})",
+                                ex.GetType().Name);
+                        }
                         // A prompt that finished on its own just before the injection was written leaves
                         // its answer in the text.
                         if (segmentText.ToString().Trim() is { Length: > 0 } earlier)

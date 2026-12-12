@@ -383,7 +383,7 @@ public sealed class GeminiAcpSteeringTests : IDisposable
             injected = await executor.TryInjectMessageAsync("second");
             // B's tool call has reached the turn. Written: A's tool call (read), then unread A's tool
             // update, A's answer, A's completion and B's tool call.
-            await WaitForAsync(() => executor.TurnFramesWrittenForTest == 5);
+            await WaitForAsync(() => executor.TurnFramesWrittenForTest >= 5);
         });
 
         var events = await run.WaitAsync(TimeSpan.FromSeconds(15));

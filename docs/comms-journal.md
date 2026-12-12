@@ -199,7 +199,8 @@ excluded without anyone having to list it.
 | Send | Journaled |
 |---|---|
 | The final reply, the merged-turn reply, an injected turn's answer, a recovered answer | yes, body only |
-| Photos from `[IMAGE:]` markers inside a reply | yes, with media |
+| Photos from local-file `[IMAGE:]` markers inside a reply | yes, with media |
+| In-memory photos from `[IMAGE:mcp]` or `[IMAGE:mcp:N]` | no |
 | The TTS voice reply | yes |
 | Tool-progress blockquotes, the provider warning, "Task failed", "Error:", "Task cancelled.", "Done! (no text output)" | no |
 | Queue, busy, cancel and command notices; image-skip notices | no |
@@ -216,7 +217,7 @@ Which footer a reply has picks its render path:
 
 | Path | When | Telegram | Journal text |
 |---|---|---|---|
-| **T** | a tool block is present, any `FormattingMode` | `prefix + HtmlEncode(body) + stats + toolBlock` in hard 4,000-character HTML chunks. `[IMAGE:]` and `[reply_to:]` are sent as literal text and no photo goes out (existing behaviour) | chunk *k* of `prefix + HtmlEncode(body)`, cut the same way, with every `[IMAGE:…]` and `[reply_to: N]` removed, then blockquote-balanced. A chunk that is only footer, or empty after removing markers, is not journaled |
+| **T** | a tool block is present, any `FormattingMode` | `prefix + HtmlEncode(body) + stats + toolBlock` in hard 4,000-character HTML chunks. Local `[IMAGE:]` and `[reply_to:]` are sent as literal text; MCP markers are stripped and selected photos sent separately | chunk *k* of `prefix + HtmlEncode(body)`, cut the same way, with every `[IMAGE:…]` and `[reply_to: N]` removed, then blockquote-balanced. A chunk that is only footer, or empty after removing markers, is not journaled |
 | **S** | no tool block (a stats line or nothing) | the normal path: `[reply_to:]`, `[IMAGE:]` split, per-mode rendering and the rich → HTML → plain fallbacks | each part as sent, except the last `[IMAGE:]` part, which alone carries the stats line: it is rendered again without it through the stage that actually sent it and zipped by index. Surplus body pieces go on the last zipped message. A photo whose caption held the stats line is journaled with the body-only caption (null when empty) |
 
 A split reply is one `sendGroup`, and `parts` counts journaled messages only.

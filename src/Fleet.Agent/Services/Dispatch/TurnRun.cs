@@ -58,6 +58,7 @@ internal sealed class TurnRun(
     private int _injectedIntoLastTurn;
 
     private string? _lastResult;
+    private IReadOnlyList<McpReplyImage>? _turnImages;
     private string? _lastError;
     private readonly List<string> _allAssistantTexts = [];
     private ExecutionStats? _stats;
@@ -223,7 +224,8 @@ internal sealed class TurnRun(
         if (progress.FinalResult is not null)
         {
             _lastResult = progress.FinalResult;
-            _allAssistantTexts.Add(progress.FinalResult);
+            _allAssistantTexts.Add(McpImageMarkers.Strip(progress.FinalResult));
+            _turnImages = progress.McpImages;
         }
 
         if (progress.Stats is not null)
@@ -424,8 +426,9 @@ internal sealed class TurnRun(
                 if (_lastResult is not null && !_errorResult
                     && !_lastResult.Trim().Equals("IDLE", StringComparison.OrdinalIgnoreCase))
                 {
-                    await SendWithStatsAsync($"{Prefix()}{_lastResult}", isReply: true);
+                    await SendWithStatsAsync($"{Prefix()}{_lastResult}", isReply: true, images: _turnImages);
                 }
+                _turnImages = null;
                 // ...then any injected message Claude answered in a turn of its own, so the
                 // merged continuation below does not start while that turn is still running.
                 await DeliverInjectedTurnAnswersAsync(completingTask?.InjectionCount ?? 0);
@@ -564,7 +567,8 @@ internal sealed class TurnRun(
             var marker = _errorResult ? " [incomplete — executor reported an error]" : "";
             // Send the final text to Telegram, but relay ALL assistant texts
             // so that agent addresses from intermediate turns aren't lost
-            await SendWithStatsAsync($"{Prefix()}{_lastResult}{marker}", isReply: true);
+            await SendWithStatsAsync($"{Prefix()}{_lastResult}{marker}", isReply: true, images: _turnImages);
+            _turnImages = null;
             await DeliverInjectedTurnAnswersAsync(_injectedIntoLastTurn);
             await DiscardSteeringTurnAnswersAsync();
             var fullText = string.Join("\n", _allAssistantTexts);
@@ -658,7 +662,7 @@ internal sealed class TurnRun(
         return $"\n{_stats.Format()}";
     }
 
-    private async Task SendWithStatsAsync(string content, bool isReply = false)
+    private async Task SendWithStatsAsync(string content, bool isReply = false, IReadOnlyList<McpReplyImage>? images = null)
     {
         // Guarantee: this must NEVER throw. Terminal-state callers rely on it to
         // finish so that OnTaskCompleted runs and the bridge/relay gets its answer.
@@ -674,7 +678,12 @@ internal sealed class TurnRun(
                 var displayName = $"{char.ToUpperInvariant(_agentConfig.ShortName[0])}{_agentConfig.ShortName[1..]}";
                 htmlPrefix = $"<b>{displayName}:</b>\n";
             }
-            var reply = new AgentReply(content, statsText, toolBlock) { HtmlPrefix = htmlPrefix };
+            var reply = new AgentReply(content, statsText, toolBlock)
+            {
+                HtmlPrefix = htmlPrefix,
+                McpImages = chatId != 0 && source is (TaskSource.UserMessage or TaskSource.DebouncedGroupBatch)
+                    ? images : null,
+            };
 
             // Only a turn's answer is journaled, and only its body (#394). The status lines that
             // share this footer ("Task failed", "Task cancelled.", "Done! (no text output)")
@@ -707,7 +716,7 @@ internal sealed class TurnRun(
             if (extra.FinalResult is not { Length: > 0 } text || ProtocolSanitizer.IsIdleMarker(text))
                 continue;
 
-            _allAssistantTexts.Add(text);
+            _allAssistantTexts.Add(McpImageMarkers.Strip(text));
             _injectionCounter.Increment(_agentConfig.Provider, InjectionOutcomeCounter.AnsweredAsSeparateTurn);
             _logger.LogInformation(
                 "Task #{TaskId}: delivering the answer to an injected message that ran as its own turn", taskId);
@@ -717,7 +726,7 @@ internal sealed class TurnRun(
             _stats = extra.Stats;
             _toolCalls.Clear();
             var marker = extra.IsErrorResult ? " [incomplete — executor reported an error]" : "";
-            await SendWithStatsAsync($"{Prefix()}{text}{marker}", isReply: true);
+            await SendWithStatsAsync($"{Prefix()}{text}{marker}", isReply: true, images: extra.McpImages);
             (_stats, _toolCalls) = (turnStats, turnToolCalls);
 
             var (extraText, extraTruncated) = ProtocolSanitizer.SanitizeAndBound(

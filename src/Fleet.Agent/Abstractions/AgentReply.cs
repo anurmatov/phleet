@@ -1,4 +1,5 @@
 using System.Net;
+using Fleet.Agent.Models;
 
 namespace Fleet.Agent.Abstractions;
 
@@ -28,15 +29,17 @@ public sealed record AgentReply(string Content, string StatsSuffix = "", string 
     /// </summary>
     public string HtmlPrefix { get; init; } = "";
 
+    internal IReadOnlyList<McpReplyImage>? McpImages { get; init; }
+
     /// <summary>True when the reply goes out as one pre-formatted HTML text (Path T).</summary>
     public bool HasToolBlock => ToolBlockHtml.Length > 0;
 
     /// <summary>Path S: the text the sink renders, exactly as the task manager composed it before #394.</summary>
-    public string ComposeText() => Content + StatsSuffix;
+    public string ComposeText() => McpImageMarkers.Strip(Content + StatsSuffix);
 
     /// <summary>Path T: the HTML the sink sends, exactly as the task manager composed it before #394.</summary>
-    public string ComposeHtml() => HtmlBody() + StatsSuffix + ToolBlockHtml;
+    public string ComposeHtml() => HtmlBody() + McpImageMarkers.Strip(StatsSuffix + ToolBlockHtml);
 
     /// <summary>Path T's body alone: the header and the encoded content, without the footer.</summary>
-    public string HtmlBody() => HtmlPrefix + WebUtility.HtmlEncode(Content);
+    public string HtmlBody() => HtmlPrefix + WebUtility.HtmlEncode(McpImageMarkers.Strip(Content));
 }

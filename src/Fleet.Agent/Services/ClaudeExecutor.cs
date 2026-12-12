@@ -482,6 +482,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
                         SessionId = progress.SessionId,
                         IsErrorResult = progress.IsErrorResult,
                         Stats = ParseStats(evt),
+                        McpImages = progress.McpImages,
                     };
                     break;
                 }
@@ -526,6 +527,8 @@ public sealed class ClaudeExecutor : IAgentExecutor
         ChannelReader<ClaudeStreamEvent> reader, bool endQuietlyOnCancel, bool killOnCancel,
         [EnumeratorCancellation] CancellationToken ct)
     {
+        var images = new TurnMcpImages(_logger);
+        var pendingMcpCalls = new HashSet<string>(StringComparer.Ordinal);
         while (!endQuietlyOnCancel || !ct.IsCancellationRequested)
         {
             ClaudeStreamEvent? evt;
@@ -552,9 +555,27 @@ public sealed class ClaudeExecutor : IAgentExecutor
 
             // One step per progress value: an assistant event with several tool_use blocks is
             // several tool calls, and each is handed on in order. Every other event is one step.
+            if (evt.ParentToolUseId is null && IsCurrentOrigin(evt) && evt.Message?.Content is { } blocks)
+            {
+                foreach (var block in blocks)
+                {
+                    if (evt.Type == "assistant" && block.Type == "tool_use"
+                        && block.Name?.StartsWith("mcp__", StringComparison.Ordinal) == true && block.Id is { } id)
+                        pendingMcpCalls.Add(id);
+                    else if (evt.Type == "user" && block.Type == "tool_result"
+                        && block.ToolUseId is { } resultId && pendingMcpCalls.Remove(resultId)
+                        && block.Content is { } content)
+                        images.CaptureClaude(content);
+                }
+            }
+
             var isCurrentTurnResult = IsCurrentTurnResult(evt);
             foreach (var progress in ParseAllProgress(evt))
+            {
+                if (isCurrentTurnResult && !progress.IsErrorResult)
+                    progress.McpImages = images.Images;
                 yield return new TurnEvent(evt, isCurrentTurnResult, progress);
+            }
         }
     }
 
@@ -1117,9 +1138,9 @@ public sealed class ClaudeExecutor : IAgentExecutor
                 {
                     evt = JsonSerializer.Deserialize<ClaudeStreamEvent>(line);
                 }
-                catch (JsonException ex)
+                catch (JsonException)
                 {
-                    _logger.LogDebug("Skipping non-JSON stdout line: {Line} ({Error})", line, ex.Message);
+                    _logger.LogDebug("Skipping malformed Claude stdout event");
                     return ValueTask.CompletedTask;
                 }
 

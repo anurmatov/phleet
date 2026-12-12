@@ -168,6 +168,33 @@ public class ClaudeExecutorInjectedTurnTests
         UseShellExecute = false,
     })!;
 
+    [Fact]
+    public async Task ClaudeMcpImagesAreMatchedToToolUseAndKeptWithTheirOwnAnswer()
+    {
+        var executor = BuildExecutor();
+        var channel = System.Threading.Channels.Channel.CreateUnbounded<ClaudeStreamEvent>();
+        executor.SetEventChannelForTests(channel);
+        foreach (var frame in new[]
+        {
+            """{"type":"system","subtype":"init"}""",
+            """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__camera__capture","id":"capture"}]}}""",
+            """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"not-mcp","content":[{"type":"image","mimeType":"image/png","data":"AA=="}]}]}}""",
+            """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"capture","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}}]}]}}""",
+            """{"type":"result","result":"[IMAGE:mcp]"}""",
+            """{"type":"system","subtype":"init"}""",
+            """{"type":"result","result":"next answer"}""",
+        })
+            Assert.True(channel.Writer.TryWrite(System.Text.Json.JsonSerializer.Deserialize<ClaudeStreamEvent>(frame)!));
+        channel.Writer.TryComplete();
+
+        var results = new List<AgentProgress>();
+        await foreach (var result in executor.ReadInjectedTurnAnswersAsync(2))
+            results.Add(result);
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(results[0].McpImages!).Bytes);
+        Assert.Null(results[1].McpImages);
+    }
+
     private static ClaudeExecutor BuildExecutor(ClaudeExecutorLogRecorder? logs = null)
     {
         var options = Options.Create(new AgentOptions { Name = "test", Role = "test", WorkDir = "/tmp", Provider = "claude" });

@@ -290,7 +290,26 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             if (reply.HasToolBlock)
                 await SendHtmlTextCoreAsync(chatId, reply.ComposeHtml(), reply.HtmlBody(), journal, ct);
             else
-                await SendTextCoreAsync(chatId, reply.ComposeText(), reply.Content, journal, ct);
+                await SendTextCoreAsync(chatId, reply.ComposeText(), McpImageMarkers.Strip(reply.Content), journal, ct);
+
+            // Photos are separate sends on both render paths, never journal attachments.
+            if (origin == OutboundOrigin.Human && HasTelegramPhotoDestination(chatId)
+                && _bot is { } bot && reply.McpImages is { Count: > 0 } images)
+            {
+                foreach (var image in McpImageMarkers.Resolve(reply.Content, images))
+                {
+                    using var stream = new MemoryStream(image.Bytes, writable: false);
+                    try
+                    {
+                        var sent = await bot.SendPhoto(chatId, InputFile.FromStream(stream, image.FileName), cancellationToken: ct);
+                        _lastSentMessageIds[chatId] = sent.Id;
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested)
+                    {
+                        _logger.LogWarning("Could not deliver an MCP reply image ({Error})", ex.GetType().Name);
+                    }
+                }
+            }
         }
         finally
         {
@@ -763,16 +782,15 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     public Task SendPhotoAsync(long chatId, string filePath, string? caption, OutboundOrigin origin, CancellationToken ct = default)
         => SendPhotoCoreAsync(chatId, filePath, caption, journalCaption: null, journal: null, ct);
 
+    // A headless or reserved conversation key is never a Bot API destination.
+    private static bool HasTelegramPhotoDestination(long chatId) =>
+        chatId != 0 && !Services.ConversationRegistry.IsReservedKey(chatId);
+
     /// <param name="journalCaption">The caption as the reply body has it, without the footer (#394).</param>
     private async Task SendPhotoCoreAsync(long chatId, string filePath, string? caption, string? journalCaption,
         JournalCapture.OutboundBatch? journal, CancellationToken ct)
     {
-        if (chatId == 0) return;
-        // Reserved-band keys belong to a non-Telegram conversation and have no Telegram
-        // destination. This is the ONLY permitted edit to the render path: a pure early
-        // return, before any formatting, splitting or bot call.
-        if (Services.ConversationRegistry.IsReservedKey(chatId)) return;
-        if (_bot is null) return;
+        if (!HasTelegramPhotoDestination(chatId) || _bot is null) return;
 
         if (!File.Exists(filePath))
         {

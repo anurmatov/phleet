@@ -27,6 +27,9 @@ public sealed class AgentProgress
     /// <summary>Set when the stream is complete. Contains final assistant text.</summary>
     public string? FinalResult { get; init; }
 
+    // Internal to the turn-to-reply handoff; not visible to any progress serialization.
+    internal IReadOnlyList<McpReplyImage>? McpImages { get; set; }
+
     /// <summary>
     /// Assistant text the model wrote before the tool call this event reports: a whole mid-turn
     /// message, in full. Null on every other event. The executor sets it only once a tool call has

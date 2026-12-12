@@ -11,7 +11,6 @@
 # is touched. The branch writes the file through the agent binary (`fleet_prepare config`, which is
 # `dotnet Fleet.Agent.dll prepare config`); here that runs the built agent against the same scratch
 # directory, so a built agent is needed first (dotnet build src/Fleet.Agent -c Release, or AGENT_DLL).
-# tests/entrypoint-prepare/run.sh compares the same output with the script that used inline Node.
 # Every generated file is parsed with Python's tomllib: the root keys must sit at the
 # document root (a key written after a table header would belong to that table), and the
 # [mcp_servers] text must be byte-identical to what the branch wrote before #460 (the GOLDEN_* texts
@@ -169,6 +168,21 @@ echo "PASS root + .mcp.json: root keys at the document root, [mcp_servers] byte-
 run_case file "$DEFAULT_ROOT" "$MCP_JSON" true
 assert_config "$DEFAULT_ROOT" "$GOLDEN_HEADERS"
 echo "PASS root + .mcp.json with header support: [mcp_servers] byte-identical"
+
+UNICODE_MCP_JSON='{"mcpServers":{"alpha":{"url":"https://mcp.example/mcp/\uD842\uDFB7","headers":{"X-Example":"𠮷\"\\\b\t\n\f\r\u0000\u001F\u007F"}}}}'
+run_case file "$DEFAULT_ROOT" "$UNICODE_MCP_JSON" true
+python3 - "$CONFIG" <<'PY' || fail_assert "Unicode TOML did not round-trip"
+import re, sys, tomllib
+
+with open(sys.argv[1], encoding="utf-8") as config:
+    text = config.read()
+assert not re.search(r"\\u[dD][89a-fA-F][0-9a-fA-F]{2}", text), "UTF-16 surrogate escape"
+server = tomllib.loads(text)["mcp_servers"]["alpha"]
+assert server["url"] == "https://mcp.example/mcp/\U00020BB7"
+assert server["http_headers"]["X-Example"] == '\U00020BB7"\\\b\t\n\f\r\x00\x1f\x7f'
+assert server["enabled_tools"] == ["memory_get", "memory_search"]
+PY
+echo "PASS Unicode scalars and escaped controls round-trip through TOML"
 
 run_case file "$EXTRA_ROOT" "$MCP_JSON" false
 assert_config "$EXTRA_ROOT" "$GOLDEN_NO_HEADERS"

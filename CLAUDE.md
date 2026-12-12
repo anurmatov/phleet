@@ -62,7 +62,7 @@ same `AgentOptions` as the host: `prepare facts` prints the `NAME=value` lines t
 (`EntrypointPrepare.FactNames`) and refuses (exit 1, the container does not start) an unreadable
 configuration, an unknown or blocked provider, or a hosted provider without a usable key name.
 `prepare config` writes Codex `~/.codex/config.toml`; the entrypoint does not write provider
-configuration itself. See `bash tests/entrypoint-prepare/run.sh` for parity and refusal tests.
+configuration itself. See `EntrypointPrepareTests` for startup and refusal tests.
 
 ### Reprovision and the session choice
 

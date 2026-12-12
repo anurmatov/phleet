@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Fleet.Agent.Prepare;
@@ -8,9 +9,7 @@ namespace Fleet.Agent.Tests;
 
 /// <summary>
 /// <c>dotnet Fleet.Agent.dll prepare</c>: what <c>entrypoint.sh</c> learns from the generated
-/// configuration and the provider CLI files written for it. The byte-level comparison with the
-/// script's former inline Node and Python is <c>tests/entrypoint-prepare/run.sh</c>; these pin the
-/// same text without needing either runtime.
+/// configuration, the provider CLI files written for it, and the child environment it receives.
 /// </summary>
 public sealed class EntrypointPrepareTests : IDisposable
 {
@@ -527,6 +526,69 @@ public sealed class EntrypointPrepareTests : IDisposable
         Assert.Equal(
             ["fleet_prepare() { dotnet Fleet.Agent.dll prepare \"$@\"; }", "exec dotnet Fleet.Agent.dll"],
             ScriptCode.Where(l => l.Contains("dotnet ")).Select(l => l.Trim()));
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public async Task Script_PrepareChildrenDoNotReceiveTheReservedKey(string hosted)
+    {
+        if (OperatingSystem.IsWindows()) return; // The entrypoint is a Unix shell script.
+        const string keyName = "ZAI_CODING_PLAN_API_KEY";
+        const string keyValue = "example-hosted-key-value 0123";
+        Directory.CreateDirectory(Path.Combine(_root, "run"));
+        Write("bin/dotnet", """
+            #!/bin/bash
+            set -eu
+            [[ $# == 3 && $1 == Fleet.Agent.dll && $2 == prepare ]]
+            case "$3" in
+                facts|config) env > "$HOME/$3.env" ;;
+                *) exit 2 ;;
+            esac
+            if [[ $3 == facts ]]; then
+                printf '%s\n' PROVIDER=codex "HOSTED_PROVIDER=$TEST_HOSTED" \
+                    HOSTED_KEY_ENV=ZAI_CODING_PLAN_API_KEY "HOSTED_KEY_FILE=$HOME/run/key" \
+                    'HOSTED_KEY_MISSING=<secret>' CLAUDE_LOCAL_MODEL=false GH_TOKEN_PLACEHOLDER=false
+            fi
+            """ + "\n");
+        File.SetUnixFileMode(Path.Combine(_root, "bin/dotnet"),
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        // Run the real startup through prepare config, before Git setup or any network waits.
+        var end = Array.IndexOf(Script, "# Git identity");
+        Assert.True(end > 0, "entrypoint startup boundary not found");
+        var startup = string.Join('\n', Script.Take(end)) + "\n";
+        foreach (var path in new[] { "/root/", "/run/", "/usr/local/share/ca-certificates/", "/etc/ssh" })
+            startup = startup.Replace(path, _root + path, StringComparison.Ordinal);
+        Write("startup.sh", startup);
+
+        var info = new ProcessStartInfo("/bin/bash")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        info.ArgumentList.Add(Path.Combine(_root, "startup.sh"));
+        info.Environment.Clear();
+        info.Environment["HOME"] = _root;
+        info.Environment["PATH"] = Path.Combine(_root, "bin") + ":/usr/bin:/bin";
+        info.Environment["TEST_HOSTED"] = hosted;
+        info.Environment[keyName] = keyValue;
+        using var shell = Process.Start(info)!;
+        var output = shell.StandardOutput.ReadToEndAsync();
+        var error = shell.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try { await shell.WaitForExitAsync(timeout.Token); }
+        finally { if (!shell.HasExited) shell.Kill(entireProcessTree: true); }
+
+        var log = (await output) + (await error);
+        Assert.DoesNotContain(keyValue, log);
+        Assert.True(shell.ExitCode == 0, log);
+        foreach (var verb in new[] { "facts", "config" })
+        {
+            var childEnvironment = Read(verb + ".env");
+            Assert.Contains($"TEST_HOSTED={hosted}", childEnvironment);
+            Assert.DoesNotContain(keyName + "=", childEnvironment);
+            Assert.DoesNotContain(keyValue, childEnvironment);
+        }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

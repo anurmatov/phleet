@@ -1,5 +1,5 @@
+using System.Globalization;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 
 namespace Fleet.Agent.Prepare;
@@ -13,11 +13,6 @@ public static class CodexConfigToml
 {
     /// <summary>The prefix of an MCP tool grant: <c>mcp__&lt;server&gt;__&lt;tool&gt;</c>.</summary>
     public const string McpToolPrefix = "mcp__";
-
-    private static readonly JsonSerializerOptions StringJson = new()
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
 
     public static string Build(string rootToml, byte[]? mcpJson, IReadOnlyList<string> allowedTools, bool mcpHeaderSupport, Action<string> warn)
     {
@@ -59,14 +54,14 @@ public static class CodexConfigToml
                     .ToList();
 
                 toml.Append("[mcp_servers.").Append(name).Append("]\n");
-                toml.Append("url = ").Append(JsonString(url)).Append('\n');
+                toml.Append("url = ").Append(BasicString(url)).Append('\n');
                 if (headers.Count > 0)
                 {
-                    var pairs = headers.Select(p => JsonString(p.Key) + " = " + JsonString(p.Value));
+                    var pairs = headers.Select(p => BasicString(p.Key) + " = " + BasicString(p.Value));
                     toml.Append("http_headers = { ").Append(string.Join(", ", pairs)).Append(" }\n");
                 }
                 // Omission means every advertised tool. An empty filter means none.
-                toml.Append("enabled_tools = [").Append(string.Join(", ", enabled.Select(JsonString))).Append("]\n");
+                toml.Append("enabled_tools = [").Append(string.Join(", ", enabled.Select(BasicString))).Append("]\n");
                 toml.Append('\n');
             }
         }
@@ -119,8 +114,27 @@ public static class CodexConfigToml
         return order.Select(k => new KeyValuePair<string, JsonElement>(k, values[k])).ToList();
     }
 
-    private static string JsonString(string value) =>
-        JsonSerializer.Serialize(value, StringJson);
+    private static string BasicString(string value)
+    {
+        var result = new StringBuilder().Append('"');
+        // TOML escapes must be Unicode scalars, not the UTF-16 halves used by JSON.
+        foreach (var rune in value.EnumerateRunes())
+        {
+            result.Append(rune.Value switch
+            {
+                '"' => "\\\"",
+                '\\' => "\\\\",
+                '\b' => "\\b",
+                '\t' => "\\t",
+                '\n' => "\\n",
+                '\f' => "\\f",
+                '\r' => "\\r",
+                < 0x20 or 0x7f => "\\u" + rune.Value.ToString("X4", CultureInfo.InvariantCulture),
+                _ => rune.ToString(),
+            });
+        }
+        return result.Append('"').ToString();
+    }
 
     private static bool TryGetLast(JsonElement obj, string name, out JsonElement value)
     {

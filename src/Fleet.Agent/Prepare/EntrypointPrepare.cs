@@ -31,7 +31,7 @@ namespace Fleet.Agent.Prepare;
 /// </para>
 /// <para>
 /// Neither verb may see a hosted-provider key. The script removes the reserved names from its
-/// environment before the first call (<c>tests/entrypoint-prepare/run.sh</c> proves it), and nothing
+/// environment before the first call (<c>EntrypointPrepareTests</c> covers it), and nothing
 /// here opens <see cref="HostedModelProviders.KeyFilePath"/>: <see cref="FactsVerb"/> only names it.
 /// </para>
 /// </remarks>

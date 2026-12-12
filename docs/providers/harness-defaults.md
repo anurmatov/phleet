@@ -216,8 +216,8 @@ Failure paths of that step: a missing, unreadable or directory `/app/codex-root.
 `WARN: codex-root.toml unavailable: <reason>` and the MCP tables are still written (the CLI uses its
 built-in root defaults); a failure to build or write the file prints
 `WARN: codex config.toml not written: <reason>`. Neither stops the container.
-`tests/entrypoint-codex/run.sh` covers each case and parses every result with Python's `tomllib`;
-`tests/entrypoint-prepare/run.sh` compares the file with what the script's former inline Node wrote.
+`tests/entrypoint-codex/run.sh` covers these cases, parses the generated TOML with Python's
+`tomllib`, and checks the MCP tables against expected output.
 
 ## Dashboard
 

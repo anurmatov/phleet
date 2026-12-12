@@ -101,7 +101,8 @@ the transcript. The key therefore never reaches a child process:
 2. It then asks the agent binary for the two orchestrator fields (`dotnet Fleet.Agent.dll prepare
    facts`, which by then cannot see the key). It keeps no prefix list of its own. For a hosted agent
    it writes the held value to `/run/phleet-hosted-key` (mode `0400`, `umask 077`) and drops the
-   variable. `tests/entrypoint-prepare/run.sh` records what each such call can see.
+   variable. `EntrypointPrepareTests` checks the actual child environments of both prepare calls
+   with a synthetic key.
 3. At startup the agent reads the key file once, deletes it, and keeps the value in memory.
 4. `CodexExecutor` also removes the name from codex's start environment, for every model.
 5. A hosted agent holds no OpenAI credential. It gets no `.codex-credentials.json` bind,

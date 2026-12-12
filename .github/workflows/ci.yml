@@ -288,7 +288,7 @@ jobs:
       - name: Build static site
         run: npm run build
 
-      - name: Verify static output
+      - name: Verify static output, links, and SEO metadata
         run: |
           test -f dist/index.html
           test -f dist/favicon.svg

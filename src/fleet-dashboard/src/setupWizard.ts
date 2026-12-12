@@ -1,0 +1,273 @@
+import type { CodexLocalServer, McpEndpointEntry } from './types'
+import { PROVIDER_DEFAULT_MODEL } from './constants.ts'
+import { composeCodexLocalModel, localModelSaveBody } from './localModel.ts'
+
+// Pure state & payload builders for the First-Run Setup Wizard.
+// Kept free of JSX and `import.meta.env` so `node --test` can run it.
+
+export interface ProviderAuthStatus {
+  connected: boolean
+  expired: boolean
+  expiresAt: string | null
+}
+
+export interface ProvidersStatus {
+  claude: ProviderAuthStatus
+  codex: ProviderAuthStatus
+  gemini: ProviderAuthStatus
+}
+
+export interface SetupStatus {
+  telegram: { configured: boolean; groupChatEnabled: boolean }
+  gitHub: { configured: boolean }
+  chatAvailable?: boolean
+  providers?: ProvidersStatus | null
+}
+
+export type CloudProvider = 'claude' | 'codex' | 'gemini'
+export type WizardProviderChoice = CloudProvider | 'local'
+export type LocalHarness = 'claude' | 'codex'
+
+export const CLOUD_PROVIDERS: readonly {
+  id: CloudProvider
+  label: string
+  subtitle: string
+  authCommand: string
+}[] = [
+  {
+    id: 'claude',
+    label: 'Claude (Anthropic)',
+    subtitle: 'Claude Pro / Max subscription',
+    authCommand: 'phleet auth claude',
+  },
+  {
+    id: 'codex',
+    label: 'Codex (OpenAI)',
+    subtitle: 'ChatGPT Plus / Pro subscription',
+    authCommand: 'phleet auth codex',
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini (Google)',
+    subtitle: 'Google AI subscription via Antigravity CLI',
+    authCommand: 'phleet auth gemini',
+  },
+]
+
+export const WIZARD_DISMISSED_KEY = 'fleet.setup.wizardDismissed'
+
+export const WELCOME_GREETING_PROMPT =
+  'Hi! I just finished setting up Phleet. Briefly introduce yourself and let me know what you can help me with.'
+
+export function providerAuthOf(status: SetupStatus | null, provider: CloudProvider): ProviderAuthStatus {
+  return status?.providers?.[provider] ?? { connected: false, expired: false, expiresAt: null }
+}
+
+export function isCloudProviderReady(status: SetupStatus | null, provider: CloudProvider): boolean {
+  const auth = providerAuthOf(status, provider)
+  return auth.connected && !auth.expired
+}
+
+export function connectedCloudProviders(status: SetupStatus | null): CloudProvider[] {
+  return CLOUD_PROVIDERS.map(p => p.id).filter(id => isCloudProviderReady(status, id))
+}
+
+export function defaultWizardProvider(status: SetupStatus | null): WizardProviderChoice {
+  return connectedCloudProviders(status)[0] ?? 'claude'
+}
+
+export function shouldShowSetupWizard(args: {
+  agentsLoaded: boolean
+  agentCount: number
+  dismissed: boolean
+}): boolean {
+  return args.agentsLoaded && args.agentCount === 0 && !args.dismissed
+}
+
+export interface WizardProviderSelection {
+  choice: WizardProviderChoice
+  localHarness: LocalHarness
+  localServer: CodexLocalServer
+  localBaseUrl: string
+  localModelTag: string
+  contextWindow: string
+}
+
+export function validateProviderSelection(
+  selection: WizardProviderSelection,
+  status: SetupStatus | null,
+): { ok: true } | { ok: false; error: string } {
+  if (selection.choice !== 'local') {
+    const auth = providerAuthOf(status, selection.choice)
+    if (!auth.connected) {
+      const meta = CLOUD_PROVIDERS.find(p => p.id === selection.choice)!
+      return { ok: false, error: `Run \`${meta.authCommand}\` in your terminal to connect ${meta.label}.` }
+    }
+    if (auth.expired) {
+      const meta = CLOUD_PROVIDERS.find(p => p.id === selection.choice)!
+      return { ok: false, error: `Credentials expired. Run \`${meta.authCommand}\` to refresh.` }
+    }
+    return { ok: true }
+  }
+
+  const tag = selection.localModelTag.trim()
+  const storedModel = selection.localHarness === 'codex' && tag !== ''
+    ? composeCodexLocalModel(selection.localServer, tag)
+    : tag
+  const checked = localModelSaveBody({
+    provider: selection.localHarness,
+    model: storedModel,
+    effort: '',
+    localMode: true,
+    localServer: selection.localServer,
+    localBaseUrl: selection.localBaseUrl,
+    contextWindow: selection.contextWindow,
+    envRefs: '',
+  })
+  return checked.ok ? { ok: true } : checked
+}
+
+export interface CtoTemplateShape {
+  memoryLimitMb?: number
+  permissionMode?: string
+  maxTurns?: number
+  workDir?: string
+  proactiveIntervalMinutes?: number
+  groupListenMode?: string
+  groupDebounceSeconds?: number
+  showStats?: boolean
+  prefixMessages?: boolean
+  formattingMode?: number
+  suppressToolMessages?: boolean
+  telegramSendOnly?: boolean
+  autoMemoryEnabled?: boolean
+  tools?: { toolName: string; isEnabled?: boolean }[]
+  projects?: string[]
+  networks?: string[]
+  envRefs?: string[]
+  mcpEndpoints?: McpEndpointEntry[]
+  instructions?: { name: string; loadOrder: number }[]
+}
+
+export interface FirstAgentInput {
+  name: string
+  displayName: string
+  model: string
+  providerSelection: WizardProviderSelection
+  template: CtoTemplateShape | null
+  setupStatus: SetupStatus | null
+}
+
+export type FirstAgentBuild =
+  | {
+      ok: true
+      agentName: string
+      body: Record<string, unknown>
+      instructions: { instructionName: string; loadOrder: number }[]
+    }
+  | { ok: false; error: string }
+
+const AGENT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+
+export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild {
+  const agentName = input.name.trim().toLowerCase()
+  if (!agentName) return { ok: false, error: 'Agent name is required.' }
+  if (!AGENT_NAME_RE.test(agentName)) {
+    return { ok: false, error: 'Use lowercase letters, numbers, hyphens, or underscores.' }
+  }
+
+  const sel = input.providerSelection
+  const isLocal = sel.choice === 'local'
+  const provider = isLocal ? sel.localHarness : sel.choice
+
+  let model = input.model.trim() || PROVIDER_DEFAULT_MODEL[provider] || ''
+  let localBaseUrl = ''
+  let contextWindow = 0
+
+  if (isLocal) {
+    const tag = sel.localModelTag.trim()
+    const storedModel = sel.localHarness === 'codex' && tag !== ''
+      ? composeCodexLocalModel(sel.localServer, tag)
+      : tag
+    const checked = localModelSaveBody({
+      provider: sel.localHarness,
+      model: storedModel,
+      effort: '',
+      localMode: true,
+      localServer: sel.localServer,
+      localBaseUrl: sel.localBaseUrl,
+      contextWindow: sel.contextWindow,
+      envRefs: '',
+    })
+    if (!checked.ok) return checked
+    model = checked.body.model
+    localBaseUrl = checked.body.localBaseUrl
+    contextWindow = checked.body.contextWindow
+  } else if (!model) {
+    return { ok: false, error: 'Choose a model.' }
+  }
+
+  const telegramOk = input.setupStatus?.telegram.configured === true
+  const githubOk = input.setupStatus?.gitHub.configured === true
+  const t = input.template
+
+  const rawTools = (t?.tools ?? []).filter(x => x.isEnabled !== false).map(x => x.toolName)
+  const tools = telegramOk
+    ? rawTools
+    : rawTools.filter(name => !name.startsWith('mcp__fleet-telegram__'))
+
+  const rawMcps = t?.mcpEndpoints ?? []
+  const mcpEndpoints = (telegramOk
+    ? rawMcps
+    : rawMcps.filter(e => e.mcpName !== 'fleet-telegram')
+  ).map(e => ({ mcpName: e.mcpName, url: e.url, transportType: e.transportType }))
+
+  const rawEnvRefs = t?.envRefs ?? []
+  const envRefs = rawEnvRefs.filter(key => {
+    const upper = key.toUpperCase()
+    if (!telegramOk && upper.startsWith('TELEGRAM_') && upper.endsWith('_BOT_TOKEN')) return false
+    if (!githubOk && (upper === 'GITHUB_APP_ID' || upper === 'GITHUB_APP_PEM')) return false
+    return true
+  })
+
+  const body: Record<string, unknown> = {
+    name: agentName,
+    displayName: input.displayName.trim() || agentName,
+    role: 'co-cto',
+    model,
+    provider,
+    containerName: `fleet-${agentName}`,
+    memoryLimitMb: t?.memoryLimitMb ?? 4096,
+    isEnabled: true,
+    permissionMode: t?.permissionMode ?? 'acceptEdits',
+    maxTurns: t?.maxTurns ?? 50,
+    workDir: t?.workDir ?? '/workspace',
+    proactiveIntervalMinutes: t?.proactiveIntervalMinutes ?? 60,
+    groupListenMode: t?.groupListenMode ?? 'all',
+    groupDebounceSeconds: t?.groupDebounceSeconds ?? 15,
+    showStats: t?.showStats ?? false,
+    prefixMessages: t?.prefixMessages ?? false,
+    formattingMode: t?.formattingMode ?? 0,
+    suppressToolMessages: t?.suppressToolMessages ?? false,
+    telegramSendOnly: t?.telegramSendOnly ?? false,
+    autoMemoryEnabled: t?.autoMemoryEnabled ?? true,
+    tools,
+    projects: t?.projects ?? ['fleet'],
+    networks: t?.networks ?? ['fleet-net'],
+    envRefs,
+    mcpEndpoints,
+    provision: true,
+  }
+
+  if (isLocal) {
+    if (localBaseUrl !== '') body.localBaseUrl = localBaseUrl
+    if (contextWindow !== 0) body.contextWindow = contextWindow
+  }
+
+  const instructions = (t?.instructions ?? [
+    { name: 'base', loadOrder: 1 },
+    { name: 'co-cto', loadOrder: 2 },
+  ]).map(i => ({ instructionName: i.name, loadOrder: i.loadOrder }))
+
+  return { ok: true, agentName, body, instructions }
+}

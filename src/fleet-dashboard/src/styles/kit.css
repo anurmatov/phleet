@@ -895,6 +895,100 @@ input[type='file']::file-selector-button {
 .signin-error { margin-bottom: 14px; color: var(--danger); font-size: var(--fs-m); }
 .signin-card .config-save-btn { width: 100%; margin-top: 4px; }
 
+/* ── First-run setup wizard ──────────────────────────────────────────────── */
+
+.wizard-shell { align-items: flex-start; padding: 36px 16px; }
+.wizard-card {
+  width: 100%;
+  max-width: 640px;
+  padding: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+.wizard-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.wizard-brand { display: flex; align-items: center; gap: 10px; }
+.wizard-brand .brand-mark { width: 26px; height: 26px; border-radius: 8px; }
+.wizard-brand-name { font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -0.03em; }
+.wizard-skip-link { padding: 0; border: none; background: none; color: var(--text-3); font-size: var(--fs-s); cursor: pointer; }
+.wizard-skip-link:hover { color: var(--text); }
+
+.wizard-stepper { display: flex; gap: 12px; list-style: none; margin: 0 0 22px; padding: 0 0 14px; border-bottom: 1px solid var(--border); }
+.wizard-step { display: flex; align-items: center; gap: 7px; color: var(--text-3); font-size: var(--fs-s); font-weight: 500; }
+.wizard-step.active { color: var(--text); }
+.wizard-step.done { color: var(--accent); }
+.wizard-step-num {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: var(--surface-3); color: inherit; font-size: var(--fs-2xs); font-weight: 600;
+}
+.wizard-step.active .wizard-step-num { background: var(--accent); color: var(--bg); }
+.wizard-step.done .wizard-step-num { background: var(--accent-soft); color: var(--accent); }
+
+.wizard-body { display: flex; flex-direction: column; gap: 14px; }
+.wizard-title { margin: 0; font-size: var(--fs-2xl); font-weight: 650; letter-spacing: -0.02em; }
+.wizard-subtitle { margin: -6px 0 2px; color: var(--text-2); font-size: var(--fs-m); line-height: 1.5; }
+
+.wizard-provider-list { display: flex; flex-direction: column; gap: 10px; }
+.wizard-option {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--r-l);
+  background: var(--surface-2); cursor: pointer; transition: border-color 0.12s, background 0.12s;
+}
+.wizard-option:hover { border-color: var(--border-strong); }
+.wizard-option.selected { border-color: var(--accent); background: var(--accent-soft); }
+.wizard-option-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.wizard-option-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: var(--fs-l); font-weight: 600; }
+.wizard-option-desc { margin-top: 2px; color: var(--text-2); font-size: var(--fs-s); }
+
+.wizard-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--r-pill); font-size: var(--fs-2xs); font-weight: 600; white-space: nowrap; }
+.wizard-badge--ok { background: var(--accent-soft); color: var(--accent); }
+.wizard-badge--warn { background: var(--warn-soft); color: var(--warn); }
+.wizard-badge--muted { background: var(--surface-3); color: var(--text-2); }
+
+.wizard-cmd-row { display: flex; align-items: center; gap: 8px; }
+.wizard-cmd {
+  flex: 1; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--r-m);
+  background: var(--surface); color: var(--text); font-family: var(--mono); font-size: var(--fs-s);
+}
+.wizard-copy-btn { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+
+.wizard-local-fields { display: flex; flex-direction: column; gap: 10px; padding-top: 6px; border-top: 1px solid var(--border); }
+.wizard-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.wizard-field-hint { margin-top: 4px; font-size: var(--fs-xs); color: var(--text-3); }
+.wizard-field-hint--warn { color: var(--warn); }
+.wizard-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.wizard-integration-card {
+  display: flex; align-items: center; gap: 14px; padding: 14px 16px;
+  border: 1px solid var(--border); border-radius: var(--r-l); background: var(--surface-2);
+}
+.wizard-summary-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.wizard-local-summary {
+  display: flex; flex-wrap: wrap; gap: 12px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--r-m); background: var(--surface-2);
+  color: var(--text-2); font-size: var(--fs-s);
+}
+.wizard-hint { color: var(--text-2); font-size: var(--fs-s); }
+.wizard-poll-note { color: var(--text-3); font-size: var(--fs-xs); }
+
+.wizard-boot { display: flex; flex-direction: column; gap: 14px; }
+.wizard-boot-steps { list-style: none; margin: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--r-l); background: var(--surface-2); display: flex; flex-direction: column; gap: 10px; }
+.wizard-boot-steps li { display: flex; align-items: center; gap: 10px; color: var(--text-3); font-size: var(--fs-m); }
+.wizard-boot-steps li.active { color: var(--text); font-weight: 500; }
+.wizard-boot-steps li.done { color: var(--accent); }
+.wizard-boot-mark { display: inline-flex; justify-content: center; width: 18px; font-weight: 700; }
+
+.wizard-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; padding-top: 14px; border-top: 1px solid var(--border); }
+.wizard-footer-actions { display: flex; gap: 8px; }
+
+@media (max-width: 600px) {
+  .wizard-card { padding: 20px; }
+  .wizard-field-grid { grid-template-columns: minmax(0, 1fr); }
+  .wizard-stepper { gap: 8px; font-size: var(--fs-xs); }
+}
+
 /* ── First run ───────────────────────────────────────────────────────────── */
 /* What is still to be set up before the fleet can do anything, as steps in one column. */
 

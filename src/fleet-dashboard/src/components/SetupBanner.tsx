@@ -1,13 +1,8 @@
 import { useState, useEffect } from 'react'
 import { apiFetch, apiGet, apiSend, errorMessage } from '../utils'
 import type { AgentTemplateSummary } from '../types'
+import type { SetupStatus } from '../setupWizard'
 import Icon from './Icon'
-
-// Matches the nested shape returned by SetupStatusDto
-interface SetupStatus {
-  telegram: { configured: boolean; groupChatEnabled: boolean }
-  gitHub: { configured: boolean }
-}
 
 interface SetupBannerProps {
   status: SetupStatus | null
@@ -526,6 +521,8 @@ export default function SetupBanner({ status, agentCount, onConnected, onNewAgen
 
   const telegramOk = status.telegram.configured
   const githubOk = status.gitHub.configured
+  const chatAvailable = status.chatAvailable === true
+  const canProvision = telegramOk || chatAvailable
   const bothConfigured = telegramOk && githubOk
 
   function addToast(text: string) {
@@ -608,8 +605,8 @@ export default function SetupBanner({ status, agentCount, onConnected, onNewAgen
               <div className="setup-card-title">Provision your first agent</div>
               <div className="setup-card-desc">Start with a co-cto — your strategic AI partner. It can provision specialists (dev, ops, pm, etc.) on demand.</div>
 
-              {/* Telegram hard prereq banner */}
-              {!telegramOk && (
+              {/* Channel prerequisite banner when neither Telegram nor Web Chat is ready */}
+              {!canProvision && (
                 <div className="setup-prereq-banner setup-prereq-banner--amber">
                   <span>Connect Telegram first to provision agents — agents need Telegram to receive commands.</span>
                   <button
@@ -620,7 +617,7 @@ export default function SetupBanner({ status, agentCount, onConnected, onNewAgen
               )}
 
               {/* GitHub soft warning */}
-              {telegramOk && !githubOk && (
+              {canProvision && !githubOk && (
                 <div className="setup-prereq-banner setup-prereq-banner--muted">
                   <span>GitHub not configured — agents will chat but can't touch repos until the App is added.</span>
                   <button
@@ -635,9 +632,9 @@ export default function SetupBanner({ status, agentCount, onConnected, onNewAgen
                   {templates.map(t => (
                     <button
                       key={t.name}
-                      className={`template-card${!telegramOk ? ' template-card--disabled' : ''}`}
-                      onClick={() => telegramOk && onNewAgentFromTemplate(t.name)}
-                      disabled={!telegramOk}
+                      className={`template-card${!canProvision ? ' template-card--disabled' : ''}`}
+                      onClick={() => canProvision && onNewAgentFromTemplate(t.name)}
+                      disabled={!canProvision}
                     >
                       <div className="template-card-name">{t.displayName}</div>
                       <div className="template-card-desc">{t.description}</div>

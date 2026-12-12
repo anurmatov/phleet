@@ -152,8 +152,10 @@ public sealed class AgentCreator(
         if (AgentPatchHelpers.DescribeHarnessExtraFault(agent) is { } harnessExtraFault)
             return WriteFaults.Invalid("harness_extra_invalid", harnessExtraFault.Message, harnessExtraFault);
 
-        // Telegram is a hard prerequisite — agents without a valid bot token are headless.
-        if (!telegram.IsConfigured)
+        // Agents need at least one interactive channel: Telegram or first-party web chat (Fleet.Comms).
+        var chatAvailable = scope.ServiceProvider.GetService<JournalTokenService>() is { } journalTokens
+            && ChatAgents.IsAvailable(journalTokens);
+        if (!telegram.IsConfigured && !chatAvailable)
             return WriteFaults.Conflict("telegram_not_configured",
                 "Cannot provision agent: Telegram bot token is not configured. Configure Telegram first using the setup banner.");
 
@@ -217,12 +219,13 @@ public sealed class AgentCreator(
         foreach (var network in networks)
             agent.Networks.Add(new AgentNetwork { NetworkName = network });
 
-        // Every agent needs some Telegram bot token ref to start its transport (without one the
-        // RabbitMQ consumers never get wired up). If the caller named no *_BOT_TOKEN-shaped key, the
-        // default is seeded so the agent boots; a per-agent token can replace it afterwards.
+        // When Telegram is configured, seed the default notifier bot token ref if the caller named
+        // no *_BOT_TOKEN-shaped key so the Telegram transport starts. On chat-only deployments
+        // without Telegram, omit it so AgentTransport stays cleanly unconfigured.
         var envRefs = Clean(request.EnvRefs);
-        if (!envRefs.Any(k => k.StartsWith("TELEGRAM_", StringComparison.OrdinalIgnoreCase)
-                           && k.EndsWith("_BOT_TOKEN", StringComparison.OrdinalIgnoreCase)))
+        if (telegram.IsConfigured
+            && !envRefs.Any(k => k.StartsWith("TELEGRAM_", StringComparison.OrdinalIgnoreCase)
+                              && k.EndsWith("_BOT_TOKEN", StringComparison.OrdinalIgnoreCase)))
             envRefs.Add(DefaultBotTokenRef);
         foreach (var key in envRefs)
             agent.EnvRefs.Add(new AgentEnvRef { EnvKeyName = key });
@@ -325,7 +328,12 @@ public sealed class AgentCreator(
         if (!WelcomeDmHelper.ShouldTrigger(agent, true, ownerId))
         {
             if (agent.WelcomeSentAt is null)
-                logger.LogWarning("Welcome DM skipped: CEO Telegram user ID not configured.");
+            {
+                if (telegram.IsConfigured)
+                    logger.LogWarning("Welcome DM skipped: CEO Telegram user ID not configured.");
+                else
+                    logger.LogDebug("Welcome DM skipped: Telegram is not configured.");
+            }
             return;
         }
 

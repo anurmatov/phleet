@@ -13,6 +13,7 @@ import { agentStanding, isUnread, threadPreview } from '../chatActivity'
 import { browserJpegEncoder, prepareFile, sizeLabel } from '../chatFiles'
 import { chatActivity, useChatActivity } from '../hooks/useChatActivity'
 import { useTick } from '../hooks/useTick'
+import { WELCOME_GREETING_PROMPT } from '../setupWizard'
 import type { AgentState } from '../types'
 import ChatTranscript from './ChatTranscript'
 import Icon from './Icon'
@@ -88,12 +89,15 @@ type AgentList =
  * The list says how each agent is doing and which threads have moved on. On a phone the list and
  * the thread take turns on the screen.
  */
-export default function ChatView({ initialAgent, fleetAgents, onOpenAgent }: {
+export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoWelcomeAgent, onAutoWelcomeSent }: {
   initialAgent: string
   /** The fleet as the Agents page shows it, by name: for how each agent is doing. */
   fleetAgents: Record<string, AgentState>
   /** Opens an agent on the Agents page. */
   onOpenAgent: (agentName: string) => void
+  /** When set for the opened agent and its transcript is empty, sends one introductory greeting. */
+  autoWelcomeAgent?: string | null
+  onAutoWelcomeSent?: () => void
 }) {
   const [list, setList] = useState<AgentList>({ status: 'loading' })
   const [selected, setSelected] = useState<string>('')
@@ -193,15 +197,19 @@ export default function ChatView({ initialAgent, fleetAgents, onOpenAgent }: {
       </nav>
       {agent
         ? <ChatThread key={agent.agentName} agent={agent} fleetAgent={fleetAgents[agent.agentName]}
+            autoWelcome={autoWelcomeAgent === agent.agentName}
+            onAutoWelcomeSent={onAutoWelcomeSent}
             onBack={() => choose('')} onOpenAgent={onOpenAgent} />
         : <div className="chat-thread chat-thread--none chat-view-message">Pick an agent to chat with.</div>}
     </div>
   )
 }
 
-function ChatThread({ agent, fleetAgent, onBack, onOpenAgent }: {
+function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack, onOpenAgent }: {
   agent: ChatAgent
   fleetAgent: AgentState | undefined
+  autoWelcome: boolean
+  onAutoWelcomeSent?: () => void
   onBack: () => void
   onOpenAgent: (agentName: string) => void
 }) {
@@ -222,6 +230,7 @@ function ChatThread({ agent, fleetAgent, onBack, onOpenAgent }: {
   const input = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
   const previews = useRef(new Set<string>())
+  const autoWelcomeConsumed = useRef(false)
 
   useEffect(() => {
     const chat = new ChatConnection(agent.agentName, browserDeps(), next => {
@@ -239,6 +248,22 @@ function ChatThread({ agent, fleetAgent, onBack, onOpenAgent }: {
       if (connection.current === chat) connection.current = null
     }
   }, [agent.agentName])
+
+  // First-run handoff: once a freshly created agent's empty thread goes live, kick off one greeting.
+  useEffect(() => {
+    if (!autoWelcome || autoWelcomeConsumed.current) return
+    if (!state || state.phase !== 'live' || state.conversationId === null) return
+    if (state.transcript.entries.length > 0 || state.pending.length > 0) {
+      autoWelcomeConsumed.current = true
+      onAutoWelcomeSent?.()
+      return
+    }
+    const chat = connection.current
+    if (!chat) return
+    autoWelcomeConsumed.current = true
+    chat.send(WELCOME_GREETING_PROMPT, [], null)
+    onAutoWelcomeSent?.()
+  }, [autoWelcome, state, onAutoWelcomeSent])
 
   const setDraft = (value: string) => {
     setDraftState(value)

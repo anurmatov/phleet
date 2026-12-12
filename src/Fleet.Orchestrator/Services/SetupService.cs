@@ -29,11 +29,13 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
     };
 
     private readonly string _envFilePath;
+    private readonly string? _baseDir;
     private readonly IConfiguration _config;
     private readonly DockerService _docker;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SetupService> _logger;
     private readonly ICredentialsReader _credentialsReader;
+    private readonly JournalTokenService _journalTokens;
 
     public SetupService(
         IConfiguration config,
@@ -48,13 +50,21 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         _scopeFactory = scopeFactory;
         _logger = logger;
         _credentialsReader = credentialsReader;
-        _envFilePath = ProvisioningOptions.From(config).EnvFilePath;
+        var provisioningOpts = ProvisioningOptions.From(config);
+        _envFilePath = provisioningOpts.EnvFilePath;
+        _baseDir = string.IsNullOrWhiteSpace(provisioningOpts.BaseDir)
+            ? Path.GetDirectoryName(_envFilePath)
+            : provisioningOpts.BaseDir;
+        _journalTokens = new JournalTokenService(config);
     }
 
     // ── Status ────────────────────────────────────────────────────────────────
 
     public SetupStatusDto GetStatus()
     {
+        var chatAvailable = ChatAgents.IsAvailable(_journalTokens);
+        var providers = ProviderCredentialsInspector.Inspect(_baseDir);
+
         Dictionary<string, string> env;
         try { env = LoadEnvFile(_envFilePath); }
         catch (Exception ex)
@@ -62,7 +72,9 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
             _logger.LogWarning(ex, "Could not read .env at {Path} — returning all-false status", _envFilePath);
             return new SetupStatusDto(
                 new TelegramStatusDto(false, false),
-                new GitHubStatusDto(false));
+                new GitHubStatusDto(false),
+                chatAvailable,
+                providers);
         }
 
         var telegramConfigured =
@@ -79,7 +91,9 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 
         return new SetupStatusDto(
             new TelegramStatusDto(telegramConfigured, groupEnabled),
-            new GitHubStatusDto(githubConfigured));
+            new GitHubStatusDto(githubConfigured),
+            chatAvailable,
+            providers);
     }
 
     /// <summary>
@@ -480,9 +494,27 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 
 // ── DTOs ──────────────────────────────────────────────────────────────────────
 
-public sealed record SetupStatusDto(TelegramStatusDto Telegram, GitHubStatusDto GitHub);
+public sealed record SetupStatusDto(
+    TelegramStatusDto Telegram,
+    GitHubStatusDto GitHub,
+    bool ChatAvailable = false,
+    ProvidersStatusDto? Providers = null);
 public sealed record TelegramStatusDto(bool Configured, bool GroupChatEnabled);
 public sealed record GitHubStatusDto(bool Configured);
+public sealed record ProvidersStatusDto(
+    ProviderAuthStatusDto Claude,
+    ProviderAuthStatusDto Codex,
+    ProviderAuthStatusDto Gemini)
+{
+    public static readonly ProvidersStatusDto None = new(
+        ProviderAuthStatusDto.Disconnected,
+        ProviderAuthStatusDto.Disconnected,
+        ProviderAuthStatusDto.Disconnected);
+}
+public sealed record ProviderAuthStatusDto(bool Connected, bool Expired, DateTime? ExpiresAt)
+{
+    public static readonly ProviderAuthStatusDto Disconnected = new(false, false, null);
+}
 
 public sealed record TelegramSetupRequest(
     string? CtoBotToken,

@@ -5,10 +5,81 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Fast path-filter gate for pull requests (~5s). Pushes to main, manual dispatches,
+  # and changes to workflow/build-wide config run every job.
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    outputs:
+      dotnet: ${{ steps.filter.outputs.dotnet }}
+      dashboard: ${{ steps.filter.outputs.dashboard }}
+      dashboard_proxy: ${{ steps.filter.outputs.dashboard_proxy }}
+      comms: ${{ steps.filter.outputs.comms }}
+      orchestrator_migrations: ${{ steps.filter.outputs.orchestrator_migrations }}
+      memory: ${{ steps.filter.outputs.memory }}
+      whisper: ${{ steps.filter.outputs.whisper }}
+      antigravity_cli: ${{ steps.filter.outputs.antigravity_cli }}
+      codex_schema: ${{ steps.filter.outputs.codex_schema }}
+      agent_image: ${{ steps.filter.outputs.agent_image }}
+      minio_init: ${{ steps.filter.outputs.minio_init }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        shell: bash
+        run: |
+          set -euo pipefail
+          all_true() {
+            for k in dotnet dashboard dashboard_proxy comms orchestrator_migrations memory whisper antigravity_cli codex_schema agent_image minio_init; do
+              echo "$k=true" >> "$GITHUB_OUTPUT"
+            done
+          }
+
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            all_true
+            exit 0
+          fi
+
+          base="origin/${{ github.base_ref }}"
+          files=$(git diff --name-only "$base"...HEAD || true)
+          echo "Changed files:"
+          echo "$files"
+
+          # Workflow or repo-wide MSBuild changes trigger the full matrix.
+          if echo "$files" | grep -Eq '^(\.github/workflows/ci\.yml|Directory\.Packages\.props|Directory\.Build\.props|.*\.sln)$'; then
+            all_true
+            exit 0
+          fi
+
+          has() { echo "$files" | grep -Eq "$1" && echo "true" || echo "false"; }
+
+          echo "dotnet=$(has '^(src/Fleet\.|tests/Fleet\.|tests/entrypoint-|tests/scripts/|tests/gh-auth-wrapper/|scripts/|Dockerfile|entrypoint\.sh|docker-compose\.example\.yml|\.env\.example|setup\.sh|upgrade\.sh)')" >> "$GITHUB_OUTPUT"
+          echo "dashboard=$(has '^src/fleet-dashboard/')" >> "$GITHUB_OUTPUT"
+          echo "dashboard_proxy=$(has '^(src/fleet-dashboard/(nginx\.conf|Dockerfile)|tests/dashboard-proxy/)')" >> "$GITHUB_OUTPUT"
+          echo "comms=$(has '^(src/Fleet\.(Comms|Conversations|Journal\.Client|Protocol|Shared|Contracts)|deploy/comms-|scripts/.*comms|setup\.sh|upgrade\.sh|docker-compose\.example\.yml|\.env\.example|tests/Fleet\.(Comms|Conversations)\.Tests/)')" >> "$GITHUB_OUTPUT"
+          echo "orchestrator_migrations=$(has '^(src/Fleet\.Orchestrator/(Migrations|Data)/|tests/Fleet\.Orchestrator\.Tests/Migrations/)')" >> "$GITHUB_OUTPUT"
+          echo "memory=$(has '^(src/Fleet\.(Memory|Shared|Contracts)|tests/Fleet\.Memory\.Tests/|tests/memory-qdrant/|docker-compose\.example\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "whisper=$(has '^whisper/')" >> "$GITHUB_OUTPUT"
+          echo "antigravity_cli=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.Agent/(Prepare/|Services/Gemini)|tests/antigravity-cli/)')" >> "$GITHUB_OUTPUT"
+          echo "codex_schema=$(has '^(Dockerfile|src/Fleet\.Agent/Services/Codex|src/Fleet\.Shared/Harness|tests/codex-harness-keys/)')" >> "$GITHUB_OUTPUT"
+          echo "agent_image=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.(Agent|Shared|Contracts|Protocol|Journal\.Client|Conversations\.Contracts|SecretProxy)|tests/(secret-proxy|antigravity-cli)/)')" >> "$GITHUB_OUTPUT"
+          echo "minio_init=$(has '^(deploy/comms-minio-init/|scripts/check-minio-init-deps\.sh)')" >> "$GITHUB_OUTPUT"
+
   build-and-test:
     name: Build and Test
+    needs: [changes]
+    if: needs.changes.outputs.dotnet == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -19,6 +90,13 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('Directory.Packages.props', '**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
 
       - name: Restore dependencies
         run: dotnet restore
@@ -75,6 +153,27 @@ jobs:
 
       # #341: proves the dashboard nginx re-resolves fleet-orchestrator per request
       # (Docker DNS) instead of caching one container address at config load.
+      # Split into its own path-gated job so non-dashboard PRs don't pay ~4.5m for a Docker build.
+  dashboard-proxy:
+    name: Dashboard proxy (Docker DNS)
+    needs: [changes]
+    if: needs.changes.outputs.dashboard_proxy == 'true'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pre-pull base images with retries
+        run: |
+          for img in python:3.12-alpine nginx:1.27-alpine; do
+            for attempt in 1 2 3; do
+              docker pull "$img" && break
+              [ "$attempt" -eq 3 ] && exit 1
+              sleep 5
+            done
+          done
+
       - name: Dashboard proxy re-resolves the orchestrator
         run: |
           bash tests/dashboard-proxy/run.sh
@@ -98,6 +197,8 @@ jobs:
   # on by default) — the image build uses node:20 and only type-checks the tests.
   dashboard-tests:
     name: Dashboard build and tests
+    needs: [changes]
+    if: needs.changes.outputs.dashboard == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -111,6 +212,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: src/fleet-dashboard/package-lock.json
 
       - name: Install
         run: npm ci
@@ -146,6 +249,8 @@ jobs:
 
   conversations-tests:
     name: Conversations store (MySQL)
+    needs: [changes]
+    if: needs.changes.outputs.comms == 'true'
     runs-on: ubuntu-latest
 
     # A SERVICE CONTAINER rather than Testcontainers: the runner provides it declaratively, so a
@@ -283,6 +388,8 @@ jobs:
   # digest, so "the fixture image changed underneath us" is a commit, not an outage.
   media-s3-tests:
     name: Journal media object store (S3)
+    needs: [changes]
+    if: needs.changes.outputs.comms == 'true'
     runs-on: ubuntu-latest
 
     # Only MySQL is declared as a service. The two SeaweedFS containers are started by a step
@@ -528,6 +635,8 @@ jobs:
 
   orchestrator-migrations:
     name: Orchestrator migrations (MySQL)
+    needs: [changes]
+    if: needs.changes.outputs.orchestrator_migrations == 'true'
     runs-on: ubuntu-latest
 
     # Pomelo migrations only run on MySQL, so this is the one place a migration's effect on a
@@ -582,6 +691,8 @@ jobs:
 
   memory-qdrant:
     name: Memory index (Qdrant)
+    needs: [changes]
+    if: needs.changes.outputs.memory == 'true'
     runs-on: ubuntu-latest
 
     # Every other fleet-memory test uses an in-memory stand-in for the index, and in the job above
@@ -597,6 +708,18 @@ jobs:
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      - name: Pre-pull Qdrant images with retries
+        run: |
+          pinned=$(grep -Eo 'qdrant/qdrant:v[0-9.]+' docker-compose.example.yml | head -n1)
+          for img in "$pinned" "qdrant/qdrant:v1.19.1"; do
+            [ -z "$img" ] && continue
+            for attempt in 1 2 3; do
+              docker pull "$img" && break
+              [ "$attempt" -eq 3 ] && exit 1
+              sleep 5
+            done
+          done
 
       - name: Against the Qdrant release docker-compose.example.yml pins
         run: bash tests/memory-qdrant/run.sh
@@ -618,6 +741,8 @@ jobs:
 
   antigravity-cli:
     name: Antigravity CLI (gemini agents)
+    needs: [changes]
+    if: needs.changes.outputs.antigravity_cli == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -645,6 +770,8 @@ jobs:
 
   whisper-tests:
     name: Whisper service tests
+    needs: [changes]
+    if: needs.changes.outputs.whisper == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -670,6 +797,8 @@ jobs:
 
   codex-schema-drift:
     name: Codex app-server schema drift (G10)
+    needs: [changes]
+    if: needs.changes.outputs.codex_schema == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -744,6 +873,8 @@ jobs:
 
   comms-image:
     name: Fleet.Comms image build
+    needs: [changes]
+    if: needs.changes.outputs.comms == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -835,6 +966,8 @@ jobs:
   # the Dockerfile copies from a directory that holds a placeholder in a clean checkout.
   service-images:
     name: Service image build (${{ matrix.image }})
+    needs: [changes]
+    if: needs.changes.outputs.dotnet == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -860,17 +993,28 @@ jobs:
 
   agent-image:
     name: Agent image build
+    needs: [changes]
+    if: needs.changes.outputs.agent_image == 'true'
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       # Nothing else in CI builds the agent image. Its sources are pinned third-party downloads
       # that a vendor can withdraw (#330, #363), and its build-time guards (provider CLI pins, mc,
       # ffmpeg/ffprobe, DejaVu) would otherwise first run on a deploy; a clean runner is where that shows.
       - name: Build the image
-        run: docker build -t fleet:agent-ci .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: fleet:agent-ci
+          load: true
+          cache-from: type=gha,scope=agent-image
+          cache-to: type=gha,mode=max,scope=agent-image
 
       - name: mc runs and reports the pinned release
         run: docker run --rm --entrypoint mc fleet:agent-ci --version
@@ -971,6 +1115,7 @@ jobs:
       # The same checks as the antigravity-cli job, in this image: the agy it installed, the MCP
       # file its own `prepare config` writes, and the switch that keeps the binary from updating.
       - name: Antigravity CLI in the agent image
+        if: needs.changes.outputs.antigravity_cli == 'true'
         timeout-minutes: 10
         run: AGENT_IMAGE=fleet:agent-ci bash tests/antigravity-cli/run.sh
 
@@ -1004,6 +1149,8 @@ jobs:
   # host remains the only place that can, and the same gap is recorded in docs/comms-journal.md.
   minio-init-dependencies:
     name: MinIO init script dependencies
+    needs: [changes]
+    if: needs.changes.outputs.minio_init == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -1133,6 +1280,8 @@ jobs:
 
   comms-media-store-smoke:
     name: Comms media deployment (pinned SeaweedFS)
+    needs: [changes]
+    if: needs.changes.outputs.comms == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -1146,6 +1295,15 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+      - name: Pre-pull pinned store images with retries
+        run: |
+          for img in "$SEAWEEDFS_IMAGE" "$GRPCURL_IMAGE"; do
+            for attempt in 1 2 3; do
+              docker pull "$img" && break
+              [ "$attempt" -eq 3 ] && exit 1
+              sleep 5
+            done
+          done
       - name: Build scoped attachment integration test
         run: dotnet build tests/Fleet.Conversations.Tests --configuration Release
       - name: Profile resolver and compose selection

@@ -287,6 +287,29 @@ public sealed class ConfigServiceDenylistTests : IDisposable
         Assert.Equal(before, await File.ReadAllTextAsync(_envFile));
     }
 
+    [Fact]
+    public async Task Exact_protected_key_is_neither_served_nor_changed()
+    {
+        const string key = "POLYMARKET_PRIVATE_KEY";
+        await File.WriteAllTextAsync(_envFile, $"{key}=synthetic-test-value\nEXAMPLE_SETTING=original\n");
+        var before = await File.ReadAllBytesAsync(_envFile);
+        var service = BuildService();
+
+        var all = service.GetAll();
+        var values = (await service.GetValuesAsync([key, "EXAMPLE_SETTING"])).Literals;
+        Assert.DoesNotContain(key, all.Keys);
+        Assert.DoesNotContain(key, values.Keys);
+        Assert.Equal("original", all["EXAMPLE_SETTING"]);
+        Assert.Equal("original", values["EXAMPLE_SETTING"]);
+
+        await Assert.ThrowsAsync<DenylistedException>(() => service.PutValuesAsync(new()
+        {
+            ["EXAMPLE_SETTING"] = "changed",
+            [key.ToLowerInvariant()] = "synthetic-replacement",
+        }));
+        Assert.Equal(before, await File.ReadAllBytesAsync(_envFile));
+    }
+
     private async Task<ConfigService> ServiceWithJournalKeysAsync()
     {
         await File.WriteAllTextAsync(_envFile,
@@ -308,6 +331,11 @@ public sealed class ConfigServiceDenylistTests : IDisposable
             + "FLEET_QDRANT_API_KEY=synthetic-qdrant-key\n"
             + "FLEET_TEMPORAL_BEARER_TOKEN=synthetic-temporal-token\n");
 
+        return BuildService();
+    }
+
+    private ConfigService BuildService()
+    {
         var db = new OrchestratorDbContext(new DbContextOptionsBuilder<OrchestratorDbContext>()
             .UseInMemoryDatabase($"denylist_{Guid.NewGuid():N}").Options);
 

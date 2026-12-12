@@ -194,9 +194,9 @@ public sealed class ReplyRenderGoldenTests : IDisposable
     [Theory]
     [InlineData("plain-noprefix-stats-boundary", 3, 2)]
     [InlineData("plain-noprefix-tools-boundary", 3, 2)]
-    [InlineData("plain-noprefix-stats-trailing-image", 3, 2)]
-    [InlineData("legacyhtml-noprefix-stats-trailing-image", 3, 2)]
-    [InlineData("rich-noprefix-stats-trailing-image", 3, 2)]
+    [InlineData("plain-noprefix-stats-trailing-image", 2, 1)]
+    [InlineData("legacyhtml-noprefix-stats-trailing-image", 2, 1)]
+    [InlineData("rich-noprefix-stats-trailing-image", 2, 1)]
     public async Task A_footer_only_message_has_no_record(string rowId, int replyMessages, int records)
     {
         var row = GoldenRow.All.Single(r => r.Id == rowId);
@@ -208,7 +208,38 @@ public sealed class ReplyRenderGoldenTests : IDisposable
 
         // The last message is the footer, and it is the one without a record.
         Assert.DoesNotContain(run.Records(), r => r["telegram"]!["messageId"]!.GetValue<long>() == sent[^1].SentId);
-        Assert.All(run.Records(), r => Assert.Equal(records, r["sendGroup"]!["parts"]!.GetValue<int>()));
+        if (records > 1)
+            Assert.All(run.Records(), r => Assert.Equal(records, r["sendGroup"]!["parts"]!.GetValue<int>()));
+        else
+            Assert.All(run.Records(), r => Assert.Null(r["sendGroup"]));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Overlong_photo_caption_is_sent_once_as_text(bool imageFirst)
+    {
+        Directory.CreateDirectory(_root);
+        var rig = ReplyRig.Build(_root);
+        var path = Path.Combine(_root, GoldenRow.ImageName);
+        await File.WriteAllBytesAsync(path, [0x89, 0x50, 0x4E, 0x47]);
+        var body = new string('x', 1025);
+        var marker = $"[IMAGE:{path}]";
+        var content = imageFirst ? $"{marker}\n{body}" : $"{body}\n{marker}";
+
+        await rig.RunTurnAsync(GoldenRow.Chat,
+            [new AgentProgress { Summary = content, EventType = "result", FinalResult = content }]);
+
+        var calls = rig.Bot.Calls;
+        Assert.Equal(2, calls.Count);
+        var message = calls[imageFirst ? 1 : 0];
+        Assert.Equal("sendMessage", message.Method);
+        Assert.Equal(body, message.Text);
+        Assert.True(message.Ok);
+        var photo = calls[imageFirst ? 0 : 1];
+        Assert.Equal("sendPhoto", photo.Method);
+        Assert.Null(photo.Caption);
+        Assert.True(photo.Ok);
     }
 
     [Fact]

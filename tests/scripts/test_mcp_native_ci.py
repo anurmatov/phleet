@@ -12,7 +12,12 @@ class NativeMcpCiTests(unittest.TestCase):
         command = 'PROXY_IMAGE=fleet:secrets-ci AGENT_IMAGE=fleet:agent-ci bash tests/secret-proxy/mcp-headers.sh'
         self.assertIn(command, job)
         fixture = job.index(command)
-        self.assertLess(job.index('docker build -t fleet:agent-ci .'), fixture)
+        agent_build = (
+            job.index('docker build -t fleet:agent-ci .')
+            if 'docker build -t fleet:agent-ci .' in job
+            else job.index('tags: fleet:agent-ci')
+        )
+        self.assertLess(agent_build, fixture)
         self.assertLess(job.index('docker build -t fleet:secrets-ci'), fixture)
         self.assertLess(job.index('uses: actions/setup-dotnet@v4'), fixture)
         self.assertIn("dotnet-version: '10.0.x'", job[:fixture])

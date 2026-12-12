@@ -1,15 +1,7 @@
 {
   "row": "plain-noprefix-stats-trailing-image",
-  "callCount": 3,
+  "callCount": 2,
   "calls": [
-    {
-      "method": "sendMessage",
-      "chatId": 111,
-      "text": "Here is the chart:",
-      "parseMode": null,
-      "replyTo": null,
-      "outcome": "ok"
-    },
     {
       "method": "sendPhoto",
       "chatId": 111,

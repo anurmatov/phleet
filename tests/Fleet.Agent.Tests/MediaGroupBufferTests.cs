@@ -76,6 +76,41 @@ public class MediaGroupBufferTests
 
     // ── basic flush ──────────────────────────────────────────────────────────
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OverlappingAdditions_FlushAllAcceptedImages(bool capped)
+    {
+        const int workers = 8;
+        const int perWorker = 32;
+        var buffer = new MediaGroupBuffer(maxTotalMs: 10_000);
+        var start = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var delivered = new TaskCompletionSource<IncomingMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var template = MakeTemplate();
+        Task Flush(IncomingMessage message)
+        {
+            delivered.SetResult(message);
+            return Task.CompletedTask;
+        }
+
+        var additions = Enumerable.Range(0, workers).Select(async _ =>
+        {
+            await start.Task;
+            for (var i = 0; i < perWorker; i++)
+            {
+                if (capped)
+                    Assert.True(await buffer.TryAddPhotoWithCapAsync("overlap", MakeImage(), template, workers * perWorker, Flush));
+                else
+                    await buffer.AddPhotoAsync("overlap", MakeImage(), template, Flush);
+            }
+        }).ToArray();
+
+        start.SetResult();
+        await Task.WhenAll(additions);
+        var album = await delivered.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.Equal(workers * perWorker, album.Images.Count);
+    }
+
     [Fact]
     public async Task SinglePhoto_FlushesAfterDebounce_WithOneImage()
     {

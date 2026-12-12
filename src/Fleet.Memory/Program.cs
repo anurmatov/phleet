@@ -116,7 +116,7 @@ app.MapMcp();
 app.MapGet("/health", () => Results.Ok(new { status = "healthy", service = "fleet-memory" }));
 
 // ── Internal REST API ─────────────────────────────────────────────────────────
-// Internal-network only (not authenticated). The orchestrator proxies these to
+// Protected by UseServiceIdentity above; the orchestrator proxies these to
 // power the dashboard Memory page.
 
 // GET /internal/memory — list all memories (metadata only, no content bodies)
@@ -270,14 +270,6 @@ app.MapGet("/internal/stats/reads", (ReadCounterService readCounter) =>
 // GET /internal/stats/acl-denied — in-memory ACL denial counter snapshot (resets on restart)
 app.MapGet("/internal/stats/acl-denied", (AclDeniedCounterService deniedCounter) =>
     Results.Ok(new { since = deniedCounter.Since, entries = deniedCounter.GetSnapshot() }));
-
-// GET /api/admin/memories/no-project-count — counts memories with no project set (migration planning aid)
-app.MapGet("/api/admin/memories/no-project-count", async (MemoryService memoryService) =>
-{
-    var all = await memoryService.ListAsync();
-    var count = all.Count(d => string.IsNullOrEmpty(d.GetValueOrDefault("project") ?? ""));
-    return Results.Ok(new { no_project_count = count });
-});
 
 app.Run();
 

@@ -27,8 +27,6 @@ unset FLEET_QDRANT_VERSION
 # fleet-memory reaches Qdrant at: an exported one must never stand in for what .env says.
 unset FLEET_QDRANT_URL FLEET_QDRANT_API_KEY FLEET_TEMPORAL_BEARER_TOKEN
 # Epic grants (#436): .env is the record of the decision, never a stale shell export.
-unset FLEET_EPIC_GRANTS_ENABLED FLEET_EPIC_GRANTS_MAX_DAYS FLEET_EPIC_GRANTS_DENIED_REPOS FLEET_AUTONOMY_ENABLED
-unset FLEET_EPIC_WATCHER_ENABLED FLEET_EPIC_WATCHER_INTERVAL_SECONDS
 unset FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED FLEET_DURABLE_DELEGATION_ENABLED
 # Agent identity: the key in .env signs every agent's token, so an exported one must never stand in.
 unset FLEET_AGENT_IDENTITY_KEY FLEET_AGENT_IDENTITY_ENFORCE
@@ -121,12 +119,6 @@ add_missing_env_var() {
 # orchestrator and a stack that disagree about whether the forwarder exists.
 SECRETS_ENABLED=$(fleet_secrets_enabled "$ENV_FILE") \
   || { fail "FLEET_SECRETS_ENABLED in .env must be true or false. Nothing was changed."; exit 1; }
-add_missing_env_var FLEET_EPIC_WATCHER_ENABLED false
-add_missing_env_var FLEET_EPIC_WATCHER_INTERVAL_SECONDS 300
-add_missing_env_var FLEET_EPIC_GRANTS_ENABLED false
-add_missing_env_var FLEET_EPIC_GRANTS_MAX_DAYS 14
-add_missing_env_var FLEET_EPIC_GRANTS_DENIED_REPOS ""
-add_missing_env_var FLEET_AUTONOMY_ENABLED false
 add_missing_env_var FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED false
 add_missing_env_var FLEET_DURABLE_DELEGATION_ENABLED false
 add_missing_env_var FLEET_PUSH_ENABLED false
@@ -159,7 +151,20 @@ echo "Media store: $MEDIA_STORE"
 [[ -f "$COMPOSE_EXAMPLE" ]] || { fail 'docker-compose.example.yml not found'; exit 1; }
 COMPOSE_NEXT=$(mktemp "$FLEET_BASE_DIR/.compose-next.XXXXXX")
 trap 'rm -f "$COMPOSE_NEXT"' EXIT
-sed -E -e 's|^(      context: )\.$|\1..|' -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' "$COMPOSE_EXAMPLE" > "$COMPOSE_NEXT"
+# Older generated installs used this default relative to the installed compose file.
+# Keep it on upgrade; the .env override still wins in Compose.
+media_backup_default=./media-backup
+if [[ -f "$COMPOSE_FILE" ]] && grep -Fq '${FLEET_COMMS_MEDIA_BACKUP_DIR:-./fleet/media-backup}:/var/backups/fleet-media' "$COMPOSE_FILE"; then
+  media_backup_default=./fleet/media-backup
+fi
+sed -E \
+  -e 's|^(      context: )\.$|\1..|' \
+  -e 's|^(      context: )\./whisper$|\1../whisper|' \
+  -e 's|\./deploy/comms-seaweedfs:|../deploy/comms-seaweedfs:|' \
+  -e 's|\./deploy/comms-mysql-init:|../deploy/comms-mysql-init:|' \
+  -e 's|\./deploy/comms-minio-init:|../deploy/comms-minio-init:|' \
+  -e "s|:-\./fleet/media-backup}|:-${media_backup_default}}|" \
+  "$COMPOSE_EXAMPLE" > "$COMPOSE_NEXT"
 case "$MEDIA_STORE" in
   seaweedfs)
     (cd "$FLEET_BASE_DIR" && docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_NEXT" --env-file .env --profile comms-media-seaweedfs pull comms-seaweedfs) \

@@ -435,7 +435,7 @@ services:
     container_name: fleet-playwright
     command: ["npx", "@playwright/mcp@0.0.70", "--port", "3200", "--host", "0.0.0.0", "--browser", "chromium", "--shared-browser-context", "--allowed-hosts", "*"]
     ports:
-      - "3200:3200"
+      - "${FLEET_INTERNAL_BIND_ADDRESS:-127.0.0.1}:3200:3200"
     mem_limit: 1g
     restart: unless-stopped
     healthcheck:
@@ -484,13 +484,6 @@ services:
       # See docs/agent-identity.md.
       - AgentIdentity__Key=${FLEET_AGENT_IDENTITY_KEY:-}
       - Journal__ExcludedChatIds=${FLEET_GROUP_CHAT_ID:-},${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}
-      # Epic grants (#436): off unless FLEET_EPIC_GRANTS_ENABLED=true. See docs/epic-grants.md.
-      - EpicGrants__Enabled=${FLEET_EPIC_GRANTS_ENABLED:-false}
-      - EpicGrants__MaxDays=${FLEET_EPIC_GRANTS_MAX_DAYS:-14}
-      - EpicGrants__DeniedRepos=${FLEET_EPIC_GRANTS_DENIED_REPOS:-}
-      - EpicGrants__AutonomyEnabled=${FLEET_AUTONOMY_ENABLED:-false}
-      - EpicDriverWatcher__Enabled=${FLEET_EPIC_WATCHER_ENABLED:-false}
-      - EpicDriverWatcher__IntervalSeconds=${FLEET_EPIC_WATCHER_INTERVAL_SECONDS:-300}
       # Push notifications to the iOS app: off unless FLEET_PUSH_ENABLED=true and all four APNs
       # values are set. See docs/push-notifications.md.
       - Push__Enabled=${FLEET_PUSH_ENABLED:-false}

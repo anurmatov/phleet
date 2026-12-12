@@ -380,13 +380,11 @@ public sealed class JournalCaptureTests : IDisposable
         await rig.Transport.SendReplyAsync(User, new AgentReply($"the chart [IMAGE:{image}]"), OutboundOrigin.Human);
         await File.WriteAllBytesAsync(image, [9, 9, 9]); // overwritten later: the spool keeps what was sent
 
-        // The transport sends the leading text and then the photo captioned with it: two
-        // messages, one send group, and the photo's record carries the attachment.
+        // The transport sends one photo message captioned with the leading text,
+        // and the journal record carries the copied attachment bytes.
         var entries = rig.Spool.Pending();
-        Assert.Equal(2, entries.Count);
-        Assert.Single(entries.Select(e => e.Record["sendGroup"]!["id"]!.GetValue<string>()).Distinct());
-        var entry = entries.Single(e => e.Record["attachments"]!.AsArray().Count == 1);
-        var attachment = entry.Record["attachments"]!.AsArray()[0]!;
+        var entry = Assert.Single(entries);
+        var attachment = Assert.Single(entry.Record["attachments"]!.AsArray())!;
         Assert.Equal("image/png", attachment["mimeType"]!.GetValue<string>());
         Assert.Equal("chart.png", attachment["fileName"]!.GetValue<string>());
         Assert.Equal("the chart", entry.Record["text"]!.GetValue<string>());

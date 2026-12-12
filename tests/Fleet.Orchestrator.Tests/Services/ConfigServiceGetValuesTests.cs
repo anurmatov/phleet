@@ -118,6 +118,7 @@ public class ConfigServiceGetValuesTests : IDisposable
     [Theory]
     [InlineData("FLEET_{SHORTNAME}_API_KEY", "FLEET_QDRANT_API_KEY")]
     [InlineData("FLEET_{SHORTNAME}_BEARER_TOKEN", "FLEET_TEMPORAL_BEARER_TOKEN")]
+    [InlineData("{SHORTNAME}_PRIVATE_KEY", "POLYMARKET_PRIVATE_KEY")]
     public async Task GetValuesAsync_ADenylistedEnvRef_IsNotServedThroughATemplate_WhileOthersAre(string template, string envKey)
     {
         await using var db = CreateDb($"test_denylisted_{envKey}");

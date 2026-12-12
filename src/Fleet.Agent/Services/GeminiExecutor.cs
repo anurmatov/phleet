@@ -222,8 +222,15 @@ public sealed class GeminiExecutor : IAgentExecutor
             var cancelled = false;
             while (!promptTask!.IsCompleted)
             {
-                var readTask = reader.WaitToReadAsync(CancellationToken.None).AsTask();
-                var completed = await Task.WhenAny(promptTask, readTask);
+                Task<bool> readTask;
+                Task completed;
+                using (var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    readTask = reader.WaitToReadAsync(waitCts.Token).AsTask();
+                    completed = await Task.WhenAny(promptTask, readTask);
+                    if (completed == promptTask)
+                        waitCts.Cancel();
+                }
 
                 while (reader.TryRead(out var update))
                 {
@@ -245,7 +252,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                 if (completed == promptTask)
                     break;
 
-                if (completed == readTask && !await readTask)
+                if (completed == readTask && !readTask.IsCanceled && !await readTask)
                     break;
             }
 
@@ -373,6 +380,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             await StopInternalAsync();
             _sessionFile.Remove();
             _sessionId = null;
+            _lastSessionId = null;
             _sessionOrigin = null;
             _newSessionLinePending = false;
         }

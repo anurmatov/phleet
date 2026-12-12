@@ -33,16 +33,19 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
     }
 
     public Task StartAsync(CancellationToken cancellationToken) =>
-        StartAsync(_client.SubscribeAsync, _client.BootstrapAsync, cancellationToken);
+        StartAsync(_client.BindConfigQueueAsync, _client.BootstrapAsync,
+            _client.ConsumeConfigChangesAsync, cancellationToken);
 
     internal async Task StartAsync(
-        Func<CancellationToken, Task> subscribeAsync, Func<CancellationToken, Task> bootstrapAsync,
+        Func<CancellationToken, Task<string?>> bindAsync, Func<CancellationToken, Task> bootstrapAsync,
+        Func<string?, CancellationToken, Task> consumeAsync,
         CancellationToken cancellationToken)
     {
-        // Bind the queue before taking the first snapshot so a coordinator created
-        // during startup is either in the snapshot or announced to this bridge.
-        await subscribeAsync(cancellationToken);
+        // Buffer changes during bootstrap. Dispatching before it completes could let
+        // the initial snapshot overwrite a newer coordinator received by the consumer.
+        var queueName = await bindAsync(cancellationToken);
         await bootstrapAsync(cancellationToken);
+        await consumeAsync(queueName, cancellationToken);
 
         if (string.IsNullOrWhiteSpace(FleetWorkflowConfig.Instance.CtoAgent))
             _logger.LogWarning("FLEET_CTO_AGENT is not set. Durable-delegation relay sends will wait for peer configuration.");

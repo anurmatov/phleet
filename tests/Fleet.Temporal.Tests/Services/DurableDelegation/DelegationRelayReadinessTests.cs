@@ -71,16 +71,55 @@ public sealed class DelegationRelayReadinessTests : IDisposable
         var coordinator = "";
 
         await service.StartAsync(
-            subscribeAsync: _ =>
+            bindAsync: _ =>
             {
                 // The config changes before the queue is bound, so no event reaches the bridge.
                 coordinator = "coordinator";
-                return Task.CompletedTask;
+                return Task.FromResult<string?>("config-queue");
             },
             bootstrapAsync: _ => client.OnChanged!(new(new() { ["FLEET_CTO_AGENT"] = coordinator }, new())),
+            consumeAsync: (_, _) => Task.CompletedTask,
             cancellationToken: CancellationToken.None);
 
         Assert.Equal("coordinator", FleetWorkflowConfig.Instance.CtoAgent);
+        Assert.True(Relay().Ready);
+    }
+
+    [Fact]
+    public async Task CoordinatorChangeDuringBootstrap_WinsOverTheDelayedInitialSnapshot()
+    {
+        Reset("", loaded: false);
+        var logger = NullLogger<PeerConfigHostedService>.Instance;
+        var client = new PeerConfigClient("http://localhost", "", "", "", [], [], logger);
+        await using var service = new PeerConfigHostedService(logger, client);
+        var bound = false;
+        var consuming = false;
+        var queuedChange = false;
+        Task Apply(string name) => client.OnChanged!(new(new() { ["FLEET_CTO_AGENT"] = name }, new()));
+
+        await service.StartAsync(
+            bindAsync: _ =>
+            {
+                bound = true;
+                return Task.FromResult<string?>("config-queue");
+            },
+            bootstrapAsync: async _ =>
+            {
+                Assert.True(bound);
+                // One change arrives while the initial HTTP response still holds the old value.
+                if (consuming) await Apply("new-coordinator");
+                else queuedChange = true;
+                await Apply("old-coordinator");
+            },
+            consumeAsync: async (queue, _) =>
+            {
+                Assert.Equal("config-queue", queue);
+                consuming = true;
+                if (queuedChange) await Apply("new-coordinator");
+            },
+            cancellationToken: CancellationToken.None);
+
+        Assert.Equal("new-coordinator", FleetWorkflowConfig.Instance.CtoAgent);
         Assert.True(Relay().Ready);
     }
 

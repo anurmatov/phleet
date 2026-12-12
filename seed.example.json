@@ -405,7 +405,7 @@
                   "ReviewRef": "{{vars.body_sha}}",
                   "ReviewerAgents": "{{input.ConsensusAgents}}",
                   "Synthesizer": "{{config.CtoAgent}}",
-                  "ExcludedAgents": "{{input.TargetAgent}}"
+                  "ExcludedAgents": "{{input.TargetAgent}},{{config.CtoAgent}}"
                 }
               },
               {
@@ -866,7 +866,7 @@
                   "ReviewRef": "{{vars.doc_sha}}",
                   "ReviewerAgents": "{{input.ConsensusAgents}}",
                   "Synthesizer": "{{config.CtoAgent}}",
-                  "ExcludedAgents": "{{vars.prep_agent}}"
+                  "ExcludedAgents": "{{vars.prep_agent}},{{config.CtoAgent}}"
                 }
               },
               {
@@ -1344,6 +1344,25 @@
                 }
               },
               {
+                "type": "set_variable",
+                "vars": {
+                  "scrub_head_check": "{{vars.head}}|{{vars.scrub_failed_heads | default: ''}}"
+                }
+              },
+              {
+                "type": "branch",
+                "name": "do_not_reuse_scrub_failed_head",
+                "on": "{{vars.scrub_head_check | extract: '^([a-f0-9]{40})\\|(?:[a-f0-9]{40}\\|)*\\1\\|'}}",
+                "cases": {
+                  "": {
+                    "type": "noop"
+                  }
+                },
+                "default": {
+                  "type": "continue"
+                }
+              },
+              {
                 "type": "child_workflow",
                 "name": "pr_consensus",
                 "workflowType": "ConsensusReviewWorkflow",
@@ -1355,7 +1374,32 @@
                   "ReviewRef": "{{vars.head}}",
                   "ReviewerAgents": "{{input.ConsensusAgents}}",
                   "Synthesizer": "{{config.CtoAgent}}",
-                  "ExcludedAgents": "{{input.TargetAgent}}"
+                  "ExcludedAgents": "{{input.TargetAgent}},{{config.CtoAgent}}"
+                }
+              },
+              {
+                "type": "branch",
+                "name": "reject_public_scrub_failure",
+                "on": "{{vars.review.ScrubFailed | extract: '(?i)^true$'}}",
+                "cases": {
+                  "": {
+                    "type": "noop"
+                  }
+                },
+                "default": {
+                  "type": "sequence",
+                  "steps": [
+                    {
+                      "type": "set_variable",
+                      "vars": {
+                        "scrub_failed_heads": "{{vars.scrub_failed_heads | default: ''}}{{vars.head}}|",
+                        "feedback": "An independent reviewer reported PUBLIC_SCRUB: fail at {{vars.head}}. Read the review evidence, remove the private material, and return a new head for review. {{vars.review.ConsolidatedReasoning}}"
+                      }
+                    },
+                    {
+                      "type": "continue"
+                    }
+                  ]
                 }
               },
               {

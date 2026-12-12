@@ -93,6 +93,61 @@ public sealed class PublicDeliverySeedTests
     }
 
     [Theory]
+    [InlineData(Pr)]
+    [InlineData("UweDesignWorkflow")]
+    [InlineData("UweDocMaintenanceWorkflow")]
+    public async Task CoordinatorOnlyReviewCannotAdvanceDelivery(string workflow)
+    {
+        var input = RequireAcceptanceTests.Input();
+        input["Autonomous"] = true;
+        input["ConsensusAgents"] = "cto-agent";
+        input["PrNumber"] = 7;
+        input["PrepAgent"] = "doc-author";
+
+        var run = await SeedHarness.RunAsync(workflow, input, call => call.Step == "prepare" ? DocArtifact() : Reply(call),
+            (_, _) => Task.CompletedTask, allowFailure: true, usePublicSeed: true);
+
+        Assert.Equal(WorkflowExecutionStatus.Failed, run.Status);
+        var review = Assert.Single(run.ConsensusInputs);
+        Assert.Contains("cto-agent", review.ExcludedAgents);
+        Assert.Contains(workflow == "UweDocMaintenanceWorkflow" ? "doc-author" : "impl-agent", review.ExcludedAgents);
+        Assert.DoesNotContain(run.Calls, c => c.Step.StartsWith("review-", StringComparison.Ordinal)
+            || c.Step is "merge_reviewed_head" or "verify_design" or "apply_approved_docs");
+        Assert.DoesNotContain(run.Upserts("Phase"), phase => phase is "merge-approval" or "design-approval" or "doc-review");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFailedScrubRequiresANewHeadEvenWithApprovalAndGreenCi(bool reviseHead)
+    {
+        var input = RequireAcceptanceTests.Input();
+        input["Autonomous"] = true;
+        var secondHead = reviseHead ? new string('d', 40) : Head;
+        var implementationTurns = 0;
+        var run = await SeedHarness.RunAsync(Pr, input, call => call.Step switch
+        {
+            "implement" => $"IMPLEMENTATION: complete\nPR_URL: https://github.com/{Repo}/pull/7\nHEAD_SHA: {(++implementationTurns == 1 ? Head : secondHead)}",
+            "review-reviewer-a" when implementationTurns == 1 =>
+                $"SUMMARY: checked\nVERDICT: approved\nREVIEWED_REF: {Head}\n  public_scrub: FAIL  ",
+            // A private review can omit the marker. It must still attest the new revision.
+            "review-reviewer-a" => $"SUMMARY: checked\nVERDICT: approved\nREVIEWED_REF: {secondHead}",
+            "check_ci" => $"HEAD_OID: {secondHead}\nCI: success",
+            _ => Reply(call),
+        }, (_, _) => Task.CompletedTask, allowFailure: true, usePublicSeed: true);
+
+        Assert.Equal(reviseHead ? WorkflowExecutionStatus.Completed : WorkflowExecutionStatus.Failed, run.Status);
+        Assert.Contains(run.Calls, c => c.Step == "implement" && c.Instruction.Contains("reported PUBLIC_SCRUB: fail", StringComparison.Ordinal));
+        Assert.Equal(reviseHead ? [Head, secondHead] : new[] { Head }, run.ConsensusInputs.Select(r => r.ReviewRef));
+        if (reviseHead)
+        {
+            Assert.Contains(secondHead, Assert.Single(run.Calls, c => c.Step == "check_ci").Instruction);
+            Assert.Contains($"--match-head-commit {secondHead}", Assert.Single(run.Calls, c => c.Step == "merge_reviewed_head").Instruction);
+        }
+        else Assert.DoesNotContain(run.Calls, c => c.Step is "check_ci" or "merge_reviewed_head");
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task DesignChainStartsImplementationOnlyForTheReviewedBody(bool bodyUnchanged)
@@ -140,7 +195,7 @@ public sealed class PublicDeliverySeedTests
         var run = await SeedHarness.RunAsync("UweDocMaintenanceWorkflow", input,
             call => call.Step switch
             {
-                "prepare" => $"PREP: ARTIFACT\nARTIFACT_SHA256: {Body}\n-----BEGIN DOC ARTIFACT-----\nExample\n-----END DOC ARTIFACT-----",
+                "prepare" => DocArtifact(),
                 "apply_approved_docs" => $"APPLIED_ARTIFACT_SHA256: {reported}",
                 _ => Reply(call),
             }, (_, _) => Task.CompletedTask, allowFailure: true, usePublicSeed: true);
@@ -149,6 +204,9 @@ public sealed class PublicDeliverySeedTests
         Assert.Single(run.Calls, c => c.Step == "apply_approved_docs");
         Assert.Equal(correctDigest ? WorkflowExecutionStatus.Completed : WorkflowExecutionStatus.Failed, run.Status);
     }
+
+    private static string DocArtifact() =>
+        $"PREP: ARTIFACT\nARTIFACT_SHA256: {Body}\n-----BEGIN DOC ARTIFACT-----\nExample\n-----END DOC ARTIFACT-----";
 
     private static string Reply(Call call) => call.Step switch
     {

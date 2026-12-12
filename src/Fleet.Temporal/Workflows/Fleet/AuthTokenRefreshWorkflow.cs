@@ -1,3 +1,4 @@
+using Fleet.Shared;
 using Fleet.Temporal.Activities;
 using Fleet.Temporal.Models;
 using Microsoft.Extensions.Logging;
@@ -67,7 +68,7 @@ public class AuthTokenRefreshWorkflow
         catch (Exception ex)
         {
             Workflow.Logger.LogError(ex, "{Provider} token check/refresh failed", provider);
-            return $"failed: {Cause(ex)}";
+            return $"failed: {TokenRefreshFailure.Categorize(Cause(ex))}";
         }
 
         if (!tokenResult.Refreshed)
@@ -103,15 +104,16 @@ public class AuthTokenRefreshWorkflow
         catch (Exception ex)
         {
             Workflow.Logger.LogError(ex, "{Provider} token broadcast failed", provider);
-            return $"refreshed but broadcast failed: {Cause(ex)}";
+            return $"refreshed but broadcast failed: {TokenRefreshFailure.BroadcastFailed}";
         }
 
         return "refreshed and broadcast";
     }
 
     /// <summary>
-    /// The activity's own failure, not the "Activity task failed" wrapper around it: the result is
-    /// what the dashboard shows for a failed refresh (#700).
+    /// The activity's own failure, not the "Activity task failed" wrapper around it, to categorize.
+    /// Only the category reaches the result, which the dashboard shows (#700): the message itself
+    /// may hold an OAuth response body or provider CLI output.
     /// </summary>
     private static string Cause(Exception ex) =>
         (ex is ActivityFailureException { InnerException: { } inner } ? inner : ex).Message;

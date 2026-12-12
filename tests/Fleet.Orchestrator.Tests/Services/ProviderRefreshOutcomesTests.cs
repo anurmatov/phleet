@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Services;
+using Fleet.Shared;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Temporalio.Client;
@@ -12,6 +14,8 @@ namespace Fleet.Orchestrator.Tests.Services;
 /// <summary>#700: a provider's failed token refresh, read from AuthTokenRefreshWorkflow's result.</summary>
 public sealed class ProviderRefreshOutcomesTests
 {
+    private const string Secret = "SYNTHETIC-TOKEN-0123456789abcdef";
+
     [Fact]
     public void EachProvidersOutcome_IsReadFromTheResult_EvenWhenAMessageHoldsCommas()
     {
@@ -27,30 +31,47 @@ public sealed class ProviderRefreshOutcomesTests
 
     [Theory]
     [InlineData("refreshed and broadcast", false, null)]
-    [InlineData("no-op: token still valid", false, null)]
-    [InlineData("failed: HTTP 400, invalid_grant", true, "HTTP 400, invalid_grant")]
-    [InlineData("failed: token fields missing in refresh response", true, "token fields missing in refresh response")]
-    [InlineData("refreshed but broadcast failed: broker unreachable", true, "refreshed, but sending it to agents failed: broker unreachable")]
-    public void AnOutcome_IsAFailureOnlyWhenTheRefreshOrItsBroadcastFailed(string outcome, bool failed, string? error)
+    [InlineData("failed: invalid_grant", true, "invalid_grant")]
+    [InlineData("failed: refresh_failed", true, "refresh_failed")]
+    [InlineData("refreshed but broadcast failed: broadcast_failed", true, "broadcast_failed")]
+    // Results stored before the workflow wrote categories: raw text is categorized at the boundary.
+    [InlineData("failed: Claude token refresh failed (400): {\"error\":\"invalid_grant\",\"access_token\":\"" + Secret + "\"}", true, "invalid_grant")]
+    [InlineData("failed: HTTP 401 Unauthorized " + Secret, true, "unauthorized")]
+    [InlineData("failed: The request timed out after 100 seconds", true, "unavailable")]
+    [InlineData("failed: Credentials file not found at /home/fleet/.claude/.credentials.json", true, "credentials_missing")]
+    [InlineData("failed: Missing access_token in Claude refresh response", true, "refresh_failed")]
+    [InlineData("failed: agy refresh exited 1: " + Secret, true, "refresh_failed")]
+    [InlineData("refreshed but broadcast failed: broker unreachable at amqp://user:" + Secret + "@host", true, "broadcast_failed")]
+    public void AnOutcome_IsAFailureWithACategory_NeverTheUpstreamText(string outcome, bool failed, string? error)
     {
         var at = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
-        Assert.Equal(new ProviderRefreshOutcome("claude", failed, error, at, "wf-1"),
-            ProviderRefreshOutcomes.From("claude", outcome, at, "wf-1"));
+        var decided = ProviderRefreshOutcomes.From("claude", outcome, at, "wf-1");
+
+        Assert.Equal(new ProviderRefreshOutcome("claude", failed, error, at, "wf-1"), decided);
+        Assert.DoesNotContain(Secret, JsonSerializer.Serialize(decided));
     }
 
     [Fact]
-    public void ALongError_IsCut()
-    {
-        var error = ProviderRefreshOutcomes.From("codex", "failed: " + new string('x', 1000), null, "wf-1").Error!;
-        Assert.Equal(301, error.Length);
-        Assert.EndsWith("…", error);
-    }
+    public void ANoOp_DecidesNothing() =>
+        Assert.Null(ProviderRefreshOutcomes.From("claude", "no-op: token still valid", null, "wf-1"));
+
+    [Theory]
+    [InlineData("invalid_grant")]
+    [InlineData("unauthorized")]
+    [InlineData("rate_limited")]
+    [InlineData("unavailable")]
+    [InlineData("credentials_missing")]
+    [InlineData("broadcast_failed")]
+    [InlineData("refresh_failed")]
+    public void ACategory_CategorizesAsItself(string category) =>
+        Assert.Equal(category, TokenRefreshFailure.Categorize(category));
 }
 
-/// <summary>#700: the latest outcome per provider, from real completed runs on a local Temporal.</summary>
+/// <summary>#700: each provider's latest decisive outcome, from real completed runs on a local Temporal.</summary>
 public sealed class ProviderRefreshOutcomesTemporalTests : IAsyncLifetime
 {
     private const string TaskQueue = "provider-refresh-test";
+    private const string Secret = "SYNTHETIC-TOKEN-0123456789abcdef";
     private WorkflowEnvironment _env = null!;
     private TemporalClient _fleet = null!;
     private TemporalClientRegistry _registry = null!;
@@ -79,35 +100,39 @@ public sealed class ProviderRefreshOutcomesTemporalTests : IAsyncLifetime
     public async Task DisposeAsync() => await _env.DisposeAsync();
 
     [Fact]
-    public async Task TheLatestRunDecides_PerProvider()
+    public async Task AFailureStandsThroughNoOps_UntilARefreshAndBroadcastSupersedesIt()
     {
         using var worker = new TemporalWorker(_fleet, new TemporalWorkerOptions(TaskQueue).AddWorkflow<StubRefreshWorkflow>());
         await worker.ExecuteAsync(async () =>
         {
-            // Older run: claude's refresh token was revoked; codex was fine.
-            await Run("claude:failed: HTTP 400, invalid_grant, codex:no-op: token still valid");
-            // Newer run: claude after a fresh login.
+            // A result stored before categories, with upstream text, then scheduled no-ops.
+            await Run($"claude:failed: Claude token refresh failed (400): invalid_grant {Secret}, codex:no-op: token still valid");
+            await Run("claude:no-op: token still valid");
+            await Run("gemini:refreshed but broadcast failed: broadcast_failed, codex:no-op: token still valid");
+
+            var outcomes = await Outcomes(2);
+            Assert.Equal(["claude", "gemini"], outcomes.Select(o => o.Provider));
+            Assert.Equal((true, "invalid_grant"), (outcomes[0].Failed, outcomes[0].Error));
+            Assert.Equal((true, "broadcast_failed"), (outcomes[1].Failed, outcomes[1].Error));
+            Assert.DoesNotContain(Secret, JsonSerializer.Serialize(outcomes));
+
+            // A fresh login synced: the failure is superseded.
             await Run("claude:refreshed and broadcast");
-            await Run("gemini:failed: agy exited 1");
-
-            var deadline = DateTime.UtcNow.AddSeconds(15);
-            List<ProviderRefreshOutcome> outcomes;
-            do
-            {
-                outcomes = await _registry.ListProviderRefreshOutcomesAsync(TimeSpan.FromHours(2));
-                if (outcomes.Count == 3)
-                    break;
-                await Task.Delay(200);
-            }
-            while (DateTime.UtcNow < deadline);
-
-            Assert.Equal(["claude", "codex", "gemini"], outcomes.Select(o => o.Provider));
-            Assert.False(outcomes[0].Failed);
-            Assert.False(outcomes[1].Failed);
-            Assert.True(outcomes[2].Failed);
-            Assert.Equal("agy exited 1", outcomes[2].Error);
-            Assert.All(outcomes, o => Assert.NotNull(o.At));
+            outcomes = await Outcomes(2, o => !o[0].Failed);
+            Assert.Equal(("claude", false, (string?)null), (outcomes[0].Provider, outcomes[0].Failed, outcomes[0].Error));
         });
+    }
+
+    private async Task<List<ProviderRefreshOutcome>> Outcomes(int count, Func<List<ProviderRefreshOutcome>, bool>? until = null)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (true)
+        {
+            var outcomes = await _registry.ListProviderRefreshOutcomesAsync(TimeSpan.FromDays(7));
+            if (outcomes.Count == count && (until is null || until(outcomes)) || DateTime.UtcNow > deadline)
+                return outcomes;
+            await Task.Delay(200);
+        }
     }
 
     private async Task Run(string result)

@@ -622,12 +622,15 @@ func TestOpenUsesPublishedDashboardPortAndNeedsReadiness(t *testing.T) {
 	})
 }
 
-// #700: a fresh login reaches running agents at once; a stopped stack never fails the login.
+// #700: a fresh login reaches this stack's running agents at once, on the port its orchestrator
+// publishes; a stopped stack never fails the login and receives no authenticated request.
 func TestAuthSendsFreshCredentialsToRunningAgents(t *testing.T) {
 	var started []map[string]any
+	schedules := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /api/schedules":
+			schedules++
 			w.WriteHeader(http.StatusCreated)
 		case "POST /api/workflows/start":
 			var body map[string]any
@@ -639,10 +642,15 @@ func TestAuthSendsFreshCredentialsToRunningAgents(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
+	// A listener on the address the CLI used to assume: it must never receive the bearer.
+	unrelated := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { unrelated++ }))
+	defer other.Close()
 
-	r := &mockRunner{}
+	// The orchestrator published on another host port than 3600.
+	r := &mockRunner{ports: runningPorts(t, srv, "3700")}
 	a, out, errBuf := newTestApp(t, r)
-	a.OrchestratorIP = srv.URL
+	a.OrchestratorIP = other.URL
 	if code := a.Run([]string{"init", "--no-start"}); code != 0 {
 		t.Fatalf("init --no-start failed: %s", errBuf.String())
 	}
@@ -659,8 +667,8 @@ func TestAuthSendsFreshCredentialsToRunningAgents(t *testing.T) {
 	if code := a.Run([]string{"auth", "claude", "--from-host"}); code != 0 {
 		t.Fatalf("auth failed: %s", errBuf.String())
 	}
-	if len(started) != 1 {
-		t.Fatalf("expected one refresh start, got %d", len(started))
+	if schedules != 1 || len(started) != 1 || unrelated != 0 {
+		t.Fatalf("schedules=%d starts=%d unrelated=%d", schedules, len(started), unrelated)
 	}
 	input, _ := started[0]["input"].(map[string]any)
 	if started[0]["workflowType"] != "AuthTokenRefreshWorkflow" || input["ForceRefresh"] != true || fmt.Sprint(input["Providers"]) != "[claude]" {
@@ -670,13 +678,16 @@ func TestAuthSendsFreshCredentialsToRunningAgents(t *testing.T) {
 		t.Fatalf("stdout:\n%s", out.String())
 	}
 
-	// The stack is down: the login still succeeds and says what happens instead.
-	srv.Close()
+	// The stack is stopped: no binding, no request anywhere, and the login still succeeds.
+	r.ports = nil
 	out.Reset()
 	if code := a.Run([]string{"auth", "claude", "--from-host"}); code != 0 {
 		t.Fatalf("auth must not fail when the stack is down: %s", errBuf.String())
 	}
-	if !strings.Contains(out.String(), "could not send the new claude credentials to running agents now") {
+	if schedules != 1 || len(started) != 1 || unrelated != 0 {
+		t.Fatalf("a stopped stack received requests: schedules=%d starts=%d unrelated=%d", schedules, len(started), unrelated)
+	}
+	if !strings.Contains(out.String(), "Phleet is not running") {
 		t.Fatalf("stdout:\n%s", out.String())
 	}
 }

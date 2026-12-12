@@ -1,7 +1,7 @@
 // Run with `npm test` (node --test, Node ≥ 22.18 strips the types). Type-checked by `tsc -b`.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { attentionText, providerHealth, syncToAgentsRequest, type ProviderRefreshOutcome } from './providerHealth.ts'
+import { attentionText, providerHealth, refreshReason, syncToAgentsRequest, type ProviderRefreshOutcome } from './providerHealth.ts'
 import type { SetupStatus } from './setupWizard.ts'
 
 const ok = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
@@ -22,12 +22,12 @@ test('healthy, disconnected or unknown providers need no attention', () => {
 })
 
 test('an expired token or a failed refresh of a configured provider needs attention', () => {
-  const health = providerHealth(status({ claude: { ...ok, expired: true }, codex: ok, gemini: none }), [failed('codex', 'HTTP 400, invalid_grant')])
+  const health = providerHealth(status({ claude: { ...ok, expired: true }, codex: ok, gemini: none }), [failed('codex', 'invalid_grant')])
   const attention = health.filter(p => p.needsAttention)
   assert.deepEqual(attention.map(p => p.id), ['claude', 'codex'])
   assert.equal(attentionText(attention[0]), 'Claude (Anthropic): the token expired')
   assert.equal(attentionText(attention[1]), 'Codex (OpenAI): the token refresh failed')
-  assert.equal(attention[1].refreshError, 'HTTP 400, invalid_grant')
+  assert.equal(attention[1].refreshError, 'Sign-in expired or was revoked. Sign in again with the command below.')
   assert.equal(attention[1].refreshFailedAt, '2026-01-02T03:04:05Z')
   assert.equal(health[2].authCommand, 'phleet auth gemini')
 })
@@ -37,4 +37,11 @@ test('Sync to agents force-refreshes one provider through AuthTokenRefreshWorkfl
     workflowType: 'AuthTokenRefreshWorkflow', namespace: 'fleet', taskQueue: 'fleet',
     input: { Providers: ['gemini'], ForceRefresh: true },
   })
+})
+
+test('a failure category becomes an actionable reason, and anything else the general one', () => {
+  assert.equal(refreshReason('broadcast_failed'), 'The token was refreshed but not delivered to the agents. Use Sync to agents.')
+  assert.equal(refreshReason('unavailable'), 'The provider could not be reached; the next scheduled refresh tries again.')
+  for (const other of ['refresh_failed', 'something new', null])
+    assert.equal(refreshReason(other), 'The refresh failed. If it keeps failing, sign in again with the command below.')
 })

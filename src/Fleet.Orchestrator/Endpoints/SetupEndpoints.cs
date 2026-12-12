@@ -21,7 +21,7 @@ public static class SetupEndpoints
                 return Results.Ok(Array.Empty<ProviderRefreshOutcome>());
             try
             {
-                return Results.Ok(await temporal.ListProviderRefreshOutcomesAsync(TimeSpan.FromHours(2), ct));
+                return Results.Ok(await temporal.ListProviderRefreshOutcomesAsync(TimeSpan.FromDays(7), ct));
             }
             catch (Exception) when (!ct.IsCancellationRequested)
             {

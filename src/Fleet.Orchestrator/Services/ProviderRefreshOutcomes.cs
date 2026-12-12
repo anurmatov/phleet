@@ -1,10 +1,11 @@
 using System.Text.RegularExpressions;
+using Fleet.Shared;
 
 namespace Fleet.Orchestrator.Services;
 
 /// <summary>
-/// One provider's latest AuthTokenRefreshWorkflow outcome (#700). <see cref="Error"/> is set only
-/// when that refresh failed.
+/// One provider's latest decisive AuthTokenRefreshWorkflow outcome (#700). <see cref="Error"/> is set
+/// only when that refresh failed, and is a <see cref="TokenRefreshFailure"/> category.
 /// </summary>
 public sealed record ProviderRefreshOutcome(string Provider, bool Failed, string? Error, DateTime? At, string WorkflowId);
 
@@ -16,8 +17,6 @@ public sealed record ProviderRefreshOutcome(string Provider, bool Failed, string
 /// </summary>
 public static partial class ProviderRefreshOutcomes
 {
-    private const int MaxErrorLength = 300;
-
     [GeneratedRegex(@"(?:^|, )(claude|codex|gemini):")]
     private static partial Regex ProviderPrefix();
 
@@ -37,20 +36,24 @@ public static partial class ProviderRefreshOutcomes
         return parts;
     }
 
-    public static ProviderRefreshOutcome From(string provider, string outcome, DateTime? at, string workflowId)
+    /// <summary>
+    /// What an outcome says about the provider's health, or null when it says nothing: a no-op
+    /// ("token still valid") neither tests the refresh token nor delivers credentials, so an earlier
+    /// failure still stands. The error is only ever a <see cref="TokenRefreshFailure"/> category,
+    /// whatever text an older run stored.
+    /// </summary>
+    public static ProviderRefreshOutcome? From(string provider, string outcome, DateTime? at, string workflowId)
     {
-        var failed = outcome.StartsWith("failed", StringComparison.Ordinal)
-            || outcome.Contains("broadcast failed", StringComparison.Ordinal);
-        string? error = null;
-        if (failed)
+        if (outcome.StartsWith("no-op", StringComparison.Ordinal))
+            return null;
+        if (outcome.Contains("broadcast failed", StringComparison.Ordinal))
+            return new ProviderRefreshOutcome(provider, true, TokenRefreshFailure.BroadcastFailed, at, workflowId);
+        if (outcome.StartsWith("failed", StringComparison.Ordinal))
         {
             var marker = outcome.IndexOf("failed: ", StringComparison.Ordinal);
-            error = marker >= 0 ? outcome[(marker + "failed: ".Length)..].Trim() : outcome;
-            if (outcome.Contains("broadcast failed", StringComparison.Ordinal))
-                error = $"refreshed, but sending it to agents failed: {error}";
-            if (error.Length > MaxErrorLength)
-                error = error[..MaxErrorLength] + "…";
+            var message = marker >= 0 ? outcome[(marker + "failed: ".Length)..] : outcome;
+            return new ProviderRefreshOutcome(provider, true, TokenRefreshFailure.Categorize(message), at, workflowId);
         }
-        return new ProviderRefreshOutcome(provider, failed, error, at, workflowId);
+        return new ProviderRefreshOutcome(provider, false, null, at, workflowId);
     }
 }

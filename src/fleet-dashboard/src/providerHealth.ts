@@ -2,7 +2,10 @@
 // on the agents page. Kept free of JSX and `import.meta.env` so `node --test` can run it.
 import { CLOUD_PROVIDERS, providerAuthOf, type CloudProvider, type SetupStatus } from './setupWizard.ts'
 
-/** A provider's latest AuthTokenRefreshWorkflow outcome (`GET /api/setup/providers/refresh`). */
+/**
+ * A provider's latest decisive AuthTokenRefreshWorkflow outcome (`GET /api/setup/providers/refresh`).
+ * `error` is a fixed category, never the provider's own text.
+ */
 export interface ProviderRefreshOutcome {
   provider: string
   failed: boolean
@@ -18,7 +21,7 @@ export interface ProviderHealth {
   connected: boolean
   expired: boolean
   expiresAt: string | null
-  /** Set only when the latest refresh failed. */
+  /** What to do about the latest refresh, set only when it failed. */
   refreshError: string | null
   refreshFailedAt: string | null
   /** A configured provider whose token expired or whose latest refresh failed. */
@@ -37,11 +40,25 @@ export function providerHealth(status: SetupStatus | null, outcomes: readonly Pr
       connected: auth.connected,
       expired: auth.expired,
       expiresAt: auth.expiresAt,
-      refreshError: failed ? (last.error || 'the refresh failed') : null,
+      refreshError: failed ? refreshReason(last.error) : null,
       refreshFailedAt: failed ? last.at : null,
       needsAttention: auth.connected && (auth.expired || failed),
     }
   })
+}
+
+const REASONS: Record<string, string> = {
+  invalid_grant: 'Sign-in expired or was revoked. Sign in again with the command below.',
+  unauthorized: 'The provider rejected the credentials. Sign in again with the command below.',
+  credentials_missing: 'No usable credentials were found. Sign in with the command below.',
+  rate_limited: 'The provider is limiting requests; the next scheduled refresh tries again.',
+  unavailable: 'The provider could not be reached; the next scheduled refresh tries again.',
+  broadcast_failed: 'The token was refreshed but not delivered to the agents. Use Sync to agents.',
+}
+
+/** An actionable sentence for a refresh failure category; any other value gets the general one. */
+export function refreshReason(category: string | null): string {
+  return (category && REASONS[category]) || 'The refresh failed. If it keeps failing, sign in again with the command below.'
 }
 
 /** What the banner says for one provider. */

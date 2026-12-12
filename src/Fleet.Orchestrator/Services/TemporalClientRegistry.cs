@@ -192,9 +192,15 @@ public sealed class TemporalClientRegistry(
         return (results, covered);
     }
 
+    // A closed run's result never changes, so each is read from Temporal once. Bounded: cleared
+    // when it grows past what a week of 30-minute refresh runs for three providers holds.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _refreshResults = new();
+    private static readonly string[] RefreshProviders = ["claude", "codex", "gemini"];
+
     /// <summary>
-    /// Each provider's latest AuthTokenRefreshWorkflow outcome among the runs that completed in the
-    /// window, newest first (#700). Read from the results, where the workflow reports a provider's
+    /// Each provider's latest decisive AuthTokenRefreshWorkflow outcome among the runs completed in
+    /// the window, newest first (#700). A no-op does not decide: a failure stands until a later run
+    /// refreshes and broadcasts. Read from the results, where the workflow reports a provider's
     /// failed refresh; a run whose result cannot be read is skipped.
     /// </summary>
     public async Task<List<ProviderRefreshOutcome>> ListProviderRefreshOutcomesAsync(TimeSpan window, CancellationToken ct = default)
@@ -205,24 +211,34 @@ public sealed class TemporalClientRegistry(
         var since = (DateTimeOffset.UtcNow - window).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ");
         var query = $"WorkflowType = \"AuthTokenRefreshWorkflow\" AND ExecutionStatus = \"Completed\" AND CloseTime >= \"{since}\"";
         var runs = new List<Temporalio.Client.WorkflowExecution>();
-        await foreach (var run in client.ListWorkflowsAsync(query, new WorkflowListOptions { Limit = 20 }).WithCancellation(ct))
+        await foreach (var run in client.ListWorkflowsAsync(query, new WorkflowListOptions { Limit = 400 }).WithCancellation(ct))
             runs.Add(run);
+        if (_refreshResults.Count > 2000)
+            _refreshResults.Clear();
 
         var latest = new Dictionary<string, ProviderRefreshOutcome>(StringComparer.Ordinal);
         foreach (var run in runs.OrderByDescending(r => r.CloseTime))
         {
-            string result;
-            try
+            if (RefreshProviders.All(latest.ContainsKey))
+                break;
+            if (!_refreshResults.TryGetValue(run.RunId, out var result))
             {
-                result = await client.GetWorkflowHandle(run.Id, run.RunId).GetResultAsync<string>(
-                    followRuns: false, rpcOptions: new RpcOptions { CancellationToken = ct, Timeout = TimeSpan.FromSeconds(5) });
-            }
-            catch (Exception) when (!ct.IsCancellationRequested)
-            {
-                continue;
+                try
+                {
+                    result = await client.GetWorkflowHandle(run.Id, run.RunId).GetResultAsync<string>(
+                        followRuns: false, rpcOptions: new RpcOptions { CancellationToken = ct, Timeout = TimeSpan.FromSeconds(5) });
+                }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    continue;
+                }
+                _refreshResults[run.RunId] = result;
             }
             foreach (var (provider, outcome) in ProviderRefreshOutcomes.Parse(result))
-                latest.TryAdd(provider, ProviderRefreshOutcomes.From(provider, outcome, run.CloseTime, run.Id));
+            {
+                if (!latest.ContainsKey(provider) && ProviderRefreshOutcomes.From(provider, outcome, run.CloseTime, run.Id) is { } decided)
+                    latest[provider] = decided;
+            }
         }
         return latest.Values.OrderBy(o => o.Provider, StringComparer.Ordinal).ToList();
     }

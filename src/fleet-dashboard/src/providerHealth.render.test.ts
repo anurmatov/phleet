@@ -18,7 +18,7 @@ const ok = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' 
 const none = { connected: false, expired: false, expiresAt: null }
 const status = (claude = ok): SetupStatus =>
   ({ telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true }, providers: { claude, codex: ok, gemini: none } })
-const revoked = [{ provider: 'codex', failed: true, error: 'invalid_grant <revoked>', at: '2026-01-02T03:04:05Z', workflowId: 'wf-1' }]
+const revoked = [{ provider: 'codex', failed: true, error: 'invalid_grant', at: '2026-01-02T03:04:05Z', workflowId: 'wf-1' }]
 
 test('the agents-page banner shows only while a configured token is expired or failed to refresh', async () => {
   const { default: Banner } = await server.ssrLoadModule('/src/components/ProviderHealthBanner.tsx')
@@ -40,8 +40,8 @@ test('each provider card shows its state, a failed refresh, the sign-in command 
 
   assert.match(claude, /pill-ok cred-status-badge">Connected</)
   assert.match(codex, /pill-danger cred-status-badge">Refresh failed</)
-  // The error is text, never markup.
-  assert.match(codex, /Last refresh failed \([^)]+\): invalid_grant &lt;revoked&gt;/)
+  // The category becomes what to do, not the provider's own text.
+  assert.match(codex, /Last refresh failed \([^)]+\): Sign-in expired or was revoked\. Sign in again with the command below\./)
   assert.match(gemini, /pill-warn cred-status-badge">Not connected</)
   for (const [card, provider] of [[claude, 'claude'], [codex, 'codex'], [gemini, 'gemini']])
     assert.match(card, new RegExp(`<code>phleet auth ${provider}</code>`))

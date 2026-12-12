@@ -269,6 +269,16 @@ export default function App() {
     }
   }, [connect])
 
+  // #700: provider token health stays current while it can be shown: read again on entering Agents or
+  // Credentials and every minute there, so a scheduled refresh failure or a sync shows without a reload.
+  const loadProviderHealth = catalog.loadSetupStatus
+  useEffect(() => {
+    if (activeView !== 'agents' && activeView !== 'credentials') return
+    loadProviderHealth()
+    const timer = window.setInterval(loadProviderHealth, 60_000)
+    return () => window.clearInterval(timer)
+  }, [activeView, loadProviderHealth])
+
   // Workflow definitions and schedules are read the first time a page that shows them opens.
   useEffect(() => {
     if (activeView === 'wf-definitions' && !wfDefs.loaded) wfDefs.load()

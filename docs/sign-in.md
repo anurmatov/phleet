@@ -98,5 +98,5 @@ holding different keys.
 ## Upgrading
 
 See [Upgrading to one sign-in](comms-deployment.md#upgrading-to-one-sign-in-530). In short: run
-`./upgrade.sh`, sign in to the dashboard once with `ORCHESTRATOR_AUTH_TOKEN`, reprovision the agents,
-and connect the phone again from Devices.
+`phleet upgrade`, open the dashboard with `phleet open` (or sign in once with
+`ORCHESTRATOR_AUTH_TOKEN`), reprovision the agents, and connect the phone again from Devices.

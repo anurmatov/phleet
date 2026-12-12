@@ -16,6 +16,7 @@ const PUBLISHED = new Set([
   'docs/setup.md',
   'docs/architecture.md',
   'docs/agent-identity.md',
+  'docs/providers/README.md',
   'docs/providers/gemini.md',
   'docs/upgrading/README.md',
   'CHANGELOG.md',
@@ -43,12 +44,20 @@ test('rewriteLinkTarget maps assets, README anchors, CHANGELOG, and excluded evi
     '/docs/upgrading/',
   )
   assert.equal(
+    rewriteLinkTarget('providers/README.md', 'docs/setup.md', PUBLISHED),
+    '/docs/providers/',
+  )
+  assert.equal(
     rewriteLinkTarget('../evidence/journal-provider-probes.md', 'docs/providers/codex-local-models.md', PUBLISHED),
     'https://github.com/anurmatov/phleet/blob/main/docs/evidence/journal-provider-probes.md',
   )
   assert.equal(
     rewriteLinkTarget('agent-identity.md#networks', 'docs/architecture.md', PUBLISHED),
     '/docs/agent-identity#networks',
+  )
+  assert.equal(
+    rewriteLinkTarget('setup.md#5-share-store', 'docs/architecture.md', PUBLISHED),
+    '/docs/setup#_5-share-store',
   )
   assert.equal(
     rewriteLinkTarget('nonexistent-file.md', 'docs/architecture.md', PUBLISHED),
@@ -115,6 +124,15 @@ test('syncSite copies single-source brand assets and generates docs cleanly', ()
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', 'phleet-logo-light.svg')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'index.md')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'setup.md')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'cli.md')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'agents.md')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'workflows.md')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'providers', 'index.md')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'changelog.md')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'upgrading', 'index.md')))
+  const llms = fs.readFileSync(path.join(SITE_DIR, 'public', 'llms.txt'), 'utf8')
+  assert.match(llms, /https:\/\/phleet\.org\/docs\/setup/)
+  assert.match(llms, /https:\/\/phleet\.org\/docs\/cli/)
+  assert.match(llms, /https:\/\/phleet\.org\/docs\/providers\//)
+  assert.doesNotMatch(llms, /pr-acceptance/)
 })

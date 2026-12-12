@@ -76,7 +76,7 @@ FLEET_QDRANT_API_KEY=<the key>
   variables; that is how the test script gives its test process the authority it made. Giving the
   fleet-memory container a private authority has not been tried here.
 - **Other readers of Qdrant.** Nothing else in Fleet talks to Qdrant. The compose health check of
-  the `qdrant` service only opens the port, and `setup.sh` and `upgrade.sh` read the release from
+  the `qdrant` service only opens the port, and `phleet` reads the release from
   the container's labels, so neither needs the key. Anything of your own that calls Qdrant's REST
   API does.
 
@@ -196,7 +196,7 @@ does today when Temporal cannot be reached at start.
 Nothing gives either credential to an agent by itself. In the example compose file the Qdrant key
 is handed to fleet-memory alone and the Temporal token to the orchestrator and the bridge alone,
 and no path is mounted into an agent for either: both arrive as environment variables of their
-services. `setup.sh` and `upgrade.sh` drop a value of any of them exported in the shell, so `.env`
+services. `phleet` drops any of these values exported in the shell, so `.env`
 decides. The config API does not serve or write `FLEET_QDRANT_API_KEY` or
 `FLEET_TEMPORAL_BEARER_TOKEN` (`/api/config/*` and `set_config_values` refuse them, like the
 database's credentials, and an agent-derived `{SHORTNAME}` template never resolves to them): set

@@ -1,7 +1,7 @@
 # Upgrading: four host ports move to loopback, and four images are pinned
 
 Two changes in `docker-compose.example.yml` take effect the next time the stack is recreated
-(`./upgrade.sh` regenerates `fleet/docker-compose.yml` from it).
+(`phleet upgrade` regenerates `docker-compose.yml` from it).
 
 ## Ports that are no longer reachable from other machines
 
@@ -48,9 +48,8 @@ FLEET_INTERNAL_BIND_ADDRESS=0.0.0.0   # or the address of one interface
 
 One value moves all four ports: there is no per-service setting, so opening fleet-bridge this way
 opens Temporal and fleet-memory too. Do this only on a network where every machine is trusted: the
-services still take no credential. `setup.sh` and `upgrade.sh` ignore a value exported in the
-shell, so `.env` is the only place that decides it. `upgrade.sh` reminds you of this until `.env`
-records a choice.
+services still take no credential. `phleet` ignores a value exported in the
+shell, so `.env` is the only place that decides it.
 
 To confirm what the running stack publishes:
 
@@ -95,16 +94,16 @@ The same rule holds for any target: the release you run must be the target's min
 an older patch, or exactly one minor below it.
 
 **Stepping up**, from v1.17.x as the example: set `FLEET_QDRANT_VERSION=v1.18.<latest patch>` in
-`fleet/.env` and run `./upgrade.sh`; then `v1.19.<latest patch>` and run it again; then remove the
+`.env` and run `phleet upgrade`; then `v1.19.<latest patch>` and run it again; then remove the
 key and run it once more to reach the pin.
 
-`upgrade.sh` enforces this before it stops anything, and `setup.sh` before it starts anything. Both
+`phleet upgrade` enforces this before it stops anything, and `phleet init` / `phleet up` before starting anything. They
 read the release from the existing `qdrant` container and refuse a move the table does not allow.
 Setting `FLEET_QDRANT_VERSION` is not a way past the check: it changes the target, and the target
-is what is checked. The scripts do not read the key themselves. They ask Compose which image the
+is what is checked. `phleet` does not read the key itself — it asks Compose which image the
 start would run (`docker compose … config`, with the same definition, `.env` and profiles), so the
 check and the start cannot disagree however `.env` spells the key: written twice, indented, or
-with `export`. Both scripts also drop a value exported in the shell, so a leftover `export` cannot
+with `export`. `phleet` also drops any value exported in the shell, so a leftover `export` cannot
 replace the step you saved. Three cases cannot be decided and are refused as well:
 
 - a `qdrant` container whose image carries no release label;

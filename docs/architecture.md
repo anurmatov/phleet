@@ -4,34 +4,38 @@ The overview diagram and the five-step summary are in the [README](../README.md#
 
 ## What runs
 
-`setup.sh` provisions the following services. Agents and most services share the `fleet-net`
-Docker network; Temporal and Qdrant, which take no credential, are on networks of their own that
-no agent joins ([docs/agent-identity.md](agent-identity.md#networks)):
+`phleet init` provisions the core stack plus built-in Web Chat (`comms`, enabled by default). Agents and most services share the `fleet-net` Docker network; Temporal, Qdrant, and the optional secret proxy sit on isolated networks that no agent joins ([docs/agent-identity.md](agent-identity.md#networks)):
 
-- `rabbitmq` — message broker
-- `fleet-mysql` — agent config + task history
-- `qdrant` — vector store for Fleet Memory (on `fleet-memory-net`, with `fleet-memory`)
-- `temporal-postgresql` — Temporal persistence (on `fleet-temporal-net`)
-- `temporal-server` + `temporal-ui` — workflow engine (on `fleet-temporal-net`, with the orchestrator and the Temporal bridge)
-- `fleet-share` (+ `fleet-share-init`, SeaweedFS) on a fresh install, or `fleet-minio` (+ `fleet-minio-init`) where MinIO already holds the files — S3-compatible store for inter-agent file sharing, reached as `fleet-minio:9000` either way ([setup](setup.md#share-store))
-- `fleet-memory` — semantic memory MCP server
-- `fleet-playwright` — browser automation MCP server
-- `fleet-orchestrator` — agent registry + lifecycle manager
-- `fleet-temporal-bridge` — Temporal workflow runner
+**Core services (always started):**
+
+- `rabbitmq` — message broker for all agent task dispatch and replies
+- `fleet-mysql` — agent config, versioned instructions, workflow definitions, and task history
+- `qdrant` — vector store for Fleet Memory (on `fleet-memory-net`, reached only by `fleet-memory`)
+- `temporal-postgresql` & `temporal-server` — durable workflow engine (on `fleet-temporal-net`, reached only by the orchestrator, Temporal bridge, and optional `temporal-ui`)
+- `fleet-share` (+ `fleet-share-init`, SeaweedFS) on a fresh install, or `fleet-minio` (+ `fleet-minio-init`) where MinIO already holds files — S3-compatible store for inter-agent file sharing, reached as `fleet-minio:9000` either way ([setup](setup.md#5-share-store))
+- `fleet-memory` — semantic memory MCP server with local ONNX embeddings
+- `fleet-orchestrator` — agent registry, config generation, auth, and container lifecycle manager
+- `fleet-temporal-bridge` — Temporal workflow worker and MCP bridge
 - `fleet-bridge` — RabbitMQ relay
-- `fleet-dashboard` — web UI at http://localhost:3700
+- `fleet-dashboard` — web UI and reverse proxy at http://localhost:3700
 
-Optional, only with `FLEET_SECRETS_ENABLED=true`: `fleet-secrets` — swaps placeholders for bound
-secrets on the way to their hosts, on its own internal `fleet-secrets-net`
-([docs/secret-placeholders.md](secret-placeholders.md)).
+**Default-on and optional Compose profiles (`phleet enable <profile>`):**
+
+- `comms` *(default ON)*: `fleet-comms` + `comms-mysql` — built-in Web Chat and iOS first-party conversations ([docs/comms-deployment.md](comms-deployment.md))
+- `comms-media`: `comms-seaweedfs` (or legacy MinIO) — attachment storage for journal media
+- `telegram`: `fleet-telegram` — Telegram bot bridge and MCP notification tools ([docs/telegram.md](telegram.md))
+- `voice`: `fleet-whisper` + `fleet-kokoro-tts` — speech-to-text and text-to-speech
+- `browser`: `fleet-playwright` — browser automation MCP server
+- `secrets`: `fleet-secrets` — swaps placeholders for bound secrets on outbound HTTPS/SSH/MCP calls, on its own `fleet-secrets-net` ([docs/secret-placeholders.md](secret-placeholders.md))
+- `temporal-ui`: `temporal-ui` — Temporal web UI on loopback port `8080`
 
 ## How a task flows
 
 <p align="center">
-  <img src="../.github/assets/phleet-task-flow.svg" alt="Sequence diagram showing how a task flows from your Telegram DM through the co-CTO, RabbitMQ, Temporal, and a worker agent, then back" width="900">
+  <img src="../.github/assets/phleet-task-flow.svg" alt="Sequence diagram showing how a task flows from chat through the co-CTO, RabbitMQ, Temporal, and a worker agent, then back" width="900">
 </p>
 
-You DM the co-CTO. It starts a Temporal workflow via `fleet-temporal-bridge`. The workflow publishes a task directive into RabbitMQ; the worker agent picks it up from its queue, does the work (reading memory, editing code, opening a PR), and publishes the result back through RabbitMQ. The workflow resumes, notifies the co-CTO, and you get a Telegram reply with the outcome. Model Context Protocol (MCP) tool calls (start workflow, read memory) go directly from the agent to the MCP server; everything else flows through RabbitMQ.
+You message the co-CTO in built-in Web Chat, Telegram, or the iOS app. It starts a Temporal workflow via `fleet-temporal-bridge`. The workflow publishes a task directive into RabbitMQ; the worker agent picks it up from its queue, does the work (reading memory, editing code, opening a PR), and publishes the result back through RabbitMQ. The workflow resumes, notifies the co-CTO, and you get a reply with the outcome. Model Context Protocol (MCP) tool calls (start workflow, read memory, manage agents) go directly from the agent to the MCP server using its signed `fa1` identity; inter-agent work flows through RabbitMQ.
 
 ## Consensus review
 

@@ -3,28 +3,43 @@
 ## Build
 
 ```bash
-# Build the full solution
+# Build the full .NET solution
 dotnet build
 
-# Build Docker images from repo root
+# Build and test the standalone Go CLI
+CGO_ENABLED=0 go test ./cli/...
+go run ./cli/cmd/phleet init --build    # build all active images locally and start
+
+# Dashboard dev server & production build
+cd src/fleet-dashboard && npm ci && npm run dev
+cd src/fleet-dashboard && npm run lint && npm run build
+
+# Static site & /docs (phleet.org)
+cd site && npm ci && npm test && npm run dev
+cd site && npm run build                # outputs site/dist/
+```
+
+To build individual Docker images from the repo root:
+
+```bash
 docker build -t fleet:agent .
 docker build -t fleet:orchestrator -f src/Fleet.Orchestrator/Dockerfile .
 docker build -t fleet:memory -f src/Fleet.Memory/Dockerfile .
 docker build -t fleet:temporal-bridge -f Dockerfile.temporal .
 docker build -t fleet:bridge -f src/Fleet.Bridge/Dockerfile .
+docker build -t fleet:comms -f src/Fleet.Comms/Dockerfile .
+docker build -t fleet:telegram -f src/Fleet.Telegram/Dockerfile .
 docker build -t fleet:secrets -f src/Fleet.SecretProxy/Dockerfile .
 docker build -t fleet:dashboard -f src/fleet-dashboard/Dockerfile .
-
-# Dashboard dev server
-cd src/fleet-dashboard && npm install && npm run dev
 ```
 
 ## Tests
 
 ```bash
-dotnet test
-# With output:
-dotnet test --logger "console;verbosity=normal"
+dotnet test                                          # all .NET unit tests
+CGO_ENABLED=0 go test ./cli/...                      # Go phleet CLI tests
+python3 -m unittest discover tests/scripts           # CI & script tests
+cd site && npm test && npm run build                 # site doc sync & dead-link check
 ```
 
 On macOS a few tests are skipped, each with its reason: the `memory_stats` directory scan is Linux-only by design, and two push-key tests need a curve Apple's cryptography does not have. CI runs them. To run them from a Mac, or to loop a timing-sensitive test on the platform CI uses, run the suite in a Linux container (needs Docker):

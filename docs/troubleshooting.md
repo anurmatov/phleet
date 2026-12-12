@@ -1,54 +1,65 @@
 # Troubleshooting
 
-## Agents start returning "unauthorized" from Claude / Codex
+## Agents return "unauthorized" or provider tokens expired
 
-OAuth tokens in `./fleet/.claude-credentials.json` and `./fleet/.codex-credentials.json` expire. When they do, every agent backed by that provider starts failing mid-task with an auth error. There is no in-container refresh path — you refresh on the host, then push the new file in.
+OAuth tokens for Claude, Codex, and Gemini live in your state directory (`~/.phleet/.<provider>-credentials.json`, `chmod 600`) and are automatically refreshed every 30 minutes by `AuthTokenRefreshWorkflow` when you sign in with `phleet auth`.
 
-1. Re-authenticate on your host with the vanilla CLI (`claude` or `codex`). This is the same CLI login flow you used during initial setup.
-2. Copy the refreshed credentials into the fleet dir, overwriting the old file:
+You can check live token expiry and last refresh status anytime in:
+- **Dashboard:** **Credentials → AI Providers** (the **Agents** page also shows a compact warning banner whenever a configured provider's token is expired or its latest refresh failed)
+- **CLI:** `phleet auth status` or `phleet doctor`
+
+To recover from an expired or revoked token (e.g. `invalid_grant`):
+
+1. Re-authenticate with the CLI:
    ```bash
-   # Claude — file location varies by platform:
-   # Linux: ~/.claude/.credentials.json
-   # macOS: stored in the login keychain as "Claude Code-credentials"
-   #   (setup.sh handles the keychain extraction; for a manual refresh,
-   #    the easiest path is to re-run ./setup.sh)
-   cp ~/.claude/.credentials.json ./fleet/.claude-credentials.json
-   chmod 600 ./fleet/.claude-credentials.json
-
-   # Codex
-   cp ~/.codex/auth.json ./fleet/.codex-credentials.json
-   chmod 600 ./fleet/.codex-credentials.json
+   phleet auth claude    # or: codex | gemini
    ```
-3. Reprovision every affected agent so each container picks up the new file. From the dashboard: click **Reprovision** on each agent. From the CLI:
-   ```bash
-   TOKEN=$(grep '^ORCHESTRATOR_AUTH_TOKEN=' ./fleet/.env | cut -d= -f2)
-   for name in $(curl -s -H "Authorization: Bearer $TOKEN" http://localhost:3600/api/agents | jq -r '.[].name'); do
-     curl -s -X POST -H "Authorization: Bearer $TOKEN" "http://localhost:3600/api/agents/$name/reprovision"
-   done
-   ```
+   Pass `--from-host` if you already refreshed credentials in your host `~/.claude` (or macOS keychain), `~/.codex`, or `~/.gemini`.
+2. `phleet auth` writes the updated credentials in place (`0600`), ensures the 30-minute `AuthTokenRefreshWorkflow` schedule exists, and immediately triggers a forced refresh broadcast so running agents pick up the new token without a manual reprovision.
+3. You can also trigger a manual broadcast anytime from **Credentials → AI Providers → Sync to agents** in the dashboard.
 
-Re-running `./setup.sh` also works — it re-copies the credentials and leaves the stack running.
+If the stack was stopped while you ran `phleet auth`, start it with `phleet up` and click **Sync to agents** (or reprovision the affected agents).
+
+## Dashboard sign-in link expired or refused
+
+`phleet init` and `phleet open` mint a 2-minute, single-use `#signin=` link so you do not need to copy `ORCHESTRATOR_AUTH_TOKEN` by hand. If the tab sat open before loading or the link was reused:
+
+- Run `phleet open` in your terminal to open a fresh signed-in tab.
+- Or paste `ORCHESTRATOR_AUTH_TOKEN` from `~/.phleet/.env` (or `./fleet/.env` on legacy installs) directly into the sign-in form.
+
+On headless or SSH hosts, `phleet open` skips launching a local browser — forward port `3700` (or open your reverse proxy URL) and sign in with `ORCHESTRATOR_AUTH_TOKEN`.
 
 ## An agent should forget its conversation
 
-A Claude or Codex agent keeps its provider session across a reprovision when its provider and instructions are unchanged. To make it start a new session, reprovision it with a new session: in the dashboard tick **New session** in the Reprovision question (also offered by **Reprovision all**), or from the CLI:
+Claude, Codex, and Gemini agents keep their provider session across a reprovision when their provider and instructions are unchanged (see [Provider Sessions](provider-sessions.md)). To start a fresh session:
 
-```bash
-curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"session":"fresh"}' "http://localhost:3600/api/agents/$name/reprovision"
-```
+- In the dashboard: tick **New session** in the Reprovision dialog (also offered by **Reprovision all**).
+- In chat: send `/reset` to the agent.
+- From the REST API:
+  ```bash
+  TOKEN=$(grep '^ORCHESTRATOR_AUTH_TOKEN=' ~/.phleet/.env | cut -d= -f2)
+  curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+    -d '{"session":"fresh"}' "http://localhost:3600/api/agents/$name/reprovision"
+  ```
+- From MCP: `reprovision_agent agent_name=<agent> session=fresh`.
 
-The MCP tool takes the same word: `reprovision_agent agent_name=<agent> session=fresh`. The orchestrator removes `workspaces/<container>/.fleet/session.json` after the old container is gone and before the new one starts. If it answers `session_file_not_removed`, the old container was removed and no new one was started: remove that file under the fleet base directory and reprovision again. Changed instructions start a new session without any of this. Creating an agent removes that file as well, so a new agent never resumes the conversation of a deleted agent that had the same name; `provision_agent` after `deprovision_agent` keeps it.
+The orchestrator removes `workspaces/<container>/.fleet/session.json` after the old container stops and before the new one starts. If it answers `session_file_not_removed`, remove that file under your state directory and reprovision again. Changed instructions start a new session automatically.
 
-## Antigravity startup refuses
+## Antigravity (`gemini`) startup or quota errors
 
-`antigravity_subscription_unqualified` means Fleet no longer starts the old API-key path and
-subscription ACP is not yet available. A key will not fix this; see [migration limits](providers/gemini.md).
+- **Missing or expired OAuth token:** Run `phleet auth gemini` (uses `agy login --no-browser` inside the pinned agent image) and verify status in **Credentials → AI Providers**.
+- **API keys ignored by design:** `GeminiExecutor` strips `GEMINI_API_KEY` and `GOOGLE_API_KEY` and sets `useAiCredits: false` / `useG1Credits: false` so turns stay on your Google AI subscription rather than metered API billing. See [Antigravity provider](providers/gemini.md).
 
 ## Telegram returns 409 Conflict at startup
 
-Telegram allows only one long-poller per bot token. If two or more agents share a bot token and more than one tries to poll, Telegram rejects them all with 409. Fix: set `telegramSendOnly: true` on every non-CTO agent that shares a token — they'll still send messages through the bot but won't poll for incoming updates. Only the CTO agent (or whichever single agent owns DMs for that token) should poll. After editing `seed.json` or the DB, reprovision the affected agents.
+Telegram allows only one long-poller per bot token. If two or more agents share a bot token and more than one tries to poll, Telegram rejects them all with `409`.
+
+Fix: set `telegramSendOnly: true` on every non-CTO agent that shares a token — they still send messages through the bot but will not poll for incoming updates. Only the Co-CTO (or whichever single agent owns DMs for that token) should poll. Reprovision the affected agents after saving.
 
 ## Temporal workflow types list looks empty right after a restart
 
-`temporal_list_workflow_types` populates lazily on first call after `fleet-temporal-bridge` starts. Immediately after a restart it may return only the hardcoded built-ins and none of the seeded UWE workflow definitions. Wait a few seconds and call it again, or start any workflow once to warm the cache.
+`temporal_list_workflow_types` populates lazily on first call after `fleet-temporal-bridge` starts. Immediately after a restart it may return only the built-ins and none of the seeded UWE workflow definitions. Wait a few seconds and call it again, or start any workflow once to warm the cache.
+
+## Qdrant upgrade refused by `phleet up` or `phleet upgrade`
+
+Qdrant storage upgrades only one minor version at a time and never downgrades. `phleet doctor` checks whether the running/stopped `qdrant` container matches the target Compose release before starting or upgrading. See [Upgrade notes](upgrading/README.md) and [Internal ports & Qdrant pin](upgrading/internal-ports-loopback.md) for the step-by-step upgrade path.

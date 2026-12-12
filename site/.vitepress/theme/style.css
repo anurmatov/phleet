@@ -1,0 +1,134 @@
+/* Phleet site design tokens — aligned with src/fleet-dashboard/src/styles/tokens.css */
+
+:root {
+  --ph-bg: #f5f6f8;
+  --ph-surface: #ffffff;
+  --ph-surface-2: #f2f4f7;
+  --ph-surface-3: #e6e9ee;
+  --ph-border: #e1e5eb;
+  --ph-border-strong: #c9d0da;
+  --ph-text: #151a21;
+  --ph-text-2: #4b5666;
+  --ph-text-3: #7a8494;
+  --ph-accent: #0c8f62;
+  --ph-accent-strong: #0a7a54;
+  --ph-on-accent: #ffffff;
+  --ph-accent-soft: rgba(12, 143, 98, 0.11);
+  --ph-accent-line: rgba(12, 143, 98, 0.34);
+  --ph-shadow-1: 0 1px 2px rgba(20, 26, 33, 0.08);
+  --ph-shadow-2: 0 16px 40px rgba(20, 26, 33, 0.12);
+  --ph-dot: rgba(21, 26, 33, 0.08);
+  --ph-glow: rgba(12, 143, 98, 0.1);
+
+  --vp-font-family-base: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', system-ui, sans-serif;
+  --vp-font-family-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
+
+  --vp-c-bg: var(--ph-bg);
+  --vp-c-bg-alt: var(--ph-surface);
+  --vp-c-bg-elv: var(--ph-surface);
+  --vp-c-bg-soft: var(--ph-surface-2);
+  --vp-c-border: var(--ph-border);
+  --vp-c-divider: var(--ph-border);
+  --vp-c-gutter: var(--ph-border);
+
+  --vp-c-text-1: var(--ph-text);
+  --vp-c-text-2: var(--ph-text-2);
+  --vp-c-text-3: var(--ph-text-3);
+
+  --vp-c-brand-1: var(--ph-accent);
+  --vp-c-brand-2: var(--ph-accent-strong);
+  --vp-c-brand-3: #086847;
+  --vp-c-brand-soft: var(--ph-accent-soft);
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: var(--ph-on-accent);
+  --vp-button-brand-bg: var(--ph-accent);
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: var(--ph-on-accent);
+  --vp-button-brand-hover-bg: var(--ph-accent-strong);
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: var(--ph-on-accent);
+  --vp-button-brand-active-bg: var(--ph-accent-strong);
+
+  --vp-nav-bg-color: rgba(245, 246, 248, 0.85);
+}
+
+.dark {
+  --ph-bg: #0b0d10;
+  --ph-surface: #13161b;
+  --ph-surface-2: #1a1e25;
+  --ph-surface-3: #242a33;
+  --ph-border: #242932;
+  --ph-border-strong: #353d49;
+  --ph-text: #e8ebf0;
+  --ph-text-2: #a4adba;
+  --ph-text-3: #6d7786;
+  --ph-accent: #3ecf8e;
+  --ph-accent-strong: #5fe0a6;
+  --ph-on-accent: #06281a;
+  --ph-accent-soft: rgba(62, 207, 142, 0.14);
+  --ph-accent-line: rgba(62, 207, 142, 0.38);
+  --ph-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.45);
+  --ph-shadow-2: 0 24px 60px rgba(0, 0, 0, 0.55);
+  --ph-dot: rgba(232, 235, 240, 0.08);
+  --ph-glow: rgba(62, 207, 142, 0.14);
+
+  --vp-c-bg: var(--ph-bg);
+  --vp-c-bg-alt: var(--ph-surface);
+  --vp-c-bg-elv: var(--ph-surface-2);
+  --vp-c-bg-soft: var(--ph-surface);
+  --vp-c-border: var(--ph-border);
+  --vp-c-divider: var(--ph-border);
+  --vp-c-gutter: var(--ph-surface-2);
+
+  --vp-c-text-1: var(--ph-text);
+  --vp-c-text-2: var(--ph-text-2);
+  --vp-c-text-3: var(--ph-text-3);
+
+  --vp-c-brand-1: var(--ph-accent);
+  --vp-c-brand-2: var(--ph-accent-strong);
+  --vp-c-brand-3: #28b878;
+  --vp-c-brand-soft: var(--ph-accent-soft);
+
+  --vp-code-block-bg: #101318;
+  --vp-code-bg: var(--ph-surface-2);
+  --vp-nav-bg-color: rgba(11, 13, 16, 0.82);
+}
+
+/* Navbar logo sizing for the horizontal Option B SVG lockup */
+.VPNavBarTitle .logo {
+  height: 26px;
+  width: auto;
+}
+
+.VPNavBar.has-sidebar .content-body,
+.VPNavBar:not(.top) {
+  backdrop-filter: blur(12px);
+}
+
+/* Make white-background architecture/sequence SVGs crisp inside dark mode docs */
+.dark .vp-doc img[src$='.svg'] {
+  background: #ffffff;
+  border-radius: 10px;
+  padding: 12px;
+  border: 1px solid var(--ph-border);
+}
+
+.vp-doc img {
+  border-radius: 10px;
+  border: 1px solid var(--ph-border);
+}
+
+/* Theme-switched footer SVG lockup (unscoped to avoid Vue SFC :global edge cases) */
+.ph-logo-dark {
+  display: none;
+}
+.ph-logo-light {
+  display: block;
+}
+html.dark .ph-logo-dark {
+  display: block;
+}
+html.dark .ph-logo-light {
+  display: none;
+}

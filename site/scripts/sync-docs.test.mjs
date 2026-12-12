@@ -1,0 +1,120 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import {
+  REPO_ROOT,
+  SITE_DIR,
+  collectPublishedDocs,
+  escapeVueHazardsInLine,
+  rewriteLinkTarget,
+  syncSite,
+  transformMarkdown,
+} from './sync-docs.mjs'
+
+const PUBLISHED = new Set([
+  'docs/setup.md',
+  'docs/architecture.md',
+  'docs/agent-identity.md',
+  'docs/providers/gemini.md',
+  'docs/upgrading/README.md',
+  'CHANGELOG.md',
+])
+
+test('rewriteLinkTarget maps assets, README anchors, CHANGELOG, and excluded evidence paths', () => {
+  assert.equal(
+    rewriteLinkTarget('../.github/assets/phleet-task-flow.svg', 'docs/architecture.md', PUBLISHED),
+    '/media/phleet-task-flow.svg',
+  )
+  assert.equal(
+    rewriteLinkTarget('../README.md#quickstart', 'docs/setup.md', PUBLISHED),
+    '/#quickstart',
+  )
+  assert.equal(
+    rewriteLinkTarget('../README.md#how-it-works', 'docs/architecture.md', PUBLISHED),
+    '/#architecture',
+  )
+  assert.equal(
+    rewriteLinkTarget('../CHANGELOG.md', 'docs/releases.md', PUBLISHED),
+    '/docs/changelog',
+  )
+  assert.equal(
+    rewriteLinkTarget('upgrading/README.md', 'docs/setup.md', PUBLISHED),
+    '/docs/upgrading/',
+  )
+  assert.equal(
+    rewriteLinkTarget('../evidence/journal-provider-probes.md', 'docs/providers/codex-local-models.md', PUBLISHED),
+    'https://github.com/anurmatov/phleet/blob/main/docs/evidence/journal-provider-probes.md',
+  )
+  assert.equal(
+    rewriteLinkTarget('agent-identity.md#networks', 'docs/architecture.md', PUBLISHED),
+    '/docs/agent-identity#networks',
+  )
+  assert.equal(
+    rewriteLinkTarget('nonexistent-file.md', 'docs/architecture.md', PUBLISHED),
+    'nonexistent-file.md',
+  )
+})
+
+test('transformMarkdown rewrites links whose label is inline code', () => {
+  const input = 'See [`journal-provider-probes.md`](evidence/journal-provider-probes.md) and `[ignored](evidence/journal-provider-probes.md)`.'
+  const output = transformMarkdown(input, 'docs/comms-journal.md', PUBLISHED)
+  assert.equal(
+    output,
+    'See [`journal-provider-probes.md`](https://github.com/anurmatov/phleet/blob/main/docs/evidence/journal-provider-probes.md) and `[ignored](evidence/journal-provider-probes.md)`.',
+  )
+})
+
+test('escapeVueHazardsInLine escapes placeholder tags and double braces outside code spans', () => {
+  assert.equal(
+    escapeVueHazardsInLine('Notify "<agent> · New reply" at http://<server-address>:11434'),
+    'Notify "&lt;agent&gt; · New reply" at http://&lt;server-address&gt;:11434',
+  )
+  assert.equal(
+    escapeVueHazardsInLine('Keep `<agent>` and `{{config.CtoAgent}}` untouched in code'),
+    'Keep `<agent>` and `{{config.CtoAgent}}` untouched in code',
+  )
+  assert.equal(
+    escapeVueHazardsInLine('Escape {{template.var}} in prose but keep <em>emphasis</em> and <br>'),
+    'Escape &#123;&#123;template.var&#125;&#125; in prose but keep <em>emphasis</em> and <br>',
+  )
+})
+
+test('transformMarkdown leaves fenced code blocks untouched and rewrites HTML img src', () => {
+  const input = [
+    '<p align="center">',
+    '  <img src="../.github/assets/phleet-task-flow.svg" alt="flow">',
+    '</p>',
+    '```bash',
+    'echo "<agent>" && cat ../README.md',
+    '```',
+    'See [setup](setup.md#share-store) and <model>.',
+  ].join('\n')
+
+  const output = transformMarkdown(input, 'docs/architecture.md', PUBLISHED)
+  assert.match(output, /src="\/media\/phleet-task-flow\.svg"/)
+  assert.match(output, /echo "<agent>" && cat \.\.\/README\.md/)
+  assert.match(output, /\[setup\]\(\/docs\/setup#share-store\) and &lt;model&gt;\./)
+})
+
+test('collectPublishedDocs includes curated docs and CHANGELOG while excluding evidence and spikes', () => {
+  const docs = collectPublishedDocs(REPO_ROOT)
+  const sources = new Set(docs.map(d => d.sourceRel))
+  assert.ok(sources.has('docs/setup.md'))
+  assert.ok(sources.has('docs/providers/gemini.md'))
+  assert.ok(sources.has('docs/upgrading/README.md'))
+  assert.ok(sources.has('CHANGELOG.md'))
+  assert.ok(!Array.from(sources).some(s => s.startsWith('docs/evidence/') || s.startsWith('docs/spikes/')))
+})
+
+test('syncSite copies single-source brand assets and generates docs cleanly', () => {
+  const { docCount } = syncSite(REPO_ROOT, SITE_DIR)
+  assert.ok(docCount >= 30)
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'favicon.svg')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', 'phleet-logo-dark.svg')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', 'phleet-logo-light.svg')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'index.md')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'setup.md')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'changelog.md')))
+  assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'upgrading', 'index.md')))
+})

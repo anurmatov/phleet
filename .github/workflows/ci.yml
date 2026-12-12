@@ -30,6 +30,7 @@ jobs:
       agent_image: ${{ steps.filter.outputs.agent_image }}
       minio_init: ${{ steps.filter.outputs.minio_init }}
       share: ${{ steps.filter.outputs.share }}
+      site: ${{ steps.filter.outputs.site }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,7 +43,7 @@ jobs:
         run: |
           set -euo pipefail
           all_true() {
-            for k in dotnet dashboard dashboard_proxy comms orchestrator_migrations memory whisper antigravity_cli codex_schema agent_image minio_init share; do
+            for k in dotnet dashboard dashboard_proxy comms orchestrator_migrations memory whisper antigravity_cli codex_schema agent_image minio_init share site; do
               echo "$k=true" >> "$GITHUB_OUTPUT"
             done
           }
@@ -77,6 +78,7 @@ jobs:
           echo "agent_image=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.(Agent|Shared|Contracts|Protocol|Journal\.Client|Conversations\.Contracts|SecretProxy)|tests/(secret-proxy|antigravity-cli)/)')" >> "$GITHUB_OUTPUT"
           echo "minio_init=$(has '^(deploy/comms-minio-init/|scripts/check-minio-init-deps\.sh)')" >> "$GITHUB_OUTPUT"
           echo "share=$(has '^(deploy/fleet-share/|scripts/(smoke-share-store|check-minio-init-deps)\.sh|cli/|assets\.go|docker-compose\.example\.yml|\.env\.example|Dockerfile)')" >> "$GITHUB_OUTPUT"
+          echo "site=$(has '^(site/|docs/|CHANGELOG\.md|\.github/assets/|src/fleet-dashboard/public/favicon\.svg)')" >> "$GITHUB_OUTPUT"
 
   build-and-test:
     name: Build and Test
@@ -256,6 +258,47 @@ jobs:
         with:
           name: human-input-browser
           path: src/fleet-dashboard/test-results/human-input
+
+  site-build:
+    name: Site build and check
+    needs: [changes]
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: site/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Test doc sync
+        run: npm test
+
+      - name: Build static site
+        run: npm run build
+
+      - name: Verify static output
+        run: |
+          test -f dist/index.html
+          test -f dist/favicon.svg
+          test -f dist/media/phleet-logo-dark.svg
+          test -f dist/media/phleet-logo-light.svg
+          test -f dist/docs/index.html
+          test -f dist/docs/setup.html
+          test -f dist/docs/architecture.html
+          test -f dist/docs/changelog.html
+          test ! -f dist/docs-index.html
 
   conversations-tests:
     name: Conversations store (MySQL)

@@ -101,10 +101,10 @@ public sealed class PromptBuilderProjectContextTests : IDisposable
     [InlineData("claude", "--tools Glob\n--disallowedTools Read,Bash", false)]
     [InlineData("claude", "--tools Glob", true)] // The effective --tools list keeps the bound built-ins.
     [InlineData("claude", "--disallowedTools Bash", true)] // Read is still available.
-    [InlineData("claude", "--disallowedTools Read(*)", false)] // Scoped permissions are unknown.
-    [InlineData("claude", "--settings settings.json", false)]
-    [InlineData("codex", null, false)]
-    [InlineData("gemini", null, false)]
+    [InlineData("claude", "--disallowedTools Read(*)", false)] // Scoped permissions are conservative.
+    [InlineData("claude", "--max-turns 50", true)] // Unrelated harness flags keep indexing enabled.
+    [InlineData("codex", null, true)] // Codex always has built-in file-read access.
+    [InlineData("gemini", null, true)] // Gemini (agy) always has built-in file-read access.
     public void Large_project_contexts_use_the_bound_effective_harness(string provider, string? extra, bool indexed)
     {
         var bigA = "## alpha — first\n" + new string('a', 5_000);

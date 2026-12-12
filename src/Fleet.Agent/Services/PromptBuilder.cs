@@ -207,39 +207,41 @@ public sealed class PromptBuilder(
 
     private bool CanReadProjectFiles()
     {
-        // Read the executor's effective plan, not AllowedTools (pre-approved tools, not a
-        // capability list). For other providers or an unknown plan, keep the contexts inline.
-        if (harness?.Plan is not { Provider: AgentProviders.Claude, ClaudeArgs: { } args })
+        var provider = AgentProviders.Normalize(harness?.Plan?.Provider ?? _config.Provider);
+        if (provider is AgentProviders.Codex or AgentProviders.Gemini)
+            return true;
+        if (provider != AgentProviders.Claude)
             return false;
+        if (harness?.Plan?.ClaudeArgs is not { } args)
+            return _config.AllowedTools.Any(t =>
+                string.Equals(t, "Read", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "Bash", StringComparison.OrdinalIgnoreCase));
 
         string[] available = ["Read", "Bash"]; // Both are built in when --tools is absent.
-        string[] denied = [];
+        var denied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < args.Count; i++)
         {
             var flag = args[i];
-            switch (flag)
-            {
-                case HarnessExtra.ToolsFlag:
-                case HarnessExtra.DisallowedToolsFlag:
-                    if (++i == args.Count) return false;
-                    var names = args[i].Split([',', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-                    // Scoped or otherwise unfamiliar permission rules are not proof of access.
-                    if (names.Any(n => n.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-')))
-                        return false;
-                    if (flag == HarnessExtra.ToolsFlag) available = names;
-                    else denied = names;
-                    break;
-                case HarnessExtra.StrictMcpConfigFlag:
-                case HarnessExtra.ExcludeDynamicSectionsFlag:
-                case HarnessExtra.DisableSlashCommandsFlag:
-                    break;
-                default:
-                    return false; // Arbitrary pass-through flags can change the tool policy.
-            }
+            if (flag is not (HarnessExtra.ToolsFlag or HarnessExtra.DisallowedToolsFlag))
+                continue;
+            if (++i == args.Count)
+                return false;
+
+            var names = args[i].Split([',', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            // Scoped permission rules (e.g. Read(*)) may restrict file reads — stay conservative.
+            if (names.Any(n => n.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-')))
+                return false;
+
+            if (flag == HarnessExtra.ToolsFlag)
+                available = names;
+            else
+                denied.UnionWith(names);
         }
 
-        return available.Any(t => t is "Read" or "Bash" &&
-            !denied.Contains(t, StringComparer.OrdinalIgnoreCase));
+        return available.Any(t =>
+            (string.Equals(t, "Read", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(t, "Bash", StringComparison.OrdinalIgnoreCase))
+            && !denied.Contains(t));
     }
 
     internal static string ExtractSummaryLine(string projectName, string content)

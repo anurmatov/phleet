@@ -227,6 +227,33 @@ test('agents: the config dialog loads, saves what was edited and reports it', as
   await expect(dialog).toHaveCount(0)
 })
 
+test('agents: manage all schedules loads and saves only changes without reprovision', async ({ page }) => {
+  const fleet = await open(page, 'agents', f => { f.configs.alpha = { ...configOf('alpha'), manageAllSchedules: true } })
+  const alpha = agentRow(page, 'alpha')
+  await overflow(alpha).click()
+  await alpha.locator('.agent-row-overflow').getByRole('button', { name: 'edit config' }).click()
+  const dialog = page.locator('.config-modal-sectioned')
+  await dialog.getByRole('tab', { name: /Advanced/ }).click()
+  const toggle = dialog.getByRole('checkbox', { name: 'Manage all Temporal schedules' })
+  await expect(toggle).toBeChecked()
+  const save = dialog.getByRole('button', { name: 'Save', exact: true })
+  await save.click()
+  await expect(dialog.locator('.config-feedback-success')).toHaveText('Saved')
+  const writes = () => fleet.writes('PUT', '/api/agents/alpha/config')
+  expect(writes()[0].body).not.toHaveProperty('manageAllSchedules')
+
+  await toggle.uncheck()
+  await save.click()
+  await expect(dialog.locator('.config-feedback-success')).toHaveText('Saved')
+  expect(writes()[1].body).toMatchObject({ manageAllSchedules: false })
+
+  await save.click()
+  await expect(dialog.locator('.config-feedback-success')).toHaveText('Saved')
+  expect(writes()).toHaveLength(3)
+  expect(writes()[2].body).not.toHaveProperty('manageAllSchedules')
+  expect(fleet.writes('POST', '/api/agents/alpha/reprovision')).toHaveLength(0)
+})
+
 test('agents: save and reprovision needs a second click; a refused save says why and reprovisions nothing', async ({ page }) => {
   const fleet = await open(page, 'agents')
   const alpha = agentRow(page, 'alpha')

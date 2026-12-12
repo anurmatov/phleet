@@ -70,6 +70,7 @@ function editsFor(cfg: AgentConfig): ConfigEdits {
     canReceiveChatRequests: cfg.canReceiveChatRequests ?? false,
     requestReceivedMessage: cfg.requestReceivedMessage ?? '',
     mountDockerSock: cfg.mountDockerSock ?? false,
+    manageAllSchedules: cfg.manageAllSchedules ?? false,
     outputStyle: cfg.outputStyle ?? '',
     ...localModelEditValues(cfg),
     contextWindow: contextWindowEditValue(cfg.contextWindow),
@@ -151,7 +152,7 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
   function save(andReprovision: boolean) {
     if (!agent || !edits) return
     // The body is built in agentConfigSave.ts (#460 AC-D2: the same body the unsectioned dialog sent).
-    const body = configSaveBody(edits, data?.harnessExtra, data?.chatEnabled)
+    const body = configSaveBody(edits, data?.harnessExtra, data?.chatEnabled, data?.manageAllSchedules)
     if (!body.ok) { setSaveMsg(body.error); setSaveState('error'); return }
     const projects = body.body.projects as string[]
     const users = idList(edits.telegramUsers)
@@ -167,7 +168,10 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
       } catch (e) { report('error', errorMessage(e), 5000); return }
       // The config is stored from here on. A later step that is refused says so, and is never
       // reported as "Saved" nor as a save that did not happen.
-      setData(prev => prev ? { ...prev, projects, harnessExtra: edits.harnessExtra === '' ? null : edits.harnessExtra, chatEnabled: edits.chatEnabled } : prev)
+      setData(prev => prev ? {
+        ...prev, projects, harnessExtra: edits.harnessExtra === '' ? null : edits.harnessExtra,
+        chatEnabled: edits.chatEnabled, manageAllSchedules: edits.manageAllSchedules,
+      } : prev)
       // Telegram users and groups go through their own endpoints (live, no reprovision needed).
       const allowlist = firstFailure(await Promise.allSettled([
         ...users.filter(id => !prevUsers.includes(id)).map(id => apiSend(`${agentUrl}/telegram-users`, 'POST', { userId: id })),

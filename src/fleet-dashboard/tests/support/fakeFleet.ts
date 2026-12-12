@@ -56,7 +56,7 @@ export function configOf(name: string) {
     provider: 'claude', codexSandboxMode: null, outputStyle: null, localBaseUrl: null, contextWindow: null,
     harnessExtra: null, tools: [{ toolName: 'Read', isEnabled: true }, { toolName: 'Bash', isEnabled: true }],
     projects: ['fleet'], mcpEndpoints: [], networks: ['fleet-net'], envRefs: ['GH_TOKEN'], telegramUsers: [1001],
-    telegramGroups: [], canReceiveChatRequests: false, requestReceivedMessage: null, mountDockerSock: false,
+    telegramGroups: [], canReceiveChatRequests: false, requestReceivedMessage: null, mountDockerSock: false, manageAllSchedules: false,
     instructions: [{ name: 'base', loadOrder: 0 }],
   }
 }
@@ -108,7 +108,7 @@ export class FakeFleet {
     ],
   }
   projectAccess: Record<string, string[]> = { alpha: ['fleet'] }
-  /** Stored agent configs; an agent without one reads `configOf`. A config save keeps its MCP endpoints here. */
+  /** Stored agent configs; an agent without one reads `configOf`. */
   configs: Record<string, Record<string, unknown>> = {}
   /**
    * What `POST /api/agents/{name}/mcp-tools` answers, by agent: each saved MCP server's tools.
@@ -270,8 +270,11 @@ export class FakeFleet {
     }
     m = path.match(/^\/api\/agents\/([^/]+)\/config$/)
     if (m && method === 'PUT') {
-      // Only the endpoints are kept: the PUT body's other lists are not the GET shape.
-      this.configs[m[1]] = { ...(this.configs[m[1]] ?? configOf(m[1])), mcpEndpoints: body!.mcpEndpoints }
+      // Keep only fields these tests reload; some PUT lists are not the GET shape.
+      const config = { ...(this.configs[m[1]] ?? configOf(m[1])), mcpEndpoints: body!.mcpEndpoints }
+      this.configs[m[1]] = typeof body!.manageAllSchedules === 'boolean'
+        ? { ...config, manageAllSchedules: body!.manageAllSchedules }
+        : config
       return { message: `Agent '${m[1]}' config updated` }
     }
     m = path.match(/^\/api\/agents\/([^/]+)\/mcp-tools$/)

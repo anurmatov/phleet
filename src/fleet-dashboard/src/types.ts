@@ -240,6 +240,7 @@ export interface AgentConfig {
   canReceiveChatRequests: boolean
   requestReceivedMessage: string | null
   mountDockerSock: boolean
+  manageAllSchedules?: boolean
   instructions: { name: string; loadOrder: number }[]
 }
 
@@ -282,6 +283,7 @@ export interface ConfigEdits {
   canReceiveChatRequests: boolean
   requestReceivedMessage: string
   mountDockerSock: boolean
+  manageAllSchedules?: boolean
   /** Name of an output_styles row, or '' for none — the sentinel the API clears on. */
   outputStyle: string
   /** True while editing local-server mode, even before a URL is entered. */

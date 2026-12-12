@@ -518,6 +518,13 @@ export default function AgentConfigModal({
                     </label>
                     <FieldHint>Grants the agent access to the host Docker daemon — required for agents that manage containers. Leave off unless the agent needs Docker access (grants host-root).</FieldHint>
                   </div>
+                  <div className="config-field">
+                    <label className="config-field config-field-checkbox">
+                      <input type="checkbox" checked={configEdits.manageAllSchedules ?? false} onChange={e => onEditsChange({ manageAllSchedules: e.target.checked })} />
+                      <span className="config-label">Manage all Temporal schedules</span>
+                    </label>
+                    <FieldHint>Lifts the owner and self-target restrictions on Temporal schedules. Existing tool permissions still apply. Changes take effect on the next schedule call after saving; no reprovision required.</FieldHint>
+                  </div>
                   {(isClaude || isCodex || provider === 'gemini') && (
                   <div className="config-field">
                     <label className="config-label">Extra harness settings</label>

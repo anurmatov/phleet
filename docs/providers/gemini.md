@@ -46,3 +46,32 @@ central credential-seeding and refresh pattern as Claude and Codex.
   are applied via `session/set_config_option` (`configId: "model"`). Per-turn token counts from the
   ACP `session/prompt` result and context window from `usage_update` feed both `ExecutionStats` and
   the Usage feed.
+
+## Mid-turn injection and steering (#673)
+
+`GeminiExecutor.TryInjectMessageAsync` delivers a message into the running turn as another ACP
+`session/prompt` on the same `sessionId`, through the same `MidTurnDelivery` path as Claude and Codex
+(same-chat injection, human steering of a Relay/Bridge turn, at most 3 per turn).
+
+Wire behaviour of `agy acp` 1.5.28 this relies on, from the isolated probe recorded in #673:
+a second `session/prompt` while the first is in flight is accepted with the default
+`settings.json`. A running tool call is not aborted. The earlier prompt resolves at once with
+`stopReason: "end_turn"` and the usage so far (or none). The model reads the new prompt when the
+tool finishes, then answers it and resolves it with the usage of the continuation. phleet does not
+set `queuedMessages`: the probe found ACP accepts the second prompt without it.
+
+- **One turn, every prompt:** the turn keeps reading `session/update` until the last prompt written
+  resolves. Its usage is the sum of every prompt's `usage`, key by key, and its stop reason is the
+  last prompt's. Text a resolved prompt left stays in the final answer.
+- **Refusals:** with no open turn, once the turn has decided to finish or cancel, or with the
+  process gone, injection returns `NoActiveTurn` and writes nothing. A write that times out
+  (2 s) returns `Failed`, and the next turn starts a new process.
+- **The finish race:** the decision to finish and an injection are made under one lock. An
+  injection written just as the turn's prompt resolved on its own is followed, not left on the
+  wire, and its answer is part of the turn.
+- **Cancel:** closes the turn to injection, then sends `session/cancel` for whichever prompt is
+  active. A turn abandoned with prompts still unresolved makes the next turn start a new process.
+
+⚠️ Live acceptance of steering through `GeminiExecutor` against a real `agy acp` (isolated home,
+`useG1Credits: false`, no API-key variables) has not been run yet. The tests use a stand-in
+that follows the probe above (`GeminiAcpSteeringTests`).

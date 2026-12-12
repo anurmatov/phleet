@@ -44,6 +44,7 @@ public sealed class GeminiExecutor : IAgentExecutor
     private const string ClientName = "phleet";
     private const string ClientVersion = "0.1.0";
     private static readonly TimeSpan CancelDrainTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan InjectWriteTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ProcessExitTimeout = TimeSpan.FromSeconds(5);
 
     private readonly AgentOptions _config;
@@ -57,6 +58,18 @@ public sealed class GeminiExecutor : IAgentExecutor
     private readonly SemaphoreSlim _turnLock = new(1, 1);
     private readonly SemaphoreSlim _sendLock = new(1, 1);
     private readonly SemaphoreSlim _writeLock = new(1, 1);
+
+    /// <summary>
+    /// Guards <see cref="_turnPrompts"/>. Lock order: <see cref="_sendLock"/> before this one.
+    /// </summary>
+    private readonly SemaphoreSlim _promptGate = new(1, 1);
+
+    /// <summary>
+    /// The open turn's <c>session/prompt</c> requests in the order they were written: the turn's
+    /// own prompt, then one per mid-turn injection (#673). Null when no turn accepts injection: before
+    /// the first prompt is written, and from the moment the turn decides to finish or cancel.
+    /// </summary>
+    private List<Task<JsonObject>>? _turnPrompts;
 
     private Process? _process;
     private StreamWriter? _stdin;
@@ -163,6 +176,9 @@ public sealed class GeminiExecutor : IAgentExecutor
                 // Pass CancellationToken.None so mid-turn cancellation sends ACP session/cancel
                 // and lets the server settle cleanly rather than abandoning an active request.
                 promptTask = SendRequestAsync("session/prompt", promptParams, CancellationToken.None);
+                await _promptGate.WaitAsync(CancellationToken.None);
+                _turnPrompts = [promptTask];
+                _promptGate.Release();
 
                 if (withNewSessionLine)
                     _newSessionLinePending = false;
@@ -220,15 +236,23 @@ public sealed class GeminiExecutor : IAgentExecutor
 
             var reader = turnChannel!.Reader;
             var cancelled = false;
-            while (!promptTask!.IsCompleted)
+            // The prompt this turn waits on. agy resolves a prompt early when a later session/prompt
+            // supersedes it, with the usage so far; the turn then follows the later one (#673).
+            var current = promptTask!;
+            var promptIndex = 0;
+            List<JsonObject>? supersededUsage = null;
+            // Answer text a finished prompt left, kept for the final result rather than becoming the
+            // narration of the next prompt's first tool call.
+            var earlierAnswers = new StringBuilder();
+            while (true)
             {
                 Task<bool> readTask;
                 Task completed;
                 using (var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
                     readTask = reader.WaitToReadAsync(waitCts.Token).AsTask();
-                    completed = await Task.WhenAny(promptTask, readTask);
-                    if (completed == promptTask)
+                    completed = await Task.WhenAny(current, readTask);
+                    if (completed == current)
                         waitCts.Cancel();
                 }
 
@@ -239,22 +263,45 @@ public sealed class GeminiExecutor : IAgentExecutor
                         yield return progress;
                 }
 
-                if (ct.IsCancellationRequested && !promptTask.IsCompleted)
+                if (ct.IsCancellationRequested && !current.IsCompleted)
                 {
                     cancelled = true;
+                    // No injection after this point. One written before it is the active prompt
+                    // now, so the cancel is sent again for it.
+                    current = await CloseTurnPromptsAsync() ?? current;
+                    _ = SendCancelBestEffortAsync(sessionId!);
                     // Wait briefly for ACP server to acknowledge cancellation.
-                    var finished = await Task.WhenAny(promptTask, Task.Delay(CancelDrainTimeout));
-                    if (finished != promptTask)
+                    var finished = await Task.WhenAny(current, Task.Delay(CancelDrainTimeout));
+                    if (finished != current)
                         RequestRestart();
                     break;
                 }
 
-                if (completed == promptTask)
-                    break;
+                if (completed == current)
+                {
+                    if (await NextTurnPromptOrCloseAsync(promptIndex) is not { } next)
+                        break;
+                    if (current.IsCompletedSuccessfully && current.Result["usage"] is JsonObject partialUsage)
+                        (supersededUsage ??= []).Add(partialUsage);
+                    else if (!current.IsCompletedSuccessfully)
+                        _logger.LogWarning("Gemini ACP session/prompt superseded by an injected message ended without a result");
+                    // A prompt that finished on its own just before the injection was written leaves
+                    // its answer in the text.
+                    if (segmentText.ToString().Trim() is { Length: > 0 } earlier)
+                        earlierAnswers.Append(earlier).Append("\n\n");
+                    segmentText.Clear();
+                    current = next;
+                    promptIndex++;
+                    continue;
+                }
 
                 if (completed == readTask && !readTask.IsCanceled && !await readTask)
                     break;
             }
+
+            // The stdout reader stopped or the turn was cancelled: nothing is injected from here on,
+            // and the turn reports the last prompt written.
+            current = await CloseTurnPromptsAsync() ?? current;
 
             // Detach and drain any buffered trailing updates before finalizing.
             _activeTurnUpdates = null;
@@ -275,7 +322,7 @@ public sealed class GeminiExecutor : IAgentExecutor
 
             try
             {
-                resultObj = await promptTask!;
+                resultObj = await current;
             }
             catch (RpcErrorException ex)
             {
@@ -325,8 +372,8 @@ public sealed class GeminiExecutor : IAgentExecutor
             _lastActivity = DateTimeOffset.UtcNow;
 
             var stopReason = resultObj?["stopReason"]?.GetValue<string>() ?? "end_turn";
-            var usageObj = resultObj?["usage"] as JsonObject;
-            var finalText = segmentText.ToString().Trim();
+            var usageObj = SumUsage(supersededUsage, resultObj?["usage"] as JsonObject);
+            var finalText = (earlierAnswers.ToString() + segmentText).Trim();
             var isErrorResult = stopReason is not ("end_turn" or "max_tokens");
 
             if (string.IsNullOrEmpty(finalText) && isErrorResult)
@@ -358,10 +405,153 @@ public sealed class GeminiExecutor : IAgentExecutor
         }
         finally
         {
+            // A turn left before its prompts resolved (enumeration stopped early) still has them on
+            // the wire: their updates would reach the next turn, so that turn starts a new process.
+            if (await TakeTurnPromptsAsync() is { } open && open.Any(p => !p.IsCompleted))
+                RequestRestart();
             _activeTurnUpdates = null;
             turnChannel?.Writer.TryComplete();
             _turnLock.Release();
         }
+    }
+
+    /// <summary>
+    /// Sends the message as another <c>session/prompt</c> on the active session (#673). agy accepts
+    /// it while the turn's prompt is in flight, lets a running tool call finish, resolves the earlier
+    /// prompt with <c>end_turn</c>, and answers the new one within the same turn.
+    /// </summary>
+    public async Task<MidTurnInjectionResult> TryInjectMessageAsync(
+        string task,
+        IReadOnlyList<MessageImage>? images = null,
+        IReadOnlyList<MessageDocument>? documents = null,
+        CancellationToken ct = default)
+    {
+        if (ct.IsCancellationRequested)
+            return MidTurnInjectionResult.NoActiveTurn("Gemini turn is being cancelled.");
+
+        try
+        {
+            await _sendLock.WaitAsync(ct);
+            try
+            {
+                await _promptGate.WaitAsync(ct);
+                try
+                {
+                    if (_turnPrompts is not { } prompts)
+                        return MidTurnInjectionResult.NoActiveTurn("Gemini has no active turn to steer.");
+                    if (_process is null || _process.HasExited || _sessionId is null)
+                        return MidTurnInjectionResult.NoActiveTurn("Gemini ACP process is not running.");
+
+                    var promptParams = new JsonObject
+                    {
+                        ["sessionId"] = _sessionId,
+                        ["prompt"] = BuildPromptBlocks(task, images, documents),
+                    };
+                    using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    writeCts.CancelAfter(InjectWriteTimeout);
+                    Task<JsonObject> injected;
+                    try
+                    {
+                        injected = AwaitResponseAsync(await WriteRequestAsync("session/prompt", promptParams, writeCts.Token));
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // The frame may be half written; the next turn starts a new process.
+                        RequestRestart();
+                        throw;
+                    }
+                    prompts.Add(injected);
+                    _lastActivity = DateTimeOffset.UtcNow;
+                    return MidTurnInjectionResult.Injected;
+                }
+                finally
+                {
+                    _promptGate.Release();
+                }
+            }
+            finally
+            {
+                _sendLock.Release();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return MidTurnInjectionResult.NoActiveTurn("Gemini turn is being cancelled.");
+        }
+        catch (OperationCanceledException)
+        {
+            return MidTurnInjectionResult.Failed($"Gemini session/prompt write timed out after {InjectWriteTimeout.TotalSeconds:0}s.");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+        {
+            return MidTurnInjectionResult.Failed(ex.Message);
+        }
+    }
+
+    /// <summary>Test hook: runs when a turn's prompt resolved, before the turn decides whether to finish.</summary>
+    internal Func<Task>? TurnPromptResolvedForTest { get; set; }
+
+    /// <summary>
+    /// The prompt written after the one at <paramref name="index"/>, or null after closing the turn to
+    /// injection when there is none. Deciding under the gate is what keeps an injection that is
+    /// being written at this moment from being left behind on the wire.
+    /// </summary>
+    private async Task<Task<JsonObject>?> NextTurnPromptOrCloseAsync(int index)
+    {
+        if (TurnPromptResolvedForTest is { } hook)
+            await hook();
+        await _promptGate.WaitAsync(CancellationToken.None);
+        try
+        {
+            if (_turnPrompts is { } prompts && index + 1 < prompts.Count)
+                return prompts[index + 1];
+            _turnPrompts = null;
+            return null;
+        }
+        finally
+        {
+            _promptGate.Release();
+        }
+    }
+
+    /// <summary>Closes the turn to injection and returns its last prompt; null when it was already closed.</summary>
+    private async Task<Task<JsonObject>?> CloseTurnPromptsAsync()
+    {
+        var prompts = await TakeTurnPromptsAsync();
+        return prompts is { Count: > 0 } ? prompts[^1] : null;
+    }
+
+    /// <summary>Closes the turn to injection and returns every prompt it had; null when it was already closed.</summary>
+    private async Task<List<Task<JsonObject>>?> TakeTurnPromptsAsync()
+    {
+        await _promptGate.WaitAsync(CancellationToken.None);
+        try
+        {
+            var prompts = _turnPrompts;
+            _turnPrompts = null;
+            return prompts;
+        }
+        finally
+        {
+            _promptGate.Release();
+        }
+    }
+
+    /// <summary>The usage of the prompts a turn ran through, summed key by key; null when none reported any.</summary>
+    private static JsonObject? SumUsage(List<JsonObject>? superseded, JsonObject? last)
+    {
+        if (superseded is null)
+            return last;
+        var sum = new JsonObject();
+        foreach (var usage in superseded.Append(last).OfType<JsonObject>())
+        {
+            foreach (var (key, value) in usage)
+            {
+                if (ProviderUsageSnapshot.ReadCount(value) is { } count)
+                    sum[key] = (ProviderUsageSnapshot.ReadCount(sum[key]) ?? 0) + count;
+            }
+        }
+        return sum.Count == 0 ? null : sum;
     }
 
     public IAsyncEnumerable<AgentProgress> SendCommandAsync(string command, CancellationToken ct = default) =>
@@ -435,6 +625,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             _turnLock.Dispose();
             _sendLock.Dispose();
             _writeLock.Dispose();
+            _promptGate.Dispose();
         }
     }
 
@@ -657,6 +848,21 @@ public sealed class GeminiExecutor : IAgentExecutor
 
     private async Task<JsonObject> SendRequestAsync(string method, JsonObject @params, CancellationToken ct)
     {
+        var (id, pending) = await WriteRequestAsync(method, @params, ct);
+
+        using var reg = ct.Register(() =>
+        {
+            if (_pendingRequests.TryRemove(id, out var removed))
+                removed.TrySetCanceled(ct);
+        });
+
+        return Unwrap(await pending.Task);
+    }
+
+    /// <summary>Writes a request and returns its pending response, without waiting for it.</summary>
+    private async Task<(long Id, TaskCompletionSource<RpcOutcome> Pending)> WriteRequestAsync(
+        string method, JsonObject @params, CancellationToken ct)
+    {
         var id = Interlocked.Increment(ref _nextRequestId);
         var tcs = new TaskCompletionSource<RpcOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pendingRequests[id] = tcs;
@@ -679,13 +885,14 @@ public sealed class GeminiExecutor : IAgentExecutor
             throw;
         }
 
-        using var reg = ct.Register(() =>
-        {
-            if (_pendingRequests.TryRemove(id, out var pending))
-                pending.TrySetCanceled(ct);
-        });
+        return (id, tcs);
+    }
 
-        var outcome = await tcs.Task;
+    private static async Task<JsonObject> AwaitResponseAsync((long Id, TaskCompletionSource<RpcOutcome> Pending) request) =>
+        Unwrap(await request.Pending.Task);
+
+    private static JsonObject Unwrap(RpcOutcome outcome)
+    {
         if (outcome.TransportError is not null)
             throw outcome.TransportError;
         if (outcome.RpcError is not null)

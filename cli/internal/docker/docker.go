@@ -183,20 +183,24 @@ func (c *Client) ObserveQdrant(project, target string) qdrant.Observation {
 		}
 	}
 	volume := project + "_qdrant_data"
-	if _, err := c.Runner.Output("", "volume", "inspect", volume); err == nil {
-		// Compose can create the volume before starting Qdrant. Probe with the
-		// cached target image, without starting Qdrant or copying image data in.
-		if target != "" {
-			out, err := c.Runner.Output("", "run", "--rm", "--pull=never", "--network=none",
-				"--mount", "type=volume,source="+volume+",target=/probe,readonly,volume-nocopy",
-				"--entrypoint", "/bin/sh", "qdrant/qdrant:"+target, "-c", "ls -A /probe")
-			if err == nil && out == "" {
-				return qdrant.Observation{Kind: qdrant.ObservedFresh}
-			}
+	if _, err := c.Runner.Output("", "volume", "inspect", volume); err != nil {
+		msg := strings.ToLower(strings.TrimSpace(err.Error()))
+		if msg == "no such volume" || strings.HasSuffix(msg, ": no such volume") {
+			return qdrant.Observation{Kind: qdrant.ObservedFresh}
 		}
 		return qdrant.Observation{Kind: qdrant.ObservedVolume}
 	}
-	return qdrant.Observation{Kind: qdrant.ObservedFresh}
+	// Compose can create the volume before starting Qdrant. Probe with the
+	// cached target image, without starting Qdrant or copying image data in.
+	if target != "" {
+		out, err := c.Runner.Output("", "run", "--rm", "--pull=never", "--network=none",
+			"--mount", "type=volume,source="+volume+",target=/probe,readonly,volume-nocopy",
+			"--entrypoint", "/bin/sh", "qdrant/qdrant:"+target, "-c", "ls -A /probe")
+		if err == nil && out == "" {
+			return qdrant.Observation{Kind: qdrant.ObservedFresh}
+		}
+	}
+	return qdrant.Observation{Kind: qdrant.ObservedVolume}
 }
 
 // CheckQdrantUpgrade asks Compose what Qdrant release it will start and checks

@@ -37,6 +37,10 @@ public sealed class GeminiAcpSteeringTests : IDisposable
             tool_seconds = [float(x) for x in os.environ.get("FAKE_ACP_TOOL_SECONDS", "0.3").split(",")]
             partial_usage = os.environ.get("FAKE_ACP_PARTIAL_USAGE", "1") == "1"
             instant_first = os.environ.get("FAKE_ACP_INSTANT_FIRST") == "1"
+            fail_final = os.environ.get("FAKE_ACP_FAIL_FINAL") == "1"
+            # initialize is not answered until this file exists
+            hold_init = os.environ.get("FAKE_ACP_HOLD_INIT_FILE") or None
+            pending_init = None
 
             def trace(obj):
                 with open(trace_path, "a") as f:
@@ -59,16 +63,23 @@ public sealed class GeminiAcpSteeringTests : IDisposable
                 global active, texts, deadline
                 update({"sessionUpdate": "tool_call_update", "toolCallId": f"tc-{tool}", "status": "completed"})
                 update({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Final: " + "+".join(texts)}})
-                send({"jsonrpc": "2.0", "id": active, "result": {"stopReason": "end_turn",
-                      "usage": {"inputTokens": 200, "outputTokens": 20, "totalTokens": 220}}})
+                if fail_final:
+                    send({"jsonrpc": "2.0", "id": active, "error": {"code": -32001, "message": "synthetic final failure"}})
+                else:
+                    send({"jsonrpc": "2.0", "id": active, "result": {"stopReason": "end_turn",
+                          "usage": {"inputTokens": 200, "outputTokens": 20, "totalTokens": 220}}})
+                trace({"fake": "finished", "id": active})
                 active, texts, deadline = None, [], None
 
             def handle(msg):
-                global active, texts, deadline, tool, prompts_seen
+                global active, texts, deadline, tool, prompts_seen, pending_init
                 trace(msg)
                 method, rid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
                 if method == "initialize":
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+                    if hold_init and not os.path.exists(hold_init):
+                        pending_init = rid
+                    else:
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
                 elif method == "session/new":
                     send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-sess-1"}})
                 elif method == "session/set_config_option":
@@ -89,7 +100,7 @@ public sealed class GeminiAcpSteeringTests : IDisposable
                         update({"sessionUpdate": "tool_call", "toolCallId": f"tc-{tool}", "status": "in_progress",
                                 "name": "run_command", "args": {"CommandLine": "sleep"}})
                         deadline = time.monotonic() + tool_seconds[min(tool, len(tool_seconds)) - 1]
-                        trace({"fake": "tool_started"})
+                        trace({"fake": "tool_started", "tool": tool})
                     else:
                         # Superseded: resolved at once; the tool keeps running.
                         result = {"stopReason": "end_turn"}
@@ -103,9 +114,15 @@ public sealed class GeminiAcpSteeringTests : IDisposable
             buf = b""
             while True:
                 timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+                if pending_init is not None:
+                    timeout = 0.05 if timeout is None else min(timeout, 0.05)
                 ready, _, _ = select.select([fd], [], [], timeout)
+                if pending_init is not None and os.path.exists(hold_init):
+                    send({"jsonrpc": "2.0", "id": pending_init, "result": {"protocolVersion": 1}})
+                    pending_init = None
                 if not ready:
-                    finish()
+                    if deadline is not None and time.monotonic() >= deadline:
+                        finish()
                     continue
                 chunk = os.read(fd, 65536)
                 if not chunk:
@@ -126,7 +143,8 @@ public sealed class GeminiAcpSteeringTests : IDisposable
     }
 
     private GeminiExecutor CreateExecutor(
-        UsageReporter? usage = null, string toolSeconds = "0.3", bool partialUsage = true, bool instantFirst = false)
+        UsageReporter? usage = null, string toolSeconds = "0.3", bool partialUsage = true, bool instantFirst = false,
+        bool failFinal = false, string? holdInitUntil = null)
     {
         var opts = Options.Create(new AgentOptions
         {
@@ -150,6 +168,9 @@ public sealed class GeminiAcpSteeringTests : IDisposable
             psi.Environment["FAKE_ACP_TOOL_SECONDS"] = toolSeconds;
             psi.Environment["FAKE_ACP_PARTIAL_USAGE"] = partialUsage ? "1" : "0";
             psi.Environment["FAKE_ACP_INSTANT_FIRST"] = instantFirst ? "1" : "0";
+            psi.Environment["FAKE_ACP_FAIL_FINAL"] = failFinal ? "1" : "0";
+            if (holdInitUntil is not null)
+                psi.Environment["FAKE_ACP_HOLD_INIT_FILE"] = holdInitUntil;
             var process = Process.Start(psi)!;
             _processes.Enqueue(process);
             return process;
@@ -167,6 +188,9 @@ public sealed class GeminiAcpSteeringTests : IDisposable
 
     private List<JsonElement> Prompts() =>
         Trace().Where(m => m.TryGetProperty("method", out var method) && method.GetString() == "session/prompt").ToList();
+
+    private int FakeMarks(string mark) =>
+        Trace().Count(m => m.TryGetProperty("fake", out var name) && name.GetString() == mark);
 
     private int Count(string method) =>
         Trace().Count(m => m.TryGetProperty("method", out var name) && name.GetString() == method);
@@ -337,6 +361,93 @@ public sealed class GeminiAcpSteeringTests : IDisposable
         executor.TurnPromptResolvedForTest = null;
         var next = await ExecuteToEndAsync(executor, "third", TimeSpan.FromSeconds(15));
         Assert.Equal("Final: third", next.FinalResult);
+    }
+
+    /// <summary>
+    /// PR #675 finding 1: the turn's consumer is paused while prompt A answers and resolves, an
+    /// injection is written, and B's tool call arrives, all before the turn reads A's completion.
+    /// A's completion is read at its place in stdout order, so A's answer stays in the final reply
+    /// and does not become the narration of B's tool call.
+    /// </summary>
+    [Fact]
+    public async Task APromptAnswerReadAfterTheNextToolCall_StaysInTheFinalAnswer()
+    {
+        await using var executor = CreateExecutor(toolSeconds: "0.2,1.0");
+        MidTurnInjectionResult? injected = null;
+        var (run, _) = Start(executor, "first", onEvent: async ev =>
+        {
+            if (ev.EventType != "tool_use" || injected is not null)
+                return;
+            // Paused at A's tool call. A's tool finishes and A answers and resolves meanwhile.
+            await WaitForAsync(() => FakeMarks("finished") == 1);
+            injected = await executor.TryInjectMessageAsync("second");
+            // B's tool call has reached the turn. Written: A's tool call (read), then unread A's tool
+            // update, A's answer, A's completion and B's tool call.
+            await WaitForAsync(() => executor.TurnFramesWrittenForTest == 5);
+        });
+
+        var events = await run.WaitAsync(TimeSpan.FromSeconds(15));
+
+        Assert.Equal(MidTurnInjectionStatus.Injected, injected?.Status);
+        var result = Assert.Single(events, e => e.FinalResult is not null);
+        Assert.Equal("Final: first\n\nFinal: second", result.FinalResult);
+        var tools = events.Where(e => e.EventType == "tool_use").ToList();
+        Assert.Equal(2, tools.Count);
+        Assert.Null(tools[1].Narration);
+    }
+
+    /// <summary>
+    /// PR #675 finding 2: while the turn is starting (here, ACP initialize is not answered) no turn
+    /// accepts injection. The refusal completes before initialization is released and nothing is
+    /// written into the turn that opens afterwards.
+    /// </summary>
+    [Fact]
+    public async Task WhileTheTurnIsStarting_InjectionIsRefusedAtOnce_AndNotWrittenLater()
+    {
+        var release = Path.Combine(_workDir, "release-initialize");
+        await using var executor = CreateExecutor(holdInitUntil: release);
+        var (run, _) = Start(executor, "first");
+        await WaitForAsync(() => Count("initialize") == 1);
+
+        MidTurnInjectionResult refusal;
+        int sessionsOpenedAtRefusal;
+        try
+        {
+            refusal = await executor.TryInjectMessageAsync("early").WaitAsync(TimeSpan.FromSeconds(2));
+            sessionsOpenedAtRefusal = Count("session/new");
+        }
+        finally
+        {
+            // Released either way, so a refusal that waits behind startup fails this test, not the run.
+            File.WriteAllText(release, "");
+        }
+
+        Assert.Equal(MidTurnInjectionStatus.NoActiveTurn, refusal.Status);
+        Assert.Equal(0, sessionsOpenedAtRefusal);
+        var result = await ResultOf(run);
+        Assert.Equal("Final: first", result.FinalResult);
+        Assert.Single(Prompts());
+    }
+
+    /// <summary>PR #675 finding 3: the last prompt fails; the usage the superseded prompt reported is still reported.</summary>
+    [Fact]
+    public async Task TheLastPromptFailing_KeepsTheSupersededPromptsUsage()
+    {
+        var usage = ProviderUsageTests.Reporter(enabled: true);
+        await using var executor = CreateExecutor(usage, toolSeconds: "1.0", failFinal: true);
+        var (run, toolStarted) = Start(executor, "first");
+        await toolStarted.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(MidTurnInjectionStatus.Injected, (await executor.TryInjectMessageAsync("second")).Status);
+
+        var result = await ResultOf(run);
+
+        Assert.True(result.IsErrorResult);
+        Assert.Contains("synthetic final failure", result.FinalResult);
+        Assert.Equal(100, result.Stats?.InputTokens);
+        Assert.Equal(10, result.Stats?.OutputTokens);
+        var row = Assert.Single(ProviderUsageTests.Drain(usage));
+        Assert.Equal(100, row.GetProperty("input_tokens").GetInt64());
+        Assert.Equal(10, row.GetProperty("output_tokens").GetInt64());
     }
 
     /// <summary>A verified human's message steers a running Bridge turn through MidTurnDelivery (#406) on Gemini.</summary>

@@ -28,6 +28,9 @@ public static class AgentCreateEndpoints
             if (body is null)
                 return Results.BadRequest(new { error = "name is required" });
 
+            if (body.Instructions?.Any(i => i is null) == true)
+                return Results.BadRequest(new { error = "Instruction assignments must not be null." });
+
             var outcome = await creator.CreateAsync(ToNewAgent(body), WriteCaller.Rest);
             if (outcome.Fault is { } fault)
                 return fault.Code switch
@@ -93,6 +96,7 @@ public static class AgentCreateEndpoints
         HarnessExtra = body.HarnessExtra,
         Tools = body.Tools,
         Projects = body.Projects,
+        Instructions = body.Instructions?.Select(i => new InstructionAssignment(i.InstructionName, i.LoadOrder)).ToList(),
         McpEndpoints = body.McpEndpoints?.Select(e => e.ToSpec()).ToList(),
         Networks = body.Networks,
         EnvRefs = body.EnvRefs,
@@ -143,4 +147,5 @@ internal sealed record CreateAgentRequest(
     bool? MountDockerSock,
     string? LocalBaseUrl = null,
     int? ContextWindow = null,
-    string? HarnessExtra = null);
+    string? HarnessExtra = null,
+    InstructionAssignmentEntry[]? Instructions = null);

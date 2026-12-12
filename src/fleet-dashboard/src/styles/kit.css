@@ -949,7 +949,7 @@ input[type='file']::file-selector-button {
 
 .wizard-cmd-row { display: flex; align-items: center; gap: 8px; }
 .wizard-cmd {
-  flex: 1; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--r-m);
+  flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--r-m);
   background: var(--surface); color: var(--text); font-family: var(--mono); font-size: var(--fs-s);
 }
 .wizard-copy-btn { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }

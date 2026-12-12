@@ -48,7 +48,8 @@ public static class ProviderCredentialsInspector
             DateTime? expiresAt = null;
             if (oauth.TryGetProperty("expiresAt", out var expProp))
             {
-                if (expProp.ValueKind == JsonValueKind.Number && expProp.TryGetInt64(out var ms) && ms > 0)
+                if (expProp.ValueKind == JsonValueKind.Number && expProp.TryGetInt64(out var ms) && ms > 0
+                    && ms <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
                     expiresAt = DateTimeOffset.FromUnixTimeMilliseconds(ms).UtcDateTime;
                 else if (expProp.ValueKind == JsonValueKind.String
                     && DateTimeOffset.TryParse(expProp.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dto))

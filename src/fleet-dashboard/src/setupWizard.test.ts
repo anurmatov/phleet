@@ -4,6 +4,7 @@ import {
   buildFirstAgentRequest,
   connectedCloudProviders,
   defaultWizardProvider,
+  launchFirstAgent,
   shouldShowSetupWizard,
   validateProviderSelection,
   type CtoTemplateShape,
@@ -47,11 +48,14 @@ const sampleTemplate: CtoTemplateShape = {
   instructions: [{ name: 'base', loadOrder: 1 }, { name: 'co-cto', loadOrder: 2 }],
 }
 
-test('wizard shows only after agents load, when zero agents exist, and not dismissed', () => {
+test('wizard enters after an empty load and stays active until dismissed or handed off', () => {
   assert.equal(shouldShowSetupWizard({ agentsLoaded: false, agentCount: 0, dismissed: false }), false)
   assert.equal(shouldShowSetupWizard({ agentsLoaded: true, agentCount: 0, dismissed: false }), true)
   assert.equal(shouldShowSetupWizard({ agentsLoaded: true, agentCount: 0, dismissed: true }), false)
   assert.equal(shouldShowSetupWizard({ agentsLoaded: true, agentCount: 1, dismissed: false }), false)
+  const active = shouldShowSetupWizard({ agentsLoaded: true, agentCount: 0, dismissed: false })
+  assert.equal(shouldShowSetupWizard({ agentsLoaded: true, agentCount: 1, dismissed: false, active }), true)
+  assert.equal(shouldShowSetupWizard({ agentsLoaded: true, agentCount: 1, dismissed: true, active }), false)
 })
 
 test('connectedCloudProviders skips expired credentials and defaultWizardProvider picks first ready', () => {
@@ -71,7 +75,7 @@ test('connectedCloudProviders skips expired credentials and defaultWizardProvide
 test('validateProviderSelection enforces cloud login or valid local server fields', () => {
   const missing = validateProviderSelection(baseSelection, disconnected)
   assert.equal(missing.ok, false)
-  if (!missing.ok) assert.match(missing.error, /phleet auth claude/)
+  if (!missing.ok) assert.match(missing.error, /Sign in with `claude`/)
 
   const connectedClaude: SetupStatus = {
     ...disconnected,
@@ -123,7 +127,7 @@ test('buildFirstAgentRequest strips Telegram and GitHub refs when unconfigured',
     { mcpName: 'fleet-memory', url: 'http://fleet-memory:3100', transportType: 'http' },
   ])
   assert.equal('localBaseUrl' in built.body, false)
-  assert.deepEqual(built.instructions, [
+  assert.deepEqual(built.body.instructions, [
     { instructionName: 'base', loadOrder: 1 },
     { instructionName: 'co-cto', loadOrder: 2 },
   ])
@@ -158,4 +162,23 @@ test('buildFirstAgentRequest keeps Telegram and GitHub refs when configured and 
   assert.equal(built.body.contextWindow, 131072)
   assert.deepEqual(built.body.envRefs, ['TELEGRAM_CTO_BOT_TOKEN', 'GITHUB_APP_ID', 'GITHUB_APP_PEM'])
   assert.equal((built.body.mcpEndpoints as unknown[]).length, 2)
+})
+
+test('launch requires the Co-CTO template and sends instructions with create', async () => {
+  const input = {
+    name: 'cto', displayName: '', model: 'sonnet', providerSelection: baseSelection,
+    template: null, setupStatus: disconnected,
+  }
+  assert.equal(buildFirstAgentRequest(input).ok, false)
+  assert.equal(buildFirstAgentRequest({ ...input, template: {} }).ok, false)
+  const built = buildFirstAgentRequest({ ...input, template: sampleTemplate })
+  assert.ok(built.ok)
+
+  const result = await launchFirstAgent(async (url, init) => {
+    assert.equal(url, '/api/agents')
+    assert.equal(init?.method, 'POST')
+    assert.deepEqual(JSON.parse(init!.body as string).instructions, built.body.instructions)
+    return new Response(JSON.stringify({ agentName: 'cto', message: 'The container could not start.' }), { status: 207 })
+  }, built)
+  assert.deepEqual(result, { agentName: 'cto', bootError: 'The container could not start.' })
 })

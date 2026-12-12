@@ -154,6 +154,20 @@ public sealed class ProviderCredentialsInspectorTests : IDisposable
     }
 
     [Fact]
+    public void Inspect_ClaudeUnixExpiryOutOfRange_ReturnsUnknownExpiry()
+    {
+        File.WriteAllText(Path.Combine(_tempDir, ProviderCredentialsInspector.ClaudeFileName), JsonSerializer.Serialize(new
+        {
+            claudeAiOauth = new { refreshToken = "synthetic-refresh", expiresAt = long.MaxValue },
+        }));
+
+        var status = ProviderCredentialsInspector.Inspect(_tempDir);
+        Assert.True(status.Claude.Connected);
+        Assert.False(status.Claude.Expired);
+        Assert.Null(status.Claude.ExpiresAt);
+    }
+
+    [Fact]
     public void Inspect_MalformedFiles_ReturnDisconnectedWithoutThrowing()
     {
         File.WriteAllText(Path.Combine(_tempDir, ProviderCredentialsInspector.ClaudeFileName), "{not-json");

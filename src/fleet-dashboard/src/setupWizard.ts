@@ -1,4 +1,5 @@
 import type { CodexLocalServer, McpEndpointEntry } from './types'
+import { ensureOk, type Fetcher } from './apiClient.ts'
 import { PROVIDER_DEFAULT_MODEL } from './constants.ts'
 import { composeCodexLocalModel, localModelSaveBody } from './localModel.ts'
 
@@ -33,24 +34,28 @@ export const CLOUD_PROVIDERS: readonly {
   label: string
   subtitle: string
   authCommand: string
+  credentialCopy: string
 }[] = [
   {
     id: 'claude',
     label: 'Claude (Anthropic)',
     subtitle: 'Claude Pro / Max subscription',
-    authCommand: 'phleet auth claude',
+    authCommand: 'claude',
+    credentialCopy: 'install -m 600 "$HOME/.claude/.credentials.json" "$FLEET_BASE_DIR/.claude-credentials.json"',
   },
   {
     id: 'codex',
     label: 'Codex (OpenAI)',
     subtitle: 'ChatGPT Plus / Pro subscription',
-    authCommand: 'phleet auth codex',
+    authCommand: 'codex login',
+    credentialCopy: 'install -m 600 "$HOME/.codex/auth.json" "$FLEET_BASE_DIR/.codex-credentials.json"',
   },
   {
     id: 'gemini',
     label: 'Gemini (Google)',
     subtitle: 'Google AI subscription via Antigravity CLI',
-    authCommand: 'phleet auth gemini',
+    authCommand: 'agy login --no-browser',
+    credentialCopy: 'install -m 600 "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" "$FLEET_BASE_DIR/.gemini-credentials.json"',
   },
 ]
 
@@ -80,8 +85,9 @@ export function shouldShowSetupWizard(args: {
   agentsLoaded: boolean
   agentCount: number
   dismissed: boolean
+  active?: boolean
 }): boolean {
-  return args.agentsLoaded && args.agentCount === 0 && !args.dismissed
+  return !args.dismissed && (args.active === true || (args.agentsLoaded && args.agentCount === 0))
 }
 
 export interface WizardProviderSelection {
@@ -101,11 +107,11 @@ export function validateProviderSelection(
     const auth = providerAuthOf(status, selection.choice)
     if (!auth.connected) {
       const meta = CLOUD_PROVIDERS.find(p => p.id === selection.choice)!
-      return { ok: false, error: `Run \`${meta.authCommand}\` in your terminal to connect ${meta.label}.` }
+      return { ok: false, error: `Sign in with \`${meta.authCommand}\` and copy the credentials to connect ${meta.label}.` }
     }
     if (auth.expired) {
       const meta = CLOUD_PROVIDERS.find(p => p.id === selection.choice)!
-      return { ok: false, error: `Credentials expired. Run \`${meta.authCommand}\` to refresh.` }
+      return { ok: false, error: `Credentials expired. Sign in with \`${meta.authCommand}\` and copy the refreshed credentials.` }
     }
     return { ok: true }
   }
@@ -149,6 +155,12 @@ export interface CtoTemplateShape {
   instructions?: { name: string; loadOrder: number }[]
 }
 
+export function isCtoTemplate(template: CtoTemplateShape | null): template is CtoTemplateShape &
+  Required<Pick<CtoTemplateShape, 'tools' | 'mcpEndpoints' | 'instructions'>> {
+  return !!template && Array.isArray(template.tools) && Array.isArray(template.mcpEndpoints)
+    && Array.isArray(template.instructions) && template.instructions.length > 0
+}
+
 export interface FirstAgentInput {
   name: string
   displayName: string
@@ -163,13 +175,16 @@ export type FirstAgentBuild =
       ok: true
       agentName: string
       body: Record<string, unknown>
-      instructions: { instructionName: string; loadOrder: number }[]
     }
   | { ok: false; error: string }
 
 const AGENT_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
 
 export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild {
+  const t = input.template
+  if (!isCtoTemplate(t)) {
+    return { ok: false, error: "Could not load the Co-CTO template." }
+  }
   const agentName = input.name.trim().toLowerCase()
   if (!agentName) return { ok: false, error: 'Agent name is required.' }
   if (!AGENT_NAME_RE.test(agentName)) {
@@ -209,14 +224,12 @@ export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild 
 
   const telegramOk = input.setupStatus?.telegram.configured === true
   const githubOk = input.setupStatus?.gitHub.configured === true
-  const t = input.template
-
-  const rawTools = (t?.tools ?? []).filter(x => x.isEnabled !== false).map(x => x.toolName)
+  const rawTools = t.tools.filter(x => x.isEnabled !== false).map(x => x.toolName)
   const tools = telegramOk
     ? rawTools
     : rawTools.filter(name => !name.startsWith('mcp__fleet-telegram__'))
 
-  const rawMcps = t?.mcpEndpoints ?? []
+  const rawMcps = t.mcpEndpoints
   const mcpEndpoints = (telegramOk
     ? rawMcps
     : rawMcps.filter(e => e.mcpName !== 'fleet-telegram')
@@ -256,6 +269,7 @@ export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild 
     networks: t?.networks ?? ['fleet-net'],
     envRefs,
     mcpEndpoints,
+    instructions: t.instructions.map(i => ({ instructionName: i.name, loadOrder: i.loadOrder })),
     provision: true,
   }
 
@@ -264,10 +278,22 @@ export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild 
     if (contextWindow !== 0) body.contextWindow = contextWindow
   }
 
-  const instructions = (t?.instructions ?? [
-    { name: 'base', loadOrder: 1 },
-    { name: 'co-cto', loadOrder: 2 },
-  ]).map(i => ({ instructionName: i.name, loadOrder: i.loadOrder }))
+  return { ok: true, agentName, body }
+}
 
-  return { ok: true, agentName, body, instructions }
+export async function launchFirstAgent(fetcher: Fetcher, built: Extract<FirstAgentBuild, { ok: true }>) {
+  const response = await ensureOk(await fetcher('/api/agents', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(built.body),
+  }))
+  if (response.status !== 207) return { agentName: built.agentName, bootError: null }
+
+  // A 207 means the row was saved. Never offer another create, even if the body is unreadable.
+  const answer: { agentName?: string; message?: string } | null =
+    await response.text().then(text => JSON.parse(text)).catch(() => null)
+  return {
+    agentName: answer?.agentName || built.agentName,
+    bootError: answer?.message || 'The agent was saved, but provisioning failed.',
+  }
 }

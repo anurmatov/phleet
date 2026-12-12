@@ -5,6 +5,8 @@ import {
   CLOUD_PROVIDERS,
   buildFirstAgentRequest,
   defaultWizardProvider,
+  isCtoTemplate,
+  launchFirstAgent,
   providerAuthOf,
   validateProviderSelection,
   type CtoTemplateShape,
@@ -14,7 +16,7 @@ import {
   type WizardProviderSelection,
 } from '../setupWizard'
 import type { AgentState, CodexLocalServer } from '../types'
-import { apiGet, apiSend, errorMessage } from '../utils'
+import { apiFetch, apiGet, errorMessage } from '../utils'
 import Icon from './Icon'
 import { ConnectGitHubModal, ConnectTelegramModal } from './SetupBanner'
 
@@ -54,23 +56,31 @@ export default function SetupWizard({
 
   // Step 3 form & launch state
   const [template, setTemplate] = useState<CtoTemplateShape | null>(null)
+  const [templateError, setTemplateError] = useState('')
+  const [templateAttempt, setTemplateAttempt] = useState(0)
   const [agentName, setAgentName] = useState('cto')
   const [displayName, setDisplayName] = useState('CTO')
   const [model, setModel] = useState(() => PROVIDER_DEFAULT_MODEL['claude'])
   const [bootStage, setBootStage] = useState<BootStage>('idle')
   const [bootError, setBootError] = useState('')
-  const [bootNote, setBootNote] = useState('')
+  const [savedWithBootError, setSavedWithBootError] = useState(false)
   const [launchedAgent, setLaunchedAgent] = useState<string | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Preload the co-cto template so Step 3 wires up the right tools, MCPs, and instructions.
   useEffect(() => {
+    let current = true
     apiGet<CtoTemplateShape>('/api/agent-templates/cto')
-      .then(setTemplate)
-      .catch(() => setTemplate(null))
-  }, [])
+      .then(answer => {
+        if (!current) return
+        if (isCtoTemplate(answer)) setTemplate(answer)
+        else setTemplateError('The Co-CTO template is incomplete.')
+      })
+      .catch(() => { if (current) setTemplateError('Could not load the Co-CTO template.') })
+    return () => { current = false }
+  }, [templateAttempt])
 
-  // Poll /api/setup/status every 2.5s on Step 1 so `phleet auth <provider>` flips live.
+  // Poll for newly copied credentials while the user is on Step 1.
   useEffect(() => {
     if (step !== 1) return
     onRefreshStatus()
@@ -122,7 +132,7 @@ export default function SetupWizard({
   const providerValidation = validateProviderSelection(selection, status)
   const telegramOk = status?.telegram.configured === true
   const githubOk = status?.gitHub.configured === true
-  const chatAvailable = status?.chatAvailable !== false
+  const chatAvailable = status?.chatAvailable === true
   const canProceedFromIntegrations = chatAvailable || telegramOk
 
   const activeProvider = selection.choice === 'local' ? selection.localHarness : selection.choice
@@ -147,27 +157,15 @@ export default function SetupWizard({
 
     setBootStage('creating')
     setBootError('')
-    setBootNote('')
     setLaunchedAgent(built.agentName)
 
     try {
-      const answer = await apiSend<{ provisionFailure?: string | null; message?: string } | null>(
-        '/api/agents',
-        'POST',
-        built.body,
-      )
-      if (built.instructions.length > 0) {
-        try {
-          await apiSend(`/api/agents/${encodeURIComponent(built.agentName)}/config`, 'PUT', {
-            instructions: built.instructions,
-          })
-        } catch (e) {
-          setBootNote(`Agent started, but default instructions could not be attached (${errorMessage(e)}).`)
-        }
-      }
-      if (answer?.provisionFailure) {
+      const answer = await launchFirstAgent(apiFetch, built)
+      if (answer.bootError !== null) {
+        setLaunchedAgent(answer.agentName)
+        setSavedWithBootError(true)
         setBootStage('error')
-        setBootError(`Agent was saved, but container startup failed: ${answer.provisionFailure}`)
+        setBootError(answer.bootError)
         onRefreshAgents()
         return
       }
@@ -211,7 +209,10 @@ export default function SetupWizard({
           <div className="wizard-body">
             <h1 className="wizard-title">Connect an AI provider</h1>
             <p className="wizard-subtitle">
-              Authenticate a cloud subscription in your terminal (this screen updates automatically) or connect a local model server.
+              On the Fleet host, sign in, then set <code>FLEET_BASE_DIR</code> to your Fleet data directory
+              (usually <code>./fleet</code> next to <code>setup.sh</code>) and copy the credentials as shown below.
+              If Claude stores credentials in the macOS Keychain, rerun <code>./setup.sh</code> and select Claude.
+              You can also connect a local model server instead.
             </p>
 
             <div className="wizard-provider-list">
@@ -239,19 +240,19 @@ export default function SetupWizard({
                       </span>
                     </div>
 
-                    {!ready && (
-                      <div className="wizard-cmd-row" onClick={e => e.stopPropagation()}>
-                        <code className="wizard-cmd">{provider.authCommand}</code>
+                    {!ready && [provider.authCommand, provider.credentialCopy].map(command => (
+                      <div key={command} className="wizard-cmd-row" onClick={e => e.stopPropagation()}>
+                        <code className="wizard-cmd">{command}</code>
                         <button
                           type="button"
                           className="wfd-cancel-btn wizard-copy-btn"
-                          onClick={() => copyCommand(provider.authCommand)}
+                          onClick={() => copyCommand(command)}
                         >
-                          <Icon name={copiedCmd === provider.authCommand ? 'check' : 'copy'} size={14} />
-                          <span>{copiedCmd === provider.authCommand ? 'Copied' : 'Copy'}</span>
+                          <Icon name={copiedCmd === command ? 'check' : 'copy'} size={14} />
+                          <span>{copiedCmd === command ? 'Copied' : 'Copy'}</span>
                         </button>
                       </div>
-                    )}
+                    ))}
                   </div>
                 )
               })}
@@ -466,7 +467,15 @@ export default function SetupWizard({
               Start with a Co-CTO agent — your main partner that can help plan work and spin up specialist agents on demand.
             </p>
 
-            {bootStage === 'idle' || bootStage === 'error' ? (
+            {savedWithBootError && launchedAgent ? (
+              <>
+                <div className="signin-error" role="alert">{bootError}</div>
+                <p className="wizard-hint">The agent is saved. Open the dashboard to reprovision it.</p>
+                <button type="button" className="config-save-btn" onClick={() => onComplete(launchedAgent, false)}>
+                  Open dashboard →
+                </button>
+              </>
+            ) : bootStage === 'idle' || bootStage === 'error' ? (
               <>
                 <div className="wizard-summary-pills">
                   <span className="wizard-badge wizard-badge--ok">
@@ -523,11 +532,21 @@ export default function SetupWizard({
                   <div className="signin-error" role="alert">{bootError}</div>
                 )}
 
+                {!template && (templateError ? (
+                  <div className="signin-error" role="alert">
+                    {templateError}{' '}
+                    <button type="button" className="wfd-cancel-btn" onClick={() => {
+                      setTemplateError('')
+                      setTemplateAttempt(attempt => attempt + 1)
+                    }}>Retry template</button>
+                  </div>
+                ) : <p className="wizard-hint">Loading the Co-CTO template…</p>)}
+
                 <div className="wizard-footer">
                   <button type="button" className="wfd-cancel-btn" onClick={() => { setBootStage('idle'); setStep(2) }}>
                     ← Back
                   </button>
-                  <button type="button" className="config-save-btn" onClick={() => void handleLaunch()}>
+                  <button type="button" className="config-save-btn" disabled={!template} onClick={() => void handleLaunch()}>
                     Launch agent
                   </button>
                 </div>
@@ -549,13 +568,11 @@ export default function SetupWizard({
                   </li>
                 </ul>
 
-                {bootNote && <div className="wizard-hint">{bootNote}</div>}
-
                 <div className="wizard-footer">
                   <span className="wizard-poll-note">
                     {bootStage === 'ready' ? 'Your agent is live.' : 'Container boot usually takes 5–15 seconds.'}
                   </span>
-                  {launchedAgent && bootStage !== 'creating' && (
+                  {launchedAgent && bootStage === 'ready' && (
                     <button
                       type="button"
                       className="config-save-btn"

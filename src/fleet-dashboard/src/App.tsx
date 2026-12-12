@@ -71,6 +71,7 @@ export default function App() {
   const [wizardDismissed, setWizardDismissed] = useState<boolean>(() => {
     try { return window.localStorage.getItem(WIZARD_DISMISSED_KEY) === '1' } catch { return false }
   })
+  const [wizardActive, setWizardActive] = useState(false)
   const [pendingWelcomeAgent, setPendingWelcomeAgent] = useState<string | null>(null)
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([])
   const [wsStatus, setWsStatus] = useState<WsStatus>('connecting')
@@ -382,11 +383,13 @@ export default function App() {
   const projectContexts = ctx.items
 
   const dismissWizard = useCallback(() => {
+    setWizardActive(false)
     setWizardDismissed(true)
     try { window.localStorage.setItem(WIZARD_DISMISSED_KEY, '1') } catch { /* ignore */ }
   }, [])
 
   const finishWizard = useCallback((agentName: string, shouldOpenChat: boolean) => {
+    setWizardActive(false)
     setWizardDismissed(true)
     try { window.localStorage.removeItem(WIZARD_DISMISSED_KEY) } catch { /* ignore */ }
     refreshAgents()
@@ -398,7 +401,10 @@ export default function App() {
     }
   }, [refreshAgents, openChat, setActiveView])
 
-  if (shouldShowSetupWizard({ agentsLoaded, agentCount: sorted.length, dismissed: wizardDismissed })) {
+  const showWizard = shouldShowSetupWizard({ agentsLoaded, agentCount: sorted.length, dismissed: wizardDismissed, active: wizardActive })
+  // Latch on entry: the first saved agent arrives before its heartbeat and chat handoff.
+  if (showWizard && !wizardActive) setWizardActive(true)
+  if (showWizard) {
     return (
       <SetupWizard
         status={catalog.setupStatus}

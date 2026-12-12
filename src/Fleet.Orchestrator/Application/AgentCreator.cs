@@ -42,6 +42,7 @@ public sealed record NewAgent
     public string? LocalBaseUrl { get; init; }
     public int? ContextWindow { get; init; }
     public string? HarnessExtra { get; init; }
+    public IReadOnlyList<InstructionAssignment>? Instructions { get; init; }
     public IReadOnlyList<string>? Tools { get; init; }
     public IReadOnlyList<string>? Projects { get; init; }
     public IReadOnlyList<McpEndpointSpec>? McpEndpoints { get; init; }
@@ -238,6 +239,27 @@ public sealed class AgentCreator(
 
         foreach (var group in (request.TelegramGroups ?? []).Distinct())
             agent.TelegramGroups.Add(new AgentTelegramGroup { GroupId = group });
+
+        if (request.Instructions is { Count: > 0 } assignments)
+        {
+            if (assignments.Any(i => string.IsNullOrWhiteSpace(i.InstructionName)))
+                return WriteFaults.Invalid("instruction_name_required", "Instruction names are required.");
+
+            var names = assignments.Select(i => i.InstructionName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var instructions = await db.Instructions.Where(i => names.Contains(i.Name)).ToListAsync(ct);
+            foreach (var assignment in assignments.DistinctBy(i => i.InstructionName, StringComparer.OrdinalIgnoreCase))
+            {
+                var instruction = instructions.FirstOrDefault(i =>
+                    i.Name.Equals(assignment.InstructionName, StringComparison.OrdinalIgnoreCase));
+                if (instruction is null)
+                    return WriteFaults.Invalid("instruction_not_found", $"Instruction not found: {assignment.InstructionName}");
+
+                agent.Instructions.Add(new AgentInstruction
+                {
+                    InstructionId = instruction.Id, LoadOrder = assignment.LoadOrder,
+                });
+            }
+        }
 
         // A co-cto created while no other exists becomes the fleet's CTO agent.
         var isFirstCoCto = isCoCto && !await db.Agents.AnyAsync(a => a.Role.ToLower() == "co-cto", ct);

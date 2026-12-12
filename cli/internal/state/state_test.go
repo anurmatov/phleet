@@ -191,9 +191,10 @@ func TestUpgradeRefusesMissingOrInvalidSigningKeys(t *testing.T) {
 				t.Fatal(err)
 			}
 			for name, value := range map[string]string{
-				"FLEET_AGENT_IDENTITY_KEY": strings.Repeat("A", 43),
-				"FLEET_COMMS_JOURNAL_KEY":  strings.Repeat("A", 43),
-				"FLEET_COMMS_ENABLED":      "true",
+				"FLEET_AGENT_IDENTITY_KEY":    strings.Repeat("A", 43),
+				"FLEET_COMMS_JOURNAL_KEY":     strings.Repeat("A", 43),
+				"FLEET_COMMS_ENABLED":         "true",
+				"FLEET_COMMS_CONVERSATION_DB": "fixture",
 			} {
 				if err := e.Set(name, value); err != nil {
 					t.Fatal(err)
@@ -207,5 +208,57 @@ func TestUpgradeRefusesMissingOrInvalidSigningKeys(t *testing.T) {
 				t.Fatalf("invalid %s not refused", key)
 			}
 		}
+	}
+}
+
+func TestAuthOnlyCommsUpgradeDoesNotRequireOrCreateJournalKey(t *testing.T) {
+	dir := t.TempDir()
+	env, err := envfile.Load(filepath.Join(dir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Set("FLEET_AGENT_IDENTITY_KEY", strings.Repeat("A", 43)); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Set("FLEET_COMMS_ENABLED", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := BootstrapEnv(env, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if env.Has("FLEET_COMMS_JOURNAL_KEY") {
+		t.Fatal("auth-only upgrade created a journal key")
+	}
+}
+
+func TestUpgradeKeepsPaddedJournalKeyButRejectsPaddedAgentKey(t *testing.T) {
+	dir := t.TempDir()
+	env, err := envfile.Load(filepath.Join(dir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.Repeat("A", 43)
+	padded := raw + "="
+	for key, value := range map[string]string{
+		"FLEET_AGENT_IDENTITY_KEY":    raw,
+		"FLEET_COMMS_JOURNAL_KEY":     padded,
+		"FLEET_COMMS_ENABLED":         "true",
+		"FLEET_COMMS_CONVERSATION_DB": "fixture",
+	} {
+		if err := env.Set(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := BootstrapEnv(env, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if env.Get("FLEET_COMMS_JOURNAL_KEY") != padded {
+		t.Fatal("upgrade changed the journal key")
+	}
+	if err := env.Set("FLEET_AGENT_IDENTITY_KEY", padded); err != nil {
+		t.Fatal(err)
+	}
+	if err := BootstrapEnv(env, dir, false); err == nil || !strings.Contains(err.Error(), "FLEET_AGENT_IDENTITY_KEY") {
+		t.Fatalf("padded identity key not refused: %v", err)
 	}
 }

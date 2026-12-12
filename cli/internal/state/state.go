@@ -161,13 +161,21 @@ func extractDeployAssets(stateDir string) error {
 	})
 }
 
-// Matches the signing services: comma-separated unpadded base64url keys, at least 32 bytes each.
-func validSigningKeys(value string) bool {
+// Both signing services accept comma-separated base64url keys of at least 32 bytes.
+// JournalTokens accepts optional trailing padding; agent identity does not.
+func validSigningKeys(value string, allowPadding bool) bool {
 	found := false
 	for _, entry := range strings.Split(value, ",") {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
 			continue
+		}
+		if allowPadding {
+			body := strings.TrimRight(entry, "=")
+			if len(entry)-len(body) > 2 {
+				return false
+			}
+			entry = body
 		}
 		key, err := base64.RawURLEncoding.DecodeString(entry)
 		if err != nil || strings.ContainsAny(entry, "\r\n") || len(key) < 32 {
@@ -182,12 +190,15 @@ func validSigningKeys(value string) bool {
 // On a fresh install (isFresh == true), enables built-in Web Chat (Fleet.Comms) by default.
 func BootstrapEnv(env *envfile.File, stateDir string, isFresh bool) error {
 	commsEnabled := strings.EqualFold(env.Unquoted("FLEET_COMMS_ENABLED"), "true")
+	journalKeyNeeded := commsEnabled && (strings.TrimSpace(env.Unquoted("FLEET_COMMS_CONVERSATION_DB")) != "" ||
+		strings.EqualFold(env.Unquoted("FLEET_COMMS_JOURNAL_ENABLED"), "true"))
 	if !isFresh {
 		for _, key := range []string{"FLEET_AGENT_IDENTITY_KEY", "FLEET_COMMS_JOURNAL_KEY"} {
-			if key == "FLEET_COMMS_JOURNAL_KEY" && !commsEnabled {
+			journalKey := key == "FLEET_COMMS_JOURNAL_KEY"
+			if journalKey && !journalKeyNeeded {
 				continue
 			}
-			if !validSigningKeys(env.Unquoted(key)) {
+			if !validSigningKeys(env.Unquoted(key), journalKey) {
 				return fmt.Errorf("%s is missing or invalid; restore the existing signing key before upgrading", key)
 			}
 		}

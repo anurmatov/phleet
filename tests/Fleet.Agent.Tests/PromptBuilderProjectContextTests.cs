@@ -1,5 +1,7 @@
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Services;
+using Fleet.Shared;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -28,16 +30,18 @@ public sealed class PromptBuilderProjectContextTests : IDisposable
     }
 
     private PromptBuilder CreateBuilder(List<string> projects, List<string>? allowedTools = null) =>
-        new(
-            Options.Create(new AgentOptions
-            {
-                Name = "agent-a",
-                Role = "developer",
-                WorkDir = _root,
-                Projects = projects,
-                AllowedTools = allowedTools ?? ["Read", "Bash"],
-            }),
-            NullLogger<PromptBuilder>.Instance)
+        CreateBuilder(new AgentOptions
+        {
+            Name = "agent1",
+            Role = "developer",
+            WorkDir = _root,
+            Projects = projects,
+            AllowedTools = allowedTools ?? ["Read", "Bash"],
+        });
+
+    private PromptBuilder CreateBuilder(AgentOptions options) =>
+        new(Options.Create(options), NullLogger<PromptBuilder>.Instance,
+            harness: new AgentHarness(options, _ => null, NullLogger<AgentHarness>.Instance))
         {
             ContentRoot = _root,
         };
@@ -90,19 +94,59 @@ public sealed class PromptBuilderProjectContextTests : IDisposable
         Assert.DoesNotContain(new string('b', 100), prompt);
     }
 
-    [Fact]
-    public void Multiple_large_projects_without_file_read_tools_remain_inlined()
+    [Theory]
+    [InlineData("claude", null, true)]
+    [InlineData("claude", "--disallowedTools Read,Bash", false)]
+    [InlineData("claude", "--disallowed-tools Read,Bash", false)]
+    [InlineData("claude", "--disallowedTools Read\n--disallowed-tools Bash", false)]
+    [InlineData("claude", "--settings settings.json", false)]
+    [InlineData("claude", "--settings=settings.json", false)]
+    [InlineData("claude", "--disallowedTools Bash Read", false)]
+    [InlineData("claude", "--tools Glob\n--disallowedTools Read,Bash", false)]
+    [InlineData("claude", "--tools Glob", true)] // The effective --tools list keeps the bound built-ins.
+    [InlineData("claude", "--disallowedTools Bash", true)] // Read is still available.
+    [InlineData("claude", "--disallowedTools Read(*)", false)] // Scoped permissions are conservative.
+    [InlineData("claude", "--max-turns 50", true)] // Unrelated harness flags keep indexing enabled.
+    [InlineData("codex", null, true)]
+    [InlineData("codex", "features.shell_tool=true", true)]
+    [InlineData("codex", "features.shell_tool=false", false)]
+    [InlineData("codex", "features.shell_tool=FaLsE", false)]
+    [InlineData("gemini", null, true)] // Gemini (agy) always has built-in file-read access.
+    public void Large_project_contexts_use_the_bound_effective_harness(string provider, string? extra, bool indexed)
     {
         var bigA = "## alpha — first\n" + new string('a', 5_000);
         var bigB = "## beta — second\n" + new string('b', 5_000);
         WriteProject("alpha", bigA);
         WriteProject("beta", bigB);
 
-        var prompt = CreateBuilder(["alpha", "beta"], ["mcp__fleet-memory__memory_search"]).BuildSystemPrompt();
+        var settings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Agent:Name"] = "agent1",
+            ["Agent:Role"] = "developer",
+            ["Agent:WorkDir"] = _root,
+            ["Agent:Projects:0"] = "alpha",
+            ["Agent:Projects:1"] = "beta",
+            ["Agent:Provider"] = provider,
+            ["Agent:AllowedTools:0"] = "mcp__example__search",
+            ["Agent:HarnessExtra"] = extra,
+        }).Build();
+        var options = settings.GetRequiredSection(AgentOptions.Section).Get<AgentOptions>()!;
+        Assert.All(HarnessDefaults.AgentDefaultAllowedTools, tool => Assert.Contains(tool, options.AllowedTools));
 
-        Assert.Contains("## Project Context: alpha", prompt);
-        Assert.Contains("## Project Context: beta", prompt);
-        Assert.DoesNotContain("## Assigned Projects", prompt);
+        var prompt = CreateBuilder(options).BuildSystemPrompt();
+
+        if (indexed)
+        {
+            Assert.Contains("## Assigned Projects", prompt);
+            Assert.DoesNotContain(bigA, prompt);
+            Assert.DoesNotContain(bigB, prompt);
+        }
+        else
+        {
+            Assert.DoesNotContain("## Assigned Projects", prompt);
+            Assert.Contains(bigA, prompt);
+            Assert.Contains(bigB, prompt);
+        }
     }
 
     [Fact]

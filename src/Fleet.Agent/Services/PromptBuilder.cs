@@ -8,10 +8,11 @@ namespace Fleet.Agent.Services;
 
 /// <summary>
 /// Shared service that builds the system prompt from role files and project contexts.
-/// Injected by both ClaudeExecutor and CodexExecutor so both providers use identical prompts.
+/// Shared by the executors; project file references require a known file-read capability.
 /// </summary>
 public sealed class PromptBuilder(
-    IOptions<AgentOptions> config, ILogger<PromptBuilder> logger, IOptions<TelegramOptions>? telegram = null)
+    IOptions<AgentOptions> config, ILogger<PromptBuilder> logger, IOptions<TelegramOptions>? telegram = null,
+    AgentHarness? harness = null)
 {
     private readonly AgentOptions _config = config.Value;
 
@@ -204,10 +205,51 @@ public sealed class PromptBuilder(
         return sb.ToString();
     }
 
-    private bool CanReadProjectFiles() =>
-        _config.AllowedTools.Any(t =>
-            string.Equals(t, "Read", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(t, "Bash", StringComparison.OrdinalIgnoreCase));
+    private bool CanReadProjectFiles()
+    {
+        var provider = AgentProviders.Normalize(harness?.Plan?.Provider ?? _config.Provider);
+        if (provider == AgentProviders.Codex)
+            return harness?.Plan?.CodexThreadConfig?.Any(setting =>
+                string.Equals(setting.Name, "features.shell_tool", StringComparison.OrdinalIgnoreCase)
+                && (setting.Value is false || setting.Value is string value
+                    && string.Equals(value, "false", StringComparison.OrdinalIgnoreCase))) != true;
+        if (provider == AgentProviders.Gemini)
+            return true;
+        if (provider != AgentProviders.Claude)
+            return false;
+        if (harness?.Plan?.ClaudeArgs is not { } args)
+            return _config.AllowedTools.Any(t =>
+                string.Equals(t, "Read", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(t, "Bash", StringComparison.OrdinalIgnoreCase));
+        if (args.Any(arg => arg == "--settings" || arg.StartsWith("--settings=", StringComparison.Ordinal)))
+            return false; // External settings can change permissions.
+
+        string[] available = ["Read", "Bash"]; // Both are built in when --tools is absent.
+        var denied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < args.Count; i++)
+        {
+            var flag = args[i];
+            if (flag is not (HarnessExtra.ToolsFlag or HarnessExtra.DisallowedToolsFlag or "--disallowed-tools"))
+                continue;
+            if (++i == args.Count)
+                return false;
+
+            var names = args[i].Split([',', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+            // Scoped permission rules (e.g. Read(*)) may restrict file reads — stay conservative.
+            if (names.Any(n => n.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not '_' and not '-')))
+                return false;
+
+            if (flag == HarnessExtra.ToolsFlag)
+                available = names;
+            else
+                denied.UnionWith(names);
+        }
+
+        return available.Any(t =>
+            (string.Equals(t, "Read", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(t, "Bash", StringComparison.OrdinalIgnoreCase))
+            && !denied.Contains(t));
+    }
 
     internal static string ExtractSummaryLine(string projectName, string content)
     {

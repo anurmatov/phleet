@@ -15,7 +15,7 @@ internal sealed class AgentFileWriter(ILogger logger)
     /// </summary>
     internal async Task WriteConfigFilesAsync(Agent agent, string baseDir, GeneratedFiles files)
     {
-        var generatedDir = Path.Combine(baseDir, "workspaces", agent.ContainerName, ".generated");
+        var generatedDir = GeneratedDirectory(agent, baseDir);
         Directory.CreateDirectory(generatedDir);
 
         // The style file is written BEFORE settings.json, so "settings.json names a style that
@@ -23,12 +23,12 @@ internal sealed class AgentFileWriter(ILogger logger)
         // refuses the reference outright when the row is missing.
         await WriteOutputStyleFileAsync(agent, generatedDir, files.Style);
 
-        await File.WriteAllTextAsync(Path.Combine(generatedDir, "appsettings.json"), files.Appsettings);
-        await WriteOwnerOnlyAsync(Path.Combine(generatedDir, ".mcp.json"), files.McpJson);
-        await File.WriteAllTextAsync(Path.Combine(generatedDir, "settings.json"),    files.SettingsJson);
+        await File.WriteAllTextAsync(RejectLink(Path.Combine(generatedDir, "appsettings.json")), files.Appsettings);
+        await WriteOwnerOnlyAsync(RejectLink(Path.Combine(generatedDir, ".mcp.json")), files.McpJson);
+        await File.WriteAllTextAsync(RejectLink(Path.Combine(generatedDir, "settings.json")), files.SettingsJson);
 
         if (files.CodexRootToml is not null)
-            await File.WriteAllTextAsync(Path.Combine(generatedDir, HarnessDefaults.CodexRootTomlFileName), files.CodexRootToml);
+            await File.WriteAllTextAsync(RejectLink(Path.Combine(generatedDir, HarnessDefaults.CodexRootTomlFileName)), files.CodexRootToml);
 
         logger.LogInformation(
             "Generated config files for '{Agent}' in {Dir}",
@@ -58,7 +58,7 @@ internal sealed class AgentFileWriter(ILogger logger)
 
     private async Task WriteOutputStyleFileAsync(Agent agent, string generatedDir, OutputStyle? style)
     {
-        var dir = Path.Combine(generatedDir, "output-styles");
+        var dir = RejectLink(Path.Combine(generatedDir, "output-styles"));
 
         if (!AgentConfigFiles.HasStyleFile(agent) || style is null)
         {
@@ -70,7 +70,7 @@ internal sealed class AgentFileWriter(ILogger logger)
 
         Directory.CreateDirectory(dir);
         await File.WriteAllTextAsync(
-            Path.Combine(dir, $"{style.Name}.md"), OutputStyleRenderer.ForStyleFile(style));
+            RejectLink(Path.Combine(dir, $"{style.Name}.md")), OutputStyleRenderer.ForStyleFile(style));
 
         logger.LogInformation(
             "Wrote output style '{Style}' for '{Agent}' to {Dir}", style.Name, agent.Name, dir);
@@ -82,7 +82,7 @@ internal sealed class AgentFileWriter(ILogger logger)
     /// </summary>
     internal async Task WriteInstructionFilesAsync(Agent agent, string baseDir, GeneratedFiles files)
     {
-        var rolesDir = Path.Combine(baseDir, "workspaces", agent.ContainerName, ".generated", "roles");
+        var rolesDir = RejectLink(Path.Combine(GeneratedDirectory(agent, baseDir), "roles"));
 
         if (files.Instructions is null)
         {
@@ -100,10 +100,10 @@ internal sealed class AgentFileWriter(ILogger logger)
 
         foreach (var instruction in files.Instructions)
         {
-            var dir = Path.Combine(rolesDir, instruction.Directory);
+            var dir = RejectLink(Path.Combine(rolesDir, instruction.Directory));
             Directory.CreateDirectory(dir);
 
-            await File.WriteAllTextAsync(Path.Combine(dir, "system.md"), instruction.Content);
+            await File.WriteAllTextAsync(RejectLink(Path.Combine(dir, "system.md")), instruction.Content);
         }
 
         logger.LogInformation(
@@ -117,7 +117,7 @@ internal sealed class AgentFileWriter(ILogger logger)
     /// </summary>
     internal async Task WriteProjectContextFilesAsync(Agent agent, string baseDir, ProjectContextPlan plan)
     {
-        var projectsDir = Path.Combine(baseDir, "workspaces", agent.ContainerName, ".generated", "projects");
+        var projectsDir = RejectLink(Path.Combine(GeneratedDirectory(agent, baseDir), "projects"));
         Directory.CreateDirectory(projectsDir);
 
         var activeDirs = plan.Assignments
@@ -146,9 +146,9 @@ internal sealed class AgentFileWriter(ILogger logger)
 
         foreach (var assignment in plan.Assignments)
         {
-            var dir = Path.Combine(projectsDir, assignment.ProjectName);
+            var dir = RejectLink(Path.Combine(projectsDir, assignment.ProjectName));
             Directory.CreateDirectory(dir);
-            await File.WriteAllTextAsync(Path.Combine(dir, "context.md"), assignment.ContextMd);
+            await File.WriteAllTextAsync(RejectLink(Path.Combine(dir, "context.md")), assignment.ContextMd);
         }
 
         logger.LogInformation(
@@ -158,7 +158,9 @@ internal sealed class AgentFileWriter(ILogger logger)
 
     private void RemoveStaleSubdirectories(string parentDir, HashSet<string> activeDirs, string kind, string agentName)
     {
-        foreach (var dir in Directory.EnumerateDirectories(parentDir))
+        // Include dangling links and reject them before deleting any stale directories.
+        var dirs = Directory.EnumerateFileSystemEntries(parentDir).Select(RejectLink).Where(Directory.Exists).ToArray();
+        foreach (var dir in dirs)
         {
             var name = Path.GetFileName(dir);
             if (activeDirs.Contains(name))
@@ -168,5 +170,23 @@ internal sealed class AgentFileWriter(ILogger logger)
             logger.LogInformation(
                 "Removed unassigned {Kind} directory '{Name}' for '{Agent}'", kind, name, agentName);
         }
+    }
+
+    private static string GeneratedDirectory(Agent agent, string baseDir)
+    {
+        var workspace = RejectLink(Path.Combine(baseDir, "workspaces", agent.ContainerName));
+        return RejectLink(Path.Combine(workspace, ".generated"));
+    }
+
+    private static string RejectLink(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException($"Generated workspace path '{path}' must not be a symbolic link or reparse point.");
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+        return path;
     }
 }

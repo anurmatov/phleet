@@ -4,10 +4,11 @@ Contract: [#434](https://github.com/anurmatov/phleet/issues/434), overridden by
 [#441 revision 3](https://github.com/anurmatov/phleet/issues/441), with opt-in
 parent routing from [#453](https://github.com/anurmatov/phleet/issues/453).
 This is the required contract, not a record of deployment or acceptance.
-The parent, acceptance and cleanup seeds are source definitions with local
-definition/scenario tests. CI, independent review and exact-head isolated
-operator acceptance remain separate gates. Nothing here activates a live
-definition or claims a deployment.
+The workflow definitions described here are retained as
+[test fixtures](../tests/Fleet.Temporal.Tests/Fixtures/seed-main/legacy-delivery.json).
+They are not registered by the fresh-install seed. Existing deployments with those definitions can
+still use this runbook. CI, independent review and exact-head isolated operator acceptance remain
+separate gates. Nothing here activates a live definition or claims a deployment.
 
 ## RequireAcceptance opt-in
 
@@ -652,8 +653,8 @@ The command fails if any definition is missing or any named/type/numeric tuple
 (including nested steps and literal timer/delegate/child values) differs.
 
 ```sh
-left=seed.example.json
-right=seed.example.json
+left=tests/Fleet.Temporal.Tests/Fixtures/seed-main/legacy-delivery.json
+right=path/to/legacy-definitions-export.json
 python3 - "$left" "$right" <<'PY'
 import json, sys
 names = (

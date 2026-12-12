@@ -240,7 +240,7 @@ public sealed class ConcurrentSignalWaitTests
         var names = seed["workflowDefinitions"]!.AsArray().Select(d => d!["name"]!.GetValue<string>()).ToList();
 
         Assert.NotEmpty(names);
-        Assert.All(names, name => Assert.NotNull(SeedHarness.Parse(name)));
+        Assert.All(names, name => Assert.NotNull(SeedHarness.Parse(name, usePublicSeed: true)));
     }
 
     // ── Logged when it happens ───────────────────────────────────────────────

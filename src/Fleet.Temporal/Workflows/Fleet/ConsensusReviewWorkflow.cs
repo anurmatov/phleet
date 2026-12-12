@@ -777,6 +777,8 @@ public class ConsensusReviewWorkflow
         {
             AttestedRef = attestedRef,
             ScrubAttested = ComputeScrubAttested(output.PerAgentVerdicts),
+            ScrubFailed = output.PerAgentVerdicts?.Any(review =>
+                TrimmedLines(review?.ReviewText).Any(IsScrubFailLine)) == true,
             ScopeFitAttested = ComputeScopeFitAttested(output.PerAgentVerdicts, attestedRef),
         };
     }

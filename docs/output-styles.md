@@ -44,8 +44,10 @@ A check that cannot go red does not protect anything.
 
 ## Verifying that a style actually resolves
 
-Use the shipped `output-style-probe` style. Its body forces the literal token `ZEBRA7` at the
-start of every reply, so the reply itself answers the question the `system/init` field cannot.
+Use the [test-only `output-style-probe` fixture](../tests/Fleet.Orchestrator.Tests/Fixtures/OutputStyles/output-style-probe.md).
+Create that style in a test deployment before running the controls below; it is not seeded. Its
+body forces the literal token `ZEBRA7` at the start of every reply, so the reply itself answers the
+question the `system/init` field cannot.
 
 **Positive control — the style resolves.**
 

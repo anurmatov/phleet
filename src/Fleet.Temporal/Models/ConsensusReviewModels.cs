@@ -91,4 +91,9 @@ public sealed record ConsensusReviewOutput(
     string? ClassificationLabel = null,
 
     /// <summary>Every independently attested reviewer explicitly approved charter scope fit.</summary>
-    bool ScopeFitAttested = false);
+    bool ScopeFitAttested = false)
+{
+    /// <summary>At least one reviewer explicitly reported a public scrub failure.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ScrubFailed { get; init; }
+}

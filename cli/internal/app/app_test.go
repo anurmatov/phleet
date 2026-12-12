@@ -44,6 +44,9 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 	case cmd == "compose version":
 		return "Docker Compose version v2.29.0", nil
 	case cmd == "volume ls -q":
+		if m.qdrantVolume {
+			return m.volumes + "fleet_qdrant_data\n", m.volErr
+		}
 		return m.volumes, m.volErr
 	case strings.Contains(cmd, "config --images qdrant"):
 		return "qdrant/qdrant:v1.20.0\n", nil
@@ -54,11 +57,6 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 			return m.qdrantVer, nil
 		}
 		return "", errors.New("no such container")
-	case strings.HasPrefix(cmd, "volume inspect "):
-		if m.qdrantVolume {
-			return "fleet_qdrant_data", nil
-		}
-		return "", errors.New("no such volume")
 	case strings.HasPrefix(cmd, "run --rm --pull=never "):
 		return ".qdrant-initialized\n", nil
 	case strings.Contains(cmd, "config --services"):

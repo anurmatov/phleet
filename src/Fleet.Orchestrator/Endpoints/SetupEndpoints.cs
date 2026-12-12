@@ -28,6 +28,18 @@ public static class SetupEndpoints
             return Results.Ok(new { valid = true, ctoBot = result.CtoBot, notifierBot = result.NotifierBot, groupChat = result.GroupChat, warnings = result.Warnings });
         });
 
+        app.MapPost("/api/setup/telegram/save", async (
+            HttpRequest request, SetupService setup, ConfigService config, CancellationToken ct) =>
+        {
+            TelegramSetupRequest? req;
+            try { req = await request.ReadFromJsonAsync<TelegramSetupRequest>(ct); }
+            catch { return Results.BadRequest(new { error = "invalid_json" }); }
+            if (req is null) return Results.BadRequest(new { error = "empty_body" });
+
+            try { await setup.SaveTelegramAsync(req, config, ct); }
+            catch (ArgumentException ex) { return Results.BadRequest(new { error = ex.Message }); }
+            return Results.Ok(new { saved = true });
+        });
 
         app.MapPost("/api/setup/github/validate", async (
             HttpRequest request, SetupService setup, CancellationToken ct) =>

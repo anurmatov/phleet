@@ -1,4 +1,5 @@
 using System.Reflection;
+using Fleet.Shared;
 using Fleet.Temporal.Configuration;
 using Fleet.Temporal.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -60,23 +61,87 @@ public sealed class DelegationRelayReadinessTests : IDisposable
         Assert.False(Relay().Ready);
     }
 
-    /// <summary>
-    /// The bootstrap marks the configuration as loaded only after it has fetched it and checked
-    /// the coordinator agent, and before it does anything else. Read from the source: starting the
-    /// service itself needs an orchestrator and a broker.
-    /// </summary>
     [Fact]
-    public void TheBootstrap_MarksTheConfigurationLoaded_AfterItHasFetchedAndCheckedIt()
+    public async Task CoordinatorCreatedWhileSubscriptionBinds_IsInTheInitialSnapshot()
     {
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "Fleet.sln"))) root = root.Parent;
-        var source = File.ReadAllText(Path.Combine(root!.FullName, "src/Fleet.Temporal/Services/PeerConfigHostedService.cs"));
+        Reset("", loaded: false);
+        var logger = NullLogger<PeerConfigHostedService>.Instance;
+        var client = new PeerConfigClient("http://localhost", "", "", "", [], [], logger);
+        await using var service = new PeerConfigHostedService(logger, client);
+        var coordinator = "";
 
-        var fetched = source.IndexOf("await _client.BootstrapAsync(cancellationToken);", StringComparison.Ordinal);
-        var checkedTarget = source.IndexOf("FleetWorkflowConfig.Instance.CtoAgent", fetched, StringComparison.Ordinal);
-        var marked = source.IndexOf("FleetWorkflowConfig.MarkPeerConfigLoaded();", StringComparison.Ordinal);
+        await service.StartAsync(
+            bindAsync: _ =>
+            {
+                // The config changes before the queue is bound, so no event reaches the bridge.
+                coordinator = "coordinator";
+                return Task.FromResult<string?>("config-queue");
+            },
+            bootstrapAsync: _ => client.OnChanged!(new(new() { ["FLEET_CTO_AGENT"] = coordinator }, new())),
+            consumeAsync: (_, _) => Task.CompletedTask,
+            cancellationToken: CancellationToken.None);
 
-        Assert.True(fetched > 0 && checkedTarget > fetched && marked > checkedTarget);
-        Assert.Equal(marked, source.LastIndexOf("FleetWorkflowConfig.MarkPeerConfigLoaded();", StringComparison.Ordinal));
+        Assert.Equal("coordinator", FleetWorkflowConfig.Instance.CtoAgent);
+        Assert.True(Relay().Ready);
+    }
+
+    [Fact]
+    public async Task CoordinatorChangeDuringBootstrap_WinsOverTheDelayedInitialSnapshot()
+    {
+        Reset("", loaded: false);
+        var logger = NullLogger<PeerConfigHostedService>.Instance;
+        var client = new PeerConfigClient("http://localhost", "", "", "", [], [], logger);
+        await using var service = new PeerConfigHostedService(logger, client);
+        var bound = false;
+        var consuming = false;
+        var queuedChange = false;
+        Task Apply(string name) => client.OnChanged!(new(new() { ["FLEET_CTO_AGENT"] = name }, new()));
+
+        await service.StartAsync(
+            bindAsync: _ =>
+            {
+                bound = true;
+                return Task.FromResult<string?>("config-queue");
+            },
+            bootstrapAsync: async _ =>
+            {
+                Assert.True(bound);
+                // One change arrives while the initial HTTP response still holds the old value.
+                if (consuming) await Apply("new-coordinator");
+                else queuedChange = true;
+                await Apply("old-coordinator");
+            },
+            consumeAsync: async (queue, _) =>
+            {
+                Assert.Equal("config-queue", queue);
+                consuming = true;
+                if (queuedChange) await Apply("new-coordinator");
+            },
+            cancellationToken: CancellationToken.None);
+
+        Assert.Equal("new-coordinator", FleetWorkflowConfig.Instance.CtoAgent);
+        Assert.True(Relay().Ready);
+    }
+
+    [Fact]
+    public async Task StartupWithoutACoordinator_HoldsTheRelayUntilAConfigUpdate()
+    {
+        Reset("", loaded: false);
+        var logger = NullLogger<PeerConfigHostedService>.Instance;
+        // No external dependencies: skip the fetch and broker connection, then deliver snapshots
+        // through the callback used by the real config.changed consumer.
+        var client = new PeerConfigClient("http://localhost", "", "", "", [], [], logger);
+        await using var service = new PeerConfigHostedService(logger, client);
+        await service.StartAsync(CancellationToken.None);
+        Assert.False(FleetWorkflowConfig.PeerConfigLoaded);
+        Assert.False(Relay().Ready);
+
+        await client.OnChanged!(new(new() { ["FLEET_CTO_AGENT"] = " " }, new()));
+        Assert.False(FleetWorkflowConfig.PeerConfigLoaded);
+
+        await client.OnChanged!(new(new() { ["FLEET_CTO_AGENT"] = "coordinator" }, new()));
+        Assert.Equal("coordinator", FleetWorkflowConfig.Instance.CtoAgent);
+        Assert.True(FleetWorkflowConfig.PeerConfigLoaded);
+        Assert.True(Relay().Ready);
     }
 }

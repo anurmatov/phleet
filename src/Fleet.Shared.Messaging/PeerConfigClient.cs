@@ -16,7 +16,7 @@ namespace Fleet.Shared;
 /// from its own environment, then fetches values from <c>GET /api/config/values?keys=…</c>
 /// on the orchestrator with exponential backoff retry.
 ///
-/// After bootstrap the client subscribes to <c>config.changed</c> events on the
+/// The client subscribes to <c>config.changed</c> events on the
 /// <c>fleet.orchestrator</c> RabbitMQ topic exchange and self-filters: if any changedKey
 /// matches a literal subscription or a template regex, the client refetches its slice
 /// and invokes the caller-supplied <see cref="OnChanged"/> callback.
@@ -175,14 +175,20 @@ public sealed class PeerConfigClient : IAsyncDisposable
 
     /// <summary>
     /// Subscribes to <c>config.changed</c> on the <c>fleet.orchestrator</c> exchange.
-    /// Call after <see cref="BootstrapAsync"/> returns.
     /// </summary>
     public async Task SubscribeAsync(CancellationToken ct = default)
+    {
+        var queueName = await BindConfigQueueAsync(ct);
+        await ConsumeConfigChangesAsync(queueName, ct);
+    }
+
+    /// <summary>Binds the queue without dispatching changes, so it can buffer events during bootstrap.</summary>
+    public async Task<string?> BindConfigQueueAsync(CancellationToken ct = default)
     {
         if (string.IsNullOrEmpty(_rabbitHost))
         {
             _logger.LogWarning("RabbitMQ not configured — config.changed subscription disabled");
-            return;
+            return null;
         }
 
         var factory = new ConnectionFactory
@@ -217,9 +223,17 @@ public sealed class PeerConfigClient : IAsyncDisposable
         await _rabbitChannel.QueueBindAsync(
             queueName, _rabbitExchange, routingKey: OrchestratorBroker.ConfigChanged, cancellationToken: ct);
 
-        var consumer = new AsyncEventingBasicConsumer(_rabbitChannel);
+        return queueName;
+    }
+
+    /// <summary>Starts consuming changes buffered by <see cref="BindConfigQueueAsync"/>.</summary>
+    public async Task ConsumeConfigChangesAsync(string? queueName, CancellationToken ct = default)
+    {
+        if (queueName is null) return;
+        var channel = _rabbitChannel ?? throw new InvalidOperationException("Config queue is not bound");
+        var consumer = new AsyncEventingBasicConsumer(channel);
         consumer.ReceivedAsync += OnConfigChangedReceived;
-        await _rabbitChannel.BasicConsumeAsync(
+        await channel.BasicConsumeAsync(
             queueName, autoAck: true, consumer: consumer, cancellationToken: ct);
 
         _logger.LogInformation("PeerConfigClient subscribed to config.changed on {Exchange}", _rabbitExchange);

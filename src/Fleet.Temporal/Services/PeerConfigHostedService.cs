@@ -21,31 +21,36 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
     private readonly ILogger<PeerConfigHostedService> _logger;
 
     public PeerConfigHostedService(ILogger<PeerConfigHostedService> logger)
+        : this(logger, PeerConfigClient.FromEnvironment(logger))
+    {
+    }
+
+    internal PeerConfigHostedService(ILogger<PeerConfigHostedService> logger, PeerConfigClient client)
     {
         _logger = logger;
-        _client = PeerConfigClient.FromEnvironment(logger);
+        _client = client;
         _client.OnChanged = OnConfigSnapshotReceived;
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken)
+    public Task StartAsync(CancellationToken cancellationToken) =>
+        StartAsync(_client.BindConfigQueueAsync, _client.BootstrapAsync,
+            _client.ConsumeConfigChangesAsync, cancellationToken);
+
+    internal async Task StartAsync(
+        Func<CancellationToken, Task<string?>> bindAsync, Func<CancellationToken, Task> bootstrapAsync,
+        Func<string?, CancellationToken, Task> consumeAsync,
+        CancellationToken cancellationToken)
     {
-        await _client.BootstrapAsync(cancellationToken);
+        // Buffer changes during bootstrap. Dispatching before it completes could let
+        // the initial snapshot overwrite a newer coordinator received by the consumer.
+        var queueName = await bindAsync(cancellationToken);
+        await bootstrapAsync(cancellationToken);
+        await consumeAsync(queueName, cancellationToken);
 
-        // Fail fast if FLEET_CTO_AGENT was not resolved — workflow escalations and UWE
-        // template expressions that reference {{config.CtoAgent}} will silently route nowhere.
         if (string.IsNullOrWhiteSpace(FleetWorkflowConfig.Instance.CtoAgent))
-            throw new InvalidOperationException(
-                "FLEET_CTO_AGENT is not set in .env — fleet-temporal-bridge cannot route workflow " +
-                "escalations or resolve {{config.CtoAgent}} template expressions. " +
-                "Set FLEET_CTO_AGENT in .env and restart.");
-
-        // EscalationTarget is now an alias for CtoAgent — no separate check needed.
-
-        // From here the escalation target and the group chat id are the deployment's. Durable
-        // delegation holds its relay sends (a timeout notice above all) until this is set.
-        FleetWorkflowConfig.MarkPeerConfigLoaded();
-
-        await _client.SubscribeAsync(cancellationToken);
+            _logger.LogWarning("FLEET_CTO_AGENT is not set. Durable-delegation relay sends will wait for peer configuration.");
+        else
+            MarkPeerConfigReady();
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -77,6 +82,15 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
             _logger.LogInformation("AUTHTOKENREFRESH client IDs received via peer-config (applied on next restart)");
         }
 
+        MarkPeerConfigReady();
         return Task.CompletedTask;
+    }
+
+    private static void MarkPeerConfigReady()
+    {
+        // Apply all routing values before releasing queued relay sends.
+        if (!FleetWorkflowConfig.PeerConfigLoaded &&
+            !string.IsNullOrWhiteSpace(FleetWorkflowConfig.Instance.CtoAgent))
+            FleetWorkflowConfig.MarkPeerConfigLoaded();
     }
 }

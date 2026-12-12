@@ -265,7 +265,7 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
     /// Used by <see cref="ReloadAsync"/> (captures before from cache) and by
     /// <see cref="PutValuesAsync"/> (captures before before the write so the diff is non-empty).
     /// </summary>
-    private async Task<List<string>> ReloadCoreAsync(Dictionary<string, string> before, CancellationToken ct)
+    internal async Task<List<string>> ReloadCoreAsync(Dictionary<string, string> before, CancellationToken ct)
     {
         InvalidateCache();
         var after = EnvFile.Read(_envFilePath);

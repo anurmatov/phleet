@@ -71,6 +71,38 @@ test('the sidenav switches views, keeps the hash in step and counts what was loa
   await expect(rowByName(page, 'fleet')).toBeVisible()
 })
 
+for (const optIn of [false, true]) {
+  test(`Telegram edits reuse saved tokens; Co-CTO wiring selected: ${optIn}`, async ({ page }) => {
+    const fleet = await open(page, 'credentials', fixture => { fixture.agents[0].role = 'co-cto' })
+    const card = page.locator('.cred-card', { has: page.getByText('Telegram', { exact: true }) })
+    await card.getByRole('button', { name: 'Update' }).click()
+    const modal = page.locator('.config-modal')
+    await expect(modal.getByPlaceholder('Keep current •••abcd')).toHaveValue('')
+    await expect(modal.getByPlaceholder('Keep current •••efgh')).toHaveValue('')
+    await expect(modal.getByPlaceholder('-1001234567890')).toHaveValue('-1234')
+    await expect(modal.getByPlaceholder('123456789', { exact: true })).toHaveValue('1002')
+
+    const wiring = modal.getByRole('checkbox', { name: 'Add Telegram settings to alpha and reprovision it' })
+    await expect(wiring).toBeVisible()
+    await expect(wiring).not.toBeChecked()
+    if (optIn) await wiring.check()
+    await modal.getByRole('button', { name: 'Test connection' }).click()
+    await modal.getByRole('button', { name: 'Save changes' }).click()
+    await expect(modal).toHaveCount(0)
+    for (const path of ['validate', 'save']) {
+      const writes = fleet.writes('POST', `/api/setup/telegram/${path}`)
+      expect(writes.map(w => w.body)).toEqual([{ groupChatId: '-1234', userId: '1002' }])
+    }
+    const agentWrites = fleet.calls.filter(call => call.path.startsWith('/api/agents/'))
+    expect(agentWrites.map(call => call.path)).toEqual(optIn ? [
+      '/api/agents/alpha/config', '/api/agents/alpha/reprovision',
+    ] : [])
+    if (optIn) expect(agentWrites[0].body).toEqual({
+      envRefs: ['GH_TOKEN', 'TELEGRAM_CTO_BOT_TOKEN'], telegramUsers: [1001, 1002], telegramGroups: [-1234],
+    })
+  })
+}
+
 // ── Agents ──────────────────────────────────────────────────────────────────────────────────────
 
 test('agents: expanding a row loads its task history', async ({ page }) => {

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
-import { apiFetch, apiGet, apiSend, errorMessage } from '../utils'
-import type { AgentTemplateSummary } from '../types'
+import { ApiError, apiFetch, apiGet, apiSend, errorMessage } from '../utils'
+import type { AgentState, AgentTemplateSummary } from '../types'
+import { coCtoTelegramOffer, coCtoTelegramPatch, findCoCto, type RichTelegramStatus, type TelegramAgentConfig } from '../telegramSetup'
 import type { SetupStatus } from '../setupWizard'
 import Icon from './Icon'
 
@@ -16,20 +17,76 @@ let _toastId = 0
 // ── Telegram Modal ────────────────────────────────────────────────────────────
 
 interface TelegramModalProps {
+  current?: RichTelegramStatus | null
   onClose: () => void
   onConnected: (toast: string) => void
 }
 
-export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProps) {
+export function ConnectTelegramModal({ current: supplied, onClose, onConnected }: TelegramModalProps) {
+  const [status, setStatus] = useState<RichTelegramStatus | null>(null)
+  const [loadError, setLoadError] = useState(false)
+  useEffect(() => {
+    if (supplied) return
+    let active = true
+    apiGet<{ telegram: RichTelegramStatus }>('/api/credentials/connections')
+      .then(data => { if (active) setStatus(data.telegram) })
+      .catch(() => { if (active) setLoadError(true) })
+    return () => { active = false }
+  }, [supplied])
+
+  const current = supplied ?? status
+  if (current) return <TelegramSettingsForm onClose={onClose} onConnected={onConnected} current={current} />
+
+  return (
+    <div className="config-modal-overlay" onClick={onClose}>
+      <div className="config-modal" onClick={e => e.stopPropagation()}>
+        <div className="config-modal-header">
+          <span className="config-modal-title">{loadError ? 'Could not load Telegram settings' : 'Loading Telegram settings…'}</span>
+          <button className="icon-btn config-modal-close" onClick={onClose} aria-label="Close"><Icon name="close" /></button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+async function loadCoCto(configuredName: string | null) {
+  const agents = await apiGet<AgentState[]>('/api/agents')
+  const name = findCoCto(agents, configuredName)
+  if (!name) return null
+  const path = `/api/agents/${encodeURIComponent(name)}`
+  const config = await apiGet<TelegramAgentConfig>(`${path}/config`)
+  return { name, path, config }
+}
+
+function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalProps & { current: RichTelegramStatus }) {
   const [ctoBotToken, setCtoBotToken] = useState('')
   const [notifierBotToken, setNotifierBotToken] = useState('')
-  const [groupChatId, setGroupChatId] = useState('')
-  const [userId, setUserId] = useState('')
+  const [groupChatId, setGroupChatId] = useState(current.groupChatId === '0' ? '' : current.groupChatId ?? '')
+  const [userId, setUserId] = useState(current.userId ?? '')
   const [testState, setTestState] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle')
   const [testMsg, setTestMsg] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, boolean>>({})
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'error'>('idle')
   const [saveMsg, setSaveMsg] = useState('')
+  const [coCto, setCoCto] = useState<Awaited<ReturnType<typeof loadCoCto>>>(null)
+  const [wireCoCto, setWireCoCto] = useState(false)
+  const [checkingAgent, setCheckingAgent] = useState(true)
+  const [agentCheckFailed, setAgentCheckFailed] = useState(false)
+  const hasCtoToken = !!(ctoBotToken.trim() || current.maskedCtoBotToken)
+  const formBusy = testState === 'testing' || saveState === 'saving'
+  const offerWiring = coCto && coCtoTelegramOffer(coCto.config, userId, groupChatId)
+
+  useEffect(() => {
+    let active = true
+    loadCoCto(current.ctoAgent)
+      .then(agent => {
+        if (!active || !agent) return
+        setCoCto(agent)
+      })
+      .catch(() => { if (active) setAgentCheckFailed(true) })
+      .finally(() => { if (active) setCheckingAgent(false) })
+    return () => { active = false }
+  }, [current.ctoAgent])
 
   function resetFeedback() {
     setTestState('idle')
@@ -41,10 +98,10 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
 
   function buildPayload() {
     return {
-      ctoBotToken: ctoBotToken || undefined,
-      notifierBotToken: notifierBotToken || undefined,
-      groupChatId: groupChatId || undefined,
-      userId: userId || undefined,
+      ctoBotToken: ctoBotToken.trim() || undefined,
+      notifierBotToken: notifierBotToken.trim() || undefined,
+      groupChatId: groupChatId.trim(),
+      userId: userId.trim(),
     }
   }
 
@@ -82,9 +139,9 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
         setTestMsg(parts.length ? parts.join(', ') : 'Connection OK')
       } else {
         setTestState('error')
-        const errDetail = String(data.errorDetail ?? data.error ?? 'Validation failed')
+        const errDetail = String(data.detail ?? data.error ?? 'Validation failed')
         setTestMsg(errDetail)
-        setFieldErrors(parseFieldErrors(data, errDetail))
+        setFieldErrors(parseFieldErrors(data, String(data.error ?? errDetail)))
       }
     } catch (e) {
       setTestState('error')
@@ -95,20 +152,34 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
   async function handleSave() {
     setSaveState('saving')
     setSaveMsg('')
+    let settingsSaved = false
     try {
-      const payload = buildPayload()
-      const values: Record<string, string> = {}
-      if (payload.ctoBotToken) values['TELEGRAM_CTO_BOT_TOKEN'] = payload.ctoBotToken
-      if (payload.notifierBotToken) values['TELEGRAM_NOTIFIER_BOT_TOKEN'] = payload.notifierBotToken
-      if (payload.groupChatId) values['FLEET_GROUP_CHAT_ID'] = payload.groupChatId
-      if (payload.userId) values['TELEGRAM_USER_ID'] = payload.userId
-
-      await apiSend('/api/config/values', 'PUT', values)
+      await apiSend('/api/setup/telegram/save', 'POST', buildPayload())
+      settingsSaved = true
+      if (wireCoCto && offerWiring && coCto) {
+        const agent = await loadCoCto(current.ctoAgent)
+        if (!agent || agent.name !== coCto.name) {
+          setSaveState('error')
+          setSaveMsg('Telegram settings saved, but Co-CTO changed. Reopen Telegram settings and try again.')
+          return
+        }
+        const patch = coCtoTelegramPatch(agent.config, userId, groupChatId)
+        if (Object.keys(patch).length) {
+          try {
+            await apiSend(`${agent.path}/config`, 'PUT', patch)
+          } catch (error) {
+            // A stored allowlist that could not be applied live is applied by reprovisioning.
+            if (!(error instanceof ApiError && error.status === 503 &&
+              (error.body as { saved?: boolean } | null)?.saved === true)) throw error
+          }
+        }
+        await apiSend(`${agent.path}/reprovision`, 'POST')
+      }
       onConnected('✓ Telegram connected')
       onClose()
     } catch (e) {
       setSaveState('error')
-      setSaveMsg(errorMessage(e))
+      setSaveMsg(settingsSaved ? `Telegram settings saved, but Co-CTO setup failed: ${errorMessage(e)}` : errorMessage(e))
     }
   }
 
@@ -118,7 +189,7 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
     <div className="config-modal-overlay" onClick={onClose}>
       <div className="config-modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
         <div className="config-modal-header">
-          <span className="config-modal-title">Connect Telegram</span>
+          <span className="config-modal-title">{current.configured ? 'Update Telegram' : 'Connect Telegram'}</span>
           <button className="icon-btn config-modal-close" onClick={onClose} title="Close" aria-label="Close"><Icon name="close" /></button>
         </div>
         <div className="config-modal-body">
@@ -138,7 +209,8 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
             <input
               className={`config-input${fieldErrors.ctoToken ? ' input--error' : ''}`}
               type="password"
-              placeholder="110201543:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+              placeholder={current.maskedCtoBotToken ? `Keep current ${current.maskedCtoBotToken}` : 'Paste your bot token'}
+              readOnly={formBusy}
               value={ctoBotToken}
               onChange={e => { setCtoBotToken(e.target.value); resetFeedback() }}
             />
@@ -162,7 +234,8 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
             <input
               className={`config-input${fieldErrors.notifierToken ? ' input--error' : ''}`}
               type="password"
-              placeholder="220301543:BBHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"
+              placeholder={current.maskedNotifierBotToken ? `Keep current ${current.maskedNotifierBotToken}` : 'Defaults to the CTO bot'}
+              readOnly={formBusy}
               value={notifierBotToken}
               onChange={e => { setNotifierBotToken(e.target.value); resetFeedback() }}
             />
@@ -180,8 +253,9 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
             <input
               className={`config-input${fieldErrors.groupChat ? ' input--error' : ''}`}
               placeholder="-1001234567890"
+              readOnly={formBusy}
               value={groupChatId}
-              onChange={e => setGroupChatId(e.target.value)}
+              onChange={e => { setGroupChatId(e.target.value); resetFeedback() }}
             />
             <div className="setup-field-hint">
               <a
@@ -202,6 +276,7 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
             <input
               className="config-input"
               placeholder="123456789"
+              readOnly={formBusy}
               value={userId}
               onChange={e => setUserId(e.target.value.replace(/\D/g, ''))}
             />
@@ -216,10 +291,13 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
             </div>
           </div>
 
-          {/* Footer note */}
-          <div className="setup-modal-footer-note">
-            Both bot tokens must be valid before Save &amp; connect enables.
-          </div>
+          {offerWiring && coCto && (
+            <label className="setup-modal-footer-note">
+              <input type="checkbox" disabled={formBusy} checked={wireCoCto} onChange={e => setWireCoCto(e.target.checked)} />
+              {' '}Add Telegram settings to {coCto.name} and reprovision it
+            </label>
+          )}
+          {agentCheckFailed && <div className="setup-modal-footer-note">Could not check Co-CTO configuration. Saving will not change any agent.</div>}
 
           {/* Test result */}
           {testMsg && (
@@ -235,19 +313,19 @@ export function ConnectTelegramModal({ onClose, onConnected }: TelegramModalProp
           <div style={{ display: 'flex', gap: 8, marginTop: 4, alignItems: 'center', flexWrap: 'wrap' }}>
             <button
               className="wfd-cancel-btn"
-              disabled={!ctoBotToken || testState === 'testing'}
+              disabled={!hasCtoToken || formBusy}
               onClick={handleTest}
             >
               {testState === 'testing' ? 'Testing…' : testState === 'ok' ? 'Re-test' : 'Test connection'}
             </button>
             <button
               className="config-save-btn"
-              disabled={!ctoBotToken || testState !== 'ok' || saveState === 'saving'}
+              disabled={!hasCtoToken || checkingAgent || testState !== 'ok' || saveState === 'saving'}
               onClick={handleSave}
             >
               {saveState === 'saving'
                 ? 'Saving…'
-                : 'Save & connect'}
+                : current.configured ? 'Save changes' : 'Save & connect'}
             </button>
             {testState === 'error' && fieldErrorCount > 0 && (
               <span className="setup-validation-count">

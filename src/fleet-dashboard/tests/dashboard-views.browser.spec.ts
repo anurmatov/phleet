@@ -71,8 +71,8 @@ test('the sidenav switches views, keeps the hash in step and counts what was loa
   await expect(rowByName(page, 'fleet')).toBeVisible()
 })
 
-for (const optIn of [false, true]) {
-  test(`Telegram edits reuse saved tokens; Co-CTO wiring selected: ${optIn}`, async ({ page }) => {
+for (const keepWired of [true, false]) {
+  test(`Telegram edits reuse saved tokens; Co-CTO wiring preselected (keep checked: ${keepWired})`, async ({ page }) => {
     const fleet = await open(page, 'credentials', fixture => { fixture.agents[0].role = 'co-cto' })
     const card = page.locator('.cred-card', { has: page.getByText('Telegram', { exact: true }) })
     await card.getByRole('button', { name: 'Update' }).click()
@@ -84,8 +84,8 @@ for (const optIn of [false, true]) {
 
     const wiring = modal.getByRole('checkbox', { name: 'Add Telegram settings to alpha and reprovision it' })
     await expect(wiring).toBeVisible()
-    await expect(wiring).not.toBeChecked()
-    if (optIn) await wiring.check()
+    await expect(wiring).toBeChecked()
+    if (!keepWired) await wiring.uncheck()
     await modal.getByRole('button', { name: 'Test connection' }).click()
     await modal.getByRole('button', { name: 'Save changes' }).click()
     await expect(modal).toHaveCount(0)
@@ -94,14 +94,60 @@ for (const optIn of [false, true]) {
       expect(writes.map(w => w.body)).toEqual([{ groupChatId: '-1234', userId: '1002' }])
     }
     const agentWrites = fleet.calls.filter(call => call.path.startsWith('/api/agents/'))
-    expect(agentWrites.map(call => call.path)).toEqual(optIn ? [
+    expect(agentWrites.map(call => call.path)).toEqual(keepWired ? [
       '/api/agents/alpha/config', '/api/agents/alpha/reprovision',
     ] : [])
-    if (optIn) expect(agentWrites[0].body).toEqual({
+    if (keepWired) expect(agentWrites[0].body).toEqual({
       envRefs: ['GH_TOKEN', 'TELEGRAM_CTO_BOT_TOKEN'], telegramUsers: [1001, 1002], telegramGroups: [-1234],
     })
   })
 }
+
+test('Telegram save does not reprovision Co-CTO when already wired (offerWiring is false)', async ({ page }) => {
+  const fleet = await open(page, 'credentials', fixture => {
+    fixture.agents[0].role = 'co-cto'
+    fixture.configs.alpha = {
+      ...configOf('alpha'),
+      envRefs: ['GH_TOKEN', 'TELEGRAM_CTO_BOT_TOKEN'],
+      telegramUsers: [1001, 1002],
+      telegramGroups: [-1234],
+    }
+  })
+  const card = page.locator('.cred-card', { has: page.getByText('Telegram', { exact: true }) })
+  await card.getByRole('button', { name: 'Update' }).click()
+  const modal = page.locator('.config-modal')
+  await expect(modal.getByPlaceholder('-1001234567890')).toHaveValue('-1234')
+  await modal.getByRole('button', { name: 'Test connection' }).click()
+  await expect(modal.getByRole('checkbox', { name: 'Add Telegram settings to alpha and reprovision it' })).toHaveCount(0)
+  await modal.getByRole('button', { name: 'Save changes' }).click()
+  await expect(modal).toHaveCount(0)
+  expect(fleet.writes('POST', '/api/setup/telegram/save')).toHaveLength(1)
+  expect(fleet.calls.filter(call => call.path.startsWith('/api/agents/'))).toHaveLength(0)
+})
+
+test('Telegram save stays disabled while Co-CTO check is pending and does not reprovision if check fails', async ({ page }) => {
+  let releaseConfig!: () => void
+  const configPending = new Promise<void>(resolve => { releaseConfig = resolve })
+  const fleet = await open(page, 'credentials', fixture => { fixture.agents[0].role = 'co-cto' })
+  await page.route('**/api/agents/alpha/config', async route => {
+    await configPending
+    await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom' }) })
+  })
+  const card = page.locator('.cred-card', { has: page.getByText('Telegram', { exact: true }) })
+  await card.getByRole('button', { name: 'Update' }).click()
+  const modal = page.locator('.config-modal')
+  await modal.getByRole('button', { name: 'Test connection' }).click()
+  const saveBtn = modal.getByRole('button', { name: 'Save changes' })
+  await expect(saveBtn).toBeDisabled()
+  await expect(modal.getByRole('checkbox', { name: /Add Telegram settings/ })).toHaveCount(0)
+
+  releaseConfig()
+  await expect(saveBtn).toBeEnabled()
+  await saveBtn.click()
+  await expect(modal).toHaveCount(0)
+  expect(fleet.writes('POST', '/api/setup/telegram/save')).toHaveLength(1)
+  expect(fleet.calls.filter(call => call.path.startsWith('/api/agents/'))).toHaveLength(0)
+})
 
 // ── Agents ──────────────────────────────────────────────────────────────────────────────────────
 

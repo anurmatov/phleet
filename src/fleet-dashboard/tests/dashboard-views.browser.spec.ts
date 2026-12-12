@@ -106,11 +106,12 @@ for (const keepWired of [true, false]) {
 test('Telegram save does not reprovision Co-CTO when already wired (offerWiring is false)', async ({ page }) => {
   const fleet = await open(page, 'credentials', fixture => {
     fixture.agents[0].role = 'co-cto'
-    fixture.configs.alpha = configOf('alpha', {
+    fixture.configs.alpha = {
+      ...configOf('alpha'),
       envRefs: ['GH_TOKEN', 'TELEGRAM_CTO_BOT_TOKEN'],
       telegramUsers: [1001, 1002],
       telegramGroups: [-1234],
-    })
+    }
   })
   const card = page.locator('.cred-card', { has: page.getByText('Telegram', { exact: true }) })
   await card.getByRole('button', { name: 'Update' }).click()

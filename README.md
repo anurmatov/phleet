@@ -1,7 +1,10 @@
 # Phleet
 
 <p align="center">
-  <img src=".github/assets/phleet-hero.svg" alt="Phleet" width="720">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/phleet-logo-dark.svg">
+    <img src=".github/assets/phleet-logo-light.svg" alt="phleet" width="360">
+  </picture>
 </p>
 
 **A self-hosted team of AI agents that you run by talking to one of them.**

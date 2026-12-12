@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="badge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3ecf8e"/>
+      <stop offset="1" stop-color="#28b878"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#badge)"/>
+  <!-- Three agents flowing into one lead: the same mark as src/components/BrandMark.tsx. -->
+  <g transform="translate(32 32) scale(.78) translate(-31.75 -32)" fill="#06281a">
+    <path d="M10 14C23 14 23 28 36 28M10 50C23 50 23 36 36 36M10 32H36" fill="none" stroke="#06281a" stroke-width="4"/>
+    <path d="M34 32H54" fill="none" stroke="#06281a" stroke-width="12" stroke-linecap="round"/>
+    <circle cx="10" cy="14" r="6.5"/>
+    <circle cx="10" cy="32" r="6.5"/>
+    <circle cx="10" cy="50" r="6.5"/>
+  </g>
+</svg>

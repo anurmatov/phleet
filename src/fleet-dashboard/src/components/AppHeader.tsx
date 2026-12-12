@@ -2,6 +2,7 @@ import { useState, useMemo, useRef, useEffect } from 'react'
 import type { WsStatus, AgentState, WorkflowSummary } from '../types'
 import { statusDot } from '../utils'
 import { applyTheme, nextTheme, readTheme, themeLabel, type ThemeChoice } from '../theme'
+import BrandMark from './BrandMark'
 import Icon from './Icon'
 
 interface SearchResult {
@@ -175,8 +176,8 @@ export default function AppHeader({
     <header className="app-header">
       {/* On a phone there is no sidebar to carry the name; each page says its own title. */}
       <span className="app-header-brand">
-        <span className="brand-mark" aria-hidden="true" />
-        <span className="brand-name">fleet</span>
+        <BrandMark />
+        <span className="brand-name">phleet</span>
       </span>
 
       <div className="header-search-desktop">

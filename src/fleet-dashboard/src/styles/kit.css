@@ -887,7 +887,7 @@ input[type='file']::file-selector-button {
   box-shadow: var(--shadow-2);
 }
 .signin-title { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-size: var(--fs-3xl); font-weight: 700; letter-spacing: -0.03em; }
-.signin-title .brand-mark { width: 28px; height: 28px; border-radius: 9px; }
+.signin-title .brand-mark { width: 28px; height: 28px; }
 .signin-note { margin-bottom: 18px; color: var(--text-2); font-size: var(--fs-m); line-height: 1.55; }
 .signin-note code { padding: 1px 5px; border-radius: var(--r-xs); background: var(--surface-3); font-size: var(--fs-s); overflow-wrap: anywhere; }
 .signin-label { display: block; margin-bottom: 6px; color: var(--text-2); font-size: var(--fs-s); font-weight: 500; }
@@ -909,7 +909,7 @@ input[type='file']::file-selector-button {
 }
 .wizard-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
 .wizard-brand { display: flex; align-items: center; gap: 10px; }
-.wizard-brand .brand-mark { width: 26px; height: 26px; border-radius: 8px; }
+.wizard-brand .brand-mark { width: 26px; height: 26px; }
 .wizard-brand-name { font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -0.03em; }
 .wizard-skip-link { padding: 0; border: none; background: none; color: var(--text-3); font-size: var(--fs-s); cursor: pointer; }
 .wizard-skip-link:hover { color: var(--text); }

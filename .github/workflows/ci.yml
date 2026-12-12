@@ -65,10 +65,10 @@ jobs:
 
           has() { echo "$files" | grep -Eq "$1" && echo "true" || echo "false"; }
 
-          echo "dotnet=$(has '^(src/Fleet\.|tests/Fleet\.|tests/entrypoint-|tests/scripts/|tests/gh-auth-wrapper/|scripts/|Dockerfile|entrypoint\.sh|docker-compose\.example\.yml|\.env\.example|install\.sh|setup\.sh|upgrade\.sh)')" >> "$GITHUB_OUTPUT"
+          echo "dotnet=$(has '^(src/Fleet\.|tests/Fleet\.|tests/entrypoint-|tests/scripts/|tests/gh-auth-wrapper/|scripts/|cli/|go\.mod|assets\.go|Dockerfile|entrypoint\.sh|docker-compose\.example\.yml|\.env\.example|install\.sh)')" >> "$GITHUB_OUTPUT"
           echo "dashboard=$(has '^src/fleet-dashboard/')" >> "$GITHUB_OUTPUT"
           echo "dashboard_proxy=$(has '^(src/fleet-dashboard/(nginx\.conf|Dockerfile)|tests/dashboard-proxy/)')" >> "$GITHUB_OUTPUT"
-          echo "comms=$(has '^(src/Fleet\.(Comms|Conversations|Journal\.Client|Protocol|Shared|Contracts)|deploy/comms-|scripts/.*comms|setup\.sh|upgrade\.sh|docker-compose\.example\.yml|\.env\.example|tests/Fleet\.(Comms|Conversations)\.Tests/)')" >> "$GITHUB_OUTPUT"
+          echo "comms=$(has '^(src/Fleet\.(Comms|Conversations|Journal\.Client|Protocol|Shared|Contracts)|deploy/comms-|scripts/.*comms|cli/|docker-compose\.example\.yml|\.env\.example|tests/Fleet\.(Comms|Conversations)\.Tests/)')" >> "$GITHUB_OUTPUT"
           echo "orchestrator_migrations=$(has '^(src/Fleet\.Orchestrator/(Migrations|Data)/|tests/Fleet\.Orchestrator\.Tests/Migrations/)')" >> "$GITHUB_OUTPUT"
           echo "memory=$(has '^(src/Fleet\.(Memory|Shared|Contracts)|tests/Fleet\.Memory\.Tests/|tests/memory-qdrant/|docker-compose\.example\.yml)')" >> "$GITHUB_OUTPUT"
           echo "whisper=$(has '^whisper/')" >> "$GITHUB_OUTPUT"
@@ -76,7 +76,7 @@ jobs:
           echo "codex_schema=$(has '^(Dockerfile|src/Fleet\.Agent/Services/Codex|src/Fleet\.Shared/Harness|tests/codex-harness-keys/)')" >> "$GITHUB_OUTPUT"
           echo "agent_image=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.(Agent|Shared|Contracts|Protocol|Journal\.Client|Conversations\.Contracts|SecretProxy)|tests/(secret-proxy|antigravity-cli)/)')" >> "$GITHUB_OUTPUT"
           echo "minio_init=$(has '^(deploy/comms-minio-init/|scripts/check-minio-init-deps\.sh)')" >> "$GITHUB_OUTPUT"
-          echo "share=$(has '^(deploy/fleet-share/|scripts/(lib/share-store|smoke-share-store|test-share-store|lib/comms-profiles|check-minio-init-deps)\.sh|setup\.sh|upgrade\.sh|docker-compose\.example\.yml|\.env\.example|Dockerfile)')" >> "$GITHUB_OUTPUT"
+          echo "share=$(has '^(deploy/fleet-share/|scripts/(smoke-share-store|check-minio-init-deps)\.sh|cli/|assets\.go|docker-compose\.example\.yml|\.env\.example|Dockerfile)')" >> "$GITHUB_OUTPUT"
 
   build-and-test:
     name: Build and Test
@@ -125,11 +125,19 @@ jobs:
       - name: Entrypoint codex config.toml
         run: bash tests/entrypoint-codex/run.sh
 
-      # The Qdrant release check setup.sh and upgrade.sh make before they recreate the stack: the
-      # decision as a function, and upgrade.sh with Docker simulated (an exported
-      # FLEET_QDRANT_VERSION must not replace the one saved in .env).
-      - name: Qdrant release check
-        run: bash scripts/test-qdrant-upgrade.sh
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - name: Go CLI tests and cross-compile check
+        run: |
+          CGO_ENABLED=0 go test -v ./cli/...
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -o /dev/null ./cli/cmd/phleet
+          done
 
       - name: Acceptance plan validators and public placeholders
         run: python3 -m unittest discover tests/scripts
@@ -1308,12 +1316,8 @@ jobs:
           done
       - name: Build scoped attachment integration test
         run: dotnet build tests/Fleet.Conversations.Tests --configuration Release
-      - name: Profile resolver and compose selection
+      - name: Compose boundaries and media store fixture checks
         run: |
-          bash scripts/test-comms-profiles.sh
-          bash scripts/test-comms-install.sh
-          bash scripts/test-comms-lifecycle-compose.sh
-          bash scripts/test-setup-prompts.sh
           bash scripts/check-comms-compose.sh
           bash scripts/test-comms-compose-checker.sh
           bash scripts/test-comms-smoke-fixture.sh
@@ -1338,8 +1342,11 @@ jobs:
       GRPCURL_IMAGE: fullstorydev/grpcurl:v1.9.3@sha256:085e183ca334eb4e81ca81ee12cbb2b2737505d1d77f5e33dabc5d066593d998
     steps:
       - uses: actions/checkout@v4
-      - name: Store choice in setup.sh and upgrade.sh
-        run: bash scripts/test-share-store.sh
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Share store selection and guard tests (phleet CLI)
+        run: CGO_ENABLED=0 go test -v ./cli/...
       - name: Store scripts need only shell and weed
         run: |
           bash scripts/check-minio-init-deps.sh --allow weed deploy/fleet-share/start.sh

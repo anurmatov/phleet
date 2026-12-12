@@ -4,18 +4,18 @@
    [CHANGELOG.md](../CHANGELOG.md) to a dated version heading. Use Conventional
    Commits so the workflow can group features, fixes, and breaking changes.
 2. Push a fresh `vX.Y.Z-rc.N` tag on that commit. Let one release run finish
-   before pushing another tag. Actions builds both native architectures and
-   publishes the image indexes, source tarball, `SHA256SUMS`, and
+   before pushing another tag. Actions builds both native container architectures
+   and cross-compiles the `phleet` CLI binaries (Linux/macOS/Windows), then
+   publishes the image indexes, CLI binaries, source tarball, `SHA256SUMS`, and
    `image-digests.txt`. Do not reuse published tags.
 3. On first publication, set each linked GHCR package's visibility to **Public**
    in its package settings; public repository visibility alone is not enough.
    Verify anonymous pulls on both architectures against the release index
    digests. An RC must not move `:latest`.
-4. Run the literal piped command below in a terminal. Answer the prompts,
-   check the running services, and provision a default agent. Record elapsed
-   time excluding operator input and note the architecture, network, and
-   cache conditions. Check the `--build` path and upgrade from a named
-   release, preserving the state directory. A failed check is not a pass.
+4. Run the installer below, then `phleet init --version vX.Y.Z-rc.N`, authenticate
+   a provider with `phleet auth <provider>`, and provision a Co-CTO agent via
+   the dashboard wizard. Check `phleet upgrade` preserves the state directory.
+   A failed check is not a pass.
 5. Push the stable `vX.Y.Z` tag on the qualified commit. Verify the release
    assets and `:latest` indexes. Only the newest published stable version
    moves `:latest`, and only after its GitHub Release exists (job
@@ -24,6 +24,7 @@
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash -s -- --version v0.1.0-rc.1
+phleet init --version v0.1.0-rc.1
 ```
 
 The checksum detects wrong or corrupt source assets. It does not authenticate

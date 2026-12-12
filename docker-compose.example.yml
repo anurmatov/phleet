@@ -5,19 +5,18 @@
 # values before running.
 #
 # Recommended:
-#   ./setup.sh --build              # guided first-time setup from this checkout
+#   phleet init                     # guided first-time setup (uses ~/.phleet)
+#   phleet init --build             # build from this local checkout
 #
 # Manual (for users who know what they're doing):
 #   cp .env.example .env            # fill in your secrets
 #   cp seed.example.json seed.json  # or write your own agent definitions
 #   export PHLEET_VERSION=v0.1.0   # use the template from this release
 #   docker pull "ghcr.io/anurmatov/phleet-agent:$PHLEET_VERSION"
-#   docker compose -p fleet -f docker-compose.example.yml up -d
+#   docker compose -p fleet -f docker-compose.example.yml --profile comms up -d
 #
-# Credentials: setup.sh copies your AI provider OAuth credentials into
-# ${FLEET_BASE_DIR} so containers can mount them without exposing your
-# host credential dirs. If you're running this compose file without
-# setup.sh, make sure the following files exist under ${FLEET_BASE_DIR}:
+# Credentials: `phleet auth <claude|codex|gemini>` writes OAuth credentials into
+# ${FLEET_BASE_DIR} so containers can mount them without exposing your host dirs:
 #   .claude-credentials.json  — copy of ~/.claude/.credentials.json
 #   .codex-credentials.json   — copy of ~/.codex/auth.json (if using codex)
 #   .gemini-credentials.json  — copy of ~/.gemini/antigravity-cli/antigravity-oauth-token (if using gemini)
@@ -141,6 +140,7 @@ services:
       - fleet-temporal-net
 
   temporal-ui:
+    profiles: ["temporal-ui"]
     image: temporalio/ui:2.34.0
     container_name: temporal-ui
     ports:
@@ -248,6 +248,7 @@ services:
   # ── AI services (speech + voice) ──────────────────────────────────────────
 
   fleet-whisper:
+    profiles: ["voice"]
     image: ghcr.io/anurmatov/phleet-whisper:${PHLEET_VERSION:-v0.1.0}
     pull_policy: never
     container_name: fleet-whisper
@@ -270,6 +271,7 @@ services:
         max-file: "3"
 
   fleet-kokoro-tts:
+    profiles: ["voice"]
     # Pinned to the release `latest` resolved to when this was written.
     image: ghcr.io/remsky/kokoro-fastapi-cpu:v0.10.0
     container_name: fleet-kokoro-tts
@@ -330,6 +332,7 @@ services:
       - fleet-memory-net
 
   fleet-telegram:
+    profiles: ["telegram"]
     image: ghcr.io/anurmatov/phleet-telegram:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-telegram
     environment:
@@ -464,6 +467,7 @@ services:
       - fleet-temporal-net
 
   fleet-playwright:
+    profiles: ["browser"]
     image: mcr.microsoft.com/playwright:v1.59.1-noble
     container_name: fleet-playwright
     command: ["npx", "@playwright/mcp@0.0.70", "--port", "3200", "--host", "0.0.0.0", "--browser", "chromium", "--shared-browser-context", "--allowed-hosts", "*"]

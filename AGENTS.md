@@ -10,6 +10,7 @@
 dotnet build                                         # build entire solution
 dotnet test                                          # run all unit tests
 dotnet test tests/Fleet.Agent.Tests/                 # single test project
+CGO_ENABLED=0 go test ./cli/...                      # phleet CLI tests
 cd src/fleet-dashboard && npm ci && npm run build    # dashboard build
 python3 -m unittest discover tests/scripts           # CI & script tests
 ```
@@ -31,7 +32,7 @@ Each agent runs in a .NET 10 container that loads DB-generated config from `Flee
 - **Container startup (`entrypoint.sh` & `src/Fleet.Agent/Prepare/`)**: `entrypoint.sh` handles only shell-level startup (hosted-key handoff, CA trust, credential copy/removal, GitHub auth, broker wait, `exec dotnet`). It never parses `appsettings.json` or writes provider config files; `dotnet Fleet.Agent.dll prepare facts|config` owns both and fails closed (exit 1).
 - **Orchestrator provisioning preflight**: With `ConnectionStrings:OrchestratorDb` set, missing/blank `Provisioning:BaseDir` (`FLEET_BASE_DIR`) or explicitly blank `Provisioning:EnvFilePath` exits 1 before migration/seeding. Unset `EnvFilePath` defaults to `/app/deploy/.env`. `seed.example.json` ships with no agents (provisioned via dashboard/API).
 - **Prompt assembly & project contexts (`PromptBuilder`, `AgentFileWriter`, `PromptSizePolicy`)**: Role instructions (`roles/<name>/system.md`) inline in `InstructionOrder` (`_base` pinned first). Project contexts (`projects/<name>/context.md`) inline when an agent has 1 project, no file-read tools (`Read`/`Bash`), or combined contexts ≤ 8 KiB; larger multi-project agents receive a compact `## Assigned Projects` index pointing to each mounted `context.md`. `AgentFileWriter` removes unassigned role/project subdirectories on provision. Advisory soft limits: `PromptSizeWarnings:InstructionBytes` (default `10000`) and `PromptSizeWarnings:ProjectContextBytes` (default `4000`).
-- **Configuration priority**: Environment variables (`.env`) > orchestrator-generated per-agent `appsettings.json` > image defaults. Tracked repo root stays clean; runtime state lives under `./fleet/`.
+- **Configuration priority**: Environment variables (`.env`) > orchestrator-generated per-agent `appsettings.json` > image defaults. Tracked repo root stays clean; runtime state lives under `~/.phleet/` (or legacy `./fleet/`). The standalone Go CLI (`cli/`, stdlib-only, `CGO_ENABLED=0`) owns install/init/auth/profile/upgrade lifecycle and embeds `docker-compose.example.yml`, `seed.example.json`, and `deploy/*` via `assets.go`.
 
 ## Providers and CLI Pins
 

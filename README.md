@@ -45,31 +45,34 @@ After setup one agent is running: the co-CTO. It is the only agent with the full
 
 You need:
 
-- **Docker 24+ with Compose**, about 8 GB RAM and 20 GB free disk.
-- **A provider CLI signed in on the host**: `claude`, `codex`, or `agy` (Antigravity CLI). Setup copies its credentials for the agents. See [docs/providers/gemini.md](docs/providers/gemini.md) for Antigravity subscription setup.
-- **Two Telegram bots** from [@BotFather](https://t.me/BotFather): one for the co-CTO, one shared by every other agent.
-- **A GitHub App** with access to your repos: its App ID and private key file.
+- **Docker 24+ with Compose**, ~4–8 GB RAM and 20 GB free disk.
+- **An AI provider subscription or local model server**: Claude, Codex, Gemini (Antigravity), or a local Ollama / LM Studio server. No host CLI installs are required — `phleet auth` runs headless login inside the pinned agent image.
+- **Telegram & GitHub App are optional** — built-in Web Chat works out of the box, and you can connect Telegram or GitHub during the browser wizard or anytime later.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash
+phleet init
 ```
 
-Run this in an interactive terminal with Bash, curl, and jq. It verifies the
-latest stable release archive, extracts it to `./phleet`, pulls its GHCR
-images, and runs the setup wizard. Use `bash -s -- --version v0.1.0` to select
-a tag or add `--build` to build from that release locally. All runtime state
-goes under `./phleet/fleet/`. For a source checkout instead, run
-`./setup.sh --build`.
+`install.sh` downloads and SHA-256 verifies the standalone `phleet` binary (macOS & Linux; Windows binaries are attached to GitHub Releases). `phleet init` generates secrets, initializes `~/.phleet/` (or detects an existing `./fleet/.env`), pulls pinned GHCR images, and starts the core stack with built-in Web Chat. Use `phleet init --build` inside a source checkout to build locally.
 
-1. Open the dashboard at **http://localhost:3700** and sign in with `ORCHESTRATOR_AUTH_TOKEN` from `./fleet/.env`.
-2. Click the **CTO template card** and follow the prompts.
-3. The co-CTO sends you a welcome DM. If it does not arrive, send `/start` to your CTO bot first.
+1. Open the dashboard at **http://localhost:3700** and sign in with `ORCHESTRATOR_AUTH_TOKEN` from `~/.phleet/.env`.
+2. Follow the **3-step Setup Wizard**: authenticate an AI provider (`phleet auth claude|codex|gemini`, or pick Ollama / LM Studio), optionally connect Telegram or GitHub, and launch your first Co-CTO agent.
+3. Start chatting immediately in built-in **Web Chat** (or Telegram if connected).
 
 Existing installations must first follow the [mandatory identity migration](docs/agent-identity.md#existing-install-migration); upgrade requires the preserved shared signing key and verified signed callers.
 
-Later, `cd fleet && docker compose up -d` (or `down`) starts and stops the stack, and `./upgrade.sh --version v0.1.0` installs a named release without a `git pull` (omit the version for latest stable). Check the [upgrade notes](docs/upgrading/README.md) before upgrading an existing installation.
+Day-to-day CLI commands:
 
-The full walk-through, including the optional Telegram group and how to fully reset, is in [docs/setup.md](docs/setup.md).
+```bash
+phleet up / phleet down            # start or stop the stack
+phleet status / phleet doctor      # health, provider tokens, and preflight checks
+phleet auth claude|codex|gemini    # headless provider login + 30m auto-refresh schedule
+phleet enable telegram|voice|browser|secrets|temporal-ui
+phleet upgrade [v0.1.0] [--build]  # Qdrant-safe, pull-before-down upgrade
+```
+
+The full walk-through, including optional profiles, Telegram setup, and upgrades, is in [docs/setup.md](docs/setup.md).
 
 ## How it works
 

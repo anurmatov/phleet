@@ -1,0 +1,142 @@
+package state
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/anurmatov/phleet/cli/internal/envfile"
+	"github.com/anurmatov/phleet/cli/internal/profiles"
+)
+
+func TestResolveDirPriority(t *testing.T) {
+	home := t.TempDir()
+	cwd := t.TempDir()
+
+	// Default -> ~/.phleet when no legacy ./fleet/.env exists
+	got, err := ResolveDir("", "", cwd, home)
+	if err != nil || got != filepath.Join(home, ".phleet") {
+		t.Fatalf("default got %q (%v), want ~/.phleet", got, err)
+	}
+
+	// Legacy ./fleet/.env auto-detected
+	legacy := filepath.Join(cwd, "fleet")
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, ".env"), []byte("FLEET_BASE_DIR=/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveDir("", "", cwd, home)
+	if err != nil || got != legacy {
+		t.Fatalf("legacy got %q (%v), want %q", got, err, legacy)
+	}
+
+	// PHLEET_DIR overrides legacy
+	envDir := filepath.Join(home, "custom")
+	got, err = ResolveDir("", envDir, cwd, home)
+	if err != nil || got != envDir {
+		t.Fatalf("env got %q (%v), want %q", got, err, envDir)
+	}
+
+	// --dir flag overrides PHLEET_DIR
+	flagDir := filepath.Join(home, "explicit")
+	got, err = ResolveDir(flagDir, envDir, cwd, home)
+	if err != nil || got != flagDir {
+		t.Fatalf("flag got %q (%v), want %q", got, err, flagDir)
+	}
+}
+
+func TestBootstrapFreshEnablesCommsAndGeneratesSecrets(t *testing.T) {
+	dir := t.TempDir()
+	env, err := envfile.Load(filepath.Join(dir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BootstrapEnv(env, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"FLEET_BASE_DIR",
+		"FLEET_MYSQL_ROOT_PASSWORD",
+		"FLEET_MYSQL_PASSWORD",
+		"ORCHESTRATOR_AUTH_TOKEN",
+		"ORCHESTRATOR_CONFIG_TOKEN",
+		"FLEET_AGENT_IDENTITY_KEY",
+		"FLEET_COMMS_JOURNAL_KEY",
+		"FLEET_COMMS_MYSQL_ROOT_PASSWORD",
+		"FLEET_COMMS_MYSQL_DDL_PASSWORD",
+		"FLEET_COMMS_MYSQL_RUNTIME_PASSWORD",
+		"FLEET_COMMS_CONVERSATION_DB",
+		"FLEET_COMMS_CONVERSATION_MIGRATION_DB",
+	} {
+		if !env.IsConfigured(key) {
+			t.Fatalf("expected %s to be generated and non-placeholder", key)
+		}
+	}
+	if env.Get("FLEET_COMMS_ENABLED") != "true" {
+		t.Fatalf("expected FLEET_COMMS_ENABLED=true on fresh init, got %q", env.Get("FLEET_COMMS_ENABLED"))
+	}
+	if env.Get("FLEET_DURABLE_DELEGATION_ENABLED") != "false" {
+		t.Fatalf("expected FLEET_DURABLE_DELEGATION_ENABLED=false")
+	}
+	if env.Get("FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED") != "false" {
+		t.Fatalf("expected FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED=false")
+	}
+	profs, err := profiles.Resolve(env)
+	if err != nil || len(profs) != 1 || profs[0] != "comms" {
+		t.Fatalf("expected only [comms] profile on fresh init, got %v (%v)", profs, err)
+	}
+}
+
+func TestMaterializeWritesComposeSeedAndDeployScripts(t *testing.T) {
+	dir := t.TempDir()
+	if err := Materialize(dir, "v0.1.0", false, false); err != nil {
+		t.Fatal(err)
+	}
+	composeBytes, err := os.ReadFile(filepath.Join(dir, "docker-compose.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := string(composeBytes)
+	if !strings.Contains(compose, "ghcr.io/anurmatov/phleet-orchestrator:v0.1.0") {
+		t.Fatal("expected tagged orchestrator image in rendered compose")
+	}
+	if !strings.Contains(compose, "Provisioning__AgentImage=ghcr.io/anurmatov/phleet-agent:v0.1.0") {
+		t.Fatal("expected tagged agent image in rendered compose")
+	}
+	for _, rel := range []string{
+		"seed.json",
+		"deploy/comms-mysql-init/01-accounts.sh",
+		"deploy/comms-seaweedfs/start.sh",
+		"deploy/comms-seaweedfs/init-bucket.sh",
+		"deploy/fleet-share/start.sh",
+		"deploy/fleet-share/init.sh",
+		".claude-credentials.json",
+		".codex-credentials.json",
+		".gemini-credentials.json",
+	} {
+		if _, err := os.Stat(filepath.Join(dir, rel)); err != nil {
+			t.Fatalf("expected materialized %s: %v", rel, err)
+		}
+	}
+}
+
+func TestMaterializeBuildModeUsesLocalFleetTags(t *testing.T) {
+	dir := t.TempDir()
+	if err := Materialize(dir, "", true, false); err != nil {
+		t.Fatal(err)
+	}
+	composeBytes, err := os.ReadFile(filepath.Join(dir, "docker-compose.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := string(composeBytes)
+	if !strings.Contains(compose, "image: fleet:orchestrator") {
+		t.Fatal("expected local fleet:orchestrator in build mode")
+	}
+	if !strings.Contains(compose, "Provisioning__AgentImage=fleet:agent") {
+		t.Fatal("expected local fleet:agent in build mode")
+	}
+}

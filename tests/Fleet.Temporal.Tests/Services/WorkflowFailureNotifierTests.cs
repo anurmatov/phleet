@@ -346,8 +346,7 @@ public sealed class WorkflowFailureNotifierTests : IDisposable
         var compose = Read("docker-compose.example.yml");
         Assert.Contains("WorkflowFailureNotifier__Enabled=${FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED:-false}", compose);
         Assert.Contains("${FLEET_BASE_DIR}/temporal-bridge:/var/lib/fleet-temporal-bridge", compose);
-        Assert.Contains("FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED=false; do", Read("setup.sh"));
-        Assert.Contains("add_missing_env_var FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED false", Read("upgrade.sh"));
+        Assert.Contains("\"FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED\", \"false\"", Read("cli/internal/state/state.go"));
         Assert.Contains("\"Enabled\": false", Read("src/Fleet.Temporal/appsettings.json"));
         Assert.Equal("/var/lib/fleet-temporal-bridge/workflow-failures.json", new WorkflowFailureNotifierOptions().StateFile);
     }

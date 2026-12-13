@@ -37,15 +37,16 @@ test('site publishes the approved social card, sitemap, and robots.txt', () => {
   assert.equal(card.readUInt32BE(20), 640)
 
   const sitemap = read('sitemap.xml')
-  for (const page of ['/', '/docs/', '/docs/setup.html', '/docs/providers/']) {
+  for (const page of ['/', '/docs/', '/docs/setup.html', '/docs/providers/', '/privacy.html', '/support.html']) {
     assert.ok(sitemap.includes(`<loc>https://phleet.org${page}</loc>`), `Missing ${page} in sitemap`)
   }
   assert.equal(read('robots.txt'), 'User-agent: *\nAllow: /\nSitemap: https://phleet.org/sitemap.xml\n')
 })
 
-test('homepage and setup have distinct canonical URLs, titles, and descriptions', () => {
+test('homepage, setup, privacy and support have distinct canonical URLs, titles, and descriptions', () => {
   const tags = []
-  for (const [file, pathname] of [['index.html', '/'], ['docs/setup.html', '/docs/setup.html']]) {
+  for (const [file, pathname] of [['index.html', '/'], ['docs/setup.html', '/docs/setup.html'],
+    ['privacy.html', '/privacy.html'], ['support.html', '/support.html']]) {
     const html = fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8').split('</head>')[0]
     const url = `https://phleet.org${pathname}`
     const image = 'https://phleet.org/og-card.png'
@@ -80,6 +81,24 @@ test('homepage and setup have distinct canonical URLs, titles, and descriptions'
       assert.equal(schema, null)
     }
   }
-  assert.notEqual(tags[0].title, tags[1].title)
-  assert.notEqual(tags[0].description, tags[1].description)
+  assert.equal(new Set(tags.map(t => t.title)).size, tags.length)
+  assert.equal(new Set(tags.map(t => t.description)).size, tags.length)
+})
+
+// #716: the App Store's privacy policy and support URLs, linked from every footer.
+test('privacy and support pages are linked from the footers and resolve on a plain static host', () => {
+  const dist = path.join(SITE_DIR, 'dist')
+  const read = file => fs.readFileSync(path.join(dist, file), 'utf8')
+  for (const file of ['index.html', 'privacy.html', 'support.html']) {
+    const html = read(file)
+    for (const href of ['/privacy.html', '/support.html']) {
+      assert.ok(html.includes(`href="${href}"`), `${file} does not link ${href}`)
+      assert.ok(fs.statSync(path.join(dist, href), { throwIfNoEntry: false })?.isFile(), `No static file for ${href}`)
+    }
+  }
+  // The home page draws its own footer only.
+  assert.equal((read('index.html').match(/<footer\b/g) ?? []).length, 1)
+  assert.match(read('privacy.html'), /<h1[^>]*>Privacy Policy/)
+  assert.ok(read('privacy.html').includes('href="https://github.com/anurmatov/phleet/edit/main/site/privacy.md"'))
+  assert.match(read('support.html'), /href="\/docs\/phone-setup-code\.html#reaching-your-server-over-https"/)
 })

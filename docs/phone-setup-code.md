@@ -4,6 +4,63 @@ The dashboard shows a QR code that the [iOS app](https://github.com/anurmatov/ph
 connect: **Credentials → Devices → Connect a phone**. One scan sets up everything — the Fleet, Runs
 and Chat tabs use the one device credential it produces ([sign-in](sign-in.md)).
 
+## Reaching your server over HTTPS
+
+The app connects only to an `https://` address and refuses a plain `http://` one. The phone needs an
+HTTPS address for the dashboard, which listens on port 3700 (or `FLEET_DASHBOARD_PORT`). Pick one:
+
+**Private: Tailscale HTTPS (recommended).** The phone reaches the dashboard over your tailnet, with no
+port forwarded to the internet.
+
+1. Install [Tailscale](https://tailscale.com/download) on the Phleet host and on the phone, signed
+   in to the same tailnet.
+2. In the Tailscale admin console, turn on MagicDNS and HTTPS certificates (the DNS page).
+3. On the host, run `tailscale serve --bg 3700`. It prints the address,
+   `https://<host>.<tailnet>.ts.net`, with a certificate Tailscale issues and renews.
+4. Enter that address as the phone's address in **Connect a phone**. The phone reaches it over Wi-Fi
+   and cellular whenever Tailscale is on.
+5. Close the plain HTTP port, over both IPv4 and IPv6. `tailscale serve` adds a route; it does not
+   close port 3700, which Docker publishes on every network interface of the host. From another device,
+   check that neither of these connects:
+
+   ```bash
+   curl -m 5 http://<host-ipv4>:3700/
+   curl -m 5 -g "http://[<host-ipv6>]:3700/"
+   ```
+
+   If either does, block port 3700 for IPv4 and IPv6 at your router or cloud firewall, or on a Linux
+   host in Docker's `DOCKER-USER` chain (host firewalls such as `ufw` do not filter ports Docker
+   publishes). On a dual-stack host, add both rules:
+
+   ```bash
+   sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 3700 --ctdir ORIGINAL -j DROP
+   sudo ip6tables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 3700 --ctdir ORIGINAL -j DROP
+   ```
+
+   These drop only connections from other machines: `tailscale serve` reaches the dashboard through
+   `127.0.0.1` and keeps working. Repeat both checks afterwards, and make the rules persistent with your
+   distribution's iptables tooling.
+
+**Public HTTPS.** Use this only if phones must connect without Tailscale.
+
+- A reverse proxy with its own certificate, forwarding to `http://127.0.0.1:3700`. With Caddy, a
+  `Caddyfile` of:
+
+  ```text
+  phleet.example.com {
+      reverse_proxy 127.0.0.1:3700
+  }
+  ```
+
+  The proxy must pass WebSocket upgrades: Caddy does by default; nginx needs the `Upgrade` and
+  `Connection` headers.
+- Cloudflare Tunnel to `http://localhost:3700`, preferably behind Cloudflare Access. Create an Access
+  service token and paste its client ID and secret in **Connect a phone**. The code carries them as
+  `accessClientId` and `accessClientSecret`.
+
+A public address puts the sign-in page on the internet. Protected operations require a browser or
+device credential (a new phone first exchanges its one-time enrollment code) ([sign-in](sign-in.md)).
+
 ## What the code is
 
 One JSON object, as text:

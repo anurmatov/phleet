@@ -162,6 +162,11 @@ export default defineConfig({
       { icon: 'github', link: 'https://github.com/anurmatov/phleet' },
     ],
 
+    // Shown on pages without a sidebar (Privacy, Support); the home page has its own footer.
+    footer: {
+      message: '<a href="/support.html">Support</a> · <a href="/privacy.html">Privacy</a>',
+    },
+
     editLink: {
       pattern: ({ relativePath }) => {
         if (relativePath === 'docs/index.md') {
@@ -175,6 +180,10 @@ export default defineConfig({
         }
         if (relativePath === 'docs/providers/index.md') {
           return 'https://github.com/anurmatov/phleet/edit/main/docs/providers/README.md'
+        }
+        // Pages written for the site itself (Privacy, Support) live in site/, not the synced docs.
+        if (!relativePath.includes('/')) {
+          return `https://github.com/anurmatov/phleet/edit/main/site/${relativePath}`
         }
         return `https://github.com/anurmatov/phleet/edit/main/${relativePath}`
       },

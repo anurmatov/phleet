@@ -4,6 +4,33 @@ The dashboard shows a QR code that the [iOS app](https://github.com/anurmatov/ph
 connect: **Credentials → Devices → Connect a phone**. One scan sets up everything — the Fleet, Runs
 and Chat tabs use the one device credential it produces ([sign-in](sign-in.md)).
 
+## Reaching your server over HTTPS
+
+The app connects only to an `https://` address and refuses a plain `http://` one. The phone needs an
+HTTPS address for the dashboard, which listens on port 3700 (or `FLEET_DASHBOARD_PORT`). Pick one:
+
+**Private: Tailscale HTTPS (recommended).** Nothing is exposed to the internet and no port is opened.
+
+1. Install [Tailscale](https://tailscale.com/download) on the Phleet host and on the phone, signed
+   in to the same tailnet.
+2. In the Tailscale admin console, turn on MagicDNS and HTTPS certificates (the DNS page).
+3. On the host, run `tailscale serve --bg 3700`. It prints the address,
+   `https://<host>.<tailnet>.ts.net`, with a certificate Tailscale issues and renews.
+4. Enter that address as the phone's address in **Connect a phone**. The phone reaches it over Wi-Fi
+   and cellular whenever Tailscale is on.
+
+**Public HTTPS.** Use this only if phones must connect without Tailscale.
+
+- A reverse proxy with its own certificate, forwarding to `http://127.0.0.1:3700`. With Caddy:
+  `phleet.example.com { reverse_proxy 127.0.0.1:3700 }`. The proxy must pass WebSocket upgrades:
+  Caddy does by default; nginx needs the `Upgrade` and `Connection` headers.
+- Cloudflare Tunnel to `http://localhost:3700`, preferably behind Cloudflare Access. Create an Access
+  service token and paste its client ID and secret in **Connect a phone**. The code carries them as
+  `accessClientId` and `accessClientSecret`.
+
+A public address puts the sign-in page on the internet. Every request still needs a browser or
+device credential ([sign-in](sign-in.md)).
+
 ## What the code is
 
 One JSON object, as text:

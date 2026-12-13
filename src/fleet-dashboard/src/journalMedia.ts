@@ -72,8 +72,12 @@ export function mediaStatItems(media: unknown): MediaStatItem[] {
   return [
     stateItem,
     bytesItem,
-    { key: 'orphans', text: `orphans deleted ${isCount(orphans) ? orphans : 'n/a'}` },
-    { key: 'sweepFailures', text: `sweep failures ${isCount(sweepFailures) ? sweepFailures : 'n/a'}` },
+    { key: 'orphans', text: `orphans deleted ${isCount(orphans) ? orphans.toLocaleString() : 'n/a'}` },
+    {
+      key: 'sweepFailures',
+      text: `sweep failures ${isCount(sweepFailures) ? sweepFailures.toLocaleString() : 'n/a'}`,
+      ...(isCount(sweepFailures) && sweepFailures > 0 ? { tone: 'warn' as const } : {}),
+    },
     { key: 'uploadP95', text: `upload p95 ${samples !== 0 && isCount(p95) ? `${Math.round(p95)} ms` : 'n/a'}` },
   ]
 }

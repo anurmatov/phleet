@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Fleet.Temporal.Models;
 using Microsoft.Extensions.Logging;
 using RabbitMQ.Client;
 using Temporalio.Activities;
@@ -31,7 +32,7 @@ public sealed class BroadcastTokenUpdateActivity
     /// The provider field lets agents route to the correct credentials file.
     /// </summary>
     [Activity]
-    public async Task BroadcastAsync(
+    public Task BroadcastAsync(
         string provider,
         string accessToken,
         string refreshToken,
@@ -40,15 +41,29 @@ public sealed class BroadcastTokenUpdateActivity
         string? subscriptionType = null,
         string? rateLimitTier = null,
         string? idToken = null,
-        string? accountId = null)
+        string? accountId = null) =>
+        PublishAsync(new TokenUpdatePayload(provider, accessToken, refreshToken, expiresAt, scopes,
+            subscriptionType, rateLimitTier, idToken, accountId));
+
+    // Keep the old activity name and signature for runs that already recorded its command.
+    [Activity]
+    public Task BroadcastVersionedAsync(AgentTokenResult result) =>
+        PublishAsync(new TokenUpdatePayload(result.Provider, result.AccessToken!, result.RefreshToken!,
+            result.ExpiresAt!.Value, result.Scopes, result.SubscriptionType, result.RateLimitTier,
+            result.IdToken, result.AccountId, result.Generation));
+
+    private async Task PublishAsync(TokenUpdatePayload payload)
     {
+        var provider = payload.Provider;
         _logger.LogInformation(
             "Broadcasting {Provider} token update to all agents via fleet.relay fanout",
             provider);
 
         await using var connection = await _connectionFactory.CreateConnectionAsync(
             ActivityExecutionContext.Current.CancellationToken);
+        // Broker confirmation is publication evidence, not an agent acknowledgement.
         await using var channel = await connection.CreateChannelAsync(
+            new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true),
             cancellationToken: ActivityExecutionContext.Current.CancellationToken);
 
         var ct = ActivityExecutionContext.Current.CancellationToken;
@@ -61,10 +76,7 @@ public sealed class BroadcastTokenUpdateActivity
 
         var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };
 
-        // Build provider-aware token payload
-        var tokenJson = JsonSerializer.Serialize(new TokenUpdatePayload(
-            provider, accessToken, refreshToken, expiresAt, scopes, subscriptionType, rateLimitTier,
-            idToken, accountId));
+        var tokenJson = JsonSerializer.Serialize(payload);
 
         // Broadcast to all agents via fleet.relay fanout. Agents filter by provider to decide
         // whether to apply.

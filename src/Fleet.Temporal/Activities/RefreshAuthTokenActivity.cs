@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Fleet.Shared;
 using Fleet.Temporal.Configuration;
 using Fleet.Temporal.Models;
 using Microsoft.Extensions.Logging;
@@ -60,12 +61,38 @@ public sealed class RefreshAuthTokenActivity
     }
 
     [Activity]
-    public Task<AgentTokenResult> CheckAndRefreshAsync(string provider = "claude", bool forceRefresh = false) =>
-        CheckAndRefreshAsync(provider, forceRefresh, ActivityExecutionContext.Current.CancellationToken);
+    public async Task<AgentTokenResult> CheckAndRefreshAsync(string provider = "claude", bool forceRefresh = false)
+    {
+        var ct = ActivityExecutionContext.Current.CancellationToken;
+        try
+        {
+            return await ProviderCredentialOrder.RunAsync(ProviderCredentialOrder.BridgeStateDirectory,
+                NormalizeProvider(provider), async next =>
+                {
+                    // A crash may leave a gap but can never reuse a generation.
+                    var generation = next();
+                    var result = await CheckAndRefreshAsync(provider, forceRefresh, ct);
+                    return result.Refreshed ? result with { Generation = generation } : result;
+                }, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // Neither Temporal failure history nor worker logs should carry upstream bodies.
+            throw new ApplicationFailureException(TokenRefreshFailure.Categorize(ex.Message),
+                nonRetryable: ex is ApplicationFailureException { NonRetryable: true });
+        }
+    }
+
+    private static string NormalizeProvider(string provider) => provider.ToLowerInvariant() switch
+    {
+        "codex" => "codex",
+        "gemini" => "gemini",
+        _ => "claude",
+    };
 
     internal async Task<AgentTokenResult> CheckAndRefreshAsync(string provider, bool forceRefresh, CancellationToken ct)
     {
-        return provider.ToLowerInvariant() switch
+        return NormalizeProvider(provider) switch
         {
             "codex" => await RefreshCodexAsync(ct, forceRefresh),
             "gemini" => await RefreshGeminiAsync(ct, forceRefresh),
@@ -205,9 +232,9 @@ public sealed class RefreshAuthTokenActivity
         {
             expSeconds = DecodeJwtExpiry(accessToken);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            _logger.LogWarning(ex, "Could not decode Codex access_token JWT exp claim — refreshing unconditionally");
+            _logger.LogWarning("Could not decode Codex access_token JWT exp claim — refreshing unconditionally");
             expSeconds = 0;
         }
 

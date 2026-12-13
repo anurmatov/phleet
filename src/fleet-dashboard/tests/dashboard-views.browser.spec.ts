@@ -2870,3 +2870,57 @@ test('Comms journal separates primary stats from warnings and preserves disabled
   await expect(metrics).toHaveCount(0)
   await expect(journal).toContainText('unavailable: Http503')
 })
+
+for (const outcome of ['broadcast', 'publicationFailed'] as const) {
+  test(`provider re-login reports ${outcome} without asserting agent receipts`, async ({ page }) => {
+    let stage = 'paste'
+    let codeSubmitted = false
+    const endpoint = '/api/setup/providers/relogin'
+    const fleet = new FakeFleet()
+    await fleet.install(page)
+    await page.route(url => url.pathname.startsWith(endpoint), async route => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname
+      if (request.method() === 'POST') {
+        expect(request.headers()['x-fleet-request']).toBe('1')
+        if (path === endpoint) {
+          expect(request.postDataJSON()).toEqual({ provider: 'claude' })
+          await route.fulfill({ json: { id: 'attempt-test', stage: 'starting' } })
+        } else {
+          expect(request.postDataJSON()).toEqual({ code: 'synthetic-code' })
+          codeSubmitted = true
+          stage = 'saved'
+          await route.fulfill({ status: 204 })
+        }
+      } else if (request.method() === 'DELETE') {
+        await route.fulfill({ status: 204 })
+      } else {
+        await route.fulfill({ json: { id: 'attempt-test', stage, ...(stage === 'paste' ? { url: 'https://claude.com/oauth/authorize' } : {}) } })
+      }
+    })
+    await page.goto('/#credentials')
+    const card = page.locator('.cred-card', { hasText: 'Claude (Anthropic)' })
+    await card.getByRole('button', { name: 'Re-login' }).click()
+    const dialog = page.getByRole('dialog', { name: /Re-login to Claude/ })
+    await expect(dialog.getByRole('link', { name: 'Open provider sign-in' })).toHaveAttribute('rel', 'noopener noreferrer')
+    await dialog.getByLabel('Authorization code').fill('synthetic-code')
+    await dialog.getByRole('button', { name: 'Submit code' }).click()
+    await expect(dialog.getByRole('status')).toContainText('Credentials saved. Broadcasting update…')
+    expect(codeSubmitted).toBe(true)
+    await expect(dialog.getByLabel('Authorization code')).toHaveCount(0)
+
+    stage = outcome
+    if (outcome === 'publicationFailed') {
+      await expect(dialog.getByRole('status')).toContainText('update was not broadcast')
+      await expect(dialog.getByRole('button', { name: 'Check & sync' })).toBeVisible()
+    } else {
+      await expect(dialog.getByRole('status')).toContainText('Update broadcast')
+      await expect(dialog).not.toContainText('agents synced')
+    }
+    await dialog.getByRole('button', { name: 'Close' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(await page.evaluate(() =>
+      JSON.stringify(localStorage).includes('synthetic-code') || JSON.stringify(sessionStorage).includes('synthetic-code')
+    )).toBe(false)
+  })
+}

@@ -1,4 +1,7 @@
+using System.Text.Json;
 using Fleet.Orchestrator.Services;
+using Fleet.Orchestrator.Auth;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Fleet.Orchestrator.Endpoints;
 
@@ -33,6 +36,35 @@ public static class SetupEndpoints
         // heartbeats. Passive: it ages while no agent on the provider runs a turn.
         app.MapGet("/api/setup/providers/quota", (AgentRegistry registry) =>
             Results.Ok(registry.Quotas.Snapshot()));
+
+        app.MapPost("/api/setup/providers/relogin", async (HttpContext ctx, [FromServices] ProviderRelogin login,
+            [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
+        {
+            if (await ReloginSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
+            var request = await ReadReloginBodyAsync<ReloginStart>(ctx, ct);
+            if (request?.Provider is not ("claude" or "codex" or "gemini")) return Results.BadRequest();
+            return login.Start(session, request.Provider) is { } status
+                ? Results.Ok(status) : Results.Conflict(new { error = "relogin_unavailable_or_busy" });
+        });
+        app.MapGet("/api/setup/providers/relogin/{id}", async (string id, HttpContext ctx, [FromServices] ProviderRelogin login,
+            [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
+        {
+            if (await ReloginSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
+            return login.Status(session, id) is { } status ? Results.Ok(status) : Results.NotFound();
+        });
+        app.MapPost("/api/setup/providers/relogin/{id}/code", async (string id, HttpContext ctx, [FromServices] ProviderRelogin login,
+            [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
+        {
+            if (await ReloginSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
+            var request = await ReadReloginBodyAsync<ReloginCode>(ctx, ct);
+            return login.Submit(session, id, request?.Code) ? Results.NoContent() : Results.BadRequest();
+        });
+        app.MapDelete("/api/setup/providers/relogin/{id}", async (string id, HttpContext ctx, [FromServices] ProviderRelogin login,
+            [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
+        {
+            if (await ReloginSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
+            return login.Cancel(session, id) ? Results.NoContent() : Results.NotFound();
+        });
 
         app.MapPost("/api/setup/telegram/validate", async (
             HttpRequest request, SetupService setup, CancellationToken ct) =>
@@ -105,4 +137,39 @@ public static class SetupEndpoints
 
         return app;
     }
+
+    private sealed record ReloginStart(string Provider);
+    private sealed record ReloginCode(string Code);
+
+    private static async Task<T?> ReadReloginBodyAsync<T>(HttpContext ctx, CancellationToken ct) where T : class
+    {
+        // Bound body bytes before deserializing, even if an operator's browser is compromised.
+        if (!ctx.Request.HasJsonContentType() || ctx.Request.ContentLength > 8192) return null;
+        var buffer = new byte[8193];
+        try
+        {
+            var length = await ctx.Request.Body.ReadAtLeastAsync(buffer, buffer.Length, false, ct);
+            return length > 8192 ? null : JsonSerializer.Deserialize<T>(buffer.AsSpan(0, length), JsonSerializerOptions.Web);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested) { return null; }
+        finally { Array.Clear(buffer); }
+    }
+
+    private static async Task<string?> ReloginSessionAsync(HttpContext ctx, CallerAuthenticator auth, CancellationToken ct)
+    {
+        ctx.Response.Headers.CacheControl = "no-store";
+        if (!auth.IsRequired || !HttpMethods.IsGet(ctx.Request.Method)
+            && ctx.Request.Headers[OrchestratorAuth.RequestHeader] != "1") return null;
+        // Recheck this credential rather than trusting a cached session from FleetAccess.
+        try
+        {
+            var caller = await auth.ResolveAsync(ctx.Request.Headers.Authorization, ctx.Request.Headers.Cookie, ct, fresh: true);
+            return BrowserOwnerSession(caller);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested) { return null; }
+    }
+
+    internal static string? BrowserOwnerSession(CallerIdentity caller) =>
+        caller is { Kind: CallerKind.Browser, PrincipalId: UserRecord.OwnerId } ? caller.CredentialId : null;
+
 }

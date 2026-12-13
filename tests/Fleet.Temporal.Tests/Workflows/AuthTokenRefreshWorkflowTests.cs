@@ -20,6 +20,8 @@ public sealed class AuthTokenRefreshWorkflowTests
 
     public sealed class StubTokenActivities
     {
+        public long? Generation { get; init; }
+        public ConcurrentQueue<AgentTokenResult> Versioned { get; } = new();
         public string? FailProvider { get; init; }
         public string? FailBroadcastProvider { get; init; }
         public ConcurrentQueue<(string Provider, bool Force)> Checks { get; } = new();
@@ -32,9 +34,12 @@ public sealed class AuthTokenRefreshWorkflowTests
             if (provider == FailProvider)
                 throw new ApplicationFailureException($"refresh rejected (400): {{\"error\":\"invalid_grant\",\"token\":\"{Secret}\"}}", nonRetryable: true);
             return Task.FromResult(forceRefresh
-                ? new AgentTokenResult(true, provider, $"access-{provider}", $"refresh-{provider}", 1_900_000_000_000)
+                ? new AgentTokenResult(true, provider, $"access-{provider}", $"refresh-{provider}", 1_900_000_000_000, Generation: Generation)
                 : new AgentTokenResult(false, provider));
         }
+
+        [Activity("BroadcastVersioned")]
+        public void BroadcastVersioned(AgentTokenResult result) => Versioned.Enqueue(result);
 
         [Activity("Broadcast")]
         public Task BroadcastAsync(string provider, string accessToken, string refreshToken, long expiresAt,
@@ -86,4 +91,17 @@ public sealed class AuthTokenRefreshWorkflowTests
         Assert.DoesNotContain(Secret, result);
         Assert.Equal(["claude"], activities.Broadcasts.Select(b => b.Provider));
     }
+
+    [Fact]
+    public async Task VersionedBroadcastCarriesTheGenerationReturnedByRefresh()
+    {
+        var activities = new StubTokenActivities { Generation = 47 };
+        var result = await RunAsync(activities, new AuthTokenRefreshWorkflowInput(["codex"], ForceRefresh: true));
+        Assert.Equal("codex:refreshed and broadcast", result);
+        Assert.Empty(activities.Broadcasts);
+        var message = Assert.Single(activities.Versioned);
+        Assert.Equal(47L, message.Generation);
+        Assert.Equal("codex", message.Provider);
+    }
+
 }

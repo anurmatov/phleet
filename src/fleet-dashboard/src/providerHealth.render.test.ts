@@ -63,3 +63,31 @@ test('each provider card shows its state, a failed refresh, the sign-in command 
   assert.match(codex, />Check &amp; sync</)
   assert.doesNotMatch(gemini, /Check &amp; sync/)
 })
+
+// #726: rate-limit snapshots from agent heartbeats.
+const quotas = [
+  { provider: 'claude', status: 'warning', plan: null, observedAt: new Date(Date.now() - 120_000).toISOString(),
+    windows: [{ kind: 'five_hour', usedPercent: 85, resetsAt: null }] },
+  { provider: 'codex', status: 'limited', plan: 'plus', observedAt: new Date().toISOString(), windows: [] },
+]
+
+test('the status strip shows a limited or near-limit provider; a token problem still comes first', async () => {
+  const { ProviderStatusStrip: Strip } = await server.ssrLoadModule('/src/components/ProviderHealthBanner.tsx')
+  const html = renderToStaticMarkup(createElement(Strip, { status: status(), refresh: [], quotas }))
+  assert.match(html, /class="pill pill-warn" title="Claude: Near rate limit"/)
+  assert.match(html, /class="pill pill-danger" title="Codex: Rate limited"/)
+  const revokedFirst = renderToStaticMarkup(createElement(Strip, { status: status(), refresh: revoked, quotas }))
+  assert.match(revokedFirst, /title="Codex: Needs attention"/)
+})
+
+test('a provider card shows its rate limits with their age, and nothing without a snapshot', async () => {
+  const { default: Section } = await server.ssrLoadModule('/src/components/AiProvidersSection.tsx')
+  const html = renderToStaticMarkup(createElement(Section, { status: status(), refresh: [], quotas, onChanged: () => {} }))
+  const [claude, codex, gemini] = html.split('<div class="cred-card">').slice(1)
+  assert.match(claude, /Rate limits: <span class="pill pill-warn">Near rate limit<\/span> · <time dateTime="[^"]+">as of 2m ago<\/time>/)
+  assert.match(claude, /<meter[^>]*value="85"[^>]*aria-label="5-hour used"/)
+  assert.match(claude, /5-hour: 85% used/)
+  assert.match(codex, /Rate limits \(plus\): <span class="pill pill-danger">Rate limited<\/span>/)
+  // Gemini is not connected, and no snapshot is shown for it either way.
+  assert.doesNotMatch(gemini, /Rate limits/)
+})

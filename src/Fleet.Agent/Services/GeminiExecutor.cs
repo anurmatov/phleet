@@ -102,6 +102,10 @@ public sealed class GeminiExecutor : IAgentExecutor
     private string? _sessionId;
     private string? _lastSessionId;
     private string? _sessionOrigin;
+
+    // #726: limited after a turn failed on a quota error (RESOURCE_EXHAUSTED, 429), ok after a turn
+    // that succeeded. ACP reports no quota figures, so this is all there is.
+    private volatile ProviderQuota? _quota;
     private bool _newSessionLinePending;
     private long _processGeneration;
     private int _messageCount;
@@ -114,6 +118,9 @@ public sealed class GeminiExecutor : IAgentExecutor
     public bool IsProcessWarm => _process is not null && !_process.HasExited && _sessionId is not null && _messageCount > 0;
     public bool KeepsConversation => true;
     public string? SessionOrigin => _sessionOrigin;
+
+    /// <inheritdoc />
+    public ProviderQuota? Quota => _quota;
 
     public IReadOnlyCollection<BackgroundTaskInfo> GetActiveBackgroundTasks() =>
         Array.Empty<BackgroundTaskInfo>();
@@ -381,6 +388,8 @@ public sealed class GeminiExecutor : IAgentExecutor
                     RequestRestart();
                 }
                 turnError = $"Gemini ACP error ({ex.Code}): {ex.Message}";
+                if (ProviderQuotaReader.FromGeminiError(ex.Message, DateTimeOffset.UtcNow) is { } limited)
+                    _quota = limited;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -426,6 +435,8 @@ public sealed class GeminiExecutor : IAgentExecutor
             var usageObj = SumUsage(supersededUsage, resultObj?["usage"] as JsonObject);
             var finalText = (earlierAnswers.ToString() + segmentText).Trim();
             var isErrorResult = stopReason is not ("end_turn" or "max_tokens");
+            if (!isErrorResult)
+                _quota = ProviderQuotaReader.GeminiOk(DateTimeOffset.UtcNow);
 
             if (string.IsNullOrEmpty(finalText) && isErrorResult)
                 finalText = $"Gemini turn ended with stopReason '{stopReason}'.";

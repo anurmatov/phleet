@@ -2529,6 +2529,47 @@ test.describe('memory search on a 360px phone', () => {
   })
 })
 
+// #726: rate-limit snapshots agents reported. A limited or near-limit provider shows on the Agents
+// strip; Credentials shows each window, its reset and the snapshot's age; no snapshot shows nothing.
+test('provider quota: limited and warning states on the strip, windows and age on Credentials', async ({ page }) => {
+  const fleet = new FakeFleet()
+  const ok = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
+  fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
+    telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+    providers: { claude: ok, codex: ok, gemini: ok },
+  } }
+  fleet.refuse['GET /api/setup/providers/refresh'] = { status: 200, json: [] }
+  const now = Date.now()
+  const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString()
+  fleet.refuse['GET /api/setup/providers/quota'] = { status: 200, json: [
+    { provider: 'claude', status: 'warning', plan: null, observedAt: iso(-5 * 60_000), windows: [
+      { kind: 'five_hour', usedPercent: 91, resetsAt: iso(2 * 3600_000 + 10 * 60_000) },
+      { kind: 'seven_day', usedPercent: 40, resetsAt: null },
+    ] },
+    { provider: 'codex', status: 'limited', plan: 'plus', observedAt: iso(-60_000), windows: [
+      { kind: 'primary', usedPercent: 100, resetsAt: null },
+    ] },
+  ] }
+  await fleet.install(page)
+  await page.goto('/#agents')
+
+  const strip = page.getByRole('link', { name: /^AI provider status:/ })
+  await expect(strip).toHaveAccessibleName(/Claude: Near rate limit.*Codex: Rate limited.*Gemini: Healthy/)
+
+  await strip.click()
+  const claude = page.locator('.cred-card', { hasText: 'Claude (Anthropic)' })
+  await expect(claude).toContainText('Rate limits: Near rate limit')
+  await expect(claude).toContainText(/as of 5m ago/)
+  await expect(claude).toContainText(/5-hour: 91% used, resets in 2h (9|10)m/)
+  await expect(claude).toContainText('Weekly: 40% used')
+  await expect(claude.getByRole('meter', { name: '5-hour used' })).toHaveAttribute('value', '91')
+  const codex = page.locator('.cred-card', { hasText: 'Codex (OpenAI)' })
+  await expect(codex).toContainText('Rate limits (plus): Rate limited')
+  await expect(codex).toContainText('Primary: 100% used')
+  // No snapshot yet: the card says nothing about rate limits.
+  await expect(page.locator('.cred-card', { hasText: 'Gemini' })).not.toContainText('Rate limits')
+})
+
 // #700: provider token health stays current in an open dashboard. A scheduled refresh failure
 // raises the Agents warning and shows on Credentials, and a successful sync clears both, all
 // without a reload.

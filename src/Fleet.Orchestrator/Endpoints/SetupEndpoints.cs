@@ -29,6 +29,11 @@ public static class SetupEndpoints
             }
         });
 
+        // #726: each cloud provider's latest rate-limit snapshot, as agents reported it on their
+        // heartbeats. Passive: it ages while no agent on the provider runs a turn.
+        app.MapGet("/api/setup/providers/quota", (AgentRegistry registry) =>
+            Results.Ok(registry.Quotas.Snapshot()));
+
         app.MapPost("/api/setup/telegram/validate", async (
             HttpRequest request, SetupService setup, CancellationToken ct) =>
         {

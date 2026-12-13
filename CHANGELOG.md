@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Provider rate limits:** Agents report the subscription rate limits their Claude, Codex, and Gemini CLIs show during turns, with no extra polling. **Credentials** shows each limit window, its reset, and how old the reading is; the **Agents** provider strip flags a provider that is near or at its limit, and the Co-CTO sees the same in `system_health`.
+
 ## [0.1.0] - 2026-12-12
 
 - **Install and upgrade:** The standalone Go `phleet` CLI provides `init`, `up`, `down`, `upgrade`, `auth`, `open`, and `status`. `install.sh` verifies the release binary against its SHA-256 checksum. The CLI pulls versioned Linux amd64 and arm64 images from GHCR by default, with a local build option. To upgrade, install the target release's CLI first; it checks Qdrant compatibility and prepares images before stopping the stack.

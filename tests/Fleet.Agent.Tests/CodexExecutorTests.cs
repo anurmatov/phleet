@@ -33,7 +33,8 @@ public partial class CodexExecutorTests
         string? effort = null,
         string? codexOssBaseUrl = null,
         int? contextWindow = null,
-        string? harnessExtra = null)
+        string? harnessExtra = null,
+        bool readRateLimitsAtStart = false)
     {
         var agentOptions = Options.Create(new AgentOptions
         {
@@ -54,11 +55,12 @@ public partial class CodexExecutorTests
         });
         var promptBuilder = new PromptBuilder(agentOptions, NullLogger<PromptBuilder>.Instance);
         var resolvedLogger = logger ?? NullLogger<CodexExecutor>.Instance;
-        return processStarter is null && environmentReader is null
+        return processStarter is null && environmentReader is null && !readRateLimitsAtStart
             ? new CodexExecutor(agentOptions, telegramOptions, promptBuilder, resolvedLogger, adapterHost)
             : new CodexExecutor(
                 agentOptions, telegramOptions, promptBuilder, resolvedLogger,
-                processStarter ?? System.Diagnostics.Process.Start, environmentReader, adapterHost);
+                processStarter ?? System.Diagnostics.Process.Start, environmentReader, adapterHost,
+                readRateLimitsAtStart: readRateLimitsAtStart);
     }
 
     /// <summary>Captures log messages for assertion in tests.</summary>
@@ -1811,6 +1813,140 @@ public partial class CodexExecutorTests
     /// POSIX-only, like <see cref="StandInProcess"/>: the suite already hard-depends on
     /// <c>/bin/cat</c>, and a skipped provider test is an unmeasured provider reported as green.
     /// </remarks>
+    // ── #726: rate-limit snapshots ─────────────────────────────────────────────
+
+    private static JsonObject RateLimitsUpdated(JsonObject snapshot) =>
+        new() { ["method"] = "account/rateLimits/updated", ["params"] = new JsonObject { ["rateLimits"] = snapshot } };
+
+    private static JsonObject CodexSnapshot(int primaryUsed, string plan = "plus") => new()
+    {
+        ["limitId"] = "codex",
+        ["planType"] = plan,
+        ["primary"] = new JsonObject { ["usedPercent"] = primaryUsed, ["windowDurationMins"] = 300, ["resetsAt"] = 1_900_000_000L },
+        ["secondary"] = new JsonObject { ["usedPercent"] = 12, ["windowDurationMins"] = 10080, ["resetsAt"] = null },
+    };
+
+    [Fact]
+    public async Task RateLimitsUpdated_DuringATurn_BecomesTheQuota_BeforeAnyTurnFilter()
+    {
+        var executor = CreateExecutor();
+        var channel = Channel.CreateUnbounded<JsonObject>();
+        executor.SetNotificationChannelForTests(channel);
+        executor.SetThreadStateForTests("thread-1", "turn-1");
+        Assert.Null(executor.Quota);
+
+        await channel.Writer.WriteAsync(TurnStarted("turn-1"));
+        await channel.Writer.WriteAsync(RateLimitsUpdated(CodexSnapshot(85)));
+        await channel.Writer.WriteAsync(TurnCompleted("turn-1", "done"));
+        channel.Writer.TryComplete();
+        var progress = await CollectAsync(executor.StreamTurnForTests("turn-1"));
+
+        Assert.Equal("done", progress[^1].FinalResult);
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal(("codex", "warning", "plus"), (quota.Provider, quota.Status, quota.Plan));
+        Assert.Equal(["five_hour", "seven_day"], quota.Windows.Select(w => w.Kind));
+        Assert.Equal(85, quota.Windows[0].UsedPercent);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1_900_000_000L), quota.Windows[0].ResetsAt);
+        Assert.Null(quota.Windows[1].ResetsAt);
+    }
+
+    [Fact]
+    public async Task RateLimitsUpdated_OnAHostedModel_IsNotKept()
+    {
+        await using var adapter = await StartAdapterHostAsync();
+        var executor = CreateExecutor(model: "zai/glm-5.3", adapterHost: adapter);
+        var channel = Channel.CreateUnbounded<JsonObject>();
+        executor.SetNotificationChannelForTests(channel);
+        executor.SetThreadStateForTests("thread-1", "turn-1");
+
+        await channel.Writer.WriteAsync(RateLimitsUpdated(CodexSnapshot(50)));
+        await channel.Writer.WriteAsync(TurnCompleted("turn-1", "done"));
+        channel.Writer.TryComplete();
+        await CollectAsync(executor.StreamTurnForTests("turn-1"));
+
+        Assert.Null(executor.Quota);
+    }
+
+    [Fact]
+    public async Task Startup_ReadsRateLimitsOnce_BetweenInitializedAndThreadStart()
+    {
+        using var capture = new ThreadStartCapture();
+        using var workspace = new TempWorkspace();
+        var executor = CreateExecutor(
+            workDir: workspace.Path, environmentReader: _ => null, processStarter: capture.Start, readRateLimitsAtStart: true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var responder = Task.Run(async () =>
+        {
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject(), cts.Token);
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject
+            {
+                ["rateLimits"] = CodexSnapshot(10, plan: "pro"),
+                ["rateLimitsByLimitId"] = new JsonObject { ["codex"] = CodexSnapshot(100, plan: "pro") },
+            }, cts.Token);
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject { ["thread"] = SavedThread("thread-1") }, cts.Token);
+        }, cts.Token);
+
+        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+        await responder;
+
+        var frames = capture.ReadFrames();
+        Assert.Equal(["initialize", "initialized", "account/rateLimits/read", "thread/start"], frames.Select(f => f.Method));
+        Assert.True((bool?)frames[2].Params!["excludeResetCreditDetails"]);
+        // The multi-bucket view's codex bucket wins over the single-bucket view.
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal(("limited", "pro"), (quota.Status, quota.Plan));
+    }
+
+    [Fact]
+    public async Task Startup_ARateLimitReadThatFails_LeavesNoQuota_AndTheThreadStarts()
+    {
+        using var capture = new ThreadStartCapture();
+        using var workspace = new TempWorkspace();
+        var executor = CreateExecutor(
+            workDir: workspace.Path, environmentReader: _ => null, processStarter: capture.Start, readRateLimitsAtStart: true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var responder = Task.Run(async () =>
+        {
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject(), cts.Token);
+            await executor.WaitAndFailNextPendingRequestForTests(
+                new JsonObject { ["code"] = -32600L, ["message"] = "usage is not available for API key auth" }, cts.Token);
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject { ["thread"] = SavedThread("thread-1") }, cts.Token);
+        }, cts.Token);
+
+        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+        await responder;
+
+        Assert.Null(executor.Quota);
+        Assert.Equal("thread-1", executor.LastSessionId);
+        Assert.False(executor.RestartRequestedForTests);
+    }
+
+    [Fact]
+    public async Task Startup_OnAHostedModel_DoesNotReadRateLimits()
+    {
+        using var capture = new ThreadStartCapture();
+        using var workspace = new TempWorkspace();
+        await using var adapter = await StartAdapterHostAsync();
+        var executor = CreateExecutor(
+            model: "zai/glm-5.3", workDir: workspace.Path, environmentReader: _ => null,
+            processStarter: capture.Start, adapterHost: adapter, readRateLimitsAtStart: true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var responder = Task.Run(async () =>
+        {
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject(), cts.Token);
+            await executor.WaitAndCompleteNextPendingRequestForTests(
+                new JsonObject { ["thread"] = SavedThread("thread-1"), ["modelProvider"] = "phleet_zai" }, cts.Token);
+        }, cts.Token);
+
+        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+        await responder;
+
+        Assert.DoesNotContain(capture.ReadFrames(), f => f.Method == "account/rateLimits/read");
+    }
+
     private sealed class ThreadStartCapture : IDisposable
     {
         private const string ShellPath = "/bin/sh"; // hygiene-ok: OS stand-in binary, not provider data

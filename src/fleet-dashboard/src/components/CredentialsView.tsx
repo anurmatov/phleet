@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { apiFetch, apiGet, apiSend, errorMessage } from '../utils'
 import type { SetupStatus } from '../setupWizard'
 import type { ProviderRefreshOutcome } from '../providerHealth'
+import type { ProviderQuota } from '../providerQuota'
 import AiProvidersSection from './AiProvidersSection'
 import { ConnectGitHubModal, ConnectTelegramModal } from './SetupBanner'
 import type { RichTelegramStatus } from '../telegramSetup'
@@ -149,6 +150,7 @@ interface CredentialsViewProps {
   onSetupConnected: () => void
   setupStatus: SetupStatus | null
   providerRefresh: readonly ProviderRefreshOutcome[]
+  providerQuota?: readonly ProviderQuota[]
 }
 
 // ── Connection Cards ──────────────────────────────────────────────────────────
@@ -238,7 +240,7 @@ function MountModal({ fileId, fileName, onClose, onMounted }: MountModalProps) {
 
 // ── Main View ─────────────────────────────────────────────────────────────────
 
-export default function CredentialsView({ onSetupConnected, setupStatus, providerRefresh }: CredentialsViewProps) {
+export default function CredentialsView({ onSetupConnected, setupStatus, providerRefresh, providerQuota = [] }: CredentialsViewProps) {
   const [connections, setConnections] = useState<ConnectionsStatus | null>(null)
   const [configEntries, setConfigEntries] = useState<ConfigEntry[]>([])
   const [configLoading, setConfigLoading] = useState(true)
@@ -452,7 +454,7 @@ export default function CredentialsView({ onSetupConnected, setupStatus, provide
       <p className="view-page-intro">What the fleet signs in with, who is signed in to it, and what its agents are given.</p>
 
       {/* ── AI Providers ────────────────────────────────────────────────────── */}
-      <AiProvidersSection status={setupStatus} refresh={providerRefresh} onChanged={onSetupConnected} />
+      <AiProvidersSection status={setupStatus} refresh={providerRefresh} quotas={providerQuota} onChanged={onSetupConnected} />
 
       {/* ── Connections ─────────────────────────────────────────────────────── */}
       <section className="cred-section">

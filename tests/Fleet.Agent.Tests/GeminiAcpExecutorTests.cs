@@ -137,6 +137,9 @@ public sealed class GeminiAcpExecutorTests : IDisposable
                     if fail_prompt:
                         send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32001, "message": "synthetic prompt failure"}})
                         continue
+                    if text == "quota":
+                        send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": "429 RESOURCE_EXHAUSTED: You have exhausted your quota on this model. Your quota will reset after 2h5m."}})
+                        continue
                     send({"jsonrpc": "2.0", "method": "session/update", "params": {
                         "sessionId": sid,
                         "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Echo: "}}
@@ -239,6 +242,32 @@ public sealed class GeminiAcpExecutorTests : IDisposable
 
         Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(results[0].McpImages!).Bytes);
         Assert.Null(results[1].McpImages);
+    }
+
+    /// <summary>#726: a turn that fails on quota is limited until a later turn succeeds.</summary>
+    [Fact]
+    public async Task AQuotaErrorIsLimited_AndTheNextSuccessfulTurnClearsIt()
+    {
+        await using var executor = CreateExecutor();
+        Assert.Null(executor.Quota);
+
+        var before = DateTimeOffset.UtcNow;
+        var failed = new List<AgentProgress>();
+        await foreach (var ev in executor.ExecuteAsync("quota"))
+            failed.Add(ev);
+
+        Assert.True(Assert.Single(failed, e => e.FinalResult is not null).IsErrorResult);
+        var limited = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal(("gemini", "limited"), (limited.Provider, limited.Status));
+        var resetsAt = Assert.Single(limited.Windows).ResetsAt!.Value;
+        Assert.InRange(resetsAt, before.AddMinutes(125), DateTimeOffset.UtcNow.AddMinutes(125));
+
+        await foreach (var _ in executor.ExecuteAsync("hello again")) { }
+
+        var cleared = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal("ok", cleared.Status);
+        Assert.Empty(cleared.Windows);
+        Assert.True(cleared.ObservedAt >= limited.ObservedAt);
     }
 
     [Fact]

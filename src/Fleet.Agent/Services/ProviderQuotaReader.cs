@@ -1,0 +1,180 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Fleet.Shared;
+
+namespace Fleet.Agent.Services;
+
+/// <summary>
+/// Turns what each provider CLI already reports during a turn into a <see cref="ProviderQuota"/>
+/// (#726). Passive only: nothing here asks a provider for anything. Every field is optional, so a
+/// changed or partial payload gives a smaller snapshot, or none, and never an exception.
+/// </summary>
+internal static class ProviderQuotaReader
+{
+    /// <summary>A window at or above this share used makes a Codex snapshot a warning.</summary>
+    internal const double CodexWarningPercent = 80;
+
+    /// <summary>
+    /// A Codex <c>RateLimitSnapshot</c>, from <c>account/rateLimits/updated</c> or
+    /// <c>account/rateLimits/read</c> (protocols/codex-app-server-v2). Null when it names a bucket
+    /// other than <c>codex</c>, or carries no window and no reached limit.
+    /// </summary>
+    public static ProviderQuota? FromCodex(JsonObject? snapshot, DateTimeOffset observedAt)
+    {
+        if (snapshot is null)
+            return null;
+        if (StringOf(snapshot["limitId"]) is { } limitId && limitId != "codex")
+            return null;
+
+        var windows = new List<ProviderQuotaWindow>();
+        AddCodexWindow(windows, snapshot["primary"] as JsonObject, "primary");
+        AddCodexWindow(windows, snapshot["secondary"] as JsonObject, "secondary");
+        var reached = StringOf(snapshot["rateLimitReachedType"]) is not null;
+        if (windows.Count == 0 && !reached)
+            return null;
+
+        var status = reached || windows.Any(w => w.UsedPercent >= 100) ? ProviderQuota.Limited
+            : windows.Any(w => w.UsedPercent >= CodexWarningPercent) ? ProviderQuota.Warning
+            : ProviderQuota.Ok;
+        var plan = StringOf(snapshot["planType"]) is { } p && p != "unknown" ? p : null;
+        return new ProviderQuota(AgentProviders.Codex, status, plan, [.. windows], observedAt);
+    }
+
+    /// <summary>The <c>account/rateLimits/read</c> result: its <c>codex</c> bucket, else the single-bucket view.</summary>
+    public static ProviderQuota? FromCodexRead(JsonObject result, DateTimeOffset observedAt) =>
+        FromCodex(
+            (result["rateLimitsByLimitId"] as JsonObject)?["codex"] as JsonObject ?? result["rateLimits"] as JsonObject,
+            observedAt);
+
+    private static void AddCodexWindow(List<ProviderQuotaWindow> windows, JsonObject? window, string fallbackKind)
+    {
+        if (window is null || NumberOf(window["usedPercent"]) is not { } used)
+            return;
+        var kind = NumberOf(window["windowDurationMins"]) switch
+        {
+            300 => "five_hour",
+            10080 => "seven_day",
+            _ => fallbackKind,
+        };
+        windows.Add(new ProviderQuotaWindow(kind, Math.Clamp(used, 0, 100), UnixSeconds(NumberOf(window["resetsAt"]))));
+    }
+
+    /// <summary>
+    /// The <c>rate_limit_info</c> of a Claude Code stream-json <c>rate_limit_event</c>: an undocumented
+    /// message, so every field is optional. <c>status</c> is allowed, allowed_warning or rejected;
+    /// windows come from <c>unifiedWindows</c> when present, else from <c>rateLimitType</c>.
+    /// </summary>
+    public static ProviderQuota? FromClaude(JsonElement info, DateTimeOffset observedAt)
+    {
+        if (info.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var status = StringOf(info, "status") switch
+        {
+            "allowed_warning" => ProviderQuota.Warning,
+            "rejected" => ProviderQuota.Limited,
+            _ => ProviderQuota.Ok,
+        };
+
+        var windows = new List<ProviderQuotaWindow>();
+        if (info.TryGetProperty("unifiedWindows", out var unified) && unified.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var window in unified.EnumerateObject())
+            {
+                if (window.Value.ValueKind == JsonValueKind.Object)
+                    windows.Add(ClaudeWindow(window.Name, window.Value));
+            }
+        }
+
+        if (windows.Count == 0
+            && (info.TryGetProperty("rateLimitType", out _) || info.TryGetProperty("resetsAt", out _)
+                || info.TryGetProperty("utilization", out _)))
+        {
+            windows.Add(ClaudeWindow(StringOf(info, "rateLimitType") ?? "limit", info));
+        }
+
+        return new ProviderQuota(AgentProviders.Claude, status, null, [.. windows], observedAt);
+    }
+
+    private static ProviderQuotaWindow ClaudeWindow(string kind, JsonElement window) =>
+        new(kind, ClaudePercent(NumberOf(window, "utilization")), UnixSeconds(NumberOf(window, "resetsAt")));
+
+    /// <summary>
+    /// Claude Code reports utilization as a fraction of 1 (the rate-limit response headers); a value
+    /// above 1 is taken as a percentage already.
+    /// </summary>
+    private static double? ClaudePercent(double? utilization) => utilization switch
+    {
+        null => null,
+        <= 1 => Math.Clamp(utilization.Value * 100, 0, 100),
+        _ => Math.Min(utilization.Value, 100),
+    };
+
+    private static readonly Regex GeminiQuotaError = new(
+        @"RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED|\b429\b|exhausted your (?:quota|capacity)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex GeminiResetDelay = new(
+        @"(?:resets?\s+(?:after|in)|retry\s+(?:after|in))\s+(?<h>\d+h)?(?<m>\d+m(?!s))?(?<s>\d+(?:\.\d+)?s)?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+    /// <summary>
+    /// A failed Gemini turn's error text: <c>limited</c> when it is a quota or rate-limit error
+    /// (<c>RESOURCE_EXHAUSTED</c>, HTTP 429, "You have exhausted your quota on this model"), with the
+    /// reset time when the text gives one as a delay
+    /// ("resets after 2h5m", "retry in 30s"). Null for any other error.
+    /// </summary>
+    public static ProviderQuota? FromGeminiError(string? error, DateTimeOffset observedAt)
+    {
+        if (string.IsNullOrEmpty(error))
+            return null;
+        try
+        {
+            if (!GeminiQuotaError.IsMatch(error))
+                return null;
+            DateTimeOffset? resetsAt = null;
+            if (GeminiResetDelay.Match(error) is { Success: true } m && Delay(m) is { } delay)
+                resetsAt = observedAt + delay;
+            ProviderQuotaWindow[] windows = resetsAt is null ? [] : [new ProviderQuotaWindow("limit", null, resetsAt)];
+            return new ProviderQuota(AgentProviders.Gemini, ProviderQuota.Limited, null, windows, observedAt);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A Gemini turn that succeeded: not limited now, which clears an earlier <c>limited</c>.</summary>
+    public static ProviderQuota GeminiOk(DateTimeOffset observedAt) =>
+        new(AgentProviders.Gemini, ProviderQuota.Ok, null, [], observedAt);
+
+    private static TimeSpan? Delay(Match m)
+    {
+        double Part(string group, double unitSeconds) =>
+            m.Groups[group].Success
+                ? double.Parse(m.Groups[group].Value.TrimEnd('h', 'm', 's'), CultureInfo.InvariantCulture) * unitSeconds
+                : 0;
+
+        var seconds = Part("h", 3600) + Part("m", 60) + Part("s", 1);
+        return seconds > 0 ? TimeSpan.FromSeconds(seconds) : null;
+    }
+
+    private static DateTimeOffset? UnixSeconds(double? seconds) =>
+        seconds is { } s && s > 0 && s < 253402300799 ? DateTimeOffset.FromUnixTimeSeconds((long)s) : null;
+
+    private static string? StringOf(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<string>(out var s) && s.Length > 0 ? s : null;
+
+    // Read through the JSON text, so a number parsed from the wire and one built in code read alike.
+    private static double? NumberOf(JsonNode? node) =>
+        node is JsonValue value && value.GetValueKind() == JsonValueKind.Number
+        && double.TryParse(value.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : null;
+
+    private static string? StringOf(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s ? s : null;
+
+    private static double? NumberOf(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) ? d : null;
+}

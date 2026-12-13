@@ -1,0 +1,71 @@
+// Provider rate-limit snapshots (#726): what agents last saw of each cloud subscription's limits,
+// on the Credentials AI Providers cards and the Agents provider strip. Kept free of JSX and
+// `import.meta.env` so `node --test` can run it.
+
+/** One limit window (`GET /api/setup/providers/quota`). `usedPercent` is 0–100. */
+export interface ProviderQuotaWindow {
+  kind: string
+  usedPercent: number | null
+  resetsAt: string | null
+}
+
+/** A provider's latest snapshot, as an agent reported it on its heartbeat. */
+export interface ProviderQuota {
+  provider: string
+  status: 'ok' | 'warning' | 'limited' | string
+  plan: string | null
+  windows: ProviderQuotaWindow[]
+  observedAt: string
+}
+
+export function quotaOf(quotas: readonly ProviderQuota[], provider: string): ProviderQuota | null {
+  return quotas.find(q => q.provider === provider) ?? null
+}
+
+const WINDOW_LABELS: Record<string, string> = {
+  five_hour: '5-hour',
+  seven_day: 'Weekly',
+  seven_day_opus: 'Weekly (Opus)',
+  seven_day_sonnet: 'Weekly (Sonnet)',
+  primary: 'Primary',
+  secondary: 'Secondary',
+  limit: 'Limit',
+}
+
+export function windowLabel(kind: string): string {
+  return WINDOW_LABELS[kind] ?? kind.replace(/_/g, ' ')
+}
+
+/** A short span: 45s, 12m, 3h 5m, 2d 4h. */
+export function shortSpan(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h}h ${m % 60}m`
+  return `${Math.floor(h / 24)}d ${h % 24}h`
+}
+
+/** One window as text: "5-hour: 62% used, resets in 2h 5m". */
+export function windowText(w: ProviderQuotaWindow, now: number): string {
+  const parts: string[] = []
+  if (w.usedPercent !== null) parts.push(`${Math.round(w.usedPercent)}% used`)
+  if (w.resetsAt) {
+    const left = Date.parse(w.resetsAt) - now
+    parts.push(left > 0 ? `resets in ${shortSpan(left)}` : 'reset time passed')
+  }
+  return `${windowLabel(w.kind)}: ${parts.length > 0 ? parts.join(', ') : 'no figures'}`
+}
+
+/** How old the snapshot is. It ages while no agent on the provider runs a turn. */
+export function asOfText(q: ProviderQuota, now: number): string {
+  return `as of ${shortSpan(now - Date.parse(q.observedAt))} ago`
+}
+
+/** Only `warning` and `limited` need a word on the Agents strip; `ok` or no snapshot need none. */
+export function quotaAttention(q: ProviderQuota | null): { state: string; tone: string } | null {
+  if (q?.status === 'limited') return { state: 'Rate limited', tone: 'pill-danger' }
+  if (q?.status === 'warning') return { state: 'Near rate limit', tone: 'pill-warn' }
+  return null
+}

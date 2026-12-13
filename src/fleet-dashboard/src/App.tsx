@@ -477,7 +477,7 @@ export default function App() {
           <AgentsView
             banner={
               <>
-                <ProviderStatusStrip status={catalog.setupStatus} refresh={catalog.providerRefresh} />
+                <ProviderStatusStrip status={catalog.setupStatus} refresh={catalog.providerRefresh} quotas={catalog.providerQuota} />
                 <ProviderHealthBanner status={catalog.setupStatus} refresh={catalog.providerRefresh} />
                 <SetupBanner
                   status={catalog.setupStatus}
@@ -584,7 +584,7 @@ export default function App() {
 
         {activeView === 'credentials' && (
           <CredentialsView onSetupConnected={catalog.loadSetupStatus} setupStatus={catalog.setupStatus}
-            providerRefresh={catalog.providerRefresh} />
+            providerRefresh={catalog.providerRefresh} providerQuota={catalog.providerQuota} />
         )}
 
         {activeView === 'memory' && (

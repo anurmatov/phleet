@@ -108,6 +108,14 @@ public sealed class CodexExecutor : IAgentExecutor
     private volatile bool _turnHasFinalAnswerPhase;
     private readonly Func<ProcessStartInfo, Process?> _processStarter;
 
+    // #726: the latest rate-limit snapshot codex reported, and whether a new app-server is asked
+    // for one once at start. Only on codex's own (ChatGPT) provider: a hosted or local model has none.
+    private volatile ProviderQuota? _quota;
+    private readonly bool _readRateLimitsAtStart;
+    private static readonly TimeSpan RateLimitReadTimeout = TimeSpan.FromSeconds(3);
+    internal const string RateLimitsReadMethod = "account/rateLimits/read";
+    internal const string RateLimitsUpdatedMethod = "account/rateLimits/updated";
+
     private const string CodexBin = "codex";
     internal const string OssBaseUrlEnvVar = "CODEX_OSS_BASE_URL";
     private const string InitializedMethod = "initialized";
@@ -127,6 +135,11 @@ public sealed class CodexExecutor : IAgentExecutor
     public bool KeepsConversation => true;
 
     public string? SessionOrigin => _sessionOrigin;
+
+    /// <inheritdoc />
+    public ProviderQuota? Quota => _quota;
+
+    private bool OnCodexOwnProvider => _hostedProvider is null && _localModelProvider is null;
 
     /// <summary>
     /// Always returns empty for codex-provider agents. The codex app-server v2 protocol's
@@ -148,7 +161,8 @@ public sealed class CodexExecutor : IAgentExecutor
         HostedProviderAdapterHost? adapterHost = null,
         AgentHarness? harness = null,
         UsageReporter? usage = null)
-        : this(config, telegramConfig, promptBuilder, logger, Process.Start, adapterHost: adapterHost, harness: harness, usage: usage)
+        : this(config, telegramConfig, promptBuilder, logger, Process.Start, adapterHost: adapterHost, harness: harness, usage: usage,
+            readRateLimitsAtStart: true)
     {
     }
 
@@ -161,9 +175,11 @@ public sealed class CodexExecutor : IAgentExecutor
         Func<string, string?>? environmentReader = null,
         HostedProviderAdapterHost? adapterHost = null,
         AgentHarness? harness = null,
-        UsageReporter? usage = null)
+        UsageReporter? usage = null,
+        bool readRateLimitsAtStart = false)
     {
         _config = config.Value;
+        _readRateLimitsAtStart = readRateLimitsAtStart;
         _promptBuilder = promptBuilder;
         _logger = logger;
         _usage = usage;
@@ -986,6 +1002,9 @@ public sealed class CodexExecutor : IAgentExecutor
 
         await SendNotificationAsync(InitializedMethod, null, ct);
 
+        if (_readRateLimitsAtStart && OnCodexOwnProvider)
+            await ReadRateLimitsAsync(ct);
+
         var systemPromptPath = _promptBuilder.WriteSystemPromptFile();
         var baseInstructions = await File.ReadAllTextAsync(systemPromptPath, ct);
         var instructionsHash = ProviderSessionFile.HashInstructions(baseInstructions);
@@ -1371,6 +1390,7 @@ public sealed class CodexExecutor : IAgentExecutor
                 continue;
 
             ObserveLocalContext(method, @params);
+            ObserveRateLimits(method, @params);
 
             if (method == "thread/tokenUsage/updated")
             {
@@ -1488,6 +1508,43 @@ public sealed class CodexExecutor : IAgentExecutor
 
         if (Math.Max(_compactedNotices, _compactionItems) > seen)
             _logger.LogInformation("CodexExecutor: codex compacted the thread context");
+    }
+
+    /// <summary>
+    /// #726: keeps the snapshot of an <c>account/rateLimits/updated</c> notification. Both channel
+    /// readers call it before any turn filter: the notification names no turn.
+    /// </summary>
+    private void ObserveRateLimits(string method, JsonObject @params)
+    {
+        if (method == RateLimitsUpdatedMethod && OnCodexOwnProvider
+            && ProviderQuotaReader.FromCodex(@params["rateLimits"] as JsonObject, DateTimeOffset.UtcNow) is { } quota)
+            _quota = quota;
+    }
+
+    /// <summary>
+    /// #726: one <c>account/rateLimits/read</c> when a new app-server starts, so an idle agent has a
+    /// snapshot before its first turn. A usage read, not a model turn. Best effort and bounded: a
+    /// failure or a slow answer leaves the snapshot as it was and the start goes on.
+    /// </summary>
+    private async Task ReadRateLimitsAsync(CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(RateLimitReadTimeout);
+        try
+        {
+            var result = await SendRequestAsync(
+                RateLimitsReadMethod, new JsonObject { ["excludeResetCreditDetails"] = true }, timeout.Token);
+            if (ProviderQuotaReader.FromCodexRead(result, DateTimeOffset.UtcNow) is { } quota)
+                _quota = quota;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogDebug("CodexExecutor: {Method} did not answer within {Timeout}", RateLimitsReadMethod, RateLimitReadTimeout);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug("CodexExecutor: {Method} failed: {Error}", RateLimitsReadMethod, ex.Message);
+        }
     }
 
     private AgentProgress? MapNotification(string method, JsonObject @params, string turnId)
@@ -2015,6 +2072,7 @@ public sealed class CodexExecutor : IAgentExecutor
                     continue;
 
                 ObserveLocalContext(method, @params);
+                ObserveRateLimits(method, @params);
 
                 if (method == "thread/tokenUsage/updated")
                 {

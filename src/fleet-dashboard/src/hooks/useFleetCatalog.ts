@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import type { OutputStyleSummary, PromptSizeLimits, ScheduleSummary, SignalDef, WorkflowTypeInfo } from '../types'
 import type { SetupStatus } from '../setupWizard'
 import type { ProviderRefreshOutcome } from '../providerHealth'
+import type { ProviderQuota } from '../providerQuota'
 import { apiGet } from '../utils'
 
 export type { SetupStatus }
@@ -26,6 +27,8 @@ export interface FleetCatalog {
   loadSchedules: () => void
   setupStatus: SetupStatus | null
   providerRefresh: ProviderRefreshOutcome[]
+  /** #726: each provider's latest rate-limit snapshot; empty until an agent reports one. */
+  providerQuota: ProviderQuota[]
   loadSetupStatus: () => void
 }
 
@@ -40,6 +43,7 @@ export function useFleetCatalog(): FleetCatalog {
   const [schedulesLoaded, setSchedulesLoaded] = useState(false)
   const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null)
   const [providerRefresh, setProviderRefresh] = useState<ProviderRefreshOutcome[]>([])
+  const [providerQuota, setProviderQuota] = useState<ProviderQuota[]>([])
 
   // On failure the list stays empty and the select still offers "none", so a styled agent can
   // always be switched back off.
@@ -60,6 +64,8 @@ export function useFleetCatalog(): FleetCatalog {
   const loadSetupStatus = useCallback(() => {
     apiGet<SetupStatus>('/api/setup/status').then(setSetupStatus).catch(() => {})
     apiGet<ProviderRefreshOutcome[]>('/api/setup/providers/refresh').then(setProviderRefresh).catch(() => {})
+    // #726: each provider's latest rate-limit snapshot from agent heartbeats.
+    apiGet<ProviderQuota[]>('/api/setup/providers/quota').then(setProviderQuota).catch(() => {})
   }, [])
 
   useEffect(() => {
@@ -74,5 +80,6 @@ export function useFleetCatalog(): FleetCatalog {
   return {
     signalRegistry, workflowTypes, namespaces, outputStyles, loadOutputStyles, promptSizeLimits,
     schedules, schedulesLoading, schedulesLoaded, loadSchedules, setupStatus, loadSetupStatus, providerRefresh,
+    providerQuota,
   }
 }

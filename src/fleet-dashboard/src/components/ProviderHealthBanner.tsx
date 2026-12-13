@@ -1,5 +1,6 @@
 import type { SetupStatus } from '../setupWizard'
 import { attentionText, providerHealth, type ProviderRefreshOutcome } from '../providerHealth'
+import { quotaAttention, quotaOf, type ProviderQuota } from '../providerQuota'
 import Icon from './Icon'
 
 type Props = {
@@ -7,15 +8,21 @@ type Props = {
   refresh: readonly ProviderRefreshOutcome[]
 }
 
-export function ProviderStatusStrip({ status, refresh }: Props) {
+/**
+ * One pill per provider: its sign-in first, then (#726) a rate limit agents last hit or neared.
+ */
+export function ProviderStatusStrip({ status, refresh, quotas = [] }: Props & { quotas?: readonly ProviderQuota[] }) {
   if (!status) return null
-  const pills = providerHealth(status, refresh).map(p => ({
-    id: p.id,
-    name: p.label.split(' (')[0],
-    state: !p.connected ? 'Not connected' : p.needsAttention ? 'Needs attention' : 'Healthy',
-    tone: !p.connected ? '' : p.needsAttention ? 'pill-danger' : 'pill-ok',
-    symbol: !p.connected ? '–' : p.needsAttention ? '!' : '✓',
-  }))
+  const pills = providerHealth(status, refresh).map(p => {
+    const limit = p.connected && !p.needsAttention ? quotaAttention(quotaOf(quotas, p.id)) : null
+    return {
+      id: p.id,
+      name: p.label.split(' (')[0],
+      state: !p.connected ? 'Not connected' : p.needsAttention ? 'Needs attention' : limit ? limit.state : 'Healthy',
+      tone: !p.connected ? '' : p.needsAttention ? 'pill-danger' : limit ? limit.tone : 'pill-ok',
+      symbol: !p.connected ? '–' : p.needsAttention || limit ? '!' : '✓',
+    }
+  })
   return (
     <a className="provider-status-strip" href="#credentials"
       aria-label={`AI provider status: ${pills.map(p => `${p.name}: ${p.state}`).join(', ')}. Open Credentials.`}>

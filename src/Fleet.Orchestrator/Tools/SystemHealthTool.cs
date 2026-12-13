@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Text;
 using Fleet.Orchestrator.Services;
 using ModelContextProtocol.Server;
@@ -9,7 +10,7 @@ namespace Fleet.Orchestrator.Tools;
 public sealed class SystemHealthTool(AgentRegistry registry, IRabbitMqStatus rabbitMqStatus)
 {
     [McpServerTool(Name = "system_health")]
-    [Description("Get overall fleet health: agent counts by status, RabbitMQ connectivity, and a per-agent summary.")]
+    [Description("Get overall fleet health: agent counts by status, RabbitMQ connectivity, a per-agent summary, and each cloud provider's latest rate-limit status.")]
     public string GetSystemHealth()
     {
         var agents = registry.GetAll();
@@ -49,6 +50,45 @@ public sealed class SystemHealthTool(AgentRegistry registry, IRabbitMqStatus rab
             }
         }
 
+        var quotas = registry.Quotas.Snapshot();
+        if (quotas.Count > 0)
+        {
+            var now = DateTimeOffset.UtcNow;
+            sb.AppendLine();
+            sb.AppendLine("### Provider Quota");
+            foreach (var q in quotas)
+                sb.AppendLine(FormatQuota(q, now));
+        }
+
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// One provider's latest rate-limit snapshot (#726) as one line: status, each window's share
+    /// used and left and its reset, and the snapshot's age, which grows while no agent on it works.
+    /// </summary>
+    internal static string FormatQuota(ProviderQuota q, DateTimeOffset now)
+    {
+        var plan = q.Plan is null ? "" : $" ({q.Plan})";
+        var windows = q.Windows.Select(w =>
+        {
+            var text = w.Kind;
+            if (w.UsedPercent is { } used)
+                text += string.Create(CultureInfo.InvariantCulture, $" {used:0}% used ({100 - used:0}% left)");
+            if (w.ResetsAt is { } resets)
+                text += resets > now ? $", resets in {Span(resets - now)}" : ", reset time passed";
+            return text;
+        }).ToList();
+        var detail = windows.Count > 0 ? " — " + string.Join("; ", windows) : "";
+        return $"- **{q.Provider}**{plan}: {q.Status}{detail} (as of {Span(now - q.ObservedAt)} ago)";
+    }
+
+    private static string Span(TimeSpan t)
+    {
+        if (t < TimeSpan.Zero) t = TimeSpan.Zero;
+        return t.TotalDays >= 1 ? $"{(int)t.TotalDays}d{t.Hours}h"
+            : t.TotalHours >= 1 ? $"{(int)t.TotalHours}h{t.Minutes}m"
+            : t.TotalMinutes >= 1 ? $"{(int)t.TotalMinutes}m"
+            : $"{(int)t.TotalSeconds}s";
     }
 }

@@ -1574,6 +1574,30 @@ test.describe('chat on a phone', () => {
 
 // ── Usage ───────────────────────────────────────────────────────────────────────────────────────
 
+for (const usageEnabled of [undefined, false, true]) {
+  test(`Usage navigation follows setup status (${usageEnabled}) without blocking direct access`, async ({ page }) => {
+    const setupLoaded = page.waitForResponse(r => new URL(r.url()).pathname === '/api/setup/status')
+    await open(page, 'agents', fleet => {
+      fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
+        telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true }, usageEnabled,
+      } }
+      fleet.refuse['GET /api/usage'] = { status: 503, json: { error: 'usage_disabled' } }
+    })
+    await (await setupLoaded).finished()
+    const nav = page.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: 'Usage' })
+    if (usageEnabled) {
+      await expect(nav).toBeVisible()
+      await nav.click()
+      await expect(page).toHaveURL(/#usage$/)
+    } else {
+      await expect(nav).toHaveCount(0)
+      await page.goto('/#usage')
+      await expect(page.getByText('Usage collection is off on this deployment.')).toBeVisible()
+      await expect(nav).toHaveCount(0)
+    }
+  })
+}
+
 type UsageAnswer = { status: number; json: unknown; delayMs?: number }
 
 const usageGroup = (agent: string, over: Record<string, unknown> = {}) => ({
@@ -1597,6 +1621,9 @@ const usageAnswer = (groups: unknown[], over: Record<string, unknown> = {}): Usa
 /** Opens #usage with `/api/usage` answered by `respond`, called with each request's query and its number. */
 async function openUsage(page: Page, respond: (query: URLSearchParams, n: number) => UsageAnswer) {
   const fleet = new FakeFleet()
+  fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
+    telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true }, usageEnabled: true,
+  } }
   await fleet.install(page)
   const requests: URLSearchParams[] = []
   await page.route(url => url.pathname === '/api/usage', async route => {

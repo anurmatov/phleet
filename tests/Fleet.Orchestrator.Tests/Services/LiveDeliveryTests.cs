@@ -214,7 +214,7 @@ public sealed class LiveDeliveryTests : IAsyncLifetime
         builder.Services.AddSingleton(Publisher());
         builder.Services.AddSingleton(sp => new SetupService(
             _config, null!, null!, sp.GetRequiredService<IServiceScopeFactory>(), NullLogger<SetupService>.Instance,
-            new EnvFileCredentialsReader(_config, NullLogger<EnvFileCredentialsReader>.Instance)));
+            new EnvFileCredentialsReader(_config, NullLogger<EnvFileCredentialsReader>.Instance), new UsageReadiness(_config)));
         builder.Services.AddAgentWrites();
         var app = builder.Build();
         app.MapAgentConfigEndpoints();

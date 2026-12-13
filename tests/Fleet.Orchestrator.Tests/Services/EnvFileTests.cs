@@ -135,7 +135,7 @@ public class EnvFileTests : IDisposable
             scopes, docker, config, new JournalTokenService(config), NullLogger<ContainerProvisioningService>.Instance);
         var setup = new SetupService(
             config, docker, provisioning, scopes, NullLogger<SetupService>.Instance,
-            new EnvFileCredentialsReader(config, NullLogger<EnvFileCredentialsReader>.Instance));
+            new EnvFileCredentialsReader(config, NullLogger<EnvFileCredentialsReader>.Instance), new UsageReadiness(config));
         var configService = new ConfigService(
             config, Microsoft.Extensions.Options.Options.Create(new RabbitMqOptions { Host = "", Exchange = "" }),
             scopes, NullLogger<ConfigService>.Instance);

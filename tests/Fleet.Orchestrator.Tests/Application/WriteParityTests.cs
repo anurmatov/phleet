@@ -94,6 +94,7 @@ public sealed class WriteParityTests : IAsyncLifetime
         services.AddSingleton(new PromptSizePolicy(10_000, 10_000, NullLogger.Instance));
         services.AddAgentWrites();
         services.AddFleetSignIn(durable: false);
+        services.AddSingleton<UsageReadiness>();
         services.AddSingleton<SetupService>();
 
         _app = builder.Build();

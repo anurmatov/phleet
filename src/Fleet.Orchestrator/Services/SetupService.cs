@@ -36,6 +36,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
     private readonly ILogger<SetupService> _logger;
     private readonly ICredentialsReader _credentialsReader;
     private readonly JournalTokenService _journalTokens;
+    private readonly UsageReadiness _usageReadiness;
 
     public SetupService(
         IConfiguration config,
@@ -43,13 +44,15 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         ContainerProvisioningService provisioning,
         IServiceScopeFactory scopeFactory,
         ILogger<SetupService> logger,
-        ICredentialsReader credentialsReader)
+        ICredentialsReader credentialsReader,
+        UsageReadiness usageReadiness)
     {
         _config = config;
         _docker = docker;
         _scopeFactory = scopeFactory;
         _logger = logger;
         _credentialsReader = credentialsReader;
+        _usageReadiness = usageReadiness;
         var provisioningOpts = ProvisioningOptions.From(config);
         _envFilePath = provisioningOpts.EnvFilePath;
         _baseDir = string.IsNullOrWhiteSpace(provisioningOpts.BaseDir)
@@ -69,12 +72,12 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         try { env = LoadEnvFile(_envFilePath); }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not read .env at {Path} — returning all-false status", _envFilePath);
+            _logger.LogWarning(ex, "Could not read .env at {Path} — returning unconfigured integrations", _envFilePath);
             return new SetupStatusDto(
                 new TelegramStatusDto(false, false),
                 new GitHubStatusDto(false),
                 chatAvailable,
-                providers);
+                providers, _usageReadiness.Enabled);
         }
 
         var telegramConfigured =
@@ -93,7 +96,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
             new TelegramStatusDto(telegramConfigured, groupEnabled),
             new GitHubStatusDto(githubConfigured),
             chatAvailable,
-            providers);
+            providers, _usageReadiness.Enabled);
     }
 
     /// <summary>
@@ -537,7 +540,8 @@ public sealed record SetupStatusDto(
     TelegramStatusDto Telegram,
     GitHubStatusDto GitHub,
     bool ChatAvailable = false,
-    ProvidersStatusDto? Providers = null);
+    ProvidersStatusDto? Providers = null,
+    bool UsageEnabled = false);
 public sealed record TelegramStatusDto(bool Configured, bool GroupChatEnabled);
 public sealed record GitHubStatusDto(bool Configured);
 public sealed record ProvidersStatusDto(

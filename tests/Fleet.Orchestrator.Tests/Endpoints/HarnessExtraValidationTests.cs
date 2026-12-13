@@ -56,7 +56,7 @@ public sealed class HarnessExtraValidationTests : IAsyncLifetime
             Options.Create(new RabbitMqOptions()), NullLogger<AgentConfigPublisherService>.Instance));
         builder.Services.AddSingleton(sp => new SetupService(
             config, null!, null!, sp.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<SetupService>.Instance, null!));
+            NullLogger<SetupService>.Instance, null!, new UsageReadiness(config)));
 
         builder.Services.AddAgentWrites();
         _app = builder.Build();

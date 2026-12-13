@@ -9,7 +9,8 @@ and Chat tabs use the one device credential it produces ([sign-in](sign-in.md)).
 The app connects only to an `https://` address and refuses a plain `http://` one. The phone needs an
 HTTPS address for the dashboard, which listens on port 3700 (or `FLEET_DASHBOARD_PORT`). Pick one:
 
-**Private: Tailscale HTTPS (recommended).** Nothing is exposed to the internet and no port is opened.
+**Private: Tailscale HTTPS (recommended).** The phone reaches the dashboard over your tailnet, with no
+port forwarded to the internet.
 
 1. Install [Tailscale](https://tailscale.com/download) on the Phleet host and on the phone, signed
    in to the same tailnet.
@@ -18,18 +19,38 @@ HTTPS address for the dashboard, which listens on port 3700 (or `FLEET_DASHBOARD
    `https://<host>.<tailnet>.ts.net`, with a certificate Tailscale issues and renews.
 4. Enter that address as the phone's address in **Connect a phone**. The phone reaches it over Wi-Fi
    and cellular whenever Tailscale is on.
+5. Close the plain HTTP port. `tailscale serve` adds a route; it does not close port 3700, which Docker
+   publishes on every network interface of the host. From another device on your network, check that
+   `curl -m 5 http://<host-address>:3700/` does not connect. If it does, block port 3700 at your
+   router or cloud firewall, or on a Linux host in Docker's `DOCKER-USER` chain (host firewalls such as
+   `ufw` do not filter ports Docker publishes):
+
+   ```bash
+   sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 3700 --ctdir ORIGINAL -j DROP
+   ```
+
+   This drops only connections from other machines: `tailscale serve` reaches the dashboard through
+   `127.0.0.1` and keeps working. Make the rule persistent with your distribution's iptables tooling.
 
 **Public HTTPS.** Use this only if phones must connect without Tailscale.
 
-- A reverse proxy with its own certificate, forwarding to `http://127.0.0.1:3700`. With Caddy:
-  `phleet.example.com { reverse_proxy 127.0.0.1:3700 }`. The proxy must pass WebSocket upgrades:
-  Caddy does by default; nginx needs the `Upgrade` and `Connection` headers.
+- A reverse proxy with its own certificate, forwarding to `http://127.0.0.1:3700`. With Caddy, a
+  `Caddyfile` of:
+
+  ```text
+  phleet.example.com {
+      reverse_proxy 127.0.0.1:3700
+  }
+  ```
+
+  The proxy must pass WebSocket upgrades: Caddy does by default; nginx needs the `Upgrade` and
+  `Connection` headers.
 - Cloudflare Tunnel to `http://localhost:3700`, preferably behind Cloudflare Access. Create an Access
   service token and paste its client ID and secret in **Connect a phone**. The code carries them as
   `accessClientId` and `accessClientSecret`.
 
-A public address puts the sign-in page on the internet. Every request still needs a browser or
-device credential ([sign-in](sign-in.md)).
+A public address puts the sign-in page on the internet. The sign-in page and health checks answer
+anyone; everything else needs a browser or device credential ([sign-in](sign-in.md)).
 
 ## What the code is
 

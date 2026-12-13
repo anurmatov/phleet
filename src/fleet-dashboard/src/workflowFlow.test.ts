@@ -672,9 +672,63 @@ test('#8 activity results are tied to their own scheduled event, and a failed ru
   assert.equal(failedRun.byNodeId.get(idB)?.status, 'completed')
   assert.equal(failedRun.counts.completed, 1)
 
-  // On a completed run every awaited activity finished.
+  // A completed run proves nothing about an activity whose result was never matched.
   const completedRun = computeExecutionOverlay(root, { ...RUN, status: 'Completed' }, scheduled)
-  assert.equal(completedRun.byNodeId.get(idA)?.status, 'completed')
+  assert.notEqual(completedRun.byNodeId.get(idA)?.status, 'completed')
+})
+
+test('#8b on a completed run only a matched completion is success: an ignored failure stays unknown', () => {
+  const root = ensureIds({
+    type: 'sequence',
+    steps: [{
+      type: 'parallel',
+      steps: [
+        { type: 'delegate', name: 'A', target: 'agent1', instruction: 'a', ignoreFailure: true },
+        { type: 'delegate', name: 'B', target: 'agent1', instruction: 'b' },
+      ],
+    }],
+  })
+  const idA = root.steps![0].steps![0]._id!
+  const idB = root.steps![0].steps![1]._id!
+  // A fails first (ignored; a failure carries no input, so with two candidates it is unattributed),
+  // then B completes and the run completes.
+  const overlay = computeExecutionOverlay(root, { ...RUN, status: 'Completed', closeTime: '2026-12-13T10:05:00Z' }, [
+    ev({ eventId: 5, eventType: 'ActivityScheduled', activityType: 'DelegateToAgent', agent: 'agent1', inputSummary: delegateInput('agent1', 'A') }),
+    ev({ eventId: 6, eventType: 'ActivityScheduled', activityType: 'DelegateToAgent', agent: 'agent1', inputSummary: delegateInput('agent1', 'B') }),
+    ev({ eventId: 7, eventType: 'ActivityFailed', activityType: 'DelegateToAgent', agent: 'agent1', failureMessage: 'boom' }),
+    ev({ eventId: 8, eventType: 'ActivityCompleted', activityType: 'DelegateToAgent', agent: 'agent1', inputSummary: delegateInput('agent1', 'B') }),
+    ev({ eventId: 9, eventType: 'WorkflowCompleted' }),
+  ])
+  assert.notEqual(overlay.byNodeId.get(idA)?.status, 'completed')
+  assert.equal(overlay.byNodeId.get(idB)?.status, 'completed')
+  assert.equal(overlay.counts.completed, 1)
+})
+
+test('#11 set_attribute rows that are not objects are refused inline, never drawn', () => {
+  for (const attributes of [[null], [1], ['a'], [{ value: 'x' }], 'text', 7]) {
+    let errs: ReturnType<typeof validateDefinitionJson> = []
+    const json = JSON.stringify({ type: 'sequence', steps: [{ type: 'set_attribute', attributes }] })
+    assert.doesNotThrow(() => { errs = validateDefinitionJson(json) })
+    const hit = errs.find(e => e.pathStr === 'root.steps[0]' && e.message === '"attributes" must be an object of names and values')
+    assert.ok(hit, `expected an attributes error for ${JSON.stringify(attributes)}, got ${JSON.stringify(errs)}`)
+    assert.equal(hit.structural, true, 'a structural error keeps the draft off the canvas')
+  }
+  // The engine's object form and a legacy draft's rows still validate.
+  for (const attributes of [{ Phase: 'review' }, [{ name: 'Phase', value: 'review' }]]) {
+    const errs = validateDefinitionJson(JSON.stringify({ type: 'sequence', steps: [{ type: 'set_attribute', attributes }] }))
+    assert.deepEqual(errs.filter(e => e.structural), [])
+  }
+})
+
+test('#12 a null signal payload is an absent one: its first entry is added and saved', () => {
+  assert.deepEqual(payloadToKvRows(null as unknown as undefined), [])
+  assert.deepEqual(kvRowsToPayload([{ key: 'decision', value: 'approved' }], null), { decision: 'approved' })
+  assert.equal(kvRowsToPayload([], null), undefined)
+
+  // As a definition loaded from JSON carries it.
+  const root = ensureIds(JSON.parse('{"type":"sequence","steps":[{"type":"signal_workflow","workflowId":"w","signalName":"s","payload":null}]}'))
+  const updated = updateStepAtPath(root, [0], s => ({ ...s, payload: kvRowsToPayload([{ key: 'decision', value: 'approved' }], s.payload) }))
+  assert.deepEqual(JSON.parse(serializeStep(updated)).steps[0].payload, { decision: 'approved' })
 })
 
 test('#9 a received signal marks only the wait known to consume it', () => {

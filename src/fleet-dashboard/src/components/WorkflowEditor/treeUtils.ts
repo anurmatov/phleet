@@ -375,7 +375,8 @@ export function recordToKvRows(
 ): Array<{ key: string; value: string }> {
   if (!input) return []
   if (Array.isArray(input)) {
-    return input.map(item => ({ key: item.name, value: item.value }))
+    return input.filter(item => item !== null && typeof item === 'object')
+      .map(item => ({ key: item.name, value: item.value }))
   }
   return Object.entries(input).map(([key, value]) => ({ key, value: String(value ?? '') }))
 }
@@ -403,12 +404,13 @@ export function payloadToKvRows(payload: Record<string, unknown> | undefined): A
  */
 export function kvRowsToPayload(
   rows: Array<{ key: string; value: string }>,
-  current: Record<string, unknown> | undefined,
+  current: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> | undefined {
   const out: Record<string, unknown> = {}
   for (const r of rows) {
     if (r.key.trim() === '') continue
-    const untouched = current !== undefined
+    // A null payload is an absent one.
+    const untouched = current != null
       && Object.prototype.hasOwnProperty.call(current, r.key)
       && payloadValueText(current[r.key]) === r.value
     out[r.key] = untouched ? current![r.key] : r.value

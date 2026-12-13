@@ -171,11 +171,12 @@ function pairActivityEvents(chronological: WorkflowEvent[], wfStatus: string): P
     }
   }
 
-  // Still open: running on a live run. A run that completed had every awaited activity finish; on a
-  // failed, cancelled or terminated run the outcome is unknown, never inferred as completed.
+  // Still open: running on a live run. On a closed run its outcome is unknown: only a matched
+  // completion is success, since a completed run may have ignored a failure the history could not
+  // attribute (e.g. a parallel delegate with ignoreFailure).
   const status = wfStatus.toLowerCase()
   for (const a of open.values()) {
-    a.status = status === 'running' ? 'running' : status === 'completed' ? 'completed' : 'unknown'
+    a.status = status === 'running' ? 'running' : 'unknown'
   }
 
   return paired

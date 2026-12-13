@@ -175,7 +175,8 @@ public sealed class GeminiAcpExecutorTests : IDisposable
         bool failPrompt = false,
         string? toolName = "run_command",
         string? usageJson = null,
-        int usageExit = 0)
+        int usageExit = 0,
+        double usageDelaySeconds = 0)
     {
         var opts = Options.Create(new AgentOptions
         {
@@ -190,7 +191,7 @@ public sealed class GeminiAcpExecutorTests : IDisposable
         Process? Starter(ProcessStartInfo original)
         {
             if (original.ArgumentList.FirstOrDefault() == "-p")
-                return StartUsageProbe(original, usageJson ?? "", usageExit);
+                return StartUsageProbe(original, usageJson ?? "", usageExit, usageDelaySeconds);
 
             Assert.Equal("agy", original.FileName);
             Assert.Equal(["acp", "--dangerously-skip-permissions"], original.ArgumentList);
@@ -232,7 +233,7 @@ public sealed class GeminiAcpExecutorTests : IDisposable
     private readonly System.Collections.Concurrent.ConcurrentQueue<string[]> _usageProbes = new();
 
     /// <summary>A stand-in for <c>agy -p "/usage"</c>: prints <paramref name="output"/>, exits with <paramref name="exitCode"/>.</summary>
-    private Process? StartUsageProbe(ProcessStartInfo original, string output, int exitCode)
+    private Process? StartUsageProbe(ProcessStartInfo original, string output, int exitCode, double delaySeconds = 0)
     {
         Assert.Equal("agy", original.FileName);
         Assert.False(original.Environment.ContainsKey("GEMINI_API_KEY"));
@@ -247,7 +248,8 @@ public sealed class GeminiAcpExecutorTests : IDisposable
             CreateNoWindow = true,
         };
         psi.ArgumentList.Add("-c");
-        psi.ArgumentList.Add("import os, sys; sys.stdout.write(os.environ['FAKE_USAGE']); sys.exit(int(os.environ['FAKE_USAGE_EXIT']))");
+        psi.ArgumentList.Add("import os, sys, time; time.sleep(float(os.environ['FAKE_USAGE_DELAY'])); sys.stdout.write(os.environ['FAKE_USAGE']); sys.exit(int(os.environ['FAKE_USAGE_EXIT']))");
+        psi.Environment["FAKE_USAGE_DELAY"] = delaySeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         psi.Environment["FAKE_USAGE"] = output;
         psi.Environment["FAKE_USAGE_EXIT"] = exitCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return Process.Start(psi);
@@ -307,6 +309,23 @@ public sealed class GeminiAcpExecutorTests : IDisposable
         Assert.Equal("limited", executor.Quota!.Status);
 
         await RunAsync(executor, "hello again");
+        Assert.Equal("ok", executor.Quota!.Status);
+    }
+
+    [Fact]
+    public async Task UsageProbe_StartedBeforeATurnClearedALimit_CannotBringTheLimitBack()
+    {
+        // The start-up probe is slow and will say limited; it is still running when the quota error
+        // arrives and when the next turn succeeds and clears the limit.
+        await using var executor = CreateExecutor(usageJson: UsageJson(0, 0.5), usageDelaySeconds: 3);
+        await RunAsync(executor, "quota");
+        Assert.Equal("limited", executor.Quota!.Status);
+        await RunAsync(executor, "hello again");
+        Assert.Equal("ok", executor.Quota!.Status);
+
+        await ProbeDoneAsync(executor);
+
+        Assert.Single(_usageProbes);
         Assert.Equal("ok", executor.Quota!.Status);
     }
 

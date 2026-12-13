@@ -267,6 +267,20 @@ public sealed class ProviderQuotaReaderTests
     public void GeminiUsage_StatusFollowsTheLowestRemainingFraction(string buckets, string status) =>
         Assert.Equal(status, ProviderQuotaReader.FromGeminiUsage(Usage(buckets), Now)!.Status);
 
+    [Fact]
+    public void GeminiUsage_ARemainingFractionThatIsNotANumber_IsSkipped_NotReadAsNoneLeft()
+    {
+        Assert.Null(ProviderQuotaReader.FromGeminiUsage(Usage("""{"window":"5h","remaining_fraction":"unavailable"}"""), Now));
+
+        var quota = ProviderQuotaReader.FromGeminiUsage(Usage("""
+            {"window":"5h","remaining_fraction":"unavailable"},
+            {"window":"weekly","remaining_fraction":null},
+            {"window":"weekly","remaining_fraction":0.5}
+            """), Now)!;
+        Assert.Equal("ok", quota.Status);
+        Assert.Equal([("seven_day", 50.0)], quota.Windows.Select(w => (w.Kind, w.UsedPercent!.Value)));
+    }
+
     [Theory]
     [InlineData("not json")]
     [InlineData("")]

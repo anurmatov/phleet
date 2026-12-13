@@ -194,7 +194,8 @@ internal static class ProviderQuotaReader
     /// (Claude and GPT models) are not Gemini's quota. Null for anything else, malformed or empty.
     /// </summary>
     /// <remarks>
-    /// agy writes <c>remaining_fraction</c> with <c>omitempty</c>, so a bucket without it has none left.
+    /// agy writes <c>remaining_fraction</c> with <c>omitempty</c>, so a bucket without it has none left;
+    /// a bucket whose <c>remaining_fraction</c> is there but not a number is skipped.
     /// </remarks>
     public static ProviderQuota? FromGeminiUsage(string? json, DateTimeOffset observedAt)
     {
@@ -215,7 +216,14 @@ internal static class ProviderQuotaReader
         {
             if (StringOf(bucket["window"]) is not { } window)
                 continue;
-            var remaining = Math.Clamp(NumberOf(bucket["remaining_fraction"]) ?? 0, 0, 1);
+            // Omitted means none left (omitempty); present but not a number says nothing.
+            double remaining;
+            if (!bucket.ContainsKey("remaining_fraction"))
+                remaining = 0;
+            else if (NumberOf(bucket["remaining_fraction"]) is { } fraction)
+                remaining = Math.Clamp(fraction, 0, 1);
+            else
+                continue;
             lowest = Math.Min(lowest, remaining);
             var kind = window.ToLowerInvariant() switch
             {

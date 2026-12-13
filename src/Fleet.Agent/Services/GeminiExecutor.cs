@@ -115,6 +115,7 @@ public sealed class GeminiExecutor : IAgentExecutor
     private readonly bool _probeUsage;
     private readonly object _quotaLock = new();
     private bool _limitedByError;                                   // under _quotaLock
+    private long _quotaEpoch;                                       // under _quotaLock; a turn clearing a limit bumps it
     private bool _probeRunning;                                     // under _quotaLock
     private DateTimeOffset _lastProbeAt = DateTimeOffset.MinValue;  // under _quotaLock
     internal Task? QuotaProbeForTests { get; private set; }
@@ -463,6 +464,9 @@ public sealed class GeminiExecutor : IAgentExecutor
                     // Clears a limit a failed turn reported; the windows a probe read stay.
                     if (_quota is null || _limitedByError)
                         _quota = ProviderQuotaReader.GeminiOk(DateTimeOffset.UtcNow);
+                    // A probe started before this cleared a limit must not bring it back.
+                    if (_limitedByError)
+                        _quotaEpoch++;
                     _limitedByError = false;
                 }
                 StartQuotaProbe(force: false);
@@ -917,17 +921,19 @@ public sealed class GeminiExecutor : IAgentExecutor
         if (!_probeUsage)
             return;
         var now = DateTimeOffset.UtcNow;
+        long epoch;
         lock (_quotaLock)
         {
             if (_probeRunning || (!force && now - _lastProbeAt < QuotaProbeInterval))
                 return;
             _probeRunning = true;
             _lastProbeAt = now;
+            epoch = _quotaEpoch;
         }
-        QuotaProbeForTests = Task.Run(RunQuotaProbeAsync);
+        QuotaProbeForTests = Task.Run(() => RunQuotaProbeAsync(epoch));
     }
 
-    private async Task RunQuotaProbeAsync()
+    private async Task RunQuotaProbeAsync(long epoch)
     {
         try
         {
@@ -935,7 +941,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             {
                 lock (_quotaLock)
                 {
-                    if (!_limitedByError || quota.Status == ProviderQuota.Limited)
+                    if (epoch == _quotaEpoch && (!_limitedByError || quota.Status == ProviderQuota.Limited))
                         _quota = quota;
                 }
             }

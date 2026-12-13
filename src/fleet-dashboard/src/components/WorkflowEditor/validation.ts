@@ -89,13 +89,12 @@ function hasFieldType(value: unknown, type: FieldType): boolean {
 }
 
 /**
- * set_attribute.attributes: the engine's name → value object, or a legacy draft's [{ name, value }]
- * rows. Anything else (e.g. a null row) cannot be drawn or edited.
+ * set_attribute.attributes: the engine's Dictionary<string, string>, a JSON object of text values.
+ * The engine cannot load an array (such as a legacy draft's [{ name, value }] rows) or other values.
  */
 function validAttributes(value: unknown): boolean {
   if (value === undefined || value === null) return true
-  if (Array.isArray(value)) return value.every(row => isObject(row) && typeof row.name === 'string')
-  return isObject(value)
+  return isObject(value) && Object.values(value).every(v => v === null || typeof v === 'string')
 }
 
 /** Reports every wrong-typed field of this step; true when there were none. */
@@ -137,7 +136,7 @@ function validateNode(node: unknown, path: StepPath, errors: ValidationError[], 
 
   if (!checkFieldTypes(node, path, pathStr, errors)) return
   if (type === 'set_attribute' && !validAttributes(node.attributes)) {
-    errors.push({ pathStr, path, message: '"attributes" must be an object of names and values', blocking: true, structural: true })
+    errors.push({ pathStr, path, message: '"attributes" must be an object of names and text values', blocking: true, structural: true })
     return
   }
   const step = node as AnyStep

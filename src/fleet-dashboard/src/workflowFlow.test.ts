@@ -704,19 +704,22 @@ test('#8b on a completed run only a matched completion is success: an ignored fa
   assert.equal(overlay.counts.completed, 1)
 })
 
-test('#11 set_attribute rows that are not objects are refused inline, never drawn', () => {
-  for (const attributes of [[null], [1], ['a'], [{ value: 'x' }], 'text', 7]) {
+test('#11 set_attribute attributes the engine cannot load are refused inline before Apply and Save', () => {
+  // The engine reads attributes as Dictionary<string, string>: an array, even of legacy
+  // { name, value } rows, or a non-text value fails its load.
+  for (const attributes of [[{ name: 'Phase', value: 'review' }], [], [null], [1], { Phase: 3 }, { Phase: { a: 1 } }, 'text', 7]) {
     let errs: ReturnType<typeof validateDefinitionJson> = []
     const json = JSON.stringify({ type: 'sequence', steps: [{ type: 'set_attribute', attributes }] })
     assert.doesNotThrow(() => { errs = validateDefinitionJson(json) })
-    const hit = errs.find(e => e.pathStr === 'root.steps[0]' && e.message === '"attributes" must be an object of names and values')
+    const hit = errs.find(e => e.pathStr === 'root.steps[0]' && e.message === '"attributes" must be an object of names and text values')
     assert.ok(hit, `expected an attributes error for ${JSON.stringify(attributes)}, got ${JSON.stringify(errs)}`)
-    assert.equal(hit.structural, true, 'a structural error keeps the draft off the canvas')
+    assert.equal(hit.structural, true, 'a structural error disables Apply and keeps the draft off the canvas')
+    assert.equal(saveBlocker(false, errs), 'invalid', 'and Save is refused')
   }
-  // The engine's object form and a legacy draft's rows still validate.
-  for (const attributes of [{ Phase: 'review' }, [{ name: 'Phase', value: 'review' }]]) {
+  // The engine's object form validates.
+  for (const attributes of [{ Phase: 'review' }, {}, { Phase: null }]) {
     const errs = validateDefinitionJson(JSON.stringify({ type: 'sequence', steps: [{ type: 'set_attribute', attributes }] }))
-    assert.deepEqual(errs.filter(e => e.structural), [])
+    assert.deepEqual(errs.filter(e => e.blocking), [])
   }
 })
 

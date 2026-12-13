@@ -93,10 +93,11 @@ interface WorkflowsViewProps {
   agentByWorkflow: Record<string, string>
   highlightedEntityId?: string | null
   onClearHighlight?: () => void
+  onEditDefinition?: (defName: string) => void
 }
 
 export default function WorkflowsView({
-  workflows, lists, actions, agentByWorkflow, highlightedEntityId, onClearHighlight,
+  workflows, lists, actions, agentByWorkflow, highlightedEntityId, onClearHighlight, onEditDefinition,
 }: WorkflowsViewProps) {
   const {
     completedCollapsed, completedLoading, nsFilter, namespaces, filteredWorkflows, filteredCompletedWorkflows,
@@ -450,7 +451,7 @@ export default function WorkflowsView({
         </div>
       )}
 
-      <WorkflowHistoryPanel actions={actions} />
+      <WorkflowHistoryPanel actions={actions} onEditDefinition={onEditDefinition} />
 
       {/* ── Confirm bar ── */}
       {pendingConfirm && (

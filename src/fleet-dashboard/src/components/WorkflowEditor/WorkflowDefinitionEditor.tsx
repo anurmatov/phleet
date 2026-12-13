@@ -1,157 +1,337 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
-import type { AnyStep, StepPath, ViewMode, ValidationError } from './editorTypes'
-import { deserializeStep, serializeStep, ensureIds } from './treeUtils'
-import { makeStep } from './stepDefaults'
-import { validateTree } from './validation'
-import { apiGet, apiSend } from '../../utils'
-import StepPalette from './StepPalette'
-import StepCanvas from './StepCanvas'
-import JsonPreview from './JsonPreview'
-import StepConfigPanel from './StepConfigPanel'
-import type { StepType } from './editorTypes'
-import type { WorkflowDefinitionDetail, WorkflowTypeInfo } from '../../types'
-import Icon from '../Icon'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import type { AnyStep, StepPath, StepType, ViewMode, ValidationError, WorkflowMeta } from './editorTypes.ts'
+import type { WorkflowTypeInfo } from '../../types.ts'
+import {
+  cloneStepWithNewIds,
+  deserializeStep,
+  ensureIds,
+  getStepAtPath,
+  insertStepAtPath,
+  removeStepAtPath,
+  serializeStep,
+  wrapStepInContainer,
+} from './treeUtils.ts'
+import { makeEmptyRoot, makeStep } from './stepDefaults.ts'
+import { validateTree } from './validation.ts'
+import { apiGet, apiSend, errorMessage } from '../../utils'
+import StepPalette from './StepPalette.tsx'
+import WorkflowFlowCanvas from './WorkflowFlowCanvas.tsx'
+import StepConfigPanel from './StepConfigPanel.tsx'
+import JsonPreview from './JsonPreview.tsx'
+import { ToolIcon } from './StepIcons.tsx'
+import Icon from '../Icon.tsx'
+
+const MAX_UNDO = 50
 
 interface WorkflowDefinitionEditorProps {
-  /** null = new definition */
+  /** Definition name to edit, or null for new definition */
   defName: string | null
   onBack: () => void
-  onSaved: (name: string) => void
+  onSaved: () => void
   workflowTypes?: WorkflowTypeInfo[]
   namespaces?: string[]
 }
 
-interface DefMeta {
-  namespace: string
-  taskQueue: string
-  description: string
-  version: number
-  versions: Array<{ version: number; definition: string; reason?: string; createdAt?: string }>
-}
-
-export default function WorkflowDefinitionEditor({ defName, onBack, onSaved, workflowTypes = [], namespaces = [] }: WorkflowDefinitionEditorProps) {
+export default function WorkflowDefinitionEditor({
+  defName,
+  onBack,
+  onSaved,
+  workflowTypes = [],
+  namespaces = [],
+}: WorkflowDefinitionEditorProps) {
   const isNew = defName === null
-
-  const [root, setRoot] = useState<AnyStep>(() => ensureIds(makeStep('sequence')))
-  const [meta, setMeta] = useState<DefMeta>({ namespace: 'fleet', taskQueue: 'fleet', description: '', version: 0, versions: [] })
+  const [root, setRoot] = useState<AnyStep>(() => ensureIds(makeEmptyRoot()))
+  const [undoStack, setUndoStack] = useState<AnyStep[]>([])
+  const [redoStack, setRedoStack] = useState<AnyStep[]>([])
+  const [meta, setMeta] = useState<WorkflowMeta>({
+    name: defName ?? '',
+    namespace: namespaces[0] ?? 'fleet',
+    taskQueue: namespaces[0] ?? 'fleet',
+    description: '',
+    version: 0,
+    versions: [],
+  })
   const [newName, setNewName] = useState('')
   const [selectedPath, setSelectedPath] = useState<StepPath>([])
   const [viewMode, setViewMode] = useState<ViewMode>('visual')
-  const [isDirty, setIsDirty] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(true)
+  const [inspectorOpen, setInspectorOpen] = useState(true)
   const [errors, setErrors] = useState<ValidationError[]>([])
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'success' | 'error'>('idle')
-  const [saveMsg, setSaveMsg] = useState('')
+  const [isDirty, setIsDirty] = useState(false)
   const [loading, setLoading] = useState(!isNew)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'success' | 'error'>('idle')
+  const [saveMsg, setSaveMsg] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
-  const validationTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [focusRequest, setFocusRequest] = useState<{ path: StepPath; token: number } | null>(null)
+  const [workflowKey, setWorkflowKey] = useState<string>(defName ?? '__new__')
+  const valTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // Load definition
+  const scheduleValidation = useCallback((tree: AnyStep) => {
+    if (valTimerRef.current) clearTimeout(valTimerRef.current)
+    valTimerRef.current = setTimeout(() => {
+      setErrors(validateTree(tree))
+    }, 220)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (valTimerRef.current) clearTimeout(valTimerRef.current)
+    }
+  }, [])
+
   useEffect(() => {
     if (isNew) return
-    setLoading(true)
-    apiGet<WorkflowDefinitionDetail>(`/api/workflow-definitions/${defName}`)
+    let cancelled = false
+    apiGet<{
+      name: string
+      namespace: string
+      taskQueue: string
+      description?: string
+      version: number
+      definition: string
+      versions?: Array<{ version: number; definition: string; reason?: string; createdAt?: string }>
+    }>(`/api/workflow-definitions/${encodeURIComponent(defName!)}`)
       .then(data => {
-        const parsedRoot = deserializeStep(data.definition)
-        setRoot(parsedRoot)
+        if (cancelled) return
         setMeta({
+          name: data.name,
           namespace: data.namespace,
           taskQueue: data.taskQueue,
           description: data.description ?? '',
           version: data.version,
           versions: data.versions ?? [],
         })
-        setErrors(validateTree(parsedRoot))
-        setIsDirty(false)
+        const parsed = deserializeStep(data.definition)
+        setRoot(parsed)
+        setUndoStack([])
+        setRedoStack([])
+        setErrors(validateTree(parsed))
+        setWorkflowKey(`${data.name}@v${data.version}`)
+        setLoading(false)
       })
-      .catch((e: unknown) => {
-        setLoadError(e instanceof Error ? e.message : 'Failed to load definition')
+      .catch(e => {
+        if (cancelled) return
+        setLoadError(errorMessage(e))
+        setLoading(false)
       })
-      .finally(() => setLoading(false))
+    return () => {
+      cancelled = true
+    }
   }, [defName, isNew])
 
-  // Debounced validation
-  const scheduleValidation = useCallback((newRoot: AnyStep) => {
-    if (validationTimer.current) clearTimeout(validationTimer.current)
-    validationTimer.current = setTimeout(() => setErrors(validateTree(newRoot)), 300)
+  const commitTree = useCallback(
+    (nextRoot: AnyStep) => {
+      setRoot(prev => {
+        setUndoStack(stack => [...stack.slice(-(MAX_UNDO - 1)), prev])
+        setRedoStack([])
+        return nextRoot
+      })
+      setIsDirty(true)
+      scheduleValidation(nextRoot)
+    },
+    [scheduleValidation],
+  )
+
+  const handleUndo = useCallback(() => {
+    setUndoStack(stack => {
+      if (stack.length === 0) return stack
+      const previous = stack[stack.length - 1]
+      setRoot(curr => {
+        setRedoStack(r => [...r.slice(-(MAX_UNDO - 1)), curr])
+        return previous
+      })
+      setIsDirty(true)
+      scheduleValidation(previous)
+      return stack.slice(0, -1)
+    })
+  }, [scheduleValidation])
+
+  const handleRedo = useCallback(() => {
+    setRedoStack(stack => {
+      if (stack.length === 0) return stack
+      const next = stack[stack.length - 1]
+      setRoot(curr => {
+        setUndoStack(u => [...u.slice(-(MAX_UNDO - 1)), curr])
+        return next
+      })
+      setIsDirty(true)
+      scheduleValidation(next)
+      return stack.slice(0, -1)
+    })
+  }, [scheduleValidation])
+
+  const handleSelectPath = useCallback((path: StepPath) => {
+    setSelectedPath(path)
+    if (path.length > 0) setInspectorOpen(true)
   }, [])
 
-  function handleChange(newRoot: AnyStep) {
-    setRoot(newRoot)
-    setIsDirty(true)
-    scheduleValidation(newRoot)
-  }
-
-  async function handleSave() {
-    const blockingErrors = errors.filter(e => e.blocking)
-    if (blockingErrors.length > 0) return
-    setSaveState('saving')
-    try {
-      const definition = serializeStep(root)
-      const name = isNew ? newName.trim() : defName!
-      if (isNew) {
-        await apiSend('/api/workflow-definitions', 'POST', { name, namespace: meta.namespace, taskQueue: meta.taskQueue, description: meta.description, definition })
-        setSaveState('success')
-        setSaveMsg('Created!')
-        setIsDirty(false)
-        onSaved(name)
-      } else {
-        const updated = await apiSend<{ version?: number } | null>(`/api/workflow-definitions/${defName}`, 'PUT', { definition, description: meta.description, namespace: meta.namespace, taskQueue: meta.taskQueue })
-        setMeta(m => ({ ...m, version: updated?.version ?? m.version + 1 }))
-        setSaveState('success')
-        setSaveMsg(`Saved v${meta.version + 1}`)
-        setIsDirty(false)
-        setTimeout(() => setSaveState('idle'), 3000)
+  const handleAddRootStep = useCallback(
+    (type: StepType) => {
+      const newStep = ensureIds(makeStep(type))
+      // If a container (sequence/loop/parallel) is selected, append inside it; else append to root
+      const selected = selectedPath.length > 0 ? getStepAtPath(root, selectedPath) : null
+      if (
+        selected &&
+        (selected.type === 'sequence' ||
+          selected.type === 'loop' ||
+          (selected.type === 'parallel' && !selected.forEach))
+      ) {
+        const idx = selected.steps?.length ?? 0
+        commitTree(insertStepAtPath(root, selectedPath, idx, newStep))
+        handleSelectPath([...selectedPath, idx])
+        return
       }
-    } catch (e) {
-      setSaveState('error')
-      setSaveMsg(e instanceof Error ? e.message : 'Save failed')
-      setTimeout(() => setSaveState('idle'), 5000)
-    }
-  }
+      const idx = root.steps?.length ?? 0
+      commitTree(insertStepAtPath(root, [], idx, newStep))
+      handleSelectPath([idx])
+    },
+    [root, selectedPath, commitTree, handleSelectPath],
+  )
 
-  function handleAddRootStep(type: StepType) {
-    // Append to root's steps (root is always a sequence-like container)
-    const newRoot = {
-      ...root,
-      steps: [...(root.steps ?? []), ensureIds(makeStep(type))],
-    }
-    handleChange(newRoot)
-  }
+  const handleDeleteSelected = useCallback(
+    (path: StepPath) => {
+      if (path.length === 0) return
+      commitTree(removeStepAtPath(root, path))
+      setSelectedPath(path.slice(0, -1))
+    },
+    [root, commitTree],
+  )
+
+  const handleDuplicateSelected = useCallback(
+    (path: StepPath) => {
+      if (path.length === 0) return
+      const step = getStepAtPath(root, path)
+      const last = path[path.length - 1]
+      if (!step || typeof last !== 'number') return
+      const parentPath = path.slice(0, -1)
+      commitTree(insertStepAtPath(root, parentPath, last + 1, cloneStepWithNewIds(step)))
+      handleSelectPath([...parentPath, last + 1])
+    },
+    [root, commitTree, handleSelectPath],
+  )
+
+  const handleWrapSelected = useCallback(
+    (path: StepPath, container: 'loop' | 'branch' | 'parallel') => {
+      const { root: next, containerPath } = wrapStepInContainer(root, path, container)
+      commitTree(next)
+      handleSelectPath(containerPath)
+    },
+    [root, commitTree, handleSelectPath],
+  )
 
   const hasBlockingErrors = errors.some(e => e.blocking)
 
-  if (loading) return <div className="wfe-loading">Loading…</div>
-  if (loadError) return (
-    <div className="wfe-editor">
-      <div className="wfe-topbar">
-        <button className="wfe-back-btn" onClick={onBack}><Icon name="chevronLeft" size={16} />Definitions</button>
-      </div>
+  const handleSave = useCallback(async () => {
+    const errs = validateTree(root)
+    setErrors(errs)
+    if (errs.some(e => e.blocking)) return
+
+    const targetName = isNew ? newName.trim() : meta.name
+    if (!targetName) return
+
+    setSaveState('saving')
+    const definition = serializeStep(root)
+    try {
+      if (isNew) {
+        await apiSend('/api/workflow-definitions', 'POST', {
+          name: targetName,
+          namespace: meta.namespace,
+          taskQueue: meta.taskQueue,
+          description: meta.description || undefined,
+          definition,
+        })
+      } else {
+        await apiSend(`/api/workflow-definitions/${encodeURIComponent(targetName)}`, 'PUT', {
+          definition,
+          description: meta.description || undefined,
+          reason: 'Updated via visual editor',
+        })
+      }
+      setSaveState('success')
+      setSaveMsg('Saved')
+      setIsDirty(false)
+      setTimeout(() => {
+        setSaveState('idle')
+        onSaved()
+      }, 900)
+    } catch (e: unknown) {
+      setSaveState('error')
+      setSaveMsg(errorMessage(e))
+      setTimeout(() => setSaveState('idle'), 4000)
+    }
+  }, [root, isNew, newName, meta, onSaved])
+
+  // Keyboard shortcuts: Cmd/Ctrl+Z undo, Cmd/Ctrl+Shift+Z redo, Cmd/Ctrl+S save, Delete removes selected step
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement | null)?.tagName
+      const inInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+      const mod = e.metaKey || e.ctrlKey
+
+      if (mod && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        void handleSave()
+        return
+      }
+      if (mod && e.key.toLowerCase() === 'z' && !inInput) {
+        e.preventDefault()
+        if (e.shiftKey) handleRedo()
+        else handleUndo()
+        return
+      }
+      if (!inInput && (e.key === 'Delete' || e.key === 'Backspace') && selectedPath.length > 0) {
+        e.preventDefault()
+        handleDeleteSelected(selectedPath)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [handleSave, handleUndo, handleRedo, handleDeleteSelected, selectedPath])
+
+  function handleBack() {
+    if (isDirty && !window.confirm('You have unsaved changes. Leave editor?')) return
+    onBack()
+  }
+
+  function handleErrorPillClick(err: ValidationError) {
+    if (!err.path) return
+    handleSelectPath(err.path)
+    setFocusRequest(prev => ({ path: err.path!, token: (prev?.token ?? 0) + 1 }))
+  }
+
+  if (loading) return <div className="wfe-loading">Loading definition…</div>
+  if (loadError) {
+    return (
       <div className="wfe-load-error">
-        <span className="wfe-load-error-icon">✕</span>
-        <span>Failed to load definition: {loadError}</span>
+        <span className="wfe-load-error-icon">⚠</span>
+        <span>Failed to load workflow definition: {loadError}</span>
+        <button className="wfe-back-btn" onClick={onBack}>← Back</button>
       </div>
-    </div>
-  )
+    )
+  }
 
   return (
     <div className="wfe-editor">
       {/* Top bar */}
       <div className="wfe-topbar">
-        <button className="wfe-back-btn" onClick={onBack}><Icon name="chevronLeft" size={16} />Definitions</button>
+        <button className="wfe-back-btn" onClick={handleBack}>← Back</button>
         <div className="wfe-topbar-meta">
           {isNew ? (
             <input
               className="wfe-name-input"
-              placeholder="workflow name"
+              placeholder="WorkflowName"
               value={newName}
-              onChange={e => setNewName(e.target.value)}
+              onChange={e => {
+                setNewName(e.target.value)
+                setIsDirty(true)
+              }}
             />
           ) : (
-            <span className="wfe-def-name">{defName}</span>
+            <span className="wfe-def-name">{meta.name}</span>
           )}
           <select
-            className="wfe-meta-select"
+            className="wfe-meta-select mono"
             value={meta.namespace}
             onChange={e => {
               const ns = e.target.value
@@ -161,8 +341,7 @@ export default function WorkflowDefinitionEditor({ defName, onBack, onSaved, wor
           >
             {namespaces.length === 0
               ? <option value={meta.namespace}>{meta.namespace}</option>
-              : namespaces.map(ns => <option key={ns} value={ns}>{ns}</option>)
-            }
+              : namespaces.map(ns => <option key={ns} value={ns}>{ns}</option>)}
           </select>
           <select
             className="wfe-meta-select mono"
@@ -174,26 +353,89 @@ export default function WorkflowDefinitionEditor({ defName, onBack, onSaved, wor
           >
             {namespaces.length === 0
               ? <option value={meta.taskQueue}>{meta.taskQueue}</option>
-              : namespaces.map(ns => <option key={ns} value={ns}>{ns}</option>)
-            }
+              : namespaces.map(ns => <option key={ns} value={ns}>{ns}</option>)}
           </select>
           {!isNew && <span className="wfe-meta-pill">v{meta.version}</span>}
           {isDirty && <span className="wfe-dirty-dot">● unsaved</span>}
         </div>
+
         <div className="wfe-topbar-actions">
+          {/* Undo / Redo */}
+          <div className="wfe-undo-group">
+            <button
+              type="button"
+              className="wfe-icon-tool"
+              disabled={undoStack.length === 0}
+              onClick={handleUndo}
+              title="Undo (⌘Z)"
+              aria-label="Undo"
+            >
+              <ToolIcon name="undo" size={14} />
+            </button>
+            <button
+              type="button"
+              className="wfe-icon-tool"
+              disabled={redoStack.length === 0}
+              onClick={handleRedo}
+              title="Redo (⌘⇧Z)"
+              aria-label="Redo"
+            >
+              <ToolIcon name="redo" size={14} />
+            </button>
+          </div>
+
+          {/* Pane toggles */}
+          <div className="wfe-undo-group">
+            <button
+              type="button"
+              className={`wfe-icon-tool${paletteOpen ? ' active' : ''}`}
+              onClick={() => setPaletteOpen(o => !o)}
+              title={paletteOpen ? 'Hide step palette' : 'Show step palette'}
+              aria-label="Toggle step palette"
+            >
+              <ToolIcon name="panelLeft" size={14} />
+            </button>
+            <button
+              type="button"
+              className={`wfe-icon-tool${inspectorOpen ? ' active' : ''}`}
+              onClick={() => setInspectorOpen(o => !o)}
+              title={inspectorOpen ? 'Hide step inspector' : 'Show step inspector'}
+              aria-label="Toggle step inspector"
+            >
+              <ToolIcon name="panelRight" size={14} />
+            </button>
+          </div>
+
           {/* View mode toggle */}
           <div className="wfe-view-toggle">
-            {(['visual', 'json', 'split'] as ViewMode[]).map(m => (
-              <button key={m} className={`wfe-view-btn${viewMode === m ? ' active' : ''}`} onClick={() => setViewMode(m)}>{m}</button>
+            {(['visual', 'split', 'json'] as ViewMode[]).map(m => (
+              <button
+                key={m}
+                type="button"
+                className={`wfe-view-btn${viewMode === m ? ' active' : ''}`}
+                onClick={() => setViewMode(m)}
+              >
+                {m}
+              </button>
             ))}
           </div>
-          <button className="wfe-history-btn" onClick={() => setHistoryOpen(h => !h)}>History</button>
+
+          <button type="button" className="wfe-history-btn" onClick={() => setHistoryOpen(h => !h)}>History</button>
           <button
+            type="button"
             className={`wfe-save-btn${saveState === 'success' ? ' success' : saveState === 'error' ? ' error' : ''}`}
             disabled={saveState === 'saving' || hasBlockingErrors || (isNew && !newName.trim())}
-            onClick={handleSave}
+            onClick={() => void handleSave()}
           >
-            {saveState === 'saving' ? '…' : saveState === 'success' ? saveMsg : saveState === 'error' ? saveMsg : isNew ? 'Create' : `Save v${meta.version + 1}`}
+            {saveState === 'saving'
+              ? '…'
+              : saveState === 'success'
+                ? saveMsg
+                : saveState === 'error'
+                  ? saveMsg
+                  : isNew
+                    ? 'Create'
+                    : `Save v${meta.version + 1}`}
           </button>
         </div>
       </div>
@@ -206,18 +448,27 @@ export default function WorkflowDefinitionEditor({ defName, onBack, onSaved, wor
             className="config-input wfe-meta-input"
             placeholder="optional description"
             value={meta.description}
-            onChange={e => { setMeta(m => ({ ...m, description: e.target.value })); setIsDirty(true) }}
+            onChange={e => {
+              setMeta(m => ({ ...m, description: e.target.value }))
+              setIsDirty(true)
+            }}
           />
         </div>
       </div>
 
-      {/* Validation banner */}
+      {/* Clickable validation banner */}
       {errors.length > 0 && (
         <div className="wfe-validation-banner">
           {errors.map((err, i) => (
-            <div key={i} className={`wfe-validation-item${err.blocking ? ' blocking' : ' warning'}`}>
+            <button
+              key={i}
+              type="button"
+              className={`wfe-validation-item${err.blocking ? ' blocking' : ' warning'}`}
+              onClick={() => handleErrorPillClick(err)}
+              title="Click to jump to this step on canvas"
+            >
               {err.blocking ? '✕' : '⚠'} [{err.pathStr}] {err.message}
-            </div>
+            </button>
           ))}
         </div>
       )}
@@ -225,39 +476,49 @@ export default function WorkflowDefinitionEditor({ defName, onBack, onSaved, wor
       {/* Main layout */}
       <div className="wfe-main">
         {/* Palette */}
-        <div className="wfe-palette-panel">
-          <StepPalette onAddStep={handleAddRootStep} />
-        </div>
+        {paletteOpen && (
+          <div className="wfe-palette-panel">
+            <StepPalette onAddStep={handleAddRootStep} />
+          </div>
+        )}
 
-        {/* Canvas area */}
+        {/* Canvas + JSON area */}
         <div className="wfe-center">
           {(viewMode === 'visual' || viewMode === 'split') && (
-            <div className="wfe-canvas-area">
-              <StepCanvas
+            <div className="wfe-canvas-area wfe-canvas-flow">
+              <WorkflowFlowCanvas
                 root={root}
                 selectedPath={selectedPath}
                 errors={errors}
-                onChange={handleChange}
-                onSelect={setSelectedPath}
+                onChange={commitTree}
+                onSelect={handleSelectPath}
+                focusRequest={focusRequest}
+                workflowKey={workflowKey}
               />
             </div>
           )}
           {(viewMode === 'json' || viewMode === 'split') && (
             <div className="wfe-json-area">
-              <JsonPreview root={root} />
+              <JsonPreview root={root} onApply={commitTree} />
             </div>
           )}
         </div>
 
-        {/* Config panel */}
-        <div className="wfe-config-panel-wrap">
-          <StepConfigPanel
-            root={root}
-            selectedPath={selectedPath}
-            onChange={handleChange}
-            workflowTypes={workflowTypes}
-          />
-        </div>
+        {/* Step Inspector */}
+        {inspectorOpen && (
+          <div className="wfe-config-panel-wrap">
+            <StepConfigPanel
+              root={root}
+              selectedPath={selectedPath}
+              onChange={commitTree}
+              onSelect={handleSelectPath}
+              onDelete={handleDeleteSelected}
+              onDuplicate={handleDuplicateSelected}
+              onWrap={handleWrapSelected}
+              workflowTypes={workflowTypes}
+            />
+          </div>
+        )}
       </div>
 
       {/* History drawer */}
@@ -268,9 +529,9 @@ export default function WorkflowDefinitionEditor({ defName, onBack, onSaved, wor
           onClose={() => setHistoryOpen(false)}
           onLoad={defJson => {
             const parsed = deserializeStep(defJson)
-            setRoot(parsed)
-            setIsDirty(true)
-            scheduleValidation(parsed)
+            commitTree(parsed)
+            setSelectedPath([])
+            setWorkflowKey(k => `${k}:loaded:${Date.now()}`)
             setHistoryOpen(false)
           }}
         />
@@ -306,10 +567,10 @@ function HistoryDrawer({ versions, currentVersion, onClose, onLoad }: HistoryDra
           </div>
           {v.reason && <div className="wfe-history-reason">{v.reason}</div>}
           <div className="wfe-history-actions">
-            <button className="wfe-btn-sm" onClick={() => setViewing(viewing === v.version ? null : v.version)}>
+            <button type="button" className="wfe-btn-sm" onClick={() => setViewing(viewing === v.version ? null : v.version)}>
               {viewing === v.version ? 'Hide' : 'View JSON'}
             </button>
-            <button className="wfe-btn-sm" onClick={() => onLoad(v.definition)}>Load</button>
+            <button type="button" className="wfe-btn-sm" onClick={() => onLoad(v.definition)}>Load</button>
           </div>
           {viewing === v.version && (
             <pre className="wfe-history-json">{v.definition}</pre>

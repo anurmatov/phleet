@@ -9,6 +9,7 @@
  *   chat    the Chat page
  *   editor  the visual workflow editor
  */
+@import '@xyflow/react/dist/style.css';
 @import './styles/tokens.css';
 @import './styles/base.css';
 @import './styles/shell.css';

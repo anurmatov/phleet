@@ -927,6 +927,69 @@ test('wf-definitions: search filters the list, and the count reaches the sidenav
   await expect(rowByName(page, 'ReviewWorkflow')).toBeVisible()
 })
 
+test('wf-definitions: visual editor renders flow graph, inserts via wire +, supports undo and editable JSON', async ({ page }) => {
+  const fleet = await open(page, 'wf-definitions')
+  await rowByName(page, 'ReviewWorkflow').locator('.wfe-row-edit-btn').click()
+  const overlay = page.locator('.wfe-overlay')
+  await expect(overlay).toBeVisible()
+  await expect(overlay.locator('.wff-terminal-start')).toBeVisible()
+  await expect(overlay.locator('.wff-card[data-step-type="sleep"]')).toBeVisible()
+
+  // Toggle LR -> TB layout direction
+  const dirBtn = overlay.getByRole('button', { name: 'Toggle layout direction' })
+  await expect(dirBtn).toContainText('LR')
+  await dirBtn.click()
+  await expect(dirBtn).toContainText('TB')
+
+  // Insert a Fail step via inline wire + button
+  await overlay.locator('.wff-edge-add-btn').first().click({ force: true })
+  const popover = overlay.locator('.wff-popover')
+  await expect(popover).toBeVisible()
+  await popover.locator('.wff-popover-input').fill('fail')
+  await popover.locator('.wff-popover-item').first().click()
+  await expect(overlay.locator('.wff-card[data-step-type="fail"]')).toBeVisible()
+
+  // Undo removes the inserted Fail step
+  await overlay.getByRole('button', { name: 'Undo' }).click()
+  await expect(overlay.locator('.wff-card[data-step-type="fail"]')).toHaveCount(0)
+
+  // Editable JSON applies back to canvas and saves
+  await overlay.locator('.wfe-view-btn', { hasText: 'json' }).click()
+  const jsonEditor = overlay.locator('.wfe-json-editor')
+  await jsonEditor.fill(JSON.stringify({ type: 'sequence', steps: [{ type: 'sleep', seconds: 90 }] }, null, 2))
+  await overlay.getByRole('button', { name: 'Apply to canvas' }).click()
+  await overlay.locator('.wfe-view-btn', { hasText: 'visual' }).click()
+  await expect(overlay.locator('.wff-card[data-step-type="sleep"]')).toContainText('90s')
+
+  await overlay.getByRole('button', { name: 'Save v4' }).click()
+  await expect.poll(() => fleet.writes('PUT', '/api/workflow-definitions/ReviewWorkflow').length).toBe(1)
+  const savedDef = String((fleet.writes('PUT', '/api/workflow-definitions/ReviewWorkflow')[0].body as { definition: string }).definition)
+  expect(savedDef).toContain('"seconds": 90')
+})
+
+test('workflows: UWE workflow opens live execution graph overlay with timeline switch and edit shortcut', async ({ page }) => {
+  await open(page, 'workflows')
+  await page.locator('.attention-card', { hasText: 'ReviewWorkflow' }).locator('.attention-wf-type').click()
+  const modal = page.locator('.wf-detail-modal')
+  await expect(modal).toBeVisible()
+  await expect(modal).toHaveClass(/wf-detail-modal--graph/)
+  await expect(modal.getByRole('tab', { name: 'Graph' })).toHaveAttribute('aria-selected', 'true')
+  await expect(modal.locator('.wff-card[data-step-type="sleep"]')).toBeVisible()
+  await expect(modal.locator('.wff-exec-legend')).toBeVisible()
+
+  // Switch to Timeline and back to Graph
+  await modal.getByRole('tab', { name: 'Timeline' }).click()
+  await expect(modal.locator('.wf-detail-body')).toBeVisible()
+  await modal.getByRole('tab', { name: 'Graph' }).click()
+  await expect(modal).toHaveClass(/wf-detail-modal--graph/)
+  await expect(modal.locator('.wff-card[data-step-type="sleep"]')).toBeVisible()
+
+  // Edit definition opens the visual editor overlay
+  await modal.getByRole('button', { name: 'Edit definition' }).click()
+  await expect(page.locator('.wfe-overlay')).toBeVisible()
+  await expect(page.locator('.wfe-def-name')).toHaveText('ReviewWorkflow')
+})
+
 // ── Comparing versions ──────────────────────────────────────────────────────────────────────────
 // One comparison for the three pages that keep versions. It opens over the page from a history
 // row, on what that version changed, and either side can then be any version.

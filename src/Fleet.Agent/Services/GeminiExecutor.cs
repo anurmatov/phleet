@@ -106,6 +106,18 @@ public sealed class GeminiExecutor : IAgentExecutor
     // #726: limited after a turn failed on a quota error (RESOURCE_EXHAUSTED, 429), ok after a turn
     // that succeeded. ACP reports no quota figures, so this is all there is.
     private volatile ProviderQuota? _quota;
+
+    // #728: the 5-hour and weekly windows, read with `agy -p "/usage"` (no turn, no quota spent):
+    // once when the process starts and at most every QuotaProbeInterval after turns, at once after
+    // a quota error. A probe never clears a limit a failed turn reported; a turn that succeeds does.
+    internal static readonly TimeSpan QuotaProbeInterval = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan QuotaProbeTimeout = TimeSpan.FromSeconds(20);
+    private readonly bool _probeUsage;
+    private readonly object _quotaLock = new();
+    private bool _limitedByError;                                   // under _quotaLock
+    private bool _probeRunning;                                     // under _quotaLock
+    private DateTimeOffset _lastProbeAt = DateTimeOffset.MinValue;  // under _quotaLock
+    internal Task? QuotaProbeForTests { get; private set; }
     private bool _newSessionLinePending;
     private long _processGeneration;
     private int _messageCount;
@@ -134,7 +146,7 @@ public sealed class GeminiExecutor : IAgentExecutor
         ILogger<GeminiExecutor> logger,
         UsageReporter? usage = null,
         AgentHarness? harness = null)
-        : this(config, promptBuilder, logger, Process.Start, usage, harness)
+        : this(config, promptBuilder, logger, Process.Start, usage, harness, probeUsage: true)
     {
     }
 
@@ -144,9 +156,11 @@ public sealed class GeminiExecutor : IAgentExecutor
         ILogger<GeminiExecutor> logger,
         Func<ProcessStartInfo, Process?> processStarter,
         UsageReporter? usage = null,
-        AgentHarness? harness = null)
+        AgentHarness? harness = null,
+        bool probeUsage = false)
     {
         _config = config.Value;
+        _probeUsage = probeUsage;
         _promptBuilder = promptBuilder;
         _logger = logger;
         _processStarter = processStarter;
@@ -389,7 +403,14 @@ public sealed class GeminiExecutor : IAgentExecutor
                 }
                 turnError = $"Gemini ACP error ({ex.Code}): {ex.Message}";
                 if (ProviderQuotaReader.FromGeminiError(ex.Message, DateTimeOffset.UtcNow) is { } limited)
-                    _quota = limited;
+                {
+                    lock (_quotaLock)
+                    {
+                        _quota = limited;
+                        _limitedByError = true;
+                    }
+                    StartQuotaProbe(force: true);
+                }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -436,7 +457,16 @@ public sealed class GeminiExecutor : IAgentExecutor
             var finalText = (earlierAnswers.ToString() + segmentText).Trim();
             var isErrorResult = stopReason is not ("end_turn" or "max_tokens");
             if (!isErrorResult)
-                _quota = ProviderQuotaReader.GeminiOk(DateTimeOffset.UtcNow);
+            {
+                lock (_quotaLock)
+                {
+                    // Clears a limit a failed turn reported; the windows a probe read stay.
+                    if (_quota is null || _limitedByError)
+                        _quota = ProviderQuotaReader.GeminiOk(DateTimeOffset.UtcNow);
+                    _limitedByError = false;
+                }
+                StartQuotaProbe(force: false);
+            }
 
             if (string.IsNullOrEmpty(finalText) && isErrorResult)
                 finalText = $"Gemini turn ended with stopReason '{stopReason}'.";
@@ -735,6 +765,7 @@ public sealed class GeminiExecutor : IAgentExecutor
         _sessionId = null;
 
         StartProcess();
+        StartQuotaProbe(force: false);
 
         // 1. ACP initialize handshake
         var initResult = await SendRequestAsync("initialize", new JsonObject
@@ -868,6 +899,80 @@ public sealed class GeminiExecutor : IAgentExecutor
             psi.Environment[name] = value;
 
         return psi;
+    }
+
+    /// <summary>#728: <c>agy -p "/usage" --output-format json</c>, with the ACP process's environment.</summary>
+    internal ProcessStartInfo BuildUsageProbeStartInfo()
+    {
+        var psi = BuildStartInfo();
+        psi.ArgumentList.Clear();
+        foreach (var arg in new[] { "-p", "/usage", "--output-format", "json", "--print-timeout", "10s" })
+            psi.ArgumentList.Add(arg);
+        return psi;
+    }
+
+    /// <summary>Starts a usage probe in the background unless one runs or one ran within the interval.</summary>
+    private void StartQuotaProbe(bool force)
+    {
+        if (!_probeUsage)
+            return;
+        var now = DateTimeOffset.UtcNow;
+        lock (_quotaLock)
+        {
+            if (_probeRunning || (!force && now - _lastProbeAt < QuotaProbeInterval))
+                return;
+            _probeRunning = true;
+            _lastProbeAt = now;
+        }
+        QuotaProbeForTests = Task.Run(RunQuotaProbeAsync);
+    }
+
+    private async Task RunQuotaProbeAsync()
+    {
+        try
+        {
+            if (ProviderQuotaReader.FromGeminiUsage(await ReadUsageAsync(), DateTimeOffset.UtcNow) is { } quota)
+            {
+                lock (_quotaLock)
+                {
+                    if (!_limitedByError || quota.Status == ProviderQuota.Limited)
+                        _quota = quota;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            // Best effort: the type only, never the output, which names the account.
+            _logger.LogDebug("Gemini usage probe failed ({Error})", ex.GetType().Name);
+        }
+        finally
+        {
+            lock (_quotaLock)
+                _probeRunning = false;
+        }
+    }
+
+    /// <summary>The probe's stdout when it exits 0 within the timeout; null otherwise. Stderr is read, never logged.</summary>
+    private async Task<string?> ReadUsageAsync()
+    {
+        using var process = _processStarter(BuildUsageProbeStartInfo());
+        if (process is null)
+            return null;
+        using var cts = new CancellationTokenSource(QuotaProbeTimeout);
+        try
+        {
+            try { process.StandardInput.Close(); } catch { }
+            var stdout = process.StandardOutput.ReadToEndAsync(cts.Token);
+            var stderr = process.StandardError.ReadToEndAsync(cts.Token);
+            await process.WaitForExitAsync(cts.Token);
+            await stderr;
+            return process.ExitCode == 0 ? await stdout : null;
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            return null;
+        }
     }
 
     private void StartProcess()

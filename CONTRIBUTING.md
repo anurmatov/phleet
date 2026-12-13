@@ -5,7 +5,7 @@ Thank you for your interest in contributing to Phleet!
 ## Getting Started
 
 1. Fork the repository and clone your fork.
-2. Run `./setup.sh` to set up your local environment. It creates a gitignored `./fleet/` subdir next to the repo holding `.env`, `seed.json`, generated `docker-compose.yml`, workspaces, memories, and credentials.
+2. Run `go run ./cli/cmd/phleet init --build --source . --dir ./fleet` to build and start a local stack from the checkout. Its generated Compose file, `.env`, credentials, and other state stay in the gitignored `./fleet/` directory. See the [CLI reference](docs/cli.md).
 3. Build the solution: `dotnet build`
 4. Run tests: `dotnet test`
 

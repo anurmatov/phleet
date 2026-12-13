@@ -109,7 +109,7 @@ bots that saw one supergroup message agree.
 
 **The rule the exclusion list encodes: no field the observers cannot agree on may enter the
 fingerprint.** Whether any one agent archived an attachment is exactly such a field — it differs for
-ordinary reasons (`upgrade.sh` reprovisions agents one at a time, so two of them run different media
+ordinary reasons (during a staged reprovision, two agents may run different media
 policies for a while; one download failed; one size cap is lower). Slice 4 briefly encoded the
 server-resolved object id and turned that disagreement into `409 idempotency_conflict`, which the
 drainer dead-letters. An archived and a declined attachment are different rows, and that is what the
@@ -363,16 +363,13 @@ writes it into the agent's `appsettings.json` when — and only when — this de
 env file sets `FLEET_COMMS_MEDIA_ENDPOINT` to a non-blank value
 (`ProvisioningPolicy.MediaEndpointIsConfigured`).
 
-The ENDPOINT ALONE is the gate, because that is the key compose treats as the media switch
-(`Comms__Media__Endpoint=${FLEET_COMMS_MEDIA_ENDPOINT:-}`) and the key `upgrade.sh` uses to decide
-whether to start the selected media profile (`comms-media-seaweedfs` or legacy `comms-media`).
-The endpoint gate itself is unchanged.
+The endpoint is the only setting that gates the agent flag. Compose passes it to Comms as
+`Comms__Media__Endpoint`, and with Comms enabled the CLI uses it to resolve the media store
+profile. Use `phleet enable comms-media` or `phleet disable comms-media`, then `phleet up`
+(see [Comms deployment](comms-deployment.md#enabling-and-upgrading)).
 
-⚠️ It deliberately does **not** also require `FLEET_COMMS_MEDIA_BUCKET`. That key is defaulted by
-compose and was not written by `setup.sh`, so requiring it meant a fresh install that accepted media
-provisioned every agent with the flag **off** — media silently off on a deployment with a working
-bucket. `setup.sh` now records the bucket name too, so `grep FLEET_COMMS_MEDIA .env` shows the whole
-decision, but the gate does not depend on that.
+The gate does **not** require `FLEET_COMMS_MEDIA_BUCKET`: Compose supplies a bucket name
+when an older deployment has only the endpoint recorded.
 
 That derivation is the design, not a convenience. Nothing on the agent side can know whether a
 bucket exists, and a flag nobody can set is a flag that is never on: without it the agent journals
@@ -381,8 +378,7 @@ the media plane silently never runs. The agent's own env is denylisted for media
 cannot be the source either — an agent must not read a secret to decide a boolean.
 
 Because it is derived, **changing it means reprovisioning the agent**, not restarting it, and turning
-media off for one agent is not possible without turning it off for the deployment. `upgrade.sh` prints
-that reminder when media is on. The bucket name and the scoped credential pair are outside the gate
+media off for one agent is not possible without turning it off for the deployment. The bucket name and the scoped credential pair are outside the gate
 on purpose: an agent must not read a secret to decide a boolean, and a half-provisioned bucket is
 Comms' startup failure to raise, not the agent's to guess at.
 
@@ -390,7 +386,7 @@ Every `FLEET_COMMS_JOURNAL_` key is denied by the orchestrator config API: it is
 `/api/config/all` or `/api/config/values` and cannot be written by `set_config_values`. Edit `.env`.
 
 The exclusion list is split on `,` and trimmed. Empty elements and `0` are ignored — `0` names no
-chat, and it is what `setup.sh` writes for `FLEET_GROUP_CHAT_ID` when no group is configured — and
+chat and is the legacy “no group” value for `FLEET_GROUP_CHAT_ID` — and
 duplicates collapse. An element that is not an integer, or more than 256 distinct ids, is invalid.
 The compose file always prepends `FLEET_GROUP_CHAT_ID`, the workflow-activity group.
 

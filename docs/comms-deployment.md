@@ -16,30 +16,18 @@ store, no volume and no operator commands for devices.
 
 ## Enabling it
 
-It is **off by default** and starts only when you ask for it.
+Built-in Web Chat (the `comms` profile) is **on by default** on a fresh `phleet init`.
+The CLI configures the conversation database and applies its migrations before starting Comms.
+Existing installations keep their saved choice. To enable Web Chat on an existing installation:
 
 ```bash
-./setup.sh          # answer "y" to "Enable Fleet.Comms?" and to durable conversations
+phleet enable comms
+phleet up
 ```
 
-To opt in on an existing install, including one that previously answered no:
-
-```bash
-./setup.sh --comms
-./upgrade.sh
-```
-
-`--comms` runs only the Comms question chain, revisits recorded false answers and asks about media
-while its endpoint is blank. It never changes a recorded true, store, bucket or credential. It builds
-and starts nothing, and may be combined only with `--dry-run`. The image is built only when
-`FLEET_COMMS_ENABLED=true`, so declining costs nothing.
-
-The service sits behind a Compose profile. `setup.sh` and `upgrade.sh` pass `--profile comms`
-explicitly when you have enabled it. Driving it by hand:
-
-```bash
-docker compose --profile comms up -d fleet-comms
-```
+To turn it off, run `phleet disable comms` followed by `phleet up`. This removes the inactive
+containers without deleting their volumes. See the [CLI reference](cli.md) for state-directory
+and profile options.
 
 ## One address
 
@@ -76,7 +64,7 @@ definite answer for at most 10 seconds, and asks again, fresh, on every ping of 
 
 ## Durable conversations
 
-Off unless configured: with no `FLEET_COMMS_CONVERSATION_DB` there is no route, no database
+Configured by default on a fresh CLI install. Without `FLEET_COMMS_CONVERSATION_DB` there is no route, no database
 connection and no background loop.
 
 ### What it needs
@@ -92,7 +80,7 @@ has them, and the running container is never given it.
 |---|---|
 | `FLEET_COMMS_CONVERSATION_DB` | runtime connection string. **Its presence enables the feature** |
 | `FLEET_COMMS_CONVERSATION_MIGRATION_DB` | DDL connection string, for `conversations migrate` only |
-| `FLEET_COMMS_JOURNAL_KEY` | the key Comms shares with the orchestrator. **Required with conversations on**, journal or not: it signs Comms's sign-in questions and every agent's chat token. `setup.sh` and `upgrade.sh` generate it |
+| `FLEET_COMMS_JOURNAL_KEY` | the key Comms shares with the orchestrator. **Required with conversations on**, journal or not: it signs Comms's sign-in questions and every agent's chat token. `phleet init` and `phleet enable comms` create it if missing; upgrades require the existing key |
 | `FLEET_COMMS_SOUTH_BIND` | the agent-facing listener. Default `http://0.0.0.0:8082` |
 | `FLEET_COMMS_BROKER` | AMQP connection for the two outboxes |
 | `FLEET_COMMS_CLAIM_RETENTION` | ⚠️ see below |
@@ -192,8 +180,7 @@ listener. It needs durable conversations and lives in the same database. Full co
 [comms-journal.md](comms-journal.md).
 
 1. In `.env`: `FLEET_COMMS_JOURNAL_ENABLED=true` and a `FLEET_COMMS_JOURNAL_KEY`
-   (`openssl rand 48 | base64 | tr '+/' '-_' | tr -d '='`). `setup.sh` asks once and generates the
-   key; `upgrade.sh` never changes the decision.
+   shared with the orchestrator. Reuse the key created when Comms was enabled; do not replace it.
 2. `docker compose run --rm fleet-comms-ops conversations migrate` applies 0004. It is additive and
    runs whether or not the journal is on.
 3. Recreate `fleet-comms`. The listener binds `http://0.0.0.0:8083` on the Docker network. ⚠️ It is
@@ -201,7 +188,7 @@ listener. It needs durable conversations and lives in the same database. Full co
 4. Mint one token per publishing runtime:
    `docker compose run --rm fleet-comms-ops journal token --purpose ingest --subject <runtime-name>`.
 
-The workflow-activity group (`FLEET_GROUP_CHAT_ID`) is always excluded; setup's "no group" value
+The workflow-activity group (`FLEET_GROUP_CHAT_ID`) is always excluded; the legacy “no group” value
 `0` is ignored. To turn the journal off, set the flag to `false` and recreate: the tables and rows
 stay.
 
@@ -241,14 +228,9 @@ have.
 
 ## Journal media (slice 4)
 
-The journal's object store, for installs that archive attachment bytes. Off unless
-`FLEET_COMMS_MEDIA_ENDPOINT` is set to a non-blank value, and off means the bucket is not deployed,
-fresh installs generate no credentials. Disabling removes containers, not saved keys or volumes.
-
-⚠️ **There is no `FLEET_COMMS_MEDIA_ENABLED`.** An earlier version of this page named a boolean
-that no script, compose file or setting ever implemented, and an operator who set it would have
-gotten nothing. `FLEET_COMMS_MEDIA_ENDPOINT` is the switch: a blank or absent value is off, exactly
-as it is for Comms and for `upgrade.sh`'s profile decision.
+The journal's object store is opt-in. The CLI sets `FLEET_COMMS_MEDIA_ENDPOINT` when you enable
+`comms-media` and clears it when you disable it. With Comms enabled, a blank or absent endpoint
+keeps the media store off. There is no separate `FLEET_COMMS_MEDIA_ENABLED` setting.
 
 ### What it adds
 
@@ -268,7 +250,7 @@ Apache-2.0 image, pinned to the same image tested by CI:
 Bucket names must match `^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`; credential pairs use
 `^[A-Za-z0-9+/=_-]{8,128}$`, and the signing key uses `^[A-Za-z0-9]{32,128}$`.
 
-`FLEET_COMMS_SEAWEEDFS_SIGNING_KEY` is generated with `openssl rand -hex 32` and passed as
+`phleet enable comms-media` generates a missing `FLEET_COMMS_SEAWEEDFS_SIGNING_KEY` for SeaweedFS. It is passed as
 `WEED_JWT_FILER_SIGNING_KEY` **only** to the server. Without it the S3 administrative gRPC
 handlers would accept unauthenticated mutations; the entrypoint refuses to start without it.
 It is never sent to clients/init and is hidden from the config API.
@@ -287,14 +269,14 @@ It checks the bucket through `weed shell`, creates it only when absent, and prop
 `service_healthy` orders it after the server; `on-failure` retries a failed init.
 
 ```bash
-cd <checkout>/fleet
-docker compose --profile comms --profile comms-media-seaweedfs up -d
+phleet enable comms-media
+phleet up
 ```
 
 ### MinIO: legacy media only
 
 Keep `FLEET_COMMS_MEDIA_STORE=minio`; no migration is supported. Its images are no longer
-published, so setup/upgrade check the local images **before** stopping anything and never pull them.
+published; retain the existing local MinIO images. Do not delete them before upgrading.
 A legacy install without a store key gets a one-time `minio` record when its endpoint or root user
 is present, including one that previously disabled media. Existing objects are never copied,
 re-pointed or deleted automatically.
@@ -357,14 +339,13 @@ missing `--entrypoint`, and on a swallowed cleanup error — the four defects th
 | `FLEET_COMMS_MEDIA_STORE` | scripts-only choice: `seaweedfs` or legacy `minio`; preserve once recorded |
 | `FLEET_COMMS_SEAWEEDFS_SIGNING_KEY` | SeaweedFS administrative signing key; server only |
 | `FLEET_COMMS_MEDIA_ENDPOINT` | **the switch.** the bucket URL on the internal network; also derives each agent's `Journal:MediaEnabled` |
-| `FLEET_COMMS_MEDIA_BUCKET` | default `comms-journal`; `setup.sh` records it, compose defaults it |
+| `FLEET_COMMS_MEDIA_BUCKET` | default `comms-journal`; `phleet enable comms-media` records it if absent; Compose defaults it |
 | `FLEET_COMMS_MEDIA_ACCESS_KEY` / `_SECRET_KEY` | the **scoped** runtime credentials, not the root ones |
 | `FLEET_COMMS_MINIO_ROOT_USER` / `_PASSWORD` | root credentials, used only by the init container and the sidecar |
 | `FLEET_COMMS_MEDIA_BACKUP_DIR` | host directory the ops container writes `media backup` output to |
 
 Because the agent-side flag is **derived at provisioning**, changing `FLEET_COMMS_MEDIA_ENDPOINT`
 means **reprovisioning** the agents that journal media — restarting a container does not pick it up.
-`upgrade.sh` prints that reminder when media is on.
 
 Only the documented runtime/store consumers receive the scoped pair. The config API cannot read
 or write `FLEET_COMMS_MEDIA_*`, `FLEET_COMMS_MINIO_*` or `FLEET_COMMS_SEAWEEDFS_*` — they are on the orchestrator's denylist,
@@ -373,12 +354,11 @@ archive without ever touching a shell.
 
 ### Enabling and upgrading
 
-`setup.sh` prompts for media only with the journal on; setup/upgrade select the store profile
-from `FLEET_COMMS_MEDIA_STORE`, but only when Comms is enabled and the endpoint is non-blank.
-SeaweedFS is pulled before any startup/shutdown. A missing legacy image or invalid store stops
-before any lifecycle change. Both scripts print `Media store: seaweedfs|minio|off`.
-The shell `unset` clears **process exports**, never `.env` keys. Disabling removes all inactive
-Comms/media containers without deleting volumes. Re-enabling restores the recorded store and bucket.
+Enable the conversation journal before using its media archive. The `comms-media` CLI option
+also enables `comms`, but does not enable the journal. With Comms on and the endpoint set, the CLI
+selects the Compose profile from `FLEET_COMMS_MEDIA_STORE`. New media stores use SeaweedFS.
+Run `phleet disable comms-media` and then `phleet up` to remove the media containers without
+deleting their volumes. Re-enabling keeps the recorded store, bucket, and credentials.
 
 The dashboard reports a missing journal key as `disabled`, not a fault. It blocks only enabling an
 unchecked journal checkbox; a checked box can always be turned off. REST/MCP reject false-to-true
@@ -451,10 +431,12 @@ media has its own `media backup` (above).
 
 ## Upgrading to one sign-in (#530)
 
-1. `./upgrade.sh`. It removes `FLEET_COMMS_AGENT_NAME`, `FLEET_COMMS_AGENT_LABEL`,
-   `FLEET_COMMS_SOUTH_TOKEN` and `FLEET_COMMS_STORE_PROVISIONED` from `.env`, adds
-   `FLEET_COMMS_JOURNAL_KEY` when conversations are on and it is missing, and runs
-   `conversations migrate` (0007).
+1. Back up the state directory and databases. Ensure Comms and the orchestrator share a valid
+   `FLEET_COMMS_JOURNAL_KEY`: restore the existing key if this installation already has one.
+   For an old deployment that never had a key, generate one before upgrading. The old
+   `FLEET_COMMS_AGENT_NAME`, `FLEET_COMMS_AGENT_LABEL`, `FLEET_COMMS_SOUTH_TOKEN` and
+   `FLEET_COMMS_STORE_PROVISIONED` settings are no longer used. Install the target CLI and
+   run `phleet upgrade`; it runs the conversation migrations for enabled deployments.
 2. Sign in to the dashboard once with `ORCHESTRATOR_AUTH_TOKEN`.
 3. Reprovision the agents: chat is on for every agent by default. Turn it off where you do not want
    it, and remove any hand-attached `Conversations__*` Env Refs.
@@ -468,16 +450,16 @@ untouched.
 
 ## Upgrades
 
-`./upgrade.sh` prepares release images before stopping services and regenerates Compose from
-the selected release. With `--build`, the Comms image is built only when
-`FLEET_COMMS_ENABLED=true`. The profile is resolved before shutdown, so disabling the service
-actually stops it. On an enabled upgrade the script waits for Comms to report healthy.
+Install the target release's CLI and run `phleet upgrade` (see the [CLI reference](cli.md#phleet-upgrade)).
+It prepares the release's Compose file and images before stopping the stack, then runs any
+required conversation migrations before starting Comms. Existing agents are not reprovisioned
+automatically.
 
 ## Troubleshooting
 
 | Symptom | Cause |
 |---|---|
-| Container exits non-zero at startup with `chat_key_missing` or `chat_key_invalid` | `FLEET_COMMS_JOURNAL_KEY` is missing or not a usable key while conversations are on. Run `./upgrade.sh`, or set it to the orchestrator's value |
+| Container exits non-zero at startup with `chat_key_missing` or `chat_key_invalid` | `FLEET_COMMS_JOURNAL_KEY` is missing or not a usable key while conversations are on. Restore the valid key shared with the orchestrator, then run `phleet up` |
 | Every chat request is `503`, log says `FLEET_COMMS_JOURNAL_KEY differs` | Comms and the orchestrator hold different keys. Recreate both from the same `.env` |
 | Every chat request is `503` | the orchestrator is unreachable from Comms (`Comms__OrchestratorUrl`) |
 | `409 agent_unavailable` | chat is off for that agent, or that agent's name cannot be a routing key |
@@ -487,7 +469,7 @@ actually stops it. On an enabled upgrade the script waits for Comms to report he
 | Port already allocated | another service holds `FLEET_COMMS_BIND` |
 | `comms-seaweedfs-init` restarting | inspect its restart count and bucket creation error; do not weaken credentials |
 | `start.sh: <KEY>` and exit 1 | missing/invalid runtime credential, bucket or SeaweedFS signing key; fix the named key |
-| Legacy MinIO images missing at upgrade | restore local images or set `FLEET_COMMS_MEDIA_ENDPOINT=`; nothing has been stopped |
+| Legacy MinIO images missing at upgrade | Restore the required local images. To start without the journal media store, run `phleet disable comms-media` before retrying. |
 
 Rotate the SeaweedFS signing key: change `FLEET_COMMS_SEAWEEDFS_SIGNING_KEY` in `.env`, then
 `docker compose --profile comms-media-seaweedfs up -d --force-recreate comms-seaweedfs`.

@@ -64,13 +64,11 @@ What the new build does on its first start:
 1. Remove these keys from the fleet `.env`. They are ignored now, so leaving them is harmless:
    `FLEET_STOCK_MANAGED_ENABLED`, every other `FLEET_STOCK_*` key, `OPENSHELL_CLI_URL`,
    `OPENSHELL_CLI_SHA256` and `FLEET_DOCKER_GID`.
-2. Regenerate `docker-compose.yml` from `docker-compose.example.yml` (`./setup.sh` or
-   `./upgrade.sh`). The `openshell-gateway` service, the `openshell` profile and the
-   `StockOpenShell__*` settings are gone.
-3. Build and start. Every image changes: agent, orchestrator, memory, bridge, temporal bridge,
-   telegram and dashboard. Rebuild them from the same commit; an old bridge or agent image next to a
-   new orchestrator is not a supported mix.
-4. Reprovision every agent so it runs the new agent image.
+2. Install the target release's CLI and run `phleet upgrade`. It regenerates Compose without
+   the `openshell-gateway` service, `openshell` profile, or `StockOpenShell__*` settings, and
+   starts the target release's images. For a source checkout, use `phleet upgrade --build --source .`
+   so all images come from the same checkout.
+3. Reprovision every agent so it runs the new agent image.
 
 ## What you will see
 

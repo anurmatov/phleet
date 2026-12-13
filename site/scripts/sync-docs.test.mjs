@@ -151,3 +151,11 @@ test('tracked architectural diagram SVGs stay in sync with scripts/generate-diag
   const script = path.join(REPO_ROOT, 'scripts', 'generate-diagrams.mjs')
   execFileSync(process.execPath, [script, '--check'], { stdio: 'pipe' })
 })
+
+test('published operator guides do not refer to retired setup and upgrade scripts', () => {
+  for (const { sourceRel } of collectPublishedDocs(REPO_ROOT)) {
+    if (sourceRel === 'CHANGELOG.md') continue
+    const markdown = fs.readFileSync(path.join(REPO_ROOT, sourceRel), 'utf8')
+    assert.doesNotMatch(markdown, /\b(?:setup|upgrade)\.sh\b/, sourceRel)
+  }
+})

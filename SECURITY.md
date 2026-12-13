@@ -21,7 +21,7 @@ Phleet is pre-1.0 and iterates on `main`. Only the latest commit on `main` is su
 In scope:
 
 - Any component under `src/`
-- `setup.sh`, `entrypoint.sh`, `gh-auth.sh`
+- `install.sh`, the `phleet` CLI under `cli/`, `entrypoint.sh`, `gh-auth.sh`
 - Default `docker-compose.example.yml` and `seed.example.json` configurations
 - Build/CI configuration in `.github/workflows/`
 

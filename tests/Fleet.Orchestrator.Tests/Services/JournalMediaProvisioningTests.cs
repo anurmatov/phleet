@@ -21,8 +21,8 @@ namespace Fleet.Orchestrator.Tests.Services;
 /// <para>
 /// ⚠️ These tests read a REAL env file through the same code path provisioning uses, rather than
 /// passing a boolean to a helper. The bug this suite exists for was exactly a mismatch between two
-/// places that each had a piece of the answer: the gate asked for a key that <c>setup.sh> never
-/// writes and that compose defaults on its own, so a host that opted into media provisioned every
+/// places that each had a piece of the answer: the gate asked for a bucket name that
+/// older deployments omitted because Compose supplies a default, so a host that opted into media provisioned every
 /// agent with the flag off. A unit test on the boolean could not have seen that.
 /// </para>
 /// </remarks>
@@ -67,13 +67,11 @@ public sealed class JournalMediaProvisioningTests : IDisposable
     // ── the gate, read from the deployment's .env ─────────────────────────────
 
     /// <summary>
-    /// THE fresh-install case. <c>setup.sh</c> writes only an endpoint when the operator says yes to
-    /// media; the bucket name is defaulted by compose and never appears in <c>.env</c>. Gating on
-    /// both keys made every install that opted in provision the agent with media OFF, which is the
-    /// bug the review caught.
+    /// An older deployment may have only the media endpoint in <c>.env</c>.
+    /// Compose defaults the bucket name, so its absence must not disable the agent uploader.
     /// </summary>
     [Fact]
-    public void A_fresh_install_that_wrote_only_the_endpoint_turns_media_on()
+    public void An_install_with_only_the_endpoint_turns_media_on()
     {
         WriteEnv("""
             FLEET_COMMS_JOURNAL_ENABLED=true

@@ -79,7 +79,7 @@ public sealed class JournalConfigurationTests : IDisposable
     /// <summary>
     /// The compose default is <c>${FLEET_GROUP_CHAT_ID:-},${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}</c>,
     /// so with neither set it is a lone comma, and with only the group set it has an empty tail.
-    /// <c>0</c> is what <c>setup.sh</c> writes when no group is configured.
+    /// <c>0</c> is the legacy value for an unconfigured group.
     /// </summary>
     [Theory]
     [InlineData("", "")]

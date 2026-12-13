@@ -41,7 +41,7 @@ public class DeploymentKeyLockstepTests
     /// <summary>
     /// Sign-in moved to the orchestrator and chat reaches any chat-enabled agent (#530). The names
     /// that configured Comms's own credential store and its one agent are wired nowhere, so a
-    /// deployment cannot be told they still do something. upgrade.sh names them only to remove them.
+    /// deployment cannot be told they still do something.
     /// </summary>
     [Theory]
     [InlineData("FLEET_COMMS_SOUTH_TOKEN")]

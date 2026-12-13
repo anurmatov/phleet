@@ -199,7 +199,7 @@ app.UseAgentIdentity(context => BridgeIdentity.IsMcp(context.Request.Path));
 
 app.MapMcp();
 // The status code and `status` are unchanged on purpose: compose's healthcheck is `curl -f` on this
-// route and setup.sh waits on it, and the MCP server and the workers are up whatever the broker is
+// route, and the MCP server and the workers are up whatever the broker is
 // doing. `relayListener` is the extra field: anything but "consuming" means agent replies are not
 // being received (see TemporalRelayListener.State).
 app.MapGet("/health", (TemporalRelayListener relay) => Results.Ok(

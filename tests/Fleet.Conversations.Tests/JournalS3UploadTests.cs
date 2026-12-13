@@ -779,8 +779,8 @@ public sealed class JournalS3UploadTests(S3Fixture fixture) : IAsyncLifetime
     /// <para>
     /// A Telegram message reaches several bots, and each bot journals it as its own observer. Whether
     /// any one of them archives the photo on it is a per-agent decision that can differ for entirely
-    /// ordinary reasons: a reprovisioned agent runs a different media policy (<c>upgrade.sh</c>
-    /// reprovisions agents one at a time, so the skew is the documented rollout state), one agent's
+    /// ordinary reasons: a reprovisioned agent can run a different media policy
+    /// during a staged rollout, one agent's
     /// download failed, one agent's size cap is lower, one agent saw the file id after it expired.
     /// </para>
     /// <para>

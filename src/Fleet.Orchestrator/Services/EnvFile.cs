@@ -16,7 +16,7 @@ namespace Fleet.Orchestrator.Services;
 /// <see cref="LockAsync"/> itself, so two writers in this process never interleave: each reads the
 /// file, changes its lines and replaces it (temp file, then rename) before the next one starts.
 /// The lock is process-wide because the file is. It does not guard against another process
-/// (<c>setup.sh</c>, an editor).
+/// (the <c>phleet</c> CLI or an editor).
 /// </para>
 /// </remarks>
 public static class EnvFile

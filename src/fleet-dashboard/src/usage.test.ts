@@ -2,8 +2,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  DEFAULT_USAGE_FILTERS, aggregateModelUsage, chartSeries, coverageState, coverageText, formatValue, parseUsageSummary,
-  usageFailure, usageQuery, usageRange, utcHourLabel, valueLabel,
+  DEFAULT_USAGE_FILTERS, aggregateModelUsage, allMatchingUsage, chartSeries, coverageState, coverageText, formatValue, parseUsageSummary,
+  usageAxisTicks, usageFailure, usageQuery, usageRange, utcHourLabel, valueLabel,
 } from './usage.ts'
 import type { UsageGroup, UsageSummary } from './usage.ts'
 
@@ -164,4 +164,51 @@ test('one measured zero across 20 eligible turns is a subtotal; 20 measured zero
     })
     assert.equal(result.partial, false) // Coverage and response truncation are independent.
   }
+})
+
+test('All matching sums exact tokens and keeps zero, null, and coverage distinct by UTC hour', () => {
+  const first = '2026-01-05T08:00:00Z'
+  const second = '2026-01-05T09:00:00Z'
+  const third = '2026-01-05T10:00:00Z'
+  const measured = { eligible_turns: 1, measured_turns: 1, reset_excluded: 0 }
+  const missing = { eligible_turns: 2, measured_turns: 0, reset_excluded: 1 }
+  const result = allMatchingUsage(summary({ groups: [
+    group({ ...measured, reported_value: '9007199254740993', buckets: [
+      { ...measured, start: second, reported_value: '0' },
+      { ...measured, start: first, reported_value: '9007199254740993' },
+    ] }),
+    group({ ...measured, reported_value: '2', buckets: [
+      { ...measured, start: '2026-01-05T08:00:00.000Z', reported_value: '2' },
+      { ...missing, start: second, reported_value: null },
+      { ...missing, start: third, reported_value: null },
+    ] }),
+  ] }))
+  assert.equal(result.reported_value, '9007199254740995')
+  assert.deepEqual(result.buckets, [
+    { ...measured, eligible_turns: 2, measured_turns: 2, start: new Date(first).toISOString(), reported_value: '9007199254740995' },
+    { eligible_turns: 3, measured_turns: 1, reset_excluded: 1, start: new Date(second).toISOString(), reported_value: '0' },
+    { ...missing, start: new Date(third).toISOString(), reported_value: null },
+  ])
+  assert.equal(coverageState(result.buckets[1]), 'partial')
+})
+
+test('All matching adds fractional cost exactly and produces a point for a single-bucket range', () => {
+  const start = '2026-01-05T10:00:00Z'
+  const a = '9007199254740993.10000001'
+  const b = '0.02'
+  const result = allMatchingUsage(summary({ metric: 'cost_usd', groups: [a, b].map(reported_value => group({
+    reported_value, buckets: [{ start, reported_value, eligible_turns: 1, measured_turns: 1, reset_excluded: 0 }],
+  })) }))
+  assert.equal(result.reported_value, '9007199254740993.12000001')
+  const series = chartSeries(result, start, '2026-01-05T10:30:00Z')
+  assert.equal(series.slots, 1)
+  assert.equal(series.segments[0][0].raw, result.reported_value)
+  assert.equal(allMatchingUsage(summary({ groups: [group({ reported_value: null, measured_turns: 0 })] })).reported_value, null)
+})
+
+test('Y-axis ticks round up to readable values and include a nondegenerate zero baseline', () => {
+  assert.deepEqual(usageAxisTicks(0), [0, 0.5, 1])
+  assert.deepEqual(usageAxisTicks(150), [0, 100, 200])
+  assert.deepEqual(usageAxisTicks(2200), [0, 1250, 2500])
+  assert.deepEqual(usageAxisTicks(0.03), [0, 0.025, 0.05])
 })

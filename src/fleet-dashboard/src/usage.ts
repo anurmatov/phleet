@@ -264,3 +264,57 @@ export function aggregateModelUsage(input: UsageSummary, output: UsageSummary) {
     partial: input.truncated || output.truncated,
   }
 }
+
+/** Add counts and reported values only. Cost uses a shared decimal scale, never floating point. */
+function sumUsage(rows: readonly Omit<UsageBucket, 'start'>[]): Omit<UsageBucket, 'start'> {
+  let eligible_turns = 0, measured_turns = 0, reset_excluded = 0
+  let total: bigint | null = null
+  let scale = 0
+  for (const row of rows) {
+    eligible_turns += row.eligible_turns
+    measured_turns += row.measured_turns
+    reset_excluded += row.reset_excluded
+    if (row.reported_value === null) continue
+    const [whole, fraction = ''] = row.reported_value.split('.')
+    const places = fraction.length
+    const nextScale = Math.max(scale, places)
+    total = (total ?? 0n) * 10n ** BigInt(nextScale - scale)
+      + BigInt(whole + fraction) * 10n ** BigInt(nextScale - places)
+    scale = nextScale
+  }
+  const digits = total?.toString().padStart(scale + 1, '0') ?? null
+  const reported_value = digits !== null && scale > 0
+    ? `${digits.slice(0, -scale)}.${digits.slice(-scale)}` : digits
+  return { reported_value, eligible_turns, measured_turns, reset_excluded }
+}
+
+/** An aggregate of the returned groups only; the caller keeps the response's truncation warning. */
+export function allMatchingUsage(summary: UsageSummary): UsageGroup {
+  const byHour = new Map<number, UsageBucket[]>()
+  for (const group of summary.groups) {
+    for (const bucket of group.buckets) {
+      const hour = Date.parse(bucket.start)
+      if (!Number.isFinite(hour)) continue
+      const rows = byHour.get(hour) ?? []
+      rows.push(bucket)
+      byHour.set(hour, rows)
+    }
+  }
+  return {
+    agent: '', provider: '', model: '',
+    ...sumUsage(summary.groups),
+    buckets: Array.from(byHour).sort(([a], [b]) => a - b).map(([hour, rows]) => ({
+      start: new Date(hour).toISOString(),
+      ...sumUsage(rows),
+    })),
+  }
+}
+
+/** Three evenly-spaced reference lines, rounding the top up to a readable value. */
+export function usageAxisTicks(max: number): [number, number, number] {
+  if (!(max > 0) || !Number.isFinite(max)) return [0, 0.5, 1]
+  const magnitude = 10 ** Math.floor(Math.log10(max))
+  if (!magnitude) return [0, max / 2, max]
+  const top = ([1, 2, 2.5, 5, 10].map(n => n * magnitude).find(n => n >= max && Number.isFinite(n))) ?? max
+  return [0, top / 2, top]
+}

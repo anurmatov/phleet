@@ -32,6 +32,9 @@ public sealed class JournalReplyCaptureTests : IDisposable
 
     private string Dir(string name) => Path.Combine(_root, name);
 
+    /// <summary>The rig the last <see cref="RunNonReplyAsync"/> drove, for its Bot API calls.</summary>
+    private ReplyRig? _lastRig;
+
     // ── AC1: progress rows ───────────────────────────────────────────────────
 
     [Theory]
@@ -134,7 +137,7 @@ public sealed class JournalReplyCaptureTests : IDisposable
             return (voiceRig.Bot.Texts, voiceRig.Spool, ["🎤 hello there"]);
         }
 
-        var rig = ReplyRig.Build(Dir(send), showStats: true, extraAllowedGroups: [Group]);
+        var rig = _lastRig = ReplyRig.Build(Dir(send), showStats: true, extraAllowedGroups: [Group]);
         string[] expected;
         switch (send)
         {
@@ -218,9 +221,9 @@ public sealed class JournalReplyCaptureTests : IDisposable
             case "photo-failed-notice":
                 var image = Path.Combine(Dir(send), "chart.png");
                 await File.WriteAllBytesAsync(image, [1, 2, 3]);
-                rig.Bot.FailPhoto = true;
+                rig.Bot.TimeoutPhoto = true;
                 await rig.Transport.SendReplyAsync(User, new AgentReply($"[IMAGE:{image}]"), OutboundOrigin.Human);
-                expected = ["— send failed]"];
+                expected = [AgentTransport.PhotoUnconfirmedNotice];
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(send), send, null);
@@ -228,6 +231,29 @@ public sealed class JournalReplyCaptureTests : IDisposable
 
         var sent = rig.Bot.Calls.Where(c => c.Ok).Select(c => c.Text ?? c.Caption ?? "").ToList();
         return (sent, rig.Spool!, expected);
+    }
+
+    /// <summary>
+    /// #645: a reply photo whose upload times out is attempted once, then the same chat gets only the
+    /// fixed notice: no local path, file name or exception text, and no claim that it failed.
+    /// </summary>
+    [Fact]
+    public async Task A_photo_upload_that_times_out_gets_the_fixed_notice_and_names_no_path()
+    {
+        var (sent, spool, _) = await RunNonReplyAsync("photo-failed-notice");
+        var rig = _lastRig!;
+
+        var photo = Assert.Single(rig.Bot.Calls, c => c.Method == "sendPhoto");
+        Assert.Equal((User, "chart.png", false), (photo.ChatId, photo.FileName, photo.Ok));
+        var notice = Assert.Single(rig.Bot.Calls.SkipWhile(c => c.Method != "sendPhoto").Skip(1));
+        Assert.Equal(("sendMessage", User, "Photo delivery could not be confirmed.", true),
+            (notice.Method, notice.ChatId, notice.Text, notice.Ok));
+        foreach (var text in sent)
+        {
+            foreach (var leak in new[] { Dir("photo-failed-notice"), "chart.png", "timed out", "synthetic", "send failed" })
+                Assert.DoesNotContain(leak, text, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.DoesNotContain(spool.Pending(), e => e.Record["direction"]!.GetValue<string>() == "outbound");
     }
 
     /// <summary>

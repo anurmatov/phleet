@@ -29,6 +29,9 @@ namespace Fleet.Agent.Interfaces;
 public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramMediaSender, ITelegramShell
 {
     private const int PhotoCaptionLimit = 1024;
+
+    /// <summary>What the chat is told when a photo upload throws: its delivery is not known (#645).</summary>
+    internal const string PhotoUnconfirmedNotice = "Photo delivery could not be confirmed.";
     private ITelegramBotClient? _bot;
 
     /// <summary>Allows tests to inject a fake bot without a real token.</summary>
@@ -815,9 +818,10 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         }
         catch (Exception ex)
         {
-            // Not journaled (#394): the notice names a local path.
+            // Not journaled (#394). A fixed notice (#645): it names no local path, and claims no
+            // failure, since a timed-out upload may still have been delivered.
             _logger.LogWarning(ex, "Failed to send photo {FilePath}", filePath);
-            await _bot.SendMessage(chatId, $"[photo: {filePath} — send failed]", cancellationToken: ct);
+            await _bot.SendMessage(chatId, PhotoUnconfirmedNotice, cancellationToken: ct);
         }
     }
 

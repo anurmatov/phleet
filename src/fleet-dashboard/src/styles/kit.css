@@ -720,7 +720,6 @@ input[type='file']::file-selector-button {
 .cred-masked-label { color: var(--text-3); }
 .cred-masked-value { font-family: var(--mono); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .cred-last-validated { margin-top: 4px; color: var(--text-3); font-size: var(--fs-xs); }
-.cred-quota-window meter { width: 72px; height: 8px; vertical-align: middle; }
 .cred-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
 .cred-test-result { font-size: var(--fs-s); overflow-wrap: anywhere; }
 .cred-test-result.ok { color: var(--accent); }
@@ -1187,18 +1186,46 @@ input[type='file']::file-selector-button {
 }
 
 /* AI provider token health (#700) */
-.provider-status-strip { display: inline-flex; gap: 6px; margin: 0 0 8px; }
 .provider-health-banner { margin: 0 0 12px; }
 .cred-provider-command { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .cred-provider-command code { padding: 2px 6px; border-radius: var(--r-xs); background: var(--surface-3); font-size: var(--fs-xs); }
 
-.model-usage-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin: 0 0 8px;
-  color: var(--text-2);
-  font-size: var(--fs-xs);
+/* AI provider summary cards on Agents and quota rings (#728) */
+.provider-summary { margin: 0 0 12px; }
+.provider-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 900px) { .provider-summary-grid { grid-template-columns: 1fr; } }
+.provider-card {
+  display: flex; flex-direction: column; min-width: 0;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-m); background: var(--surface);
 }
-.model-usage-strip .pill { display: inline-block; line-height: 22px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.provider-card-header { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.provider-card-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+.provider-card-dot--ok { background: var(--accent); }
+.provider-card-dot--warn { background: var(--warn); }
+.provider-card-dot--danger { background: var(--danger); }
+.provider-card-name { color: var(--text); font-weight: 600; text-decoration: none; }
+.provider-card-name:hover { text-decoration: underline; }
+.provider-card-meta { margin-left: auto; color: var(--text-3); font-size: var(--fs-xs); white-space: nowrap; }
+.provider-card-empty { margin: 8px 0 0; color: var(--text-3); font-size: var(--fs-xs); }
+.provider-card-usage, .provider-summary-other {
+  display: flex; flex-direction: column; gap: 2px;
+  margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border); color: var(--text-3); font-size: var(--fs-xs);
+}
+.provider-summary-other { border-top: 0; padding-top: 0; }
+.provider-card-model, .provider-card-more {
+  display: flex; justify-content: space-between; gap: 8px; min-width: 0; color: var(--text-3); text-decoration: none;
+}
+.provider-card-model:hover .provider-card-model-name { color: var(--text-2); }
+.provider-card-model-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.provider-card-model-figures { flex: none; font-variant-numeric: tabular-nums; }
+.quota-rows { margin: 6px 0 0; padding: 0; list-style: none; }
+.quota-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; }
+.quota-row + .quota-row { border-top: 1px solid var(--border); }
+.quota-row-label { display: flex; flex-direction: column; min-width: 0; color: var(--text-2); font-size: var(--fs-xs); }
+.quota-row-refresh { color: var(--text-3); }
+.quota-row-value { display: flex; align-items: center; gap: 8px; flex: none; }
+.quota-row-percent { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.quota-ring-track { stroke: var(--surface-3); }
+.quota-ring--ok .quota-ring-arc { stroke: var(--accent); }
+.quota-ring--warn .quota-ring-arc { stroke: var(--warn); }
+.quota-ring--danger .quota-ring-arc { stroke: var(--danger); }

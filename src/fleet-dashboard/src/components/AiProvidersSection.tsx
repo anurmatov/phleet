@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { apiSend, errorMessage } from '../utils'
 import type { SetupStatus } from '../setupWizard'
 import { providerHealth, syncToAgentsRequest, type ProviderHealth, type ProviderRefreshOutcome } from '../providerHealth'
-import { asOfText, quotaAttention, quotaOf, windowLabel, windowText, type ProviderQuota } from '../providerQuota'
+import { asOfText, quotaAttention, quotaOf, type ProviderQuota } from '../providerQuota'
 import CopyButton from './CopyButton'
+import QuotaWindowRows from './QuotaWindowRows'
 
 function ProviderBadge({ p }: { p: ProviderHealth }) {
   const [tone, text] = !p.connected ? ['pill-warn', 'Not connected']
@@ -14,8 +15,8 @@ function ProviderBadge({ p }: { p: ProviderHealth }) {
 }
 
 /**
- * What agents last saw of the subscription's rate limits (#726). Passive: it ages while no agent on
- * the provider works, so its age is always shown.
+ * What agents last saw of the subscription's rate limits (#726), each window as what is left (#728).
+ * It ages while no agent on the provider works, so its age is always shown.
  */
 function QuotaBlock({ q }: { q: ProviderQuota }) {
   const now = Date.now()
@@ -27,15 +28,7 @@ function QuotaBlock({ q }: { q: ProviderQuota }) {
         {attention ? <span className={`pill ${attention.tone}`}>{attention.state}</span> : 'OK'}
         {' · '}<time dateTime={q.observedAt}>{asOfText(q, now)}</time>
       </div>
-      {q.windows.map(w => (
-        <div className="cred-last-validated cred-quota-window" key={w.kind}>
-          {w.usedPercent !== null && (
-            <meter min={0} max={100} low={80} high={95} optimum={0} value={w.usedPercent}
-              aria-label={`${windowLabel(w.kind)} used`} />
-          )}{' '}
-          {windowText(w, now)}
-        </div>
-      ))}
+      {q.windows.length > 0 && <QuotaWindowRows quota={q} now={now} />}
     </div>
   )
 }

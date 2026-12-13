@@ -1,7 +1,7 @@
 // Run with `npm test` (node --test, Node ≥ 22.18 strips the types). Type-checked by `tsc -b`.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { asOfText, quotaAttention, quotaOf, shortSpan, windowText, type ProviderQuota } from './providerQuota.ts'
+import { asOfText, quotaAttention, quotaOf, refreshText, remainingPercent, remainingTone, shortSpan, type ProviderQuota } from './providerQuota.ts'
 
 const now = Date.parse('2026-12-13T12:00:00Z')
 const codex: ProviderQuota = {
@@ -12,11 +12,31 @@ const codex: ProviderQuota = {
   ],
 }
 
-test('a window shows its share used and the time left to its reset', () => {
-  assert.equal(windowText(codex.windows[0], now), '5-hour: 85% used, resets in 2h 5m')
-  assert.equal(windowText(codex.windows[1], now), 'Weekly: 40% used')
-  assert.equal(windowText({ kind: 'limit', usedPercent: null, resetsAt: '2026-12-13T11:00:00Z' }, now), 'Limit: reset time passed')
-  assert.equal(windowText({ kind: 'overage', usedPercent: null, resetsAt: null }, now), 'overage: no figures')
+test('a window shows what is left, 0-100, or nothing when its share used is unknown', () => {
+  assert.equal(remainingPercent(85.4), 15)
+  assert.equal(remainingPercent(0), 100)
+  assert.equal(remainingPercent(100), 0)
+  assert.equal(remainingPercent(120), 0)
+  assert.equal(remainingPercent(null), null)
+})
+
+test('the ring is red at 10% or less or when limited, amber up to 25% or near a limit, green otherwise', () => {
+  assert.equal(remainingTone(10, 'ok'), 'danger')
+  assert.equal(remainingTone(80, 'limited'), 'danger')
+  assert.equal(remainingTone(null, 'limited'), 'danger')
+  assert.equal(remainingTone(11, 'ok'), 'warn')
+  assert.equal(remainingTone(25, 'ok'), 'warn')
+  assert.equal(remainingTone(90, 'warning'), 'warn')
+  assert.equal(remainingTone(26, 'ok'), 'ok')
+  assert.equal(remainingTone(null, 'ok'), 'ok')
+})
+
+test('a window says when it refreshes', () => {
+  assert.equal(refreshText('2026-12-13T16:03:00Z', now), 'Refreshes in 4h 3m')
+  assert.equal(refreshText('2026-12-18T17:00:00Z', now), 'Refreshes in 5d 5h')
+  assert.equal(refreshText('2026-12-13T11:00:00Z', now), 'Reset time passed')
+  assert.equal(refreshText(null, now), '')
+  assert.equal(refreshText('soon', now), '')
 })
 
 test('the snapshot age is always given, since passive data ages while agents are idle', () => {

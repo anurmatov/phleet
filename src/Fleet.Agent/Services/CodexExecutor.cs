@@ -112,6 +112,7 @@ public sealed class CodexExecutor : IAgentExecutor
     // for one once at start. Only on codex's own (ChatGPT) provider: a hosted or local model has none.
     private volatile ProviderQuota? _quota;
     private JsonObject? _codexRateLimits; // the merged snapshot _quota was read from; under _quotaLock
+    private long _rateLimitsReadId;       // the latest startup read's request id; its answer is applied on stdout
     private readonly object _quotaLock = new();
     private readonly bool _readRateLimitsAtStart;
     private static readonly TimeSpan RateLimitReadTimeout = TimeSpan.FromSeconds(3);
@@ -1250,6 +1251,11 @@ public sealed class CodexExecutor : IAgentExecutor
 
                 if (TryGetRequestId(obj, out var requestId))
                 {
+                    // #726: the startup read's answer is applied here, in stdout order with the
+                    // rate-limit notifications around it, and replaces what was kept.
+                    if (requestId == Volatile.Read(ref _rateLimitsReadId) && obj["result"] is JsonObject rateLimits)
+                        ApplyRateLimits(ProviderQuotaReader.CodexReadBucket(rateLimits), replace: true);
+
                     // Each process generation has exactly one reader and its own pending map.
                     // SendRequestAsync captures that map once: generation swaps happen under
                     // _sendLock (EnsureProcessReadyAsync, StopProcessAsync, TryStopProcessAsync)
@@ -1286,14 +1292,14 @@ public sealed class CodexExecutor : IAgentExecutor
         }
     }
 
-    private async Task<JsonObject> SendRequestAsync(string method, JsonObject? @params, CancellationToken ct)
+    private async Task<JsonObject> SendRequestAsync(string method, JsonObject? @params, CancellationToken ct, long? requestId = null)
     {
         var stdin = Volatile.Read(ref _stdin);
         if (stdin is null)
             throw new InvalidOperationException("CodexExecutor stdin is not available.");
         var pending = Volatile.Read(ref _pendingRequests);
 
-        var id = Interlocked.Increment(ref _nextRequestId);
+        var id = requestId ?? Interlocked.Increment(ref _nextRequestId);
         var tcs = new TaskCompletionSource<RpcOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[id] = tcs;
 
@@ -1520,26 +1526,28 @@ public sealed class CodexExecutor : IAgentExecutor
     }
 
     /// <summary>
-    /// #726: folds a Codex rate-limit snapshot into the last one and keeps the result, stamped now.
-    /// Called as stdout receives an <c>account/rateLimits/updated</c> notification and with the
-    /// startup read, so an idle agent's heartbeat sees it at once and it is never stamped later.
+    /// #726: keeps a Codex rate-limit snapshot, stamped now. Called only by the stdout reader, as it
+    /// receives an <c>account/rateLimits/updated</c> notification (sparse: folded into the last
+    /// snapshot) or the startup read's answer (full: <paramref name="replace"/>s it, so a window a
+    /// new app-server no longer reports is gone). In stdout order, and never stamped later.
     /// </summary>
-    private void ApplyRateLimits(JsonObject? snapshot)
+    private void ApplyRateLimits(JsonObject? snapshot, bool replace = false)
     {
         if (!OnCodexOwnProvider || snapshot is null || !ProviderQuotaReader.IsCodexBucket(snapshot))
             return;
         lock (_quotaLock)
         {
-            _codexRateLimits = ProviderQuotaReader.MergeCodex(_codexRateLimits, snapshot);
-            if (ProviderQuotaReader.FromCodex(_codexRateLimits, DateTimeOffset.UtcNow) is { } quota)
-                _quota = quota;
+            _codexRateLimits = replace
+                ? (JsonObject)snapshot.DeepClone()
+                : ProviderQuotaReader.MergeCodex(_codexRateLimits, snapshot);
+            _quota = ProviderQuotaReader.FromCodex(_codexRateLimits, DateTimeOffset.UtcNow);
         }
     }
 
     /// <summary>
     /// #726: one <c>account/rateLimits/read</c> when a new app-server starts, so an idle agent has a
     /// snapshot before its first turn. A usage read, not a model turn. Best effort and bounded: a
-    /// failure or a slow answer leaves the snapshot as it was and the start goes on.
+    /// failure leaves the snapshot as it was and the start goes on; a late answer still counts.
     /// </summary>
     private async Task ReadRateLimitsAsync(CancellationToken ct)
     {
@@ -1547,9 +1555,12 @@ public sealed class CodexExecutor : IAgentExecutor
         timeout.CancelAfter(RateLimitReadTimeout);
         try
         {
-            var result = await SendRequestAsync(
-                RateLimitsReadMethod, new JsonObject { ["excludeResetCreditDetails"] = true }, timeout.Token);
-            ApplyRateLimits(ProviderQuotaReader.CodexReadBucket(result));
+            // The answer is applied by the stdout reader, not here: a notification after it on stdout
+            // must win even when this continuation runs later.
+            var id = Interlocked.Increment(ref _nextRequestId);
+            Volatile.Write(ref _rateLimitsReadId, id);
+            await SendRequestAsync(
+                RateLimitsReadMethod, new JsonObject { ["excludeResetCreditDetails"] = true }, timeout.Token, id);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {

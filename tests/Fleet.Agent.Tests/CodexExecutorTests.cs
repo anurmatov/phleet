@@ -1896,35 +1896,146 @@ public partial class CodexExecutorTests
         Assert.Null(executor.Quota);
     }
 
-    [Fact]
-    public async Task Startup_ReadsRateLimitsOnce_BetweenInitializedAndThreadStart()
+    /// <summary>
+    /// A stand-in app-server that answers on stdout, so the startup read's answer and the
+    /// notifications travel the real reader in wire order. Each start takes the next read answer.
+    /// </summary>
+    private sealed class FakeAppServer : IDisposable
     {
-        using var capture = new ThreadStartCapture();
-        using var workspace = new TempWorkspace();
-        var executor = CreateExecutor(
-            workDir: workspace.Path, environmentReader: _ => null, processStarter: capture.Start, readRateLimitsAtStart: true);
+        private const string Script = """
+            import json, os, sys
+            trace = os.environ["FAKE_TRACE"]
+            read_result = json.loads(os.environ["FAKE_READ"])
+            after = os.environ.get("FAKE_NOTIFY_AFTER_READ")
+            def send(o):
+                sys.stdout.write(json.dumps(o) + "\n")
+                sys.stdout.flush()
+            for raw in sys.stdin:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                msg = json.loads(raw)
+                with open(trace, "a") as f:
+                    f.write(json.dumps(msg) + "\n")
+                if "id" not in msg:
+                    continue
+                method, i = msg.get("method"), msg["id"]
+                if method == "account/rateLimits/read":
+                    send({"jsonrpc": "2.0", "id": i, "result": read_result})
+                    if after:
+                        send({"jsonrpc": "2.0", "method": "account/rateLimits/updated",
+                              "params": {"rateLimits": json.loads(after)}})
+                elif method in ("thread/start", "thread/resume"):
+                    send({"jsonrpc": "2.0", "id": i, "result": {"thread": {
+                        "id": "thread-1", "ephemeral": False, "path": "/tmp/rollout-thread-1.jsonl"}}})
+                else:
+                    send({"jsonrpc": "2.0", "id": i, "result": {}})
+            """;
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var responder = Task.Run(async () =>
+        private readonly string _dir = Path.Combine(Path.GetTempPath(), $"codex-fake-{Guid.NewGuid():N}");
+        private readonly Queue<JsonObject> _reads;
+        private readonly JsonObject? _notifyAfterRead;
+        private readonly List<System.Diagnostics.Process> _processes = [];
+
+        public FakeAppServer(JsonObject? notifyAfterRead, params JsonObject[] reads)
         {
-            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject(), cts.Token);
-            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject
+            Directory.CreateDirectory(_dir);
+            File.WriteAllText(Path.Combine(_dir, "fake_app_server.py"), Script);
+            _reads = new Queue<JsonObject>(reads);
+            _notifyAfterRead = notifyAfterRead;
+        }
+
+        public System.Diagnostics.Process Start(System.Diagnostics.ProcessStartInfo _)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
             {
-                ["rateLimits"] = CodexSnapshot(10, plan: "pro"),
-                ["rateLimitsByLimitId"] = new JsonObject { ["codex"] = CodexSnapshot(100, plan: "pro") },
-            }, cts.Token);
-            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject { ["thread"] = SavedThread("thread-1") }, cts.Token);
-        }, cts.Token);
+                FileName = "python3",
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-u");
+            psi.ArgumentList.Add(Path.Combine(_dir, "fake_app_server.py"));
+            psi.Environment["FAKE_TRACE"] = Path.Combine(_dir, "trace.jsonl");
+            psi.Environment["FAKE_READ"] = _reads.Dequeue().ToJsonString();
+            psi.Environment["FAKE_NOTIFY_AFTER_READ"] = _notifyAfterRead?.ToJsonString() ?? "";
+            var process = System.Diagnostics.Process.Start(psi)!;
+            _processes.Add(process);
+            return process;
+        }
 
-        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
-        await responder;
+        public List<JsonObject> Trace() =>
+            [.. File.ReadAllLines(Path.Combine(_dir, "trace.jsonl")).Select(l => (JsonObject)JsonNode.Parse(l)!)];
 
-        var frames = capture.ReadFrames();
-        Assert.Equal(["initialize", "initialized", "account/rateLimits/read", "thread/start"], frames.Select(f => f.Method));
-        Assert.True((bool?)frames[2].Params!["excludeResetCreditDetails"]);
-        // The multi-bucket view's codex bucket wins over the single-bucket view.
+        public void Dispose()
+        {
+            foreach (var p in _processes)
+                try { p.Kill(entireProcessTree: true); } catch { }
+            try { Directory.Delete(_dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Startup_ReadsRateLimitsOnce_AndANotificationAfterItsAnswerWins()
+    {
+        using var workspace = new TempWorkspace();
+        var limited = new JsonObject
+        {
+            ["limitId"] = "codex",
+            ["primary"] = new JsonObject { ["usedPercent"] = 30 },
+            ["rateLimitReachedType"] = "rate_limit_reached",
+        };
+        using var server = new FakeAppServer(limited, new JsonObject
+        {
+            ["rateLimits"] = CodexSnapshot(10, plan: "plus"),
+            ["rateLimitsByLimitId"] = new JsonObject { ["codex"] = CodexSnapshot(20, plan: "pro") },
+        });
+        var executor = CreateExecutor(
+            workDir: workspace.Path, environmentReader: _ => null, processStarter: server.Start, readRateLimitsAtStart: true);
+        await using var _ = executor;
+
+        await executor.EnsureProcessReadyForTestsAsync(new CancellationTokenSource(TimeSpan.FromSeconds(30)).Token);
+
+        var trace = server.Trace();
+        Assert.Equal(["initialize", "initialized", "account/rateLimits/read", "thread/start"],
+            trace.Select(m => (string?)m["method"]));
+        Assert.True((bool?)trace[2]["params"]!["excludeResetCreditDetails"]);
+        // The read's codex bucket (plan pro), then the limited notification after it on stdout:
+        // the notification wins, whenever the read's continuation runs.
         var quota = Assert.IsType<ProviderQuota>(executor.Quota);
         Assert.Equal(("limited", "pro"), (quota.Status, quota.Plan));
+        Assert.Equal(30, quota.Windows.Single(w => w.Kind == "five_hour").UsedPercent);
+    }
+
+    [Fact]
+    public async Task Startup_ARestartsFullRead_ReplacesTheKeptSnapshot()
+    {
+        using var workspace = new TempWorkspace();
+        var weeklyAtLimit = CodexSnapshot(10);
+        weeklyAtLimit["secondary"]!["usedPercent"] = 100;
+        var primaryOnly = new JsonObject
+        {
+            ["limitId"] = "codex",
+            ["primary"] = new JsonObject { ["usedPercent"] = 15, ["windowDurationMins"] = 300 },
+        };
+        using var server = new FakeAppServer(null,
+            new JsonObject { ["rateLimits"] = weeklyAtLimit }, new JsonObject { ["rateLimits"] = primaryOnly });
+        var executor = CreateExecutor(
+            workDir: workspace.Path, environmentReader: _ => null, processStarter: server.Start, readRateLimitsAtStart: true);
+        await using var _ = executor;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+        Assert.Equal("limited", executor.Quota!.Status);
+
+        executor.RequestRestart();
+        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal("ok", quota.Status);
+        Assert.Equal("five_hour", Assert.Single(quota.Windows).Kind);
     }
 
     [Fact]

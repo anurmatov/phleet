@@ -184,6 +184,70 @@ internal static class ProviderQuotaReader
         }
     }
 
+    /// <summary>A Gemini window at or below this fraction remaining makes the snapshot a warning.</summary>
+    internal const double GeminiWarningFraction = 0.15;
+
+    /// <summary>
+    /// The output of <c>agy -p "/usage" --output-format json</c> (#728): <c>command.data.groups</c>,
+    /// the group whose name says Gemini, and each of its <c>buckets</c> (<c>window</c> <c>5h</c> or
+    /// <c>weekly</c>, <c>remaining_fraction</c> 0–1, optional ISO-8601 <c>reset_time</c>). Other groups
+    /// (Claude and GPT models) are not Gemini's quota. Null for anything else, malformed or empty.
+    /// </summary>
+    /// <remarks>
+    /// agy writes <c>remaining_fraction</c> with <c>omitempty</c>, so a bucket without it has none left;
+    /// a bucket whose <c>remaining_fraction</c> is there but not a number is skipped.
+    /// </remarks>
+    public static ProviderQuota? FromGeminiUsage(string? json, DateTimeOffset observedAt)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return null;
+        JsonNode? root;
+        try { root = JsonNode.Parse(json); }
+        catch (JsonException) { return null; }
+
+        var groups = (((root as JsonObject)?["command"] as JsonObject)?["data"] as JsonObject)?["groups"] as JsonArray;
+        if (groups?.OfType<JsonObject>().FirstOrDefault(IsGeminiGroup)
+            is not { } group || group["buckets"] is not JsonArray buckets)
+            return null;
+
+        var windows = new List<ProviderQuotaWindow>();
+        var lowest = 1.0;
+        foreach (var bucket in buckets.OfType<JsonObject>())
+        {
+            if (StringOf(bucket["window"]) is not { } window)
+                continue;
+            // Omitted means none left (omitempty); present but not a number says nothing.
+            double remaining;
+            if (!bucket.ContainsKey("remaining_fraction"))
+                remaining = 0;
+            else if (NumberOf(bucket["remaining_fraction"]) is { } fraction)
+                remaining = Math.Clamp(fraction, 0, 1);
+            else
+                continue;
+            lowest = Math.Min(lowest, remaining);
+            var kind = window.ToLowerInvariant() switch
+            {
+                "5h" => "five_hour",
+                "weekly" => "seven_day",
+                var other => other,
+            };
+            DateTimeOffset? resetsAt = StringOf(bucket["reset_time"]) is { } reset
+                && DateTimeOffset.TryParse(reset, CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var at) ? at : null;
+            windows.Add(new ProviderQuotaWindow(kind, Math.Clamp(Math.Round((1 - remaining) * 100, 2), 0, 100), resetsAt));
+        }
+
+        if (windows.Count == 0)
+            return null;
+        var status = lowest <= 0 ? ProviderQuota.Limited
+            : lowest <= GeminiWarningFraction ? ProviderQuota.Warning
+            : ProviderQuota.Ok;
+        return new ProviderQuota(AgentProviders.Gemini, status, null, [.. windows], observedAt);
+    }
+
+    private static bool IsGeminiGroup(JsonObject group) =>
+        group.Any(p => StringOf(p.Value) is { } text && text.Contains("gemini", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>A Gemini turn that succeeded: not limited now, which clears an earlier <c>limited</c>.</summary>
     public static ProviderQuota GeminiOk(DateTimeOffset observedAt) =>
         new(AgentProviders.Gemini, ProviderQuota.Ok, null, [], observedAt);

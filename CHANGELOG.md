@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Gemini quota and Agents provider cards:** Gemini agents read their 5-hour and weekly quota with `agy /usage`, which runs no turn and spends no quota. **Agents** replaces the provider and 24-hour usage pill rows with three provider cards. Each card shows what is left of every quota window, with a ring and the time to refresh, plus that provider's 24-hour usage by model. **Credentials** uses the same rows.
+
 - **Provider rate limits:** Agents report the subscription rate limits their Claude, Codex, and Gemini CLIs show during turns, with no extra polling. **Credentials** shows each limit window, its reset, and how old the reading is; the **Agents** provider strip flags a provider that is near or at its limit, and the Co-CTO sees the same in `system_health`.
 
 ## [0.1.0] - 2026-12-12

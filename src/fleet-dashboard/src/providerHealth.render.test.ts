@@ -31,14 +31,21 @@ test('the agents-page banner shows only while a configured token is expired or f
   assert.match(html, /<a class="setup-prereq-link" href="#credentials">Re-authenticate<\/a>/)
 })
 
-test('the status strip links to Credentials and shows all three states once loaded', async () => {
-  const { ProviderStatusStrip: Strip } = await server.ssrLoadModule('/src/components/ProviderHealthBanner.tsx')
-  assert.equal(renderToStaticMarkup(createElement(Strip, { status: null, refresh: revoked })), '')
-  const html = renderToStaticMarkup(createElement(Strip, { status: status(), refresh: revoked }))
-  assert.match(html, /href="#credentials"/)
-  assert.match(html, /class="pill pill-ok" title="Claude: Healthy"/)
-  assert.match(html, /class="pill pill-danger" title="Codex: Needs attention"/)
-  assert.match(html, /class="pill" title="Gemini: Not connected"/)
+test('the Agents summary has one card per provider, each linking to Credentials, once loaded', async () => {
+  const { default: Cards } = await server.ssrLoadModule('/src/components/ProviderSummaryCards.tsx')
+  assert.equal(renderToStaticMarkup(createElement(Cards, { status: null, refresh: revoked })), '')
+  const html = renderToStaticMarkup(createElement(Cards, { status: status(), refresh: revoked }))
+  const [claude, codex, gemini] = html.split('<article ').slice(1)
+  assert.match(claude, /aria-label="Claude: Healthy"/)
+  assert.match(claude, /provider-card-dot--ok/)
+  assert.match(claude, /<a class="provider-card-name" href="#credentials">Claude<\/a>/)
+  assert.match(claude, /No quota data yet/)
+  assert.match(codex, /aria-label="Codex: Needs attention"/)
+  assert.match(codex, /provider-card-dot--danger/)
+  assert.match(gemini, /aria-label="Gemini: Not connected"/)
+  assert.match(gemini, /provider-card-dot--muted/)
+  // Usage collection is off: no 24h usage rows.
+  assert.doesNotMatch(html, /24h usage/)
 })
 
 test('each provider card shows its state, a failed refresh, the sign-in command and Check & sync for a connected one', async () => {
@@ -71,13 +78,22 @@ const quotas = [
   { provider: 'codex', status: 'limited', plan: 'plus', observedAt: new Date().toISOString(), windows: [] },
 ]
 
-test('the status strip shows a limited or near-limit provider; a token problem still comes first', async () => {
-  const { ProviderStatusStrip: Strip } = await server.ssrLoadModule('/src/components/ProviderHealthBanner.tsx')
-  const html = renderToStaticMarkup(createElement(Strip, { status: status(), refresh: [], quotas }))
-  assert.match(html, /class="pill pill-warn" title="Claude: Near rate limit"/)
-  assert.match(html, /class="pill pill-danger" title="Codex: Rate limited"/)
-  const revokedFirst = renderToStaticMarkup(createElement(Strip, { status: status(), refresh: revoked, quotas }))
-  assert.match(revokedFirst, /title="Codex: Needs attention"/)
+test('a summary card shows what is left with a ring; a token problem still comes first', async () => {
+  const { default: Cards } = await server.ssrLoadModule('/src/components/ProviderSummaryCards.tsx')
+  const html = renderToStaticMarkup(createElement(Cards, { status: status(), refresh: [], quotas }))
+  const [claude, codex] = html.split('<article ').slice(1)
+  assert.match(claude, /aria-label="Claude: Near rate limit"/)
+  assert.match(claude, /provider-card-dot--warn/)
+  assert.match(claude, /as of 2m ago/)
+  assert.match(claude, /<span>5-hour remaining<\/span>/)
+  assert.match(claude, /<span class="quota-row-percent">15%<\/span>/)
+  assert.match(claude, /class="quota-ring quota-ring--warn"[^>]*role="img" aria-label="5-hour remaining: 15%"/)
+  // The arc is the share left: 15% of 2πr (r = 11).
+  assert.match(claude, new RegExp(`stroke-dasharray="${(0.15 * 2 * Math.PI * 11).toFixed(2)} ${(2 * Math.PI * 11).toFixed(2)}"`))
+  assert.match(codex, /aria-label="Codex: Rate limited"/)
+  assert.match(codex, /provider-card-empty">Rate limited</)
+  const revokedFirst = renderToStaticMarkup(createElement(Cards, { status: status(), refresh: revoked, quotas }))
+  assert.match(revokedFirst, /aria-label="Codex: Needs attention"/)
 })
 
 test('a provider card shows its rate limits with their age, and nothing without a snapshot', async () => {
@@ -85,8 +101,8 @@ test('a provider card shows its rate limits with their age, and nothing without 
   const html = renderToStaticMarkup(createElement(Section, { status: status(), refresh: [], quotas, onChanged: () => {} }))
   const [claude, codex, gemini] = html.split('<div class="cred-card">').slice(1)
   assert.match(claude, /Rate limits: <span class="pill pill-warn">Near rate limit<\/span> · <time dateTime="[^"]+">as of 2m ago<\/time>/)
-  assert.match(claude, /<meter[^>]*value="85"[^>]*aria-label="5-hour used"/)
-  assert.match(claude, /5-hour: 85% used/)
+  assert.match(claude, /quota-ring quota-ring--warn[^>]*aria-label="5-hour remaining: 15%"/)
+  assert.match(claude, /quota-row-percent">15%</)
   assert.match(codex, /Rate limits \(plus\): <span class="pill pill-danger">Rate limited<\/span>/)
   // Gemini is not connected, and no snapshot is shown for it either way.
   assert.doesNotMatch(gemini, /Rate limits/)

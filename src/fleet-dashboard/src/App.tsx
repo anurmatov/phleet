@@ -51,8 +51,8 @@ import CredentialsView from './components/CredentialsView'
 import MemoryView from './components/MemoryView'
 import { MemoryIdCacheProvider } from './context/MemoryIdCacheContext'
 import SetupBanner from './components/SetupBanner'
-import ModelUsageStrip from './components/ModelUsageStrip'
-import ProviderHealthBanner, { ProviderStatusStrip } from './components/ProviderHealthBanner'
+import ProviderHealthBanner from './components/ProviderHealthBanner'
+import ProviderSummaryCards from './components/ProviderSummaryCards'
 import SetupWizard from './components/SetupWizard'
 import { WIZARD_DISMISSED_KEY, shouldShowSetupWizard } from './setupWizard'
 
@@ -478,8 +478,7 @@ export default function App() {
           <AgentsView
             banner={
               <>
-                <ProviderStatusStrip status={catalog.setupStatus} refresh={catalog.providerRefresh} quotas={catalog.providerQuota} />
-                {catalog.setupStatus?.usageEnabled === true && <ModelUsageStrip />}
+                <ProviderSummaryCards status={catalog.setupStatus} refresh={catalog.providerRefresh} quotas={catalog.providerQuota} />
                 <ProviderHealthBanner status={catalog.setupStatus} refresh={catalog.providerRefresh} />
                 <SetupBanner
                   status={catalog.setupStatus}

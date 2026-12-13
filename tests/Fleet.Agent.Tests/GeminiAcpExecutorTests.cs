@@ -173,7 +173,10 @@ public sealed class GeminiAcpExecutorTests : IDisposable
         bool askPermission = false,
         string model = "gemini-4-neon-high",
         bool failPrompt = false,
-        string? toolName = "run_command")
+        string? toolName = "run_command",
+        string? usageJson = null,
+        int usageExit = 0,
+        double usageDelaySeconds = 0)
     {
         var opts = Options.Create(new AgentOptions
         {
@@ -187,6 +190,9 @@ public sealed class GeminiAcpExecutorTests : IDisposable
 
         Process? Starter(ProcessStartInfo original)
         {
+            if (original.ArgumentList.FirstOrDefault() == "-p")
+                return StartUsageProbe(original, usageJson ?? "", usageExit, usageDelaySeconds);
+
             Assert.Equal("agy", original.FileName);
             Assert.Equal(["acp", "--dangerously-skip-permissions"], original.ArgumentList);
             Assert.Equal("true", original.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"]);
@@ -219,7 +225,126 @@ public sealed class GeminiAcpExecutorTests : IDisposable
             return Process.Start(psi);
         }
 
-        return new GeminiExecutor(opts, prompts, NullLogger<GeminiExecutor>.Instance, Starter, usage);
+        return new GeminiExecutor(opts, prompts, NullLogger<GeminiExecutor>.Instance, Starter, usage,
+            probeUsage: usageJson is not null);
+    }
+
+    /// <summary>Every usage probe the executor started (#728), as its arguments.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string[]> _usageProbes = new();
+
+    /// <summary>A stand-in for <c>agy -p "/usage"</c>: prints <paramref name="output"/>, exits with <paramref name="exitCode"/>.</summary>
+    private Process? StartUsageProbe(ProcessStartInfo original, string output, int exitCode, double delaySeconds = 0)
+    {
+        Assert.Equal("agy", original.FileName);
+        Assert.False(original.Environment.ContainsKey("GEMINI_API_KEY"));
+        _usageProbes.Enqueue([.. original.ArgumentList]);
+        var psi = new ProcessStartInfo
+        {
+            FileName = "python3",
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add("import os, sys, time; time.sleep(float(os.environ['FAKE_USAGE_DELAY'])); sys.stdout.write(os.environ['FAKE_USAGE']); sys.exit(int(os.environ['FAKE_USAGE_EXIT']))");
+        psi.Environment["FAKE_USAGE_DELAY"] = delaySeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        psi.Environment["FAKE_USAGE"] = output;
+        psi.Environment["FAKE_USAGE_EXIT"] = exitCode.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Process.Start(psi);
+    }
+
+    private static string UsageJson(double fiveHour, double weekly) => """
+        {"type":"result","num_turns":0,"command":{"name":"usage","data":{"groups":[
+          {"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":0.01}]},
+          {"name":"Gemini Models","buckets":[
+            {"window":"5h","remaining_fraction":FIVE,"reset_time":"2030-01-01T05:00:00Z"},
+            {"window":"weekly","remaining_fraction":WEEK}]}]}}}
+        """.Replace("FIVE", fiveHour.ToString(System.Globalization.CultureInfo.InvariantCulture))
+           .Replace("WEEK", weekly.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    private static async Task RunAsync(GeminiExecutor executor, string task)
+    {
+        await foreach (var _ in executor.ExecuteAsync(task)) { }
+    }
+
+    private static async Task ProbeDoneAsync(GeminiExecutor executor)
+    {
+        if (executor.QuotaProbeForTests is { } probe)
+            await probe.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task UsageProbe_RunsOnceAtStart_WithoutATurn_AndGivesTheWindows()
+    {
+        await using var executor = CreateExecutor(usageJson: UsageJson(0.4, 0.1));
+
+        await RunAsync(executor, "hello");
+        await ProbeDoneAsync(executor);
+        await RunAsync(executor, "hello again");   // within the interval: no second probe
+        await ProbeDoneAsync(executor);
+
+        var args = Assert.Single(_usageProbes);
+        Assert.Equal(["-p", "/usage", "--output-format", "json", "--print-timeout", "10s"], args);
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal("warning", quota.Status);
+        Assert.Equal([("five_hour", 60.0), ("seven_day", 90.0)], quota.Windows.Select(w => (w.Kind, w.UsedPercent!.Value)));
+        // No probe line ever reached the ACP process.
+        Assert.DoesNotContain(ReadTrace(), m => m.ToString().Contains("/usage"));
+    }
+
+    [Fact]
+    public async Task UsageProbe_AfterAQuotaError_NeverClearsTheLimit_AndASuccessfulTurnDoes()
+    {
+        await using var executor = CreateExecutor(usageJson: UsageJson(0.5, 0.5));
+        await RunAsync(executor, "hello");
+        await ProbeDoneAsync(executor);
+        Assert.Equal("ok", executor.Quota!.Status);
+
+        await RunAsync(executor, "quota");
+        await ProbeDoneAsync(executor);   // the immediate probe after the error says ok: not applied
+
+        Assert.Equal(2, _usageProbes.Count);
+        Assert.Equal("limited", executor.Quota!.Status);
+
+        await RunAsync(executor, "hello again");
+        Assert.Equal("ok", executor.Quota!.Status);
+    }
+
+    [Fact]
+    public async Task UsageProbe_StartedBeforeATurnClearedALimit_CannotBringTheLimitBack()
+    {
+        // The start-up probe is slow and will say limited; it is still running when the quota error
+        // arrives and when the next turn succeeds and clears the limit.
+        await using var executor = CreateExecutor(usageJson: UsageJson(0, 0.5), usageDelaySeconds: 3);
+        await RunAsync(executor, "quota");
+        Assert.Equal("limited", executor.Quota!.Status);
+        await RunAsync(executor, "hello again");
+        Assert.Equal("ok", executor.Quota!.Status);
+
+        await ProbeDoneAsync(executor);
+
+        Assert.Single(_usageProbes);
+        Assert.Equal("ok", executor.Quota!.Status);
+    }
+
+    [Theory]
+    [InlineData("not json", 0)]
+    [InlineData("", 1)]
+    public async Task UsageProbe_ThatFails_ChangesNothing_AndTheTurnSucceeds(string output, int exitCode)
+    {
+        await using var executor = CreateExecutor(usageJson: output, usageExit: exitCode);
+
+        var events = new List<AgentProgress>();
+        await foreach (var ev in executor.ExecuteAsync("hello"))
+            events.Add(ev);
+        await ProbeDoneAsync(executor);
+
+        Assert.False(Assert.Single(events, e => e.FinalResult is not null).IsErrorResult);
+        Assert.Single(_usageProbes);
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal(("ok", 0), (quota.Status, quota.Windows.Length));
     }
 
     private List<JsonElement> ReadTrace() =>

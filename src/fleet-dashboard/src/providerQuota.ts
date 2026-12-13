@@ -1,5 +1,5 @@
-// Provider rate-limit snapshots (#726): what agents last saw of each cloud subscription's limits,
-// on the Credentials AI Providers cards and the Agents provider strip. Kept free of JSX and
+// Provider rate-limit snapshots (#726, #728): what agents last saw of each cloud subscription's
+// limits, on the Credentials AI Providers cards and the Agents provider summary cards. Kept free of JSX and
 // `import.meta.env` so `node --test` can run it.
 
 /** One limit window (`GET /api/setup/providers/quota`). `usedPercent` is 0–100. */
@@ -47,17 +47,6 @@ export function shortSpan(ms: number): string {
   return `${Math.floor(h / 24)}d ${h % 24}h`
 }
 
-/** One window as text: "5-hour: 62% used, resets in 2h 5m". */
-export function windowText(w: ProviderQuotaWindow, now: number): string {
-  const parts: string[] = []
-  if (w.usedPercent !== null) parts.push(`${Math.round(w.usedPercent)}% used`)
-  if (w.resetsAt) {
-    const left = Date.parse(w.resetsAt) - now
-    parts.push(left > 0 ? `resets in ${shortSpan(left)}` : 'reset time passed')
-  }
-  return `${windowLabel(w.kind)}: ${parts.length > 0 ? parts.join(', ') : 'no figures'}`
-}
-
 /** How old the snapshot is. It ages while no agent on the provider runs a turn. */
 export function asOfText(q: ProviderQuota, now: number): string {
   return `as of ${shortSpan(now - Date.parse(q.observedAt))} ago`
@@ -68,4 +57,27 @@ export function quotaAttention(q: ProviderQuota | null): { state: string; tone: 
   if (q?.status === 'limited') return { state: 'Rate limited', tone: 'pill-danger' }
   if (q?.status === 'warning') return { state: 'Near rate limit', tone: 'pill-warn' }
   return null
+}
+
+/** What is left of a window, 0–100, or null when its share used is unknown. */
+export function remainingPercent(usedPercent: number | null): number | null {
+  if (usedPercent === null || !Number.isFinite(usedPercent)) return null
+  return Math.min(100, Math.max(0, Math.round(100 - usedPercent)))
+}
+
+export type RemainingTone = 'ok' | 'warn' | 'danger'
+
+/** Red at 10% or less or when limited, amber at 25% or less or when near a limit, green otherwise. */
+export function remainingTone(remaining: number | null, status: string): RemainingTone {
+  if (status === 'limited' || (remaining !== null && remaining <= 10)) return 'danger'
+  if (status === 'warning' || (remaining !== null && remaining <= 25)) return 'warn'
+  return 'ok'
+}
+
+/** When a window refreshes: "Refreshes in 4h 3m", "Reset time passed", or nothing when unknown. */
+export function refreshText(resetsAt: string | null, now: number): string {
+  if (!resetsAt) return ''
+  const left = Date.parse(resetsAt) - now
+  if (Number.isNaN(left)) return ''
+  return left > 0 ? `Refreshes in ${shortSpan(left)}` : 'Reset time passed'
 }

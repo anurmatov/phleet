@@ -236,6 +236,61 @@ public sealed class ProviderQuotaReaderTests
         Assert.Equal(Now.AddSeconds(seconds), Assert.Single(quota.Windows).ResetsAt);
     }
 
+    // ── Gemini `agy -p "/usage" --output-format json` (#728) ───────────────────
+
+    private static string Usage(string geminiBuckets) => """
+        {"type":"result","num_turns":0,"command":{"name":"usage","data":{"groups":[
+          {"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":0}]},
+          {"name":"Gemini Models","buckets":[BUCKETS]}]}}}
+        """.Replace("BUCKETS", geminiBuckets);
+
+    [Fact]
+    public void GeminiUsage_MapsTheFiveHourAndWeeklyBuckets_OfTheGeminiGroupOnly()
+    {
+        var quota = ProviderQuotaReader.FromGeminiUsage(Usage("""
+            {"window":"5h","remaining_fraction":0.6234,"reset_time":"2026-12-13T17:30:00Z"},
+            {"window":"weekly","remaining_fraction":0.9}
+            """), Now)!;
+
+        Assert.Equal(("gemini", "ok", Now), (quota.Provider, quota.Status, quota.ObservedAt));
+        Assert.Equal([("five_hour", 37.66), ("seven_day", 10.0)], quota.Windows.Select(w => (w.Kind, w.UsedPercent!.Value)));
+        Assert.Equal(DateTimeOffset.Parse("2026-12-13T17:30:00Z"), quota.Windows[0].ResetsAt);
+        Assert.Null(quota.Windows[1].ResetsAt);
+    }
+
+    [Theory]
+    [InlineData("""{"window":"5h","remaining_fraction":0},{"window":"weekly","remaining_fraction":0.5}""", "limited")]
+    [InlineData("""{"window":"5h","remaining_fraction":0.15},{"window":"weekly","remaining_fraction":0.5}""", "warning")]
+    [InlineData("""{"window":"5h","remaining_fraction":0.16}""", "ok")]
+    // agy omits a zero remaining_fraction (omitempty): nothing left.
+    [InlineData("""{"window":"weekly","reset_time":"2026-12-20T00:00:00Z"}""", "limited")]
+    public void GeminiUsage_StatusFollowsTheLowestRemainingFraction(string buckets, string status) =>
+        Assert.Equal(status, ProviderQuotaReader.FromGeminiUsage(Usage(buckets), Now)!.Status);
+
+    [Fact]
+    public void GeminiUsage_ARemainingFractionThatIsNotANumber_IsSkipped_NotReadAsNoneLeft()
+    {
+        Assert.Null(ProviderQuotaReader.FromGeminiUsage(Usage("""{"window":"5h","remaining_fraction":"unavailable"}"""), Now));
+
+        var quota = ProviderQuotaReader.FromGeminiUsage(Usage("""
+            {"window":"5h","remaining_fraction":"unavailable"},
+            {"window":"weekly","remaining_fraction":null},
+            {"window":"weekly","remaining_fraction":0.5}
+            """), Now)!;
+        Assert.Equal("ok", quota.Status);
+        Assert.Equal([("seven_day", 50.0)], quota.Windows.Select(w => (w.Kind, w.UsedPercent!.Value)));
+    }
+
+    [Theory]
+    [InlineData("not json")]
+    [InlineData("")]
+    [InlineData("""{"command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":0.5}]}]}}}""")]
+    [InlineData("""{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"remaining_fraction":0.5}]}]}}}""")]
+    [InlineData("""{"command":{"data":{"groups":"none"}}}""")]
+    [InlineData("""[1,2]""")]
+    public void GeminiUsage_WithoutAGeminiWindow_GivesNoSnapshot(string json) =>
+        Assert.Null(ProviderQuotaReader.FromGeminiUsage(json, Now));
+
     [Theory]
     [InlineData("session not found")]
     [InlineData("Gemini ACP process exited unexpectedly")]

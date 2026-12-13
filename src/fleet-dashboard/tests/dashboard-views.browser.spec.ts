@@ -1632,9 +1632,9 @@ for (const scenario of ['disabled', 'empty', 'failed', 'visible'] as const) {
       const metric = query.get('metric')!
       requests.set(metric, query)
       const groups = scenario === 'visible'
-        ? Array.from({ length: 6 }, (_, i) => usageGroup('alpha', {
+        ? [...Array.from({ length: 6 }, (_, i) => usageGroup('alpha', {
           model: `model-${i + 1}`, reported_value: metric === 'output_tokens' ? String(11000 - i) : '1200000',
-        }))
+        })), usageGroup('alpha', { provider: 'ollama', model: 'local-x', reported_value: '500', measured_turns: 3, reset_excluded: 0 })]
         : [usageGroup('alpha', { reported_value: null, measured_turns: 0 })]
       const answer = scenario === 'failed'
         ? { status: 503, json: { error: 'usage_unavailable' } }
@@ -1645,7 +1645,8 @@ for (const scenario of ['disabled', 'empty', 'failed', 'visible'] as const) {
     await page.goto('/#agents')
     await (await setupLoaded).finished()
     await expect(agentRow(page, 'alpha')).toBeVisible()
-    const strip = page.getByRole('region', { name: '24h Usage by model' })
+    // #728: the 24h usage of each provider is the footer of its card on Agents.
+    const strip = page.getByRole('group', { name: 'Claude 24h usage' })
 
     if (scenario === 'disabled') {
       await expect(strip).toHaveCount(0)
@@ -1660,11 +1661,14 @@ for (const scenario of ['disabled', 'empty', 'failed', 'visible'] as const) {
     expect(Date.parse(input.get('to')!) - Date.parse(input.get('from')!)).toBe(24 * 60 * 60 * 1000)
 
     if (scenario === 'visible') {
-      await expect(strip.locator('.pill')).toHaveCount(5)
-      await expect(strip.locator('.pill').first()).toHaveText('model-1: 1.2M in · 11K out · 3 turns · subtotal')
-      await expect(strip).toContainText('+1 more')
-      await expect(strip).toContainText('partial')
-      await strip.getByRole('link').click()
+      await expect(strip.locator('.provider-card-model')).toHaveCount(3)
+      await expect(strip.locator('.provider-card-model').first()).toHaveText('model-11.2M / 11K · 3 turns · subtotal')
+      await expect(strip).toContainText('+3 more')
+      await expect(page.getByRole('region', { name: 'AI providers' })).toContainText('24h usage is partial')
+      // A provider without a card (a local model) keeps one muted row below the cards.
+      await expect(page.getByRole('group', { name: 'Other 24h usage' }).locator('.provider-card-model'))
+        .toHaveText(['ollama / local-x500 / 500 · 3 turns'])
+      await strip.locator('.provider-card-model').first().click()
       await expect(page).toHaveURL(/#usage$/)
     } else {
       await expect(strip).toHaveCount(0)
@@ -2599,9 +2603,10 @@ test.describe('memory search on a 360px phone', () => {
   })
 })
 
-// #726: rate-limit snapshots agents reported. A limited or near-limit provider shows on the Agents
-// strip; Credentials shows each window, its reset and the snapshot's age; no snapshot shows nothing.
-test('provider quota: limited and warning states on the strip, windows and age on Credentials', async ({ page }) => {
+// #726, #728: rate-limit snapshots agents reported. The Agents cards show what is left of each window
+// with a ring, and a limited or near-limit provider; Credentials shows the same rows, the status and
+// the snapshot's age; no snapshot shows nothing.
+test('provider quota: remaining rings and states on the Agents cards and on Credentials', async ({ page }) => {
   const fleet = new FakeFleet()
   const ok = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
   fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
@@ -2623,19 +2628,26 @@ test('provider quota: limited and warning states on the strip, windows and age o
   await fleet.install(page)
   await page.goto('/#agents')
 
-  const strip = page.getByRole('link', { name: /^AI provider status:/ })
-  await expect(strip).toHaveAccessibleName(/Claude: Near rate limit.*Codex: Rate limited.*Gemini: Healthy/)
+  const cards = page.getByRole('region', { name: 'AI providers' })
+  const claudeCard = cards.getByRole('article', { name: 'Claude: Near rate limit' })
+  await expect(claudeCard).toContainText('as of 5m ago')
+  await expect(claudeCard.getByRole('img', { name: '5-hour remaining: 9%' })).toHaveClass(/quota-ring--danger/)
+  await expect(claudeCard).toContainText(/5-hour remaining\s*Refreshes in 2h (9|10)m\s*9%/)
+  await expect(claudeCard.getByRole('img', { name: 'Weekly remaining: 60%' })).toHaveClass(/quota-ring--warn/)
+  await expect(cards.getByRole('article', { name: 'Codex: Rate limited' })
+    .getByRole('img', { name: 'Primary remaining: 0%' })).toBeVisible()
+  await expect(cards.getByRole('article', { name: 'Gemini: Healthy' })).toContainText('No quota data yet')
 
-  await strip.click()
+  await claudeCard.getByRole('link', { name: 'Claude' }).click()
+  await expect(page).toHaveURL(/#credentials$/)
   const claude = page.locator('.cred-card', { hasText: 'Claude (Anthropic)' })
   await expect(claude).toContainText('Rate limits: Near rate limit')
   await expect(claude).toContainText(/as of 5m ago/)
-  await expect(claude).toContainText(/5-hour: 91% used, resets in 2h (9|10)m/)
-  await expect(claude).toContainText('Weekly: 40% used')
-  await expect(claude.getByRole('meter', { name: '5-hour used' })).toHaveAttribute('value', '91')
+  await expect(claude.getByRole('img', { name: '5-hour remaining: 9%' })).toBeVisible()
+  await expect(claude).toContainText('Weekly remaining')
   const codex = page.locator('.cred-card', { hasText: 'Codex (OpenAI)' })
   await expect(codex).toContainText('Rate limits (plus): Rate limited')
-  await expect(codex).toContainText('Primary: 100% used')
+  await expect(codex.getByRole('img', { name: 'Primary remaining: 0%' })).toBeVisible()
   // No snapshot yet: the card says nothing about rate limits.
   await expect(page.locator('.cred-card', { hasText: 'Gemini' })).not.toContainText('Rate limits')
 })
@@ -2658,9 +2670,11 @@ test('provider health: a scheduled failure appears and a successful sync clears 
   await expect(page.locator('.sidenav-item-label', { hasText: 'Agents' })).toBeVisible()
   const warning = page.locator('.provider-health-banner')
   await expect(warning).toHaveCount(0)
-  const strip = page.getByRole('link', { name: /^AI provider status:/ })
-  await expect(strip).toHaveAttribute('href', '#credentials')
-  await expect(strip).toHaveAccessibleName(/Claude: Healthy.*Codex: Not connected.*Gemini: Not connected/)
+  const cards = page.getByRole('region', { name: 'AI providers' })
+  await expect(cards.getByRole('article')).toHaveCount(3)
+  await expect(cards.getByRole('article', { name: 'Claude: Healthy' })).toBeVisible()
+  await expect(cards.getByRole('article', { name: 'Codex: Not connected' })).toBeVisible()
+  await expect(cards.getByRole('article', { name: 'Gemini: Not connected' })).toBeVisible()
 
   // The 30-minute schedule's refresh fails while the page stays open.
   fleet.refuse['GET /api/setup/providers/refresh'] = { status: 200, json: [
@@ -2669,8 +2683,9 @@ test('provider health: a scheduled failure appears and a successful sync clears 
   await page.clock.fastForward(61_000)
   await expect(warning).toContainText('Claude (Anthropic): the token refresh failed')
 
-  await expect(strip).toHaveAccessibleName(/Claude: Needs attention/)
-  await strip.click()
+  const claudeCard = cards.getByRole('article', { name: 'Claude: Needs attention' })
+  await expect(claudeCard.getByRole('link', { name: 'Claude' })).toHaveAttribute('href', '#credentials')
+  await claudeCard.getByRole('link', { name: 'Claude' }).click()
   const card = page.locator('.cred-card', { hasText: 'Claude (Anthropic)' })
   await expect(card.locator('.cred-status-badge')).toHaveText('Refresh failed')
   await expect(card).toContainText('Sign-in expired or was revoked')

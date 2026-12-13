@@ -2520,6 +2520,9 @@ test('provider health: a scheduled failure appears and a successful sync clears 
   await expect(page.locator('.sidenav-item-label', { hasText: 'Agents' })).toBeVisible()
   const warning = page.locator('.provider-health-banner')
   await expect(warning).toHaveCount(0)
+  const strip = page.getByRole('link', { name: /^AI provider status:/ })
+  await expect(strip).toHaveAttribute('href', '#credentials')
+  await expect(strip).toHaveAccessibleName(/Claude: Healthy.*Codex: Not connected.*Gemini: Not connected/)
 
   // The 30-minute schedule's refresh fails while the page stays open.
   fleet.refuse['GET /api/setup/providers/refresh'] = { status: 200, json: [
@@ -2528,7 +2531,8 @@ test('provider health: a scheduled failure appears and a successful sync clears 
   await page.clock.fastForward(61_000)
   await expect(warning).toContainText('Claude (Anthropic): the token refresh failed')
 
-  await warning.getByRole('link', { name: 'Re-authenticate' }).click()
+  await expect(strip).toHaveAccessibleName(/Claude: Needs attention/)
+  await strip.click()
   const card = page.locator('.cred-card', { hasText: 'Claude (Anthropic)' })
   await expect(card.locator('.cred-status-badge')).toHaveText('Refresh failed')
   await expect(card).toContainText('Sign-in expired or was revoked')
@@ -2537,14 +2541,15 @@ test('provider health: a scheduled failure appears and a successful sync clears 
   fleet.refuse['GET /api/setup/providers/refresh'] = { status: 200, json: [
     { provider: 'claude', failed: false, error: null, at: '2026-01-02T03:10:00Z', workflowId: 'wf-2' },
   ] }
-  await card.getByRole('button', { name: 'Sync to agents' }).click()
-  await expect(card).toContainText('Sync started')
+  await card.getByRole('button', { name: 'Check & sync' }).click()
+  await expect(card).toContainText('Check started')
   expect(fleet.calls.filter(c => c.path === '/api/workflows/start').map(c => c.body)).toEqual([{
     workflowType: 'AuthTokenRefreshWorkflow', namespace: 'fleet', taskQueue: 'fleet',
     input: { Providers: ['claude'], ForceRefresh: true },
   }])
   await page.clock.fastForward(6_000)
   await expect(card.locator('.cred-status-badge')).toHaveText('Connected')
+  await expect(card.getByText('Last verified:')).toBeVisible()
 
   await page.locator('.sidenav-item-label', { hasText: 'Agents' }).click()
   await expect(page.locator('.sidenav-item-label', { hasText: 'Agents' })).toBeVisible()

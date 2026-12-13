@@ -24,6 +24,7 @@ export interface ProviderHealth {
   /** What to do about the latest refresh, set only when it failed. */
   refreshError: string | null
   refreshFailedAt: string | null
+  lastVerifiedAt: string | null
   /** A configured provider whose token expired or whose latest refresh failed. */
   needsAttention: boolean
 }
@@ -42,6 +43,7 @@ export function providerHealth(status: SetupStatus | null, outcomes: readonly Pr
       expiresAt: auth.expiresAt,
       refreshError: failed ? refreshReason(last.error) : null,
       refreshFailedAt: failed ? last.at : null,
+      lastVerifiedAt: !failed && last?.at ? last.at : null,
       needsAttention: auth.connected && (auth.expired || failed),
     }
   })
@@ -53,7 +55,7 @@ const REASONS: Record<string, string> = {
   credentials_missing: 'No usable credentials were found. Sign in with the command below.',
   rate_limited: 'The provider is limiting requests; the next scheduled refresh tries again.',
   unavailable: 'The provider could not be reached; the next scheduled refresh tries again.',
-  broadcast_failed: 'The token was refreshed but not delivered to the agents. Use Sync to agents.',
+  broadcast_failed: 'The token was refreshed but not delivered to the agents. Use Check & sync.',
 }
 
 /** An actionable sentence for a refresh failure category; any other value gets the general one. */
@@ -66,7 +68,7 @@ export function attentionText(p: ProviderHealth): string {
   return p.expired ? `${p.label}: the token expired` : `${p.label}: the token refresh failed`
 }
 
-/** "Sync to agents": refresh now and broadcast the provider's current credential to running agents. */
+/** "Check & sync": refresh now and broadcast the provider's current credential to running agents. */
 export function syncToAgentsRequest(provider: CloudProvider) {
   return {
     workflowType: 'AuthTokenRefreshWorkflow',

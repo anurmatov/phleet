@@ -22,7 +22,7 @@ function ProviderCard({ p, onSynced }: { p: ProviderHealth; onSynced: () => void
     try {
       await apiSend('/api/workflows/start', 'POST', syncToAgentsRequest(p.id))
       setState('ok')
-      setMessage('Sync started: running agents receive the current credentials in a moment.')
+      setMessage('Check started: if the refresh succeeds, running agents receive the current credentials.')
       // The refresh runs for a few seconds; then its outcome is read again.
       window.setTimeout(onSynced, 5000)
     } catch (e) {
@@ -43,6 +43,11 @@ function ProviderCard({ p, onSynced }: { p: ProviderHealth; onSynced: () => void
             Token {p.expired ? 'expired' : 'expires'}: {new Date(p.expiresAt).toLocaleString()}
           </div>
         )}
+        {p.lastVerifiedAt && (
+          <div className="cred-last-validated">
+            Last verified: <time dateTime={p.lastVerifiedAt}>{new Date(p.lastVerifiedAt).toLocaleString()}</time>
+          </div>
+        )}
         {p.refreshError && (
           <div className="cred-test-result failed">
             Last refresh failed{p.refreshFailedAt ? ` (${new Date(p.refreshFailedAt).toLocaleString()})` : ''}: {p.refreshError}
@@ -55,8 +60,8 @@ function ProviderCard({ p, onSynced }: { p: ProviderHealth; onSynced: () => void
       </div>
       {p.connected && (
         <div className="cred-card-actions">
-          <button className="wfd-cancel-btn" disabled={state === 'syncing'} onClick={() => void sync()}>
-            {state === 'syncing' ? 'Syncing…' : 'Sync to agents'}
+          <button title="Check the refresh token now and sync credentials to running agents" className="wfd-cancel-btn" disabled={state === 'syncing'} onClick={() => void sync()}>
+            {state === 'syncing' ? 'Checking…' : 'Check & sync'}
           </button>
         </div>
       )}
@@ -67,8 +72,7 @@ function ProviderCard({ p, onSynced }: { p: ProviderHealth; onSynced: () => void
 
 /**
  * The AI provider sign-ins (#700): each token's state and its latest refresh, the command that signs
- * in again on the Phleet host, and "Sync to agents", which sends the current credentials to every
- * running agent now.
+ * in again on the Phleet host, and a live refresh check that syncs credentials to running agents on success.
  */
 export default function AiProvidersSection({ status, refresh, onChanged }: {
   status: SetupStatus | null

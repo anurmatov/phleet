@@ -1618,6 +1618,60 @@ const usageAnswer = (groups: unknown[], over: Record<string, unknown> = {}): Usa
   },
 })
 
+for (const scenario of ['disabled', 'empty', 'failed', 'visible'] as const) {
+  test(`Agents 24h usage strip: ${scenario}`, async ({ page }) => {
+    const fleet = new FakeFleet()
+    fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
+      telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+      usageEnabled: scenario !== 'disabled',
+    } }
+    await fleet.install(page)
+    const requests = new Map<string, URLSearchParams>()
+    await page.route(url => url.pathname === '/api/usage', async route => {
+      const query = new URL(route.request().url()).searchParams
+      const metric = query.get('metric')!
+      requests.set(metric, query)
+      const groups = scenario === 'visible'
+        ? Array.from({ length: 6 }, (_, i) => usageGroup('alpha', {
+          model: `model-${i + 1}`, reported_value: metric === 'output_tokens' ? String(11000 - i) : '1200000',
+        }))
+        : [usageGroup('alpha', { reported_value: null, measured_turns: 0 })]
+      const answer = scenario === 'failed'
+        ? { status: 503, json: { error: 'usage_unavailable' } }
+        : usageAnswer(groups, { metric, truncated: scenario === 'visible' && metric === 'input_tokens' })
+      await route.fulfill({ status: answer.status, json: answer.json }).catch(() => {})
+    })
+    const setupLoaded = page.waitForResponse(r => new URL(r.url()).pathname === '/api/setup/status')
+    await page.goto('/#agents')
+    await (await setupLoaded).finished()
+    await expect(agentRow(page, 'alpha')).toBeVisible()
+    const strip = page.getByRole('region', { name: '24h Usage by model' })
+
+    if (scenario === 'disabled') {
+      await expect(strip).toHaveCount(0)
+      expect(requests.size).toBe(0)
+      return
+    }
+    await expect.poll(() => [...requests.keys()].sort()).toEqual(['input_tokens', 'output_tokens'])
+    const input = requests.get('input_tokens')!
+    const output = requests.get('output_tokens')!
+    expect(input.get('from')).toBe(output.get('from'))
+    expect(input.get('to')).toBe(output.get('to'))
+    expect(Date.parse(input.get('to')!) - Date.parse(input.get('from')!)).toBe(24 * 60 * 60 * 1000)
+
+    if (scenario === 'visible') {
+      await expect(strip.locator('.pill')).toHaveCount(5)
+      await expect(strip.locator('.pill').first()).toHaveText('model-1: 1.2M in · 11K out · 3 turns · subtotal')
+      await expect(strip).toContainText('+1 more')
+      await expect(strip).toContainText('partial')
+      await strip.getByRole('link').click()
+      await expect(page).toHaveURL(/#usage$/)
+    } else {
+      await expect(strip).toHaveCount(0)
+    }
+  })
+}
+
 /** Opens #usage with `/api/usage` answered by `respond`, called with each request's query and its number. */
 async function openUsage(page: Page, respond: (query: URLSearchParams, n: number) => UsageAnswer) {
   const fleet = new FakeFleet()

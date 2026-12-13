@@ -218,3 +218,49 @@ export function utcHourLabel(iso: string): string {
 
 /** The identity of a group, for selection that survives a refresh. */
 export const groupKey = (g: Pick<UsageGroup, 'agent' | 'provider' | 'model'>) => `${g.agent}\u0000${g.provider}\u0000${g.model}`
+
+export interface ModelUsage {
+  provider: string
+  model: string
+  inputTokens: bigint | null
+  outputTokens: bigint | null
+  turns: number
+  incomplete: boolean
+}
+
+/** Add reported subtotals, without counting the same agent's eligible turns for both metrics. */
+export function aggregateModelUsage(input: UsageSummary, output: UsageSummary) {
+  const models = new Map<string, { usage: ModelUsage; agentTurns: Map<string, number> }>()
+  for (const [summary, metric] of [[input, 'inputTokens'], [output, 'outputTokens']] as const) {
+    for (const g of summary.groups) {
+      const reported = g.measured_turns > 0 ? g.reported_value : null
+      if (reported === null && g.eligible_turns === 0) continue
+      const key = JSON.stringify([g.provider, g.model])
+      let entry = models.get(key)
+      if (!entry) {
+        entry = {
+          usage: { provider: g.provider, model: g.model, inputTokens: null, outputTokens: null, turns: 0, incomplete: false },
+          agentTurns: new Map(),
+        }
+        models.set(key, entry)
+      }
+      if (reported !== null)
+        entry.usage[metric] = (entry.usage[metric] ?? 0n) + BigInt(reported)
+      entry.usage.incomplete ||= g.measured_turns < g.eligible_turns
+      const previous = entry.agentTurns.get(g.agent) ?? 0
+      const turns = Math.max(previous, g.eligible_turns)
+      entry.agentTurns.set(g.agent, turns)
+      entry.usage.turns += turns - previous
+    }
+  }
+
+  // All measured totals are nonnegative; rank unknown below even a measured zero.
+  const descending = (a: bigint | null, b: bigint | null) =>
+    (a ?? -1n) > (b ?? -1n) ? -1 : (a ?? -1n) < (b ?? -1n) ? 1 : 0
+  return {
+    models: Array.from(models.values(), ({ usage }) => usage).sort((a, b) =>
+      descending(a.outputTokens, b.outputTokens) || descending(a.inputTokens, b.inputTokens)
+      || a.model.localeCompare(b.model) || a.provider.localeCompare(b.provider)),
+    partial: input.truncated || output.truncated,
+  }
+}

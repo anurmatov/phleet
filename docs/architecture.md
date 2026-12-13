@@ -63,11 +63,11 @@ You message the co-CTO in built-in Web Chat, Telegram, or the iOS app. It starts
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-consensus-review-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-consensus-review-light.svg">
-    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel, a synthesizer aggregates verdicts, then approved, rejected, or changes_requested branches" width="960">
+    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel; unanimous approved or any needs_human_review skips synthesis, while mixed verdicts go to a synthesizer and loop on changes_requested" width="960">
   </picture>
 </p>
 
-Used inside the design, PR-implementation, and memory-store workflows. Multiple reviewer agents — usually different models — evaluate the subject in parallel. A synthesizer aggregates their verdicts. `approved` proceeds, `rejected` escalates to the human, and `changes_requested` loops back to the author for revision and re-review.
+Used inside the design, PR-implementation, and memory-store workflows. Multiple reviewer agents — usually different models — evaluate the subject in parallel. Unanimous `approved` advances without synthesis, and any `needs_human_review` escalates directly to a human. Only mixed verdicts go to the synthesizer, whose consolidated verdict follows the same paths (`changes_requested` loops back to the author for revision and re-review).
 
 ## Visual Workflow Editor
 

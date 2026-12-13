@@ -36,15 +36,15 @@ Compiled built-in workflows also include `ConsensusReviewWorkflow` (parallel mul
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-consensus-review-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-consensus-review-light.svg">
-    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel, a synthesizer aggregates verdicts, then approved, rejected, or changes_requested branches" width="960">
+    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel; unanimous approved or any needs_human_review skips synthesis, while mixed verdicts go to a synthesizer and loop on changes_requested" width="960">
   </picture>
 </p>
 
-Delivery workflows fan out to multiple reviewer agents in parallel — typically across different models or providers — and feed their findings to a synthesizer:
+Delivery workflows fan out to multiple reviewer agents in parallel — typically across different models or providers — and check their verdicts before synthesis:
 
-- **`approved`** advances to the next stage (or human gate).
-- **`changes_requested`** loops back to the author agent with concrete review findings and re-runs review.
-- **`rejected`** stops and escalates.
+- **Unanimous `approved`** skips synthesis and advances to the next stage (or human gate).
+- **Any `needs_human_review`** skips synthesis and escalates directly to a human.
+- **Mixed verdicts** go to a synthesizer for one consolidated verdict, with **`changes_requested`** looping back to the author agent with concrete review findings and re-running review.
 
 ## Human approval gates vs. autonomous mode
 

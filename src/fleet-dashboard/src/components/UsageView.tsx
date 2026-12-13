@@ -1,9 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { useUsage } from '../hooks/useUsage'
 import {
-  DEFAULT_USAGE_FILTERS, USAGE_METRICS, USAGE_PRESETS, chartSeries, coverageState, coverageText,
-  formatValue, groupKey, metricLabel, utcHourLabel, valueLabel,
+  DEFAULT_USAGE_FILTERS, USAGE_METRICS, USAGE_PRESETS, allMatchingUsage, chartSeries, coverageState, coverageText,
+  formatValue, groupKey, metricLabel, utcHourLabel, usageAxisTicks, valueLabel,
 } from '../usage'
 import type { UsageFailure, UsageFilters, UsageGroup, UsageMetric, UsagePreset, UsageSummary } from '../usage'
 
@@ -27,7 +27,9 @@ export default function UsageView() {
   const { data, failure, loading, fetchedAt } = state
 
   const groups = useMemo(() => data?.groups ?? [], [data])
-  const current = groups.find(g => groupKey(g) === selected) ?? groups[0] ?? null
+  const individual = groups.find(g => groupKey(g) === selected) ?? (groups.length === 1 ? groups[0] : null)
+  const all = useMemo(() => data && data.groups.length > 1 ? allMatchingUsage(data) : null, [data])
+  const current = individual ?? all
 
   const applyFilters = (e: FormEvent) => {
     e.preventDefault()
@@ -92,8 +94,13 @@ export default function UsageView() {
 
       {data && data.groups.length > 0 && current && (
         <>
-          <UsageChart summary={data} group={current} />
-          <UsageTable summary={data} current={current} onSelect={g => setSelected(groupKey(g))} />
+          {all && (
+            <button type="button" className={`usage-preset usage-all${!individual ? ' active' : ''}`}
+              aria-pressed={!individual} onClick={() => setSelected(null)}>All matching</button>
+          )}
+          <UsageChart key={`${data.from}/${data.to}/${data.metric}/${individual ? groupKey(individual) : 'all'}`}
+            summary={data} group={current} aggregate={!individual} />
+          <UsageTable summary={data} current={individual} onSelect={g => setSelected(groupKey(g))} />
           {data.truncated && (
             <p className="usage-note">
               Showing the top {data.groups_shown} of {data.matched_groups} groups. Narrow the filters to see the others.
@@ -135,57 +142,109 @@ function UsageStatus({ failure, data, fetchedAt, loading, onRetry }: {
 
 const WIDTH = 720
 const HEIGHT = 200
-const PAD = { left: 8, right: 8, top: 12, bottom: 8 }
+const PAD = 10
+const BASE = HEIGHT - PAD
+const axisFormat = new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 3 })
 
-function UsageChart({ summary, group }: { summary: UsageSummary; group: UsageGroup }) {
+function UsageChart({ summary, group, aggregate }: { summary: UsageSummary; group: UsageGroup; aggregate: boolean }) {
   const series = useMemo(() => chartSeries(group, summary.from, summary.to), [group, summary.from, summary.to])
+  const [hovered, setHovered] = useState<number | null>(null)
+  const [focused, setFocused] = useState<number | null>(null)
+  const gradient = useId()
   const state = coverageState(group)
-  const x = (i: number) => PAD.left + (series.slots <= 1 ? 0 : (i / (series.slots - 1)) * (WIDTH - PAD.left - PAD.right))
-  const y = (v: number) => HEIGHT - PAD.bottom - (series.max === 0 ? 0 : (v / series.max) * (HEIGHT - PAD.top - PAD.bottom))
-  const title = `${group.agent} · ${group.provider} · ${group.model}`
+  const ticks = usageAxisTicks(series.max)
+  const x = (i: number) => series.slots <= 1 ? WIDTH / 2 : PAD + i / (series.slots - 1) * (WIDTH - 2 * PAD)
+  const y = (v: number) => BASE - (v / ticks[2]) * (BASE - PAD)
+  const title = aggregate ? 'All matching' : `${group.agent} · ${group.provider} · ${group.model}`
   const known = series.points.filter(p => p.value !== null).length
+  const active = series.points[hovered ?? focused ?? -1]
+  const move = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return
+    e.preventDefault()
+    setHovered(null)
+    setFocused(index => e.key === 'Home' ? 0 : e.key === 'End' ? series.slots - 1
+      : Math.max(0, Math.min(series.slots - 1, (index ?? 0) + (e.key === 'ArrowRight' ? 1 : -1))))
+  }
 
   return (
     <section className="card usage-chart" aria-label="Hourly chart">
       <div className="usage-chart-head">
         <h2 className="usage-chart-title">{title}</h2>
         <span className="usage-chart-value" title={group.reported_value ?? 'not reported'}>
-          {valueLabel(group, summary.metric)}
+          {valueLabel(group, summary.metric)}{aggregate && summary.truncated ? ' · returned groups only' : ''}
         </span>
       </div>
       <p className="usage-chart-meta">{metricLabel(summary.metric)} by UTC hour · {coverageText(group)}</p>
-      {state === 'not_reported' || state === 'reset_only' ? (
+      {!known ? (
         <div className="usage-chart-empty">
           {state === 'reset_only'
             ? 'Only reset turns in this range: they are excluded from totals.'
             : 'The provider did not report this metric for these turns.'}
         </div>
       ) : (
-        <svg
-          className="usage-chart-svg"
-          viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-          preserveAspectRatio="none"
-          role="img"
-          aria-label={`${metricLabel(summary.metric)} for ${title}: ${known} of ${series.slots} hours have a reported value; peak ${formatValue(series.maxRaw, summary.metric)}.`}
-        >
-          <line className="usage-chart-axis" x1={PAD.left} x2={WIDTH - PAD.right} y1={HEIGHT - PAD.bottom} y2={HEIGHT - PAD.bottom} />
-          {series.segments.map(seg => seg.length === 1 ? (
-            <circle key={seg[0].index} className="usage-chart-dot" cx={x(seg[0].index)} cy={y(seg[0].value!)} r={3}>
-              <title>{`${utcHourLabel(seg[0].start)}: ${formatValue(seg[0].raw, summary.metric)}`}</title>
-            </circle>
-          ) : (
-            <polyline
-              key={seg[0].index}
-              className="usage-chart-line"
-              points={seg.map(p => `${x(p.index)},${y(p.value!)}`).join(' ')}
-            />
-          ))}
-          {series.points.filter(p => p.value !== null && p.bucket).map(p => (
-            <circle key={`h${p.index}`} className="usage-chart-hit" cx={x(p.index)} cy={y(p.value!)} r={6}>
-              <title>{`${utcHourLabel(p.start)}: ${formatValue(p.raw, summary.metric)} · ${coverageText(p.bucket!)}`}</title>
-            </circle>
-          ))}
-        </svg>
+        <div className="usage-chart-inspector" tabIndex={0} role="group" aria-label="Inspect hourly buckets with the arrow keys"
+          onFocus={() => setFocused(series.points.findIndex(p => p.value !== null))}
+          onBlur={() => setFocused(null)} onKeyDown={move}>
+          <div className="usage-chart-plot">
+            <div className="usage-chart-ticks" aria-hidden="true">
+              {ticks.slice().reverse().map(t => <span key={t}>{summary.metric === 'cost_usd' ? '$' : ''}{axisFormat.format(t)}</span>)}
+            </div>
+            <svg
+              className="usage-chart-svg"
+              viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+              preserveAspectRatio="none"
+              role="img"
+              aria-label={`${metricLabel(summary.metric)} for ${title}: ${known} of ${series.slots} hours have a reported value; peak ${formatValue(series.maxRaw, summary.metric)}.`}
+              onPointerMove={e => {
+                const rect = e.currentTarget.getBoundingClientRect()
+                const plotX = (e.clientX - rect.left) / rect.width * WIDTH
+                const index = Math.round((plotX - PAD) / (WIDTH - 2 * PAD) * (series.slots - 1))
+                setHovered(Math.max(0, Math.min(series.slots - 1, index)))
+              }}
+              onPointerLeave={() => setHovered(null)}
+            >
+              <defs>
+                <linearGradient id={gradient} x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox">
+                  <stop className="usage-chart-fill-start" offset="0%" />
+                  <stop className="usage-chart-fill-end" offset="100%" />
+                </linearGradient>
+              </defs>
+              {ticks.map(t => <line key={t} className="usage-chart-grid" x1={PAD} x2={WIDTH - PAD} y1={y(t)} y2={y(t)} />)}
+              {series.segments.filter(seg => seg.length > 1).map(seg => {
+                const points = seg.map(p => `${x(p.index)},${y(p.value!)}`).join(' ')
+                return (
+                  <g key={seg[0].index}>
+                    <polygon fill={`url(#${gradient})`} points={`${x(seg[0].index)},${BASE} ${points} ${x(seg[seg.length - 1].index)},${BASE}`} />
+                    <polyline className="usage-chart-line" points={points} />
+                  </g>
+                )
+              })}
+              {series.points.filter(p => p.value !== null).map(p => (
+                <circle key={p.index} className="usage-chart-dot" cx={x(p.index)} cy={y(p.value!)} r={3} />
+              ))}
+              {active && (
+                <g>
+                  <line className="usage-chart-crosshair" x1={x(active.index)} x2={x(active.index)} y1={PAD} y2={BASE} />
+                  {active.value !== null && <circle className="usage-chart-active-dot" cx={x(active.index)} cy={y(active.value)} r={5} />}
+                </g>
+              )}
+            </svg>
+          </div>
+          <div className="usage-chart-tooltip" role="status">
+            {active ? (
+              <>
+                <time dateTime={active.start}>
+                  {new Date(active.start).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} local
+                  {' · '}{active.start.slice(0, 16).replace('T', ' ')} UTC
+                </time>
+                <strong>{active.raw === null ? 'Not reported' : formatValue(active.raw, summary.metric)}
+                  {active.raw !== null && active.bucket && coverageState(active.bucket) === 'partial' ? ' (subtotal)' : ''}</strong>
+                <span>{active.bucket?.measured_turns ?? 0}/{active.bucket?.eligible_turns ?? 0} turns measured
+                  {active.bucket?.reset_excluded ? ` · ${active.bucket.reset_excluded} reset, excluded` : ''}</span>
+              </>
+            ) : <span>Hover or use the arrow keys to inspect an hour.</span>}
+          </div>
+        </div>
       )}
       <div className="usage-chart-scale">
         <span>{utcHourLabel(summary.from)}</span>
@@ -198,7 +257,7 @@ function UsageChart({ summary, group }: { summary: UsageSummary; group: UsageGro
 
 function UsageTable({ summary, current, onSelect }: {
   summary: UsageSummary
-  current: UsageGroup
+  current: UsageGroup | null
   onSelect: (g: UsageGroup) => void
 }) {
   const move = (e: KeyboardEvent<HTMLTableSectionElement>) => {
@@ -228,7 +287,7 @@ function UsageTable({ summary, current, onSelect }: {
         </thead>
         <tbody onKeyDown={move}>
           {summary.groups.map(g => {
-            const isCurrent = groupKey(g) === groupKey(current)
+            const isCurrent = current !== null && groupKey(g) === groupKey(current)
             return (
               <tr key={groupKey(g)} className={isCurrent ? 'usage-row selected' : 'usage-row'} onClick={() => onSelect(g)}>
                 <td data-label="Agent">

@@ -604,16 +604,24 @@
   font-size: var(--fs-s);
 }
 
+.usage-all { margin-bottom: 8px; }
 .usage-chart { margin-bottom: 16px; padding: 16px; }
 .usage-chart-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px; }
 .usage-chart-title { margin: 0; font-size: var(--fs-l); font-weight: 600; overflow-wrap: anywhere; }
 .usage-chart-value { font-variant-numeric: tabular-nums; font-weight: 600; }
 .usage-chart-meta { margin: 4px 0 10px; color: var(--text-3); font-size: var(--fs-xs); }
 .usage-chart-svg { display: block; width: 100%; height: 180px; overflow: visible; }
-.usage-chart-axis { stroke: var(--border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.usage-chart-inspector:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.usage-chart-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px; }
+.usage-chart-ticks { display: flex; flex-direction: column; justify-content: space-between; text-align: right; color: var(--text-3); font-size: var(--fs-2xs); }
+.usage-chart-grid { stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+.usage-chart-fill-start { stop-color: var(--accent); stop-opacity: .3; }
+.usage-chart-fill-end { stop-color: var(--accent); stop-opacity: 0; }
+.usage-chart-crosshair { stroke: var(--text-2); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.usage-chart-active-dot { fill: var(--accent); stroke: var(--surface-1); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.usage-chart-tooltip { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 8px; margin-top: 8px; border-radius: var(--r-xs); background: var(--surface-3); color: var(--text-2); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .usage-chart-line { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .usage-chart-dot { fill: var(--accent); }
-.usage-chart-hit { fill: transparent; }
 .usage-chart-empty { padding: 28px 0; color: var(--text-3); font-size: var(--fs-s); text-align: center; }
 .usage-chart-scale { display: flex; justify-content: space-between; gap: 8px; margin-top: 6px; color: var(--text-3); font-size: var(--fs-2xs); font-variant-numeric: tabular-nums; }
 

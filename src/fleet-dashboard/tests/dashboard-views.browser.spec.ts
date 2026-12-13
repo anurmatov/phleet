@@ -1697,7 +1697,7 @@ const usageRow = (page: Page, agent: string) => page.locator('.usage-row', { has
 test('#usage loads once with the last 24 hours of output tokens, and rows select the chart by click and keyboard', async ({ page }) => {
   const requests = await openUsage(page, () => usageAnswer([usageGroup('agent-a'), usageGroup('agent-b', { reported_value: '90', measured_turns: 3, reset_excluded: 0 })]))
 
-  await expect(page.locator('.usage-chart-title')).toHaveText('agent-a · claude · model-x')
+  await expect(page.locator('.usage-chart-title')).toHaveText('All matching')
   await expect(usageRow(page, 'agent-a').locator('.usage-value')).toHaveText('150 (subtotal)')
   await expect(usageRow(page, 'agent-a')).toContainText('2 of 3 turns reported · 1 turn reset, excluded')
   await expect(page.locator('.usage-note').first()).toContainText('not a bill')
@@ -1717,6 +1717,10 @@ test('#usage loads once with the last 24 hours of output tokens, and rows select
   await expect(page.locator('.usage-select', { hasText: 'agent-b' })).toHaveAttribute('aria-pressed', 'true')
   await page.keyboard.press('ArrowUp')
   await expect(page.locator('.usage-chart-title')).toHaveText('agent-a · claude · model-x')
+
+  await page.getByRole('button', { name: 'All matching' }).click()
+  await expect(page.locator('.usage-chart-title')).toHaveText('All matching')
+  await expect(page.getByRole('button', { name: 'All matching' })).toHaveAttribute('aria-pressed', 'true')
 
   // Nothing polls: only the explicit Refresh fetches again.
   await page.waitForTimeout(1200)
@@ -1809,7 +1813,8 @@ for (const colorScheme of ['light', 'dark'] as const) {
 
     test('is reachable under More and never scrolls sideways', async ({ page }, testInfo) => {
       await openUsage(page, () => usageAnswer([usageGroup('agent-with-a-long-name-for-wrapping'), usageGroup('agent-b')], { truncated: true, matched_groups: 23 }))
-      await expect(page.locator('.usage-chart-title')).toContainText('agent-with-a-long-name-for-wrapping')
+      await expect(page.locator('.usage-chart-title')).toHaveText('All matching')
+      await expect(page.locator('.usage-chart-value')).toContainText('returned groups only')
       await expect(page.getByText('Showing the top 2 of 23 groups.')).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
 
@@ -1818,7 +1823,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
       await testInfo.attach(`usage-360-${colorScheme}.aria.yml`, { body: aria, contentType: 'text/yaml' })
       expect(aria).toContain('table')
       expect(aria).toContain('button "Refresh"')
-      expect(aria).toContain('img "Output tokens for agent-with-a-long-name-for-wrapping')
+      expect(aria).toContain('img "Output tokens for All matching')
 
       await page.goto('/#agents')
       await page.locator('.tabbar').getByRole('button', { name: 'More' }).click()
@@ -1831,7 +1836,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
 test.describe('usage in a browser east of UTC', () => {
   test.use({ timezoneId: 'Asia/Bishkek' })   // UTC+6: a local formatter would show 16:00 for 10:00Z
 
-  test('chart axis labels and hour tooltips stay in UTC', async ({ page }) => {
+  test('chart axes stay in UTC and the inspection tooltip gives both time zones', async ({ page }) => {
     await openUsage(page, () => usageAnswer([usageGroup('agent-a', {
       buckets: [{ start: '2026-01-05T09:00:00Z', reported_value: '42', eligible_turns: 1, measured_turns: 1, reset_excluded: 0 }],
     })]))
@@ -1841,12 +1846,23 @@ test.describe('usage in a browser east of UTC', () => {
     await expect(scale.last()).toContainText('10:00')    // to 2026-01-05T10:00Z
     await expect(page.locator('.usage-chart-scale')).not.toContainText('16:00')
 
-    const tooltips = await page.locator('.usage-chart-svg title').allTextContents()
-    expect(tooltips.length).toBeGreaterThan(0)
-    for (const tip of tooltips) {
-      expect(tip).toContain('09:00')
-      expect(tip).not.toContain('15:00')
-    }
+    const inspector = page.getByRole('group', { name: 'Inspect hourly buckets with the arrow keys' })
+    const tip = page.locator('.usage-chart-tooltip')
+    await page.locator('.usage-chart-dot').hover()
+    await expect(tip).toContainText(/3:00 PM local|15:00 local/)
+    await expect(tip).toContainText('2026-01-05 09:00 UTC')
+    await expect(tip).toContainText('42')
+    await expect(tip).toContainText('1/1 turns measured')
+    await expect(page.locator('.usage-chart-crosshair')).toHaveCount(1)
+    await expect(page.locator('.usage-chart-active-dot')).toBeVisible()
+
+    await inspector.focus()
+    await inspector.press('ArrowLeft')
+    await expect(tip).toContainText('Not reported')
+    await expect(tip).toContainText('0/0 turns measured')
+    await expect(page.locator('.usage-chart-active-dot')).toHaveCount(0)
+    await inspector.press('ArrowRight')
+    await expect(tip).toContainText('42')
   })
 })
 

@@ -92,6 +92,11 @@ export interface WorkflowEvent {
   outputSummary: string | null
   failureMessage: string | null
   signalName: string | null
+  /**
+   * On an activity's terminal event: the eventId of the ActivityScheduled it closes. Not sent by
+   * the current orchestrator; when present it is the exact link the execution graph uses.
+   */
+  scheduledEventId?: number | null
 }
 
 export interface SignalButton {

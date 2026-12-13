@@ -31,6 +31,7 @@ import {
   ancestorIdsForPath,
   buildNodeMap,
   cloneStepWithNewIds,
+  dropStepIntoFrame,
   ensureIds,
   getStepAtPath,
   insertStepAtPath,
@@ -418,21 +419,12 @@ function WorkflowFlowCanvasInner({
       if (frames.length > 0) {
         const frameData = frames[0].data
         if (frameData.kind === 'group') {
-          const container = getStepAtPath(root, frameData.path)
-          if (
-            container &&
-            (container.type === 'sequence' ||
-              container.type === 'loop' ||
-              (container.type === 'parallel' && !container.forEach))
-          ) {
-            const idx = container.steps?.length ?? 0
-            onChange(insertStepAtPath(root, frameData.path, idx, newStep))
-            onSelect([...frameData.path, idx])
-            return
-          }
-          if (container?.type === 'parallel' && container.forEach) {
-            onChange(updateStepAtPath(root, frameData.path, s => ({ ...s, step: newStep })))
-            onSelect([...frameData.path, PATH_FOREACH_STEP])
+          // A forEach that already has a template declines: replacing it would discard its subtree.
+          const placed = dropStepIntoFrame(root, frameData.path, newStep)
+          if (placed === 'decline') return
+          if (placed) {
+            onChange(placed.root)
+            onSelect(placed.path)
             return
           }
         }

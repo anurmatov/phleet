@@ -25,33 +25,110 @@ export function validateDefinitionJson(json: string): ValidationError[] {
       path: [],
       message: `JSON parse error: ${e instanceof Error ? e.message : String(e)}`,
       blocking: true,
+      structural: true,
     }]
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return [{ pathStr: 'root', path: [], message: 'Root must be a JSON object', blocking: true }]
+  if (!isObject(parsed)) {
+    return [{ pathStr: 'root', path: [], message: 'Root must be a JSON object', blocking: true, structural: true }]
   }
   return validateTree(parsed as AnyStep)
 }
 
-function validateNode(step: AnyStep, path: StepPath, errors: ValidationError[]) {
+/** Shown instead of saving while the JSON view holds edits that were never applied to the canvas. */
+export const UNAPPLIED_JSON_MESSAGE = 'Apply or reset the JSON edits first'
+
+/**
+ * Why Save must not run, or null. Save writes the canvas tree, so with an unapplied JSON draft it
+ * would drop the draft and report success.
+ */
+export function saveBlocker(jsonDraftDirty: boolean, errors: ValidationError[]): 'unapplied-json' | 'invalid' | null {
+  if (jsonDraftDirty) return 'unapplied-json'
+  if (errors.some(e => e.blocking)) return 'invalid'
+  return null
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+type FieldType = 'string' | 'number' | 'boolean' | 'object' | 'array'
+
+/**
+ * JSON type of each step field, as the engine's StepDefinition records declare it. A value of another
+ * type fails the engine's load and is not something the editor can draw, so it is structural.
+ */
+const FIELD_TYPES: Record<string, FieldType> = {
+  name: 'string', outputVar: 'string', forEach: 'string', itemVar: 'string', on: 'string',
+  message: 'string', target: 'string', instruction: 'string', repo: 'string', statusVar: 'string',
+  signalName: 'string', phase: 'string', bindTo: 'string', bindField: 'string', visitVar: 'string',
+  workflowId: 'string', workflowType: 'string', namespace: 'string', taskQueue: 'string',
+  url: 'string', method: 'string',
+  maxIterations: 'number', timeoutMinutes: 'number', maxIncompleteRetries: 'number',
+  reminderIntervalMinutes: 'number', maxReminders: 'number', executionTimeoutMinutes: 'number',
+  timeoutSeconds: 'number', seconds: 'number',
+  ignoreFailure: 'boolean', retryOnIncomplete: 'boolean', noRedelivery: 'boolean',
+  autoCompleteOnTimeout: 'boolean', required: 'boolean',
+  payload: 'object', args: 'object', vars: 'object', delegatedGuard: 'object',
+  cases: 'object', default: 'object', step: 'object', notifyStep: 'object',
+  steps: 'array', expectedStatusCodes: 'array',
+}
+
+const FIELD_TYPE_LABEL: Record<FieldType, string> = {
+  string: 'a string', number: 'a number', boolean: 'true or false', object: 'an object', array: 'an array',
+}
+
+function hasFieldType(value: unknown, type: FieldType): boolean {
+  switch (type) {
+    case 'string': return typeof value === 'string'
+    // JsonSerializerDefaults.Web also reads a number from a numeric string.
+    case 'number': return typeof value === 'number' || (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)))
+    case 'boolean': return typeof value === 'boolean'
+    case 'object': return isObject(value)
+    case 'array': return Array.isArray(value)
+  }
+}
+
+/** Reports every wrong-typed field of this step; true when there were none. */
+function checkFieldTypes(step: Record<string, unknown>, path: StepPath, pathStr: string, errors: ValidationError[]): boolean {
+  let ok = true
+  for (const [key, type] of Object.entries(FIELD_TYPES)) {
+    const value = step[key]
+    if (value === undefined || value === null || hasFieldType(value, type)) continue
+    errors.push({ pathStr, path, message: `"${key}" must be ${FIELD_TYPE_LABEL[type]}`, blocking: true, structural: true })
+    ok = false
+  }
+  return ok
+}
+
+function validateNode(node: unknown, path: StepPath, errors: ValidationError[], notifySlot = false) {
   const pathStr = formatStepPath(path)
 
-  if (!step || typeof step !== 'object') {
-    errors.push({ pathStr, path, message: 'Step must be an object', blocking: true })
+  if (!isObject(node)) {
+    errors.push({ pathStr, path, message: 'Step must be an object', blocking: true, structural: true })
     return
   }
 
-  if (!step.type) {
-    errors.push({ pathStr, path, message: 'Missing "type" field', blocking: true })
+  // WaitForSignalStep.NotifyStep is a concrete DelegateStep in the engine: it needs no "type".
+  const type = notifySlot && node.type === undefined ? 'delegate' : node.type
+  if (notifySlot && type !== 'delegate') {
+    errors.push({ pathStr, path, message: 'notifyStep is always a delegate: set "type" to "delegate" or leave it out', blocking: true, structural: true })
     return
   }
 
-  if (!STEP_TYPE_SET.has(step.type)) {
-    errors.push({ pathStr, path, message: `Unknown step type "${String(step.type)}"`, blocking: true })
+  if (type === undefined || type === null || type === '') {
+    errors.push({ pathStr, path, message: 'Missing "type" field', blocking: true, structural: true })
     return
   }
 
-  switch (step.type) {
+  if (typeof type !== 'string' || !STEP_TYPE_SET.has(type)) {
+    errors.push({ pathStr, path, message: `Unknown step type "${String(type)}"`, blocking: true, structural: true })
+    return
+  }
+
+  if (!checkFieldTypes(node, path, pathStr, errors)) return
+  const step = node as AnyStep
+
+  switch (type) {
     case 'delegate':
     case 'delegate_with_escalation':
       if (!step.target?.trim()) {
@@ -67,7 +144,7 @@ function validateNode(step: AnyStep, path: StepPath, errors: ValidationError[]) 
         errors.push({ pathStr, path, message: '"signalName" is required', blocking: true })
       }
       if (step.notifyStep) {
-        validateNode(step.notifyStep, [...path, PATH_NOTIFY_STEP], errors)
+        validateNode(step.notifyStep, [...path, PATH_NOTIFY_STEP], errors, true)
       }
       break
 
@@ -132,17 +209,23 @@ function validateNode(step: AnyStep, path: StepPath, errors: ValidationError[]) 
         errors.push({ pathStr, path, message: 'At least one case is required', blocking: true })
       } else {
         for (const [k, v] of Object.entries(step.cases)) {
-          if (v && typeof v === 'object') {
-            validateNode(v, [...path, k], errors)
-          }
+          validateNode(v, [...path, k], errors)
         }
       }
-      if (step.default && typeof step.default === 'object') {
+      if (step.default) {
         validateNode(step.default, [...path, PATH_DEFAULT], errors)
       }
       break
 
     case 'sequence':
+      // An empty sequence is a valid no-op in the engine, also as a branch default.
+      if (!Array.isArray(step.steps)) {
+        errors.push({ pathStr, path, message: '"steps" is required', blocking: true })
+      } else {
+        step.steps.forEach((s, i) => validateNode(s, [...path, i], errors))
+      }
+      break
+
     case 'loop':
       if (!Array.isArray(step.steps) || step.steps.length === 0) {
         errors.push({ pathStr, path, message: '"steps" must be non-empty', blocking: true })

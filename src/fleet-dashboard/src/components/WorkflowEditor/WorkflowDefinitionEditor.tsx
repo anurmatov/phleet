@@ -12,7 +12,7 @@ import {
   wrapStepInContainer,
 } from './treeUtils.ts'
 import { makeEmptyRoot, makeStep } from './stepDefaults.ts'
-import { validateTree } from './validation.ts'
+import { saveBlocker, UNAPPLIED_JSON_MESSAGE, validateTree } from './validation.ts'
 import { apiGet, apiSend, errorMessage } from '../../utils'
 import StepPalette from './StepPalette.tsx'
 import WorkflowFlowCanvas from './WorkflowFlowCanvas.tsx'
@@ -58,6 +58,7 @@ export default function WorkflowDefinitionEditor({
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [errors, setErrors] = useState<ValidationError[]>([])
   const [isDirty, setIsDirty] = useState(false)
+  const [jsonDraftDirty, setJsonDraftDirty] = useState(false)
   const [loading, setLoading] = useState(!isNew)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'success' | 'error'>('idle')
@@ -225,7 +226,14 @@ export default function WorkflowDefinitionEditor({
   const handleSave = useCallback(async () => {
     const errs = validateTree(root)
     setErrors(errs)
-    if (errs.some(e => e.blocking)) return
+    const blocked = saveBlocker(jsonDraftDirty, errs)
+    if (blocked === 'unapplied-json') {
+      setSaveState('error')
+      setSaveMsg(UNAPPLIED_JSON_MESSAGE)
+      setTimeout(() => setSaveState('idle'), 4000)
+      return
+    }
+    if (blocked) return
 
     const targetName = isNew ? newName.trim() : meta.name
     if (!targetName) return
@@ -260,7 +268,7 @@ export default function WorkflowDefinitionEditor({
       setSaveMsg(errorMessage(e))
       setTimeout(() => setSaveState('idle'), 4000)
     }
-  }, [root, isNew, newName, meta, onSaved])
+  }, [root, jsonDraftDirty, isNew, newName, meta, onSaved])
 
   // Keyboard shortcuts: Cmd/Ctrl+Z undo, Cmd/Ctrl+Shift+Z redo, Cmd/Ctrl+S save, Delete removes selected step
   useEffect(() => {
@@ -499,7 +507,7 @@ export default function WorkflowDefinitionEditor({
           )}
           {(viewMode === 'json' || viewMode === 'split') && (
             <div className="wfe-json-area">
-              <JsonPreview root={root} onApply={commitTree} />
+              <JsonPreview root={root} onApply={commitTree} onDraftDirtyChange={setJsonDraftDirty} />
             </div>
           )}
         </div>

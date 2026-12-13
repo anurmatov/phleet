@@ -254,6 +254,11 @@ export interface DelegatedGuardConfig {
 export interface AnyStep {
   /** Internal editor-only stable key, stripped by serializeStep(). */
   _id?: string
+  /**
+   * Editor-only: a notifyStep loaded without a `type` (the engine's slot is a concrete DelegateStep,
+   * so none is needed). The editor fills in `delegate`; serializeStep() leaves it out again.
+   */
+  _implicitType?: boolean
   type: StepType
   name?: string
   outputVar?: string
@@ -340,6 +345,8 @@ export interface ValidationError {
   path?: StepPath
   message: string
   blocking: boolean
+  /** The JSON cannot be drawn as a step tree (unparseable, wrong field type, not a step): never applied to the canvas. */
+  structural?: boolean
 }
 
 export interface WorkflowMeta {

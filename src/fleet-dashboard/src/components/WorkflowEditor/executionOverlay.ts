@@ -90,18 +90,61 @@ export function extractStepNameFromInput(
   return name && name !== 'delegate' ? name : null
 }
 
+/** Milliseconds of a server timestamp. The orchestrator writes DateTime columns without an offset; they hold UTC. */
+function parseServerTime(value: string | null | undefined): number | null {
+  if (!value) return null
+  const t = Date.parse(/(?:Z|[+-]\d\d:?\d\d)$/i.test(value) ? value : `${value}Z`)
+  return Number.isNaN(t) ? null : t
+}
+
+/**
+ * Whether the definition was saved after the run started: the run may have executed another step
+ * tree than the current definition, so the graph overlay would put its events on the wrong steps.
+ */
+export function definitionChangedSinceRun(
+  definitionUpdatedAt: string | null | undefined,
+  runStartTime: string | null | undefined,
+): boolean {
+  const updated = parseServerTime(definitionUpdatedAt)
+  const started = parseServerTime(runStartTime)
+  return updated !== null && started !== null && updated > started
+}
+
 interface PairedActivity {
   activityType: string
   agent: string | null
   inputSummary: string | null
   scheduled: WorkflowEvent
   terminal: WorkflowEvent | null
-  status: 'running' | 'completed' | 'failed'
+  /** `unknown`: never closed in the history of a run that did not complete; its outcome is not known. */
+  status: 'running' | 'completed' | 'failed' | 'unknown'
+}
+
+const TERMINAL_ACTIVITY_STATUS = new Map<string, 'completed' | 'failed'>([
+  ['ActivityCompleted', 'completed'],
+  ['ActivityFailed', 'failed'],
+  ['ActivityTimedOut', 'failed'],
+])
+
+/**
+ * The scheduled activity a terminal event closes. Temporal links them by scheduledEventId; when the
+ * history carries it that is the answer. Otherwise only an unambiguous match is taken: the
+ * orchestrator copies the scheduled event's activity type, agent and (on completion) input onto the
+ * terminal event, so exactly one open activity must agree on all of them. Ambiguous → unattributed.
+ */
+function scheduledFor(ev: WorkflowEvent, open: Map<number, PairedActivity>): PairedActivity | null {
+  if (typeof ev.scheduledEventId === 'number') return open.get(ev.scheduledEventId) ?? null
+  const candidates = [...open.values()].filter(a =>
+    a.activityType === (ev.activityType ?? '') &&
+    a.agent === (ev.agent ?? null) &&
+    (ev.inputSummary == null || a.inputSummary === ev.inputSummary),
+  )
+  return candidates.length === 1 ? candidates[0] : null
 }
 
 function pairActivityEvents(chronological: WorkflowEvent[], wfStatus: string): PairedActivity[] {
   const paired: PairedActivity[] = []
-  const open: PairedActivity[] = []
+  const open = new Map<number, PairedActivity>()
 
   for (const ev of chronological) {
     if (ev.eventType === 'ActivityScheduled') {
@@ -113,24 +156,26 @@ function pairActivityEvents(chronological: WorkflowEvent[], wfStatus: string): P
         inputSummary: ev.inputSummary ?? null,
         scheduled: ev,
         terminal: null,
-        status: wfStatus === 'Running' ? 'running' : 'completed',
+        status: 'running',
       }
       paired.push(entry)
-      open.push(entry)
-    } else if (ev.eventType === 'ActivityCompleted' || ev.eventType === 'ActivityFailed') {
-      const actType = ev.activityType ?? ''
-      if (BOOTSTRAP_ACTIVITIES.has(actType)) continue
-      // Find earliest matching open scheduled activity
-      let idx = open.findIndex(
-        a => a.activityType === actType && (!ev.agent || !a.agent || a.agent === ev.agent),
-      )
-      if (idx === -1) idx = open.findIndex(a => a.activityType === actType)
-      if (idx !== -1) {
-        const [matched] = open.splice(idx, 1)
-        matched.terminal = ev
-        matched.status = ev.eventType === 'ActivityFailed' ? 'failed' : 'completed'
-      }
+      open.set(ev.eventId, entry)
+    } else {
+      const terminalStatus = TERMINAL_ACTIVITY_STATUS.get(ev.eventType)
+      if (!terminalStatus || BOOTSTRAP_ACTIVITIES.has(ev.activityType ?? '')) continue
+      const matched = scheduledFor(ev, open)
+      if (!matched) continue
+      open.delete(matched.scheduled.eventId)
+      matched.terminal = ev
+      matched.status = terminalStatus
     }
+  }
+
+  // Still open: running on a live run. A run that completed had every awaited activity finish; on a
+  // failed, cancelled or terminated run the outcome is unknown, never inferred as completed.
+  const status = wfStatus.toLowerCase()
+  for (const a of open.values()) {
+    a.status = status === 'running' ? 'running' : status === 'completed' ? 'completed' : 'unknown'
   }
 
   return paired
@@ -240,25 +285,27 @@ export function computeExecutionOverlay(
     info.lastTimestamp = act.terminal?.timestamp ?? act.scheduled.timestamp
     if (act.terminal?.failureMessage) info.failureMessage = act.terminal.failureMessage
     // Latest attempt status wins on this node (e.g. a retry that succeeded clears an earlier failure)
-    info.status = act.status
+    if (act.status !== 'unknown') info.status = act.status
 
     lastMatchedId = target.id
     if (act.status === 'running') runningId = target.id
     if (act.status === 'failed') failedId = target.id
   }
 
-  // 2. Match received signals → wait_for_signal gates
+  // 2. Match received signals → wait_for_signal gates. A signal resolves at most one wait, and the
+  // history does not say which: it is attributed only when a single wait listens for its name.
+  // Same-name waits (sequential gates) stay unmarked rather than marking a gate that has not run.
   for (const ev of chronological) {
     if (ev.eventType !== 'SignalReceived' || !ev.signalName) continue
     const matches = waitSteps.filter(w => w.step.signalName === ev.signalName)
-    for (const w of matches) {
-      const info = getOrCreate(byNodeId, w.id)
-      info.attempts += 1
-      info.events.push(ev)
-      info.lastTimestamp = ev.timestamp
-      info.status = 'completed'
-      lastMatchedId = w.id
-    }
+    if (matches.length !== 1) continue
+    const w = matches[0]
+    const info = getOrCreate(byNodeId, w.id)
+    info.attempts += 1
+    info.events.push(ev)
+    info.lastTimestamp = ev.timestamp
+    info.status = 'completed'
+    lastMatchedId = w.id
   }
 
   // 3. Match active waiting phase on a running workflow

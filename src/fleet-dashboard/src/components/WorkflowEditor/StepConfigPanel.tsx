@@ -13,10 +13,13 @@ import {
 import {
   ensureIds,
   getStepAtPath,
+  kvRowsToPayload,
   kvRowsToRecord,
+  payloadToKvRows,
   recordToKvRows,
   removeBranchCase,
   renameBranchCase,
+  setParallelForEach,
   updateBranchCase,
   updateStepAtPath,
 } from './treeUtils.ts'
@@ -244,6 +247,7 @@ export default function StepConfigPanel({
         <ParallelFields
           step={step}
           setField={setField}
+          setForEach={on => updateStep(s => setParallelForEach(s, on))}
           agentNames={agentNames}
           onEditTemplate={onSelect ? () => onSelect([...selectedPath, PATH_FOREACH_STEP]) : undefined}
         />
@@ -528,10 +532,7 @@ function WaitForSignalFields({ step, setField, agentNames, onEditNotify }: WaitF
 // ─── SignalWorkflow fields ────────────────────────────────────────────────────
 
 function SignalWorkflowFields({ step, setField }: FieldProps) {
-  const payloadRows = Object.entries(step.payload ?? {}).map(([key, value]) => ({
-    key,
-    value: typeof value === 'string' ? value : JSON.stringify(value ?? ''),
-  }))
+  const payloadRows = payloadToKvRows(step.payload)
 
   return (
     <div className="wfe-config-section">
@@ -558,7 +559,7 @@ function SignalWorkflowFields({ step, setField }: FieldProps) {
           rows={payloadRows}
           keyPlaceholder="field"
           valuePlaceholder="value or {{expr}}"
-          onChange={rows => setField('payload', rows.length > 0 ? kvRowsToRecord(rows) : undefined)}
+          onChange={rows => setField('payload', kvRowsToPayload(rows, step.payload))}
         />
       </div>
     </div>
@@ -744,11 +745,13 @@ function LoopFields({ step, setField }: FieldProps) {
 // ─── Parallel fields ──────────────────────────────────────────────────────────
 
 interface ParallelFieldsProps extends FieldProps {
+  /** Switches static/forEach mode as one edit (several setField calls would each start from the old step). */
+  setForEach: (on: boolean) => void
   agentNames: string[]
   onEditTemplate?: () => void
 }
 
-function ParallelFields({ step, setField, agentNames, onEditTemplate }: ParallelFieldsProps) {
+function ParallelFields({ step, setField, setForEach, agentNames, onEditTemplate }: ParallelFieldsProps) {
   const isForEach = Boolean(step.forEach !== undefined && step.forEach !== '') || Boolean(step.itemVar)
 
   function setTemplateStepType(type: string) {
@@ -767,17 +770,7 @@ function ParallelFields({ step, setField, agentNames, onEditTemplate }: Parallel
         <input
           type="checkbox"
           checked={isForEach}
-          onChange={e => {
-            if (e.target.checked) {
-              setField('forEach', '{{vars.items}}')
-              setField('itemVar', 'item')
-              if (!step.step) setField('step', ensureIds(makeStep('delegate')))
-            } else {
-              setField('forEach', undefined)
-              setField('itemVar', undefined)
-              setField('step', undefined)
-            }
-          }}
+          onChange={e => setForEach(e.target.checked)}
         />
       </div>
       {isForEach && (

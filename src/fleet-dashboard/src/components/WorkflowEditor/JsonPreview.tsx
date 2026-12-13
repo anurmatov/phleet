@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { AnyStep } from './editorTypes.ts'
 import { deserializeStep, serializeStep } from './treeUtils.ts'
 import { validateDefinitionJson } from './validation.ts'
@@ -6,9 +6,11 @@ import { validateDefinitionJson } from './validation.ts'
 interface JsonPreviewProps {
   root: AnyStep
   onApply?: (newRoot: AnyStep) => void
+  /** Told whether the text holds edits not yet applied to the canvas (false again on unmount). */
+  onDraftDirtyChange?: (dirty: boolean) => void
 }
 
-export default function JsonPreview({ root, onApply }: JsonPreviewProps) {
+export default function JsonPreview({ root, onApply, onDraftDirtyChange }: JsonPreviewProps) {
   const canonicalJson = serializeStep(root)
   const [edited, setEdited] = useState<{ base: string; text: string } | null>(null)
   const [copied, setCopied] = useState(false)
@@ -18,7 +20,13 @@ export default function JsonPreview({ root, onApply }: JsonPreviewProps) {
   const draft = edited && edited.base === canonicalJson ? edited.text : canonicalJson
   const isDirty = draft !== canonicalJson
   const liveErrors = isDirty ? validateDefinitionJson(draft) : []
-  const blockingError = liveErrors.find(e => e.blocking)
+  // A structural error (bad JSON, wrong field type, not a step) keeps the draft off the canvas.
+  const shownError = liveErrors.find(e => e.structural) ?? liveErrors.find(e => e.blocking)
+
+  useEffect(() => {
+    onDraftDirtyChange?.(isDirty)
+  }, [isDirty, onDraftDirtyChange])
+  useEffect(() => () => onDraftDirtyChange?.(false), [onDraftDirtyChange])
 
   function handleCopy() {
     navigator.clipboard.writeText(draft).then(() => {
@@ -39,12 +47,9 @@ export default function JsonPreview({ root, onApply }: JsonPreviewProps) {
 
   function handleApply() {
     if (!onApply) return
-    const errs = validateDefinitionJson(draft)
-    const parseErr = errs.find(
-      e => e.message.startsWith('JSON parse error') || e.message.startsWith('Root must be'),
-    )
-    if (parseErr) {
-      setApplyError(parseErr.message)
+    const structural = validateDefinitionJson(draft).find(e => e.structural)
+    if (structural) {
+      setApplyError(`${structural.pathStr}: ${structural.message}`)
       return
     }
     try {
@@ -84,7 +89,7 @@ export default function JsonPreview({ root, onApply }: JsonPreviewProps) {
                 type="button"
                 className="wfe-json-apply"
                 onClick={handleApply}
-                disabled={Boolean(blockingError?.message.startsWith('JSON parse error'))}
+                disabled={Boolean(shownError?.structural)}
               >
                 {appliedFlash ? 'Applied!' : 'Apply to canvas'}
               </button>
@@ -95,9 +100,9 @@ export default function JsonPreview({ root, onApply }: JsonPreviewProps) {
           </button>
         </div>
       </div>
-      {(applyError || blockingError) && (
+      {(applyError || shownError) && (
         <div className="wfe-json-error">
-          {applyError ?? `${blockingError!.pathStr}: ${blockingError!.message}`}
+          {applyError ?? `${shownError!.pathStr}: ${shownError!.message}`}
         </div>
       )}
       <div className="wfe-json-body">

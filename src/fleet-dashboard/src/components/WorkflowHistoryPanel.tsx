@@ -6,7 +6,7 @@ import Modal from './Modal.tsx'
 import Icon from './Icon.tsx'
 import { STEP_META, type AnyStep, type StepPath } from './WorkflowEditor/editorTypes.ts'
 import { deserializeStep, getStepAtPath, getStepSummary } from './WorkflowEditor/treeUtils.ts'
-import { computeExecutionOverlay } from './WorkflowEditor/executionOverlay.ts'
+import { computeExecutionOverlay, definitionChangedSinceRun } from './WorkflowEditor/executionOverlay.ts'
 import WorkflowFlowCanvas from './WorkflowEditor/WorkflowFlowCanvas.tsx'
 import { StepIcon } from './WorkflowEditor/StepIcons.tsx'
 
@@ -40,8 +40,8 @@ function WorkflowHistoryPanelOpen({
   onEditDefinition,
 }: WorkflowHistoryPanelProps & { selectedWf: WorkflowSummary }) {
   const { history, historyLoading, historyError, expandedEvents, toggleEvent, closeDetail, refreshDetail } = actions
-  const [loadedDef, setLoadedDef] = useState<{ workflowType: string; root: AnyStep } | null>(null)
-  const [preferredTab, setPreferredTab] = useState<DetailTab>('graph')
+  const [loadedDef, setLoadedDef] = useState<{ workflowType: string; root: AnyStep; updatedAt?: string } | null>(null)
+  const [preferredTab, setPreferredTab] = useState<DetailTab | null>(null)
   const [selectedPath, setSelectedPath] = useState<StepPath>([])
 
   const wfType = selectedWf.workflowType
@@ -54,7 +54,7 @@ function WorkflowHistoryPanelOpen({
         try {
           const parsed = deserializeStep(data.definition)
           if (parsed && typeof parsed === 'object' && parsed.type) {
-            setLoadedDef({ workflowType: wfType, root: parsed })
+            setLoadedDef({ workflowType: wfType, root: parsed, updatedAt: data.updatedAt })
           }
         } catch {
           // Malformed definition JSON — fall back gracefully to Timeline
@@ -75,7 +75,10 @@ function WorkflowHistoryPanelOpen({
     return computeExecutionOverlay(activeDef, selectedWf, history)
   }, [activeDef, selectedWf, history])
 
-  const showGraph = Boolean(activeDef) && preferredTab === 'graph'
+  // A run started before the definition's last save may have run other steps than the graph would
+  // draw, so it opens on its Timeline; the Graph tab stays one click away.
+  const definitionChanged = Boolean(activeDef) && definitionChangedSinceRun(loadedDef?.updatedAt, selectedWf.startTime)
+  const showGraph = Boolean(activeDef) && (preferredTab ?? (definitionChanged ? 'timeline' : 'graph')) === 'graph'
 
   // Resolve which step is currently inspected in the Graph side drawer
   const inspectedPath = selectedPath.length > 0 ? selectedPath : (overlay?.focusPath ?? [])
@@ -118,6 +121,7 @@ function WorkflowHistoryPanelOpen({
                 aria-selected={showGraph}
                 className={`seg-btn${showGraph ? ' active' : ''}`}
                 onClick={() => setPreferredTab('graph')}
+                title={definitionChanged ? 'The definition changed after this run started: the graph shows the current definition' : undefined}
               >
                 Graph
               </button>

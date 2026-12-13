@@ -31,7 +31,11 @@ export function ensureIds(step: AnyStep): AnyStep {
     s.step = ensureIds(s.step)
   }
   if (s.notifyStep && typeof s.notifyStep === 'object') {
-    s.notifyStep = ensureIds(s.notifyStep)
+    // The engine's notifyStep slot is a concrete DelegateStep: a definition may leave out its `type`.
+    const notify = s.notifyStep.type === undefined
+      ? { ...s.notifyStep, type: 'delegate' as const, _implicitType: true }
+      : s.notifyStep
+    s.notifyStep = ensureIds(notify)
   }
   return s
 }
@@ -41,32 +45,40 @@ export function cloneStepWithNewIds(step: AnyStep): AnyStep {
   return ensureIds(stripIds(step))
 }
 
-/** Strip internal `_id` fields recursively while preserving every other UWE property untouched. */
-export function stripIds(step: AnyStep): AnyStep {
-  const out: AnyStep = { ...step }
+/**
+ * Strip internal `_id` fields recursively while preserving every other UWE property untouched.
+ * With `wire`, also drop the `type` the editor filled into a notifyStep that was loaded without one.
+ */
+export function stripIds(step: AnyStep, wire = false): AnyStep {
+  let out: AnyStep = { ...step }
   delete out._id
-  if (Array.isArray(out.steps)) out.steps = out.steps.map(stripIds)
+  delete out._implicitType
+  if (wire && step._implicitType && out.type === 'delegate') {
+    const { type: _type, ...rest } = out
+    out = rest as AnyStep
+  }
+  if (Array.isArray(out.steps)) out.steps = out.steps.map(s => stripIds(s, wire))
   if (out.cases) {
     const cases: Record<string, BranchCaseValue> = {}
     for (const [k, v] of Object.entries(out.cases)) {
-      cases[k] = v && typeof v === 'object' ? stripIds(v) : v
+      cases[k] = v && typeof v === 'object' ? stripIds(v, wire) : v
     }
     out.cases = cases
   }
   if (out.default && typeof out.default === 'object') {
-    out.default = stripIds(out.default)
+    out.default = stripIds(out.default, wire)
   }
   if (out.step && typeof out.step === 'object') {
-    out.step = stripIds(out.step)
+    out.step = stripIds(out.step, wire)
   }
   if (out.notifyStep && typeof out.notifyStep === 'object') {
-    out.notifyStep = stripIds(out.notifyStep)
+    out.notifyStep = stripIds(out.notifyStep, wire)
   }
   return out
 }
 
 export function serializeStep(step: AnyStep): string {
-  return JSON.stringify(stripIds(step), null, 2)
+  return JSON.stringify(stripIds(step, true), null, 2)
 }
 
 export function deserializeStep(json: string): AnyStep {
@@ -374,6 +386,85 @@ export function kvRowsToRecord(rows: Array<{ key: string; value: string }>): Rec
     if (r.key.trim() !== '') out[r.key] = r.value
   }
   return out
+}
+
+/** A signal_workflow payload value as row text: a string as itself, any other JSON value as JSON. */
+function payloadValueText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value ?? null)
+}
+
+export function payloadToKvRows(payload: Record<string, unknown> | undefined): Array<{ key: string; value: string }> {
+  return Object.entries(payload ?? {}).map(([key, value]) => ({ key, value: payloadValueText(value) }))
+}
+
+/**
+ * Rows back to a signal_workflow payload. A row whose text still shows its current value keeps that
+ * value with its JSON type (boolean, number, null, object, array); an edited or new row is text.
+ */
+export function kvRowsToPayload(
+  rows: Array<{ key: string; value: string }>,
+  current: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {}
+  for (const r of rows) {
+    if (r.key.trim() === '') continue
+    const untouched = current !== undefined
+      && Object.prototype.hasOwnProperty.call(current, r.key)
+      && payloadValueText(current[r.key]) === r.value
+    out[r.key] = untouched ? current![r.key] : r.value
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+/**
+ * Switch a parallel step between static branches and forEach fan-out as one edit, keeping only the
+ * active mode's fields: the engine runs `steps` whenever it is non-empty, ignoring forEach.
+ */
+export function setParallelForEach(step: AnyStep, forEach: boolean): AnyStep {
+  const next: AnyStep = { ...step }
+  if (forEach) {
+    delete next.steps
+    next.forEach = step.forEach || '{{vars.items}}'
+    next.itemVar = step.itemVar || 'item'
+    next.step = step.step ?? ensureIds(makeStep('delegate'))
+  } else {
+    delete next.forEach
+    delete next.itemVar
+    delete next.step
+    next.steps = step.steps ?? []
+  }
+  return next
+}
+
+/**
+ * Place a step dropped onto the container frame at `framePath`: appended to a sequence, loop or
+ * static parallel, or made the template of a forEach parallel that has none. `'decline'` when the
+ * forEach already has a template (replacing it would discard its subtree); null when the frame is
+ * not a drop container.
+ */
+export function dropStepIntoFrame(
+  root: AnyStep,
+  framePath: StepPath,
+  newStep: AnyStep,
+): { root: AnyStep; path: StepPath } | 'decline' | null {
+  const container = getStepAtPath(root, framePath)
+  if (!container) return null
+  if (
+    container.type === 'sequence' ||
+    container.type === 'loop' ||
+    (container.type === 'parallel' && !container.forEach)
+  ) {
+    const idx = container.steps?.length ?? 0
+    return { root: insertStepAtPath(root, framePath, idx, newStep), path: [...framePath, idx] }
+  }
+  if (container.type === 'parallel' && container.forEach) {
+    if (container.step) return 'decline'
+    return {
+      root: updateStepAtPath(root, framePath, s => ({ ...s, step: newStep })),
+      path: [...framePath, PATH_FOREACH_STEP],
+    }
+  }
+  return null
 }
 
 export function getStepSummary(step: AnyStep): string {

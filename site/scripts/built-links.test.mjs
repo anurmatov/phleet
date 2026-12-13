@@ -102,3 +102,17 @@ test('privacy and support pages are linked from the footers and resolve on a pla
   assert.ok(read('privacy.html').includes('href="https://github.com/anurmatov/phleet/edit/main/site/privacy.md"'))
   assert.match(read('support.html'), /href="\/docs\/phone-setup-code\.html#reaching-your-server-over-https"/)
 })
+
+test('both footer layouts link to the builder with a decorative icon', () => {
+  const dist = path.join(SITE_DIR, 'dist')
+  assert.ok(fs.statSync(path.join(dist, 'media', 'anvarlab-mark.svg')).isFile())
+  for (const [file, size] of [['index.html', 16], ['privacy.html', 14], ['support.html', 14]]) {
+    const html = fs.readFileSync(path.join(dist, file), 'utf8')
+    const footers = Array.from(html.matchAll(/<footer\b[^>]*>([\s\S]*?)<\/footer>/g), m => m[1])
+    const footer = footers.find(f => f.includes('Built by'))
+    assert.ok(footer, `Missing attribution in ${file}`)
+    assert.match(footer, /href="https:\/\/anvarlab\.com" target="_blank" rel="noopener noreferrer"/)
+    assert.ok(footer.includes(`src="/media/anvarlab-mark.svg" width="${size}" height="${size}" alt=""`))
+    assert.equal((html.match(/href="https:\/\/anvarlab\.com"/g) ?? []).length, 1)
+  }
+})

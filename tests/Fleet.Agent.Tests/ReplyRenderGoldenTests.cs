@@ -718,8 +718,8 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
     /// <summary>Every HTML sendMessage is refused with a parse-entities error, forcing the plain fallback.</summary>
     public bool FailParseEntities { get; set; }
 
-    /// <summary>Every sendPhoto fails, forcing the photo-failed notice.</summary>
-    public bool FailPhoto { get; set; }
+    /// <summary>Every sendPhoto times out (a synthetic timeout), forcing the photo-failed notice.</summary>
+    public bool TimeoutPhoto { get; set; }
     internal Action<InputFileStream>? ObservePhoto { get; set; }
 
     public IReadOnlyList<BotCall> Calls
@@ -806,10 +806,11 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
                 var chat = p.ChatId.Identifier ?? 0;
                 var file = p.Photo is InputFileStream stream ? stream.FileName : p.Photo?.ToString();
                 if (p.Photo is InputFileStream upload) ObservePhoto?.Invoke(upload);
-                if (FailPhoto)
+                if (TimeoutPhoto)
                 {
                     Record(new BotCall("sendPhoto", chat, null, p.Caption, p.ParseMode, p.ReplyParameters?.MessageId, null, file, false));
-                    throw new ApiRequestException("Bad Request: wrong file", 400);
+                    // As Telegram.Bot reports an HTTP timeout: delivery is unknown, not refused.
+                    throw new RequestException("Request timed out", new TaskCanceledException("synthetic timeout"));
                 }
                 var message = Sent(chat, p.ReplyParameters?.MessageId);
                 Record(new BotCall("sendPhoto", chat, null, p.Caption, p.ParseMode, p.ReplyParameters?.MessageId, null, file, true) { SentId = message.Id });

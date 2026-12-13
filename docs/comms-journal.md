@@ -204,7 +204,7 @@ excluded without anyone having to list it.
 | The TTS voice reply | yes |
 | Tool-progress blockquotes, the provider warning, "Task failed", "Error:", "Task cancelled.", "Done! (no text output)" | no |
 | Queue, busy, cancel and command notices; image-skip notices | no |
-| The photo-missing hint and the photo-failed notice inside a reply (they carry a local path) | no |
+| The photo-missing hint and the photo-failed notice inside a reply | no |
 | The transcript echo `🎤 …` (the inbound row already holds the transcript) | no |
 
 **Telegram output does not change.** Journaling only observes: every Bot API call a reply makes —

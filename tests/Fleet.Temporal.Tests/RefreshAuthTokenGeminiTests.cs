@@ -69,6 +69,7 @@ public sealed class RefreshAuthTokenGeminiTests : IDisposable
             id_token_email = "user@example.com",
         }));
 
+        await using var held = File.Open(credsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         var freshExpiry = DateTimeOffset.UtcNow.AddHours(1);
         string? observedWorkingExpiry = null;
 
@@ -97,7 +98,10 @@ public sealed class RefreshAuthTokenGeminiTests : IDisposable
         Assert.True(result.ExpiresAt!.Value > DateTimeOffset.UtcNow.AddMinutes(50).ToUnixTimeMilliseconds());
 
         // Host file was overwritten in place
-        var saved = JsonNode.Parse(await File.ReadAllTextAsync(credsPath))!.AsObject();
+        using var reader = new StreamReader(held);
+        var saved = JsonNode.Parse(await reader.ReadToEndAsync())!.AsObject();
+        if (!OperatingSystem.IsWindows())
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(credsPath));
         Assert.Equal("fresh-access-token", saved["token"]!["access_token"]!.GetValue<string>());
     }
 

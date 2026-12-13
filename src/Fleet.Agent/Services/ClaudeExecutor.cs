@@ -1190,7 +1190,8 @@ public sealed class ClaudeExecutor : IAgentExecutor
     }
 
     /// <summary>
-    /// #726: keeps a <c>rate_limit_event</c>'s snapshot. A local model's endpoint is not the
+    /// #726: keeps a <c>rate_limit_event</c>'s snapshot. An event without a known status is not
+    /// one, so it neither sets nor clears a limit. A local model's endpoint is not the
     /// subscription, so its events, if any, are not kept.
     /// </summary>
     private void ObserveRateLimit(ClaudeStreamEvent evt)

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Fleet.Agent.Configuration;
@@ -1826,28 +1827,62 @@ public partial class CodexExecutorTests
         ["secondary"] = new JsonObject { ["usedPercent"] = 12, ["windowDurationMins"] = 10080, ["resetsAt"] = null },
     };
 
+    /// <summary>Runs the stdout reader over these app-server lines to their end.</summary>
+    private static async Task ReadStdoutAsync(CodexExecutor executor, params JsonObject[] lines)
+    {
+        var text = string.Concat(lines.Select(l => l.ToJsonString() + "\n"));
+        using var stdout = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(text)));
+        await executor.RunStdoutReaderForTests(stdout).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     [Fact]
-    public async Task RateLimitsUpdated_DuringATurn_BecomesTheQuota_BeforeAnyTurnFilter()
+    public async Task RateLimitsUpdated_BetweenTurns_IsAppliedAsStdoutReceivesIt_AndNotRestampedByTheNextTurn()
     {
         var executor = CreateExecutor();
         var channel = Channel.CreateUnbounded<JsonObject>();
         executor.SetNotificationChannelForTests(channel);
-        executor.SetThreadStateForTests("thread-1", "turn-1");
         Assert.Null(executor.Quota);
 
-        await channel.Writer.WriteAsync(TurnStarted("turn-1"));
-        await channel.Writer.WriteAsync(RateLimitsUpdated(CodexSnapshot(85)));
-        await channel.Writer.WriteAsync(TurnCompleted("turn-1", "done"));
-        channel.Writer.TryComplete();
-        var progress = await CollectAsync(executor.StreamTurnForTests("turn-1"));
+        var before = DateTimeOffset.UtcNow;
+        await ReadStdoutAsync(executor, RateLimitsUpdated(CodexSnapshot(85)));
+        var after = DateTimeOffset.UtcNow;
 
-        Assert.Equal("done", progress[^1].FinalResult);
+        // No turn ran: the heartbeat has it already, and no turn reader will see it again.
         var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.InRange(quota.ObservedAt, before, after);
+        Assert.False(channel.Reader.TryRead(out _));
         Assert.Equal(("codex", "warning", "plus"), (quota.Provider, quota.Status, quota.Plan));
         Assert.Equal(["five_hour", "seven_day"], quota.Windows.Select(w => w.Kind));
         Assert.Equal(85, quota.Windows[0].UsedPercent);
         Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1_900_000_000L), quota.Windows[0].ResetsAt);
         Assert.Null(quota.Windows[1].ResetsAt);
+
+        // The next turn leaves it as it was.
+        var turn = Channel.CreateUnbounded<JsonObject>();
+        executor.SetNotificationChannelForTests(turn);
+        executor.SetThreadStateForTests("thread-1", "turn-1");
+        await turn.Writer.WriteAsync(TurnStarted("turn-1"));
+        await turn.Writer.WriteAsync(TurnCompleted("turn-1", "done"));
+        turn.Writer.TryComplete();
+        await CollectAsync(executor.StreamTurnForTests("turn-1"));
+
+        Assert.Same(quota, executor.Quota);
+    }
+
+    [Fact]
+    public async Task RateLimitsUpdated_APrimaryOnlyUpdate_KeepsTheWeeklyWindowAtItsLimit_AndThePlan()
+    {
+        var executor = CreateExecutor();
+        var full = CodexSnapshot(60, plan: "pro");
+        full["secondary"]!["usedPercent"] = 100;
+
+        await ReadStdoutAsync(executor,
+            RateLimitsUpdated(full),
+            RateLimitsUpdated(new JsonObject { ["primary"] = new JsonObject { ["usedPercent"] = 5 } }));
+
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal(("limited", "pro"), (quota.Status, quota.Plan));
+        Assert.Equal([("five_hour", 5.0), ("seven_day", 100.0)], quota.Windows.Select(w => (w.Kind, w.UsedPercent!.Value)));
     }
 
     [Fact]
@@ -1855,14 +1890,8 @@ public partial class CodexExecutorTests
     {
         await using var adapter = await StartAdapterHostAsync();
         var executor = CreateExecutor(model: "zai/glm-5.3", adapterHost: adapter);
-        var channel = Channel.CreateUnbounded<JsonObject>();
-        executor.SetNotificationChannelForTests(channel);
-        executor.SetThreadStateForTests("thread-1", "turn-1");
 
-        await channel.Writer.WriteAsync(RateLimitsUpdated(CodexSnapshot(50)));
-        await channel.Writer.WriteAsync(TurnCompleted("turn-1", "done"));
-        channel.Writer.TryComplete();
-        await CollectAsync(executor.StreamTurnForTests("turn-1"));
+        await ReadStdoutAsync(executor, RateLimitsUpdated(CodexSnapshot(50)));
 
         Assert.Null(executor.Quota);
     }

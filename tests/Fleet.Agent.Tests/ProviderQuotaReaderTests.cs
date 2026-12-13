@@ -58,18 +58,54 @@ public sealed class ProviderQuotaReaderTests
     [Fact]
     public void CodexRead_FallsBackToTheSingleBucketView_AndDropsAnUnknownPlan()
     {
-        var quota = ProviderQuotaReader.FromCodexRead(new JsonObject
+        var quota = ProviderQuotaReader.FromCodex(ProviderQuotaReader.CodexReadBucket(new JsonObject
         {
             ["rateLimits"] = new JsonObject
             {
                 ["planType"] = "unknown",
                 ["secondary"] = new JsonObject { ["usedPercent"] = 30, ["windowDurationMins"] = 10080, ["resetsAt"] = 1_900_000_000L },
             },
-        }, Now)!;
+        })!, Now)!;
 
         Assert.Null(quota.Plan);
         var window = Assert.Single(quota.Windows);
         Assert.Equal(("seven_day", 30.0), (window.Kind, window.UsedPercent!.Value));
+    }
+
+    [Fact]
+    public void CodexMerge_APrimaryOnlyUpdate_KeepsTheWeeklyWindowAtItsLimit_AndThePlan()
+    {
+        var full = new JsonObject
+        {
+            ["planType"] = "plus",
+            ["primary"] = new JsonObject { ["usedPercent"] = 60, ["windowDurationMins"] = 300, ["resetsAt"] = 1_900_000_000L },
+            ["secondary"] = new JsonObject { ["usedPercent"] = 100, ["windowDurationMins"] = 10080, ["resetsAt"] = 1_900_500_000L },
+            ["rateLimitReachedType"] = "rate_limit_reached",
+        };
+        // Sparse: primary's share only, no window length, no plan, no reached limit.
+        var update = new JsonObject { ["primary"] = new JsonObject { ["usedPercent"] = 5, ["windowDurationMins"] = null } };
+
+        var quota = ProviderQuotaReader.FromCodex(ProviderQuotaReader.MergeCodex(full, update), Now)!;
+
+        Assert.Equal(("limited", "plus"), (quota.Status, quota.Plan));
+        Assert.Equal([("five_hour", 5.0), ("seven_day", 100.0)], quota.Windows.Select(w => (w.Kind, w.UsedPercent!.Value)));
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1_900_000_000L), quota.Windows[0].ResetsAt);
+        // The input is not changed.
+        Assert.Equal(60, (int)full["primary"]!["usedPercent"]!);
+    }
+
+    [Fact]
+    public void CodexMerge_AReachedLimitIsTheUpdatesAlone_SoItCanClear()
+    {
+        var reached = new JsonObject
+        {
+            ["primary"] = new JsonObject { ["usedPercent"] = 40, ["windowDurationMins"] = 300 },
+            ["rateLimitReachedType"] = "workspace_member_usage_limit_reached",
+        };
+        var recovered = new JsonObject { ["primary"] = new JsonObject { ["usedPercent"] = 41 } };
+
+        Assert.Equal("limited", ProviderQuotaReader.FromCodex(reached, Now)!.Status);
+        Assert.Equal("ok", ProviderQuotaReader.FromCodex(ProviderQuotaReader.MergeCodex(reached, recovered), Now)!.Status);
     }
 
     // ── Claude (undocumented stream-json rate_limit_event) ─────────────────────
@@ -104,15 +140,39 @@ public sealed class ProviderQuotaReaderTests
         Assert.Equal(("ok", 0), (allowed.Status, allowed.Windows.Length));
 
         // Wrong types and unknown values are ignored, not thrown on.
-        var odd = ProviderQuotaReader.FromClaude(Json("""{"status":7,"utilization":"high","resetsAt":"soon","unifiedWindows":[]}"""), Now)!;
+        var odd = ProviderQuotaReader.FromClaude(Json("""{"status":"allowed","utilization":"high","resetsAt":"soon","unifiedWindows":[]}"""), Now)!;
         Assert.Equal("ok", odd.Status);
         Assert.Equal(("limit", (double?)null, (DateTimeOffset?)null),
             (odd.Windows[0].Kind, odd.Windows[0].UsedPercent, odd.Windows[0].ResetsAt));
 
         // A value above 1 is already a percentage.
-        Assert.Equal(55, ProviderQuotaReader.FromClaude(Json("""{"utilization":55}"""), Now)!.Windows[0].UsedPercent);
+        Assert.Equal(55, ProviderQuotaReader.FromClaude(Json("""{"status":"allowed","utilization":55}"""), Now)!.Windows[0].UsedPercent);
         Assert.Null(ProviderQuotaReader.FromClaude(Json("null"), Now));
     }
+
+    [Theory]
+    [InlineData("""{"rateLimitType":"five_hour","utilization":0.2}""")]
+    [InlineData("""{"status":"","resetsAt":1900000000}""")]
+    [InlineData("""{"status":"paused"}""")]
+    [InlineData("""{"status":7}""")]
+    public void Claude_AMissingOrUnknownStatus_GivesNoSnapshot(string info) =>
+        Assert.Null(ProviderQuotaReader.FromClaude(Json(info), Now));
+
+    [Fact]
+    public async Task Claude_OnlyARecognisedStatusClearsALimit()
+    {
+        var executor = ClaudeExecutor(baseUrl: null);
+        await ReadAsync(executor, Event("""{"status":"rejected","rateLimitType":"seven_day"}"""));
+        await ReadAsync(executor, Event("""{"rateLimitType":"seven_day","utilization":0.5}"""));
+        await ReadAsync(executor, Event("""{"status":"paused"}"""));
+        Assert.Equal("limited", executor.Quota!.Status);
+
+        await ReadAsync(executor, Event("""{"status":"allowed"}"""));
+        Assert.Equal("ok", executor.Quota!.Status);
+    }
+
+    private static string Event(string info) =>
+        $$"""{"type":"rate_limit_event","rate_limit_info":{{info}},"session_id":"s1"}""";
 
     [Fact]
     public async Task Claude_ARateLimitEventOnStdout_BecomesTheQuota_EvenBetweenTurns()

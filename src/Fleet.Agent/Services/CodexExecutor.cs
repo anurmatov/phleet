@@ -111,6 +111,8 @@ public sealed class CodexExecutor : IAgentExecutor
     // #726: the latest rate-limit snapshot codex reported, and whether a new app-server is asked
     // for one once at start. Only on codex's own (ChatGPT) provider: a hosted or local model has none.
     private volatile ProviderQuota? _quota;
+    private JsonObject? _codexRateLimits; // the merged snapshot _quota was read from; under _quotaLock
+    private readonly object _quotaLock = new();
     private readonly bool _readRateLimitsAtStart;
     private static readonly TimeSpan RateLimitReadTimeout = TimeSpan.FromSeconds(3);
     internal const string RateLimitsReadMethod = "account/rateLimits/read";
@@ -1258,6 +1260,14 @@ public sealed class CodexExecutor : IAgentExecutor
                     return;
                 }
 
+                // #726: applied here, not when a turn drains the channel: it names no turn, and an
+                // idle agent may not run one for hours.
+                if (StringOf(obj["method"]) == RateLimitsUpdatedMethod)
+                {
+                    ApplyRateLimits((obj["params"] as JsonObject)?["rateLimits"] as JsonObject);
+                    return;
+                }
+
                 if (obj["method"] is JsonValue)
                 {
                     await writer.WriteAsync(obj, ct);
@@ -1390,7 +1400,6 @@ public sealed class CodexExecutor : IAgentExecutor
                 continue;
 
             ObserveLocalContext(method, @params);
-            ObserveRateLimits(method, @params);
 
             if (method == "thread/tokenUsage/updated")
             {
@@ -1511,14 +1520,20 @@ public sealed class CodexExecutor : IAgentExecutor
     }
 
     /// <summary>
-    /// #726: keeps the snapshot of an <c>account/rateLimits/updated</c> notification. Both channel
-    /// readers call it before any turn filter: the notification names no turn.
+    /// #726: folds a Codex rate-limit snapshot into the last one and keeps the result, stamped now.
+    /// Called as stdout receives an <c>account/rateLimits/updated</c> notification and with the
+    /// startup read, so an idle agent's heartbeat sees it at once and it is never stamped later.
     /// </summary>
-    private void ObserveRateLimits(string method, JsonObject @params)
+    private void ApplyRateLimits(JsonObject? snapshot)
     {
-        if (method == RateLimitsUpdatedMethod && OnCodexOwnProvider
-            && ProviderQuotaReader.FromCodex(@params["rateLimits"] as JsonObject, DateTimeOffset.UtcNow) is { } quota)
-            _quota = quota;
+        if (!OnCodexOwnProvider || snapshot is null || !ProviderQuotaReader.IsCodexBucket(snapshot))
+            return;
+        lock (_quotaLock)
+        {
+            _codexRateLimits = ProviderQuotaReader.MergeCodex(_codexRateLimits, snapshot);
+            if (ProviderQuotaReader.FromCodex(_codexRateLimits, DateTimeOffset.UtcNow) is { } quota)
+                _quota = quota;
+        }
     }
 
     /// <summary>
@@ -1534,8 +1549,7 @@ public sealed class CodexExecutor : IAgentExecutor
         {
             var result = await SendRequestAsync(
                 RateLimitsReadMethod, new JsonObject { ["excludeResetCreditDetails"] = true }, timeout.Token);
-            if (ProviderQuotaReader.FromCodexRead(result, DateTimeOffset.UtcNow) is { } quota)
-                _quota = quota;
+            ApplyRateLimits(ProviderQuotaReader.CodexReadBucket(result));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
@@ -2072,7 +2086,6 @@ public sealed class CodexExecutor : IAgentExecutor
                     continue;
 
                 ObserveLocalContext(method, @params);
-                ObserveRateLimits(method, @params);
 
                 if (method == "thread/tokenUsage/updated")
                 {

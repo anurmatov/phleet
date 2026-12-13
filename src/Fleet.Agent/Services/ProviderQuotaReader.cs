@@ -23,9 +23,7 @@ internal static class ProviderQuotaReader
     /// </summary>
     public static ProviderQuota? FromCodex(JsonObject? snapshot, DateTimeOffset observedAt)
     {
-        if (snapshot is null)
-            return null;
-        if (StringOf(snapshot["limitId"]) is { } limitId && limitId != "codex")
+        if (snapshot is null || !IsCodexBucket(snapshot))
             return null;
 
         var windows = new List<ProviderQuotaWindow>();
@@ -42,11 +40,46 @@ internal static class ProviderQuotaReader
         return new ProviderQuota(AgentProviders.Codex, status, plan, [.. windows], observedAt);
     }
 
+    /// <summary>A snapshot of the <c>codex</c> bucket, or of no named bucket (the historical payload).</summary>
+    public static bool IsCodexBucket(JsonObject snapshot) =>
+        StringOf(snapshot["limitId"]) is not { } limitId || limitId == "codex";
+
     /// <summary>The <c>account/rateLimits/read</c> result: its <c>codex</c> bucket, else the single-bucket view.</summary>
-    public static ProviderQuota? FromCodexRead(JsonObject result, DateTimeOffset observedAt) =>
-        FromCodex(
-            (result["rateLimitsByLimitId"] as JsonObject)?["codex"] as JsonObject ?? result["rateLimits"] as JsonObject,
-            observedAt);
+    public static JsonObject? CodexReadBucket(JsonObject result) =>
+        (result["rateLimitsByLimitId"] as JsonObject)?["codex"] as JsonObject ?? result["rateLimits"] as JsonObject;
+
+    /// <summary>
+    /// Folds a Codex snapshot into the last one kept. Updates can be sparse: a window, a window field
+    /// or the plan the update leaves out (or sends as null) keeps its last value, so a primary-only
+    /// update cannot drop a weekly window at its limit. Whether a limit is reached is the update's
+    /// alone, since codex leaves it out once it is not.
+    /// </summary>
+    public static JsonObject MergeCodex(JsonObject? previous, JsonObject update)
+    {
+        var merged = (JsonObject)update.DeepClone();
+        if (previous is null)
+            return merged;
+
+        foreach (var slot in new[] { "primary", "secondary" })
+        {
+            if (previous[slot] is not JsonObject before)
+                continue;
+            if (merged[slot] is not JsonObject after)
+            {
+                merged[slot] = before.DeepClone();
+                continue;
+            }
+            foreach (var (key, value) in before)
+            {
+                if (after[key] is null)
+                    after[key] = value?.DeepClone();
+            }
+        }
+
+        if (StringOf(merged["planType"]) is null && previous["planType"] is { } plan)
+            merged["planType"] = plan.DeepClone();
+        return merged;
+    }
 
     private static void AddCodexWindow(List<ProviderQuotaWindow> windows, JsonObject? window, string fallbackKind)
     {
@@ -63,20 +96,25 @@ internal static class ProviderQuotaReader
 
     /// <summary>
     /// The <c>rate_limit_info</c> of a Claude Code stream-json <c>rate_limit_event</c>: an undocumented
-    /// message, so every field is optional. <c>status</c> is allowed, allowed_warning or rejected;
-    /// windows come from <c>unifiedWindows</c> when present, else from <c>rateLimitType</c>.
+    /// message, so every field but <c>status</c> is optional. <c>status</c> is allowed, allowed_warning
+    /// or rejected; any other, or none, gives no snapshot. Windows come from <c>unifiedWindows</c> when
+    /// present, else from <c>rateLimitType</c>.
     /// </summary>
     public static ProviderQuota? FromClaude(JsonElement info, DateTimeOffset observedAt)
     {
         if (info.ValueKind != JsonValueKind.Object)
             return null;
 
-        var status = StringOf(info, "status") switch
+        // A missing or unknown status says nothing: it must not clear a limit.
+        string? status = StringOf(info, "status") switch
         {
+            "allowed" => ProviderQuota.Ok,
             "allowed_warning" => ProviderQuota.Warning,
             "rejected" => ProviderQuota.Limited,
-            _ => ProviderQuota.Ok,
+            _ => null,
         };
+        if (status is null)
+            return null;
 
         var windows = new List<ProviderQuotaWindow>();
         if (info.TryGetProperty("unifiedWindows", out var unified) && unified.ValueKind == JsonValueKind.Object)

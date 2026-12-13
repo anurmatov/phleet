@@ -120,6 +120,14 @@ The script prints the token only; handle stdout as a secret. Do not distribute i
 
 ## Networks
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-network-isolation-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-network-isolation-light.svg">
+    <img src="../.github/assets/phleet-network-isolation-light.svg" alt="Phleet network and identity isolation: fleet-net for agents and services, isolated fleet-memory-net for Qdrant, fleet-temporal-net for Temporal, and fleet-secrets-net for bound secret substitution" width="960">
+  </picture>
+</p>
+
 Identity on the MCP servers is only as good as the absence of a way around them. Two services
 take no credential at all, and used to share `fleet-net` with the agents:
 

@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
@@ -24,8 +25,8 @@ const PUBLISHED = new Set([
 
 test('rewriteLinkTarget maps assets, README anchors, CHANGELOG, and excluded evidence paths', () => {
   assert.equal(
-    rewriteLinkTarget('../.github/assets/phleet-task-flow.svg', 'docs/architecture.md', PUBLISHED),
-    '/media/phleet-task-flow.svg',
+    rewriteLinkTarget('../.github/assets/phleet-task-flow-dark.svg', 'docs/architecture.md', PUBLISHED),
+    '/media/phleet-task-flow-dark.svg',
   )
   assert.equal(
     rewriteLinkTarget('../README.md#quickstart', 'docs/setup.md', PUBLISHED),
@@ -89,10 +90,14 @@ test('escapeVueHazardsInLine escapes placeholder tags and double braces outside 
   )
 })
 
-test('transformMarkdown leaves fenced code blocks untouched and rewrites HTML img src', () => {
+test('transformMarkdown leaves fenced code blocks untouched and converts theme-aware picture blocks', () => {
   const input = [
     '<p align="center">',
-    '  <img src="../.github/assets/phleet-task-flow.svg" alt="flow">',
+    '  <picture>',
+    '    <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-task-flow-dark.svg">',
+    '    <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-task-flow-light.svg">',
+    '    <img src="../.github/assets/phleet-task-flow-light.svg" alt="flow" width="960">',
+    '  </picture>',
     '</p>',
     '```bash',
     'echo "<agent>" && cat ../README.md',
@@ -101,7 +106,8 @@ test('transformMarkdown leaves fenced code blocks untouched and rewrites HTML im
   ].join('\n')
 
   const output = transformMarkdown(input, 'docs/architecture.md', PUBLISHED)
-  assert.match(output, /src="\/media\/phleet-task-flow\.svg"/)
+  assert.match(output, /class="ph-theme-dark" src="\/media\/phleet-task-flow-dark\.svg" alt="flow" width="960"/)
+  assert.match(output, /class="ph-theme-light" src="\/media\/phleet-task-flow-light\.svg" alt="flow" width="960"/)
   assert.match(output, /echo "<agent>" && cat \.\.\/README\.md/)
   assert.match(output, /\[setup\]\(\/docs\/setup#share-store\) and &lt;model&gt;\./)
 })
@@ -122,6 +128,10 @@ test('syncSite copies single-source brand assets and generates docs cleanly', ()
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'favicon.svg')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', 'phleet-logo-dark.svg')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', 'phleet-logo-light.svg')))
+  for (const base of ['phleet-architecture', 'phleet-task-flow', 'phleet-consensus-review', 'phleet-network-isolation']) {
+    assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', `${base}-dark.svg`)), `missing ${base}-dark.svg`)
+    assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', `${base}-light.svg`)), `missing ${base}-light.svg`)
+  }
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'index.md')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'setup.md')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'docs', 'cli.md')))
@@ -135,4 +145,9 @@ test('syncSite copies single-source brand assets and generates docs cleanly', ()
     assert.ok(llms.includes(`(https://phleet.org${href})`), `Missing ${href} in llms.txt`)
   }
   assert.doesNotMatch(llms, /pr-acceptance/)
+})
+
+test('tracked architectural diagram SVGs stay in sync with scripts/generate-diagrams.mjs', () => {
+  const script = path.join(REPO_ROOT, 'scripts', 'generate-diagrams.mjs')
+  execFileSync(process.execPath, [script, '--check'], { stdio: 'pipe' })
 })

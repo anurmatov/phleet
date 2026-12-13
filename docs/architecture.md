@@ -1,6 +1,12 @@
 # Architecture
 
-The overview diagram and the five-step summary are in the [README](../README.md#how-it-works).
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-architecture-light.svg">
+    <img src="../.github/assets/phleet-architecture-light.svg" alt="Phleet architecture: clients, edge control plane, RabbitMQ message bus, multi-provider agent containers, signed MCP tools, and isolated Temporal, Qdrant, and secret-proxy networks" width="960">
+  </picture>
+</p>
 
 ## What runs
 
@@ -29,10 +35,24 @@ The overview diagram and the five-step summary are in the [README](../README.md#
 - `secrets`: `fleet-secrets` — swaps placeholders for bound secrets on outbound HTTPS/SSH/MCP calls, on its own `fleet-secrets-net` ([docs/secret-placeholders.md](secret-placeholders.md))
 - `temporal-ui`: `temporal-ui` — Temporal web UI on loopback port `8080`
 
+## Network & identity boundaries
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-network-isolation-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-network-isolation-light.svg">
+    <img src="../.github/assets/phleet-network-isolation-light.svg" alt="Phleet network and identity isolation: fleet-net for agents and services, isolated fleet-memory-net for Qdrant, fleet-temporal-net for Temporal, and fleet-secrets-net for bound secret substitution" width="960">
+  </picture>
+</p>
+
 ## How a task flows
 
 <p align="center">
-  <img src="../.github/assets/phleet-task-flow.svg" alt="Sequence diagram showing how a task flows from chat through the co-CTO, RabbitMQ, Temporal, and a worker agent, then back" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-task-flow-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-task-flow-light.svg">
+    <img src="../.github/assets/phleet-task-flow-light.svg" alt="Sequence diagram showing how a task flows from chat through the co-CTO, RabbitMQ, Temporal, and a worker agent, then back" width="960">
+  </picture>
 </p>
 
 You message the co-CTO in built-in Web Chat, Telegram, or the iOS app. It starts a Temporal workflow via `fleet-temporal-bridge`. The workflow publishes a task directive into RabbitMQ; the worker agent picks it up from its queue, does the work (reading memory, editing code, opening a PR), and publishes the result back through RabbitMQ. The workflow resumes, notifies the co-CTO, and you get a reply with the outcome. Model Context Protocol (MCP) tool calls (start workflow, read memory, manage agents) go directly from the agent to the MCP server using its signed `fa1` identity; inter-agent work flows through RabbitMQ.
@@ -40,7 +60,11 @@ You message the co-CTO in built-in Web Chat, Telegram, or the iOS app. It starts
 ## Consensus review
 
 <p align="center">
-  <img src="../.github/assets/phleet-consensus-review.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel, a synthesizer aggregates verdicts, then approved/rejected/changes_requested branches" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-consensus-review-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-consensus-review-light.svg">
+    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel, a synthesizer aggregates verdicts, then approved, rejected, or changes_requested branches" width="960">
+  </picture>
 </p>
 
 Used inside the design, PR-implementation, and memory-store workflows. Multiple reviewer agents — usually different models — evaluate the subject in parallel. A synthesizer aggregates their verdicts. `approved` proceeds, `rejected` escalates to the human, and `changes_requested` loops back to the author for revision and re-review.

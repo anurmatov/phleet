@@ -106,29 +106,25 @@
   backdrop-filter: blur(12px);
 }
 
-/* Make white-background architecture/sequence SVGs crisp inside dark mode docs */
-.dark .vp-doc img[src$='.svg'] {
-  background: #ffffff;
-  border-radius: 10px;
-  padding: 12px;
-  border: 1px solid var(--ph-border);
-}
-
 .vp-doc img {
-  border-radius: 10px;
+  border-radius: 12px;
   border: 1px solid var(--ph-border);
 }
 
-/* Theme-switched footer SVG lockup (unscoped to avoid Vue SFC :global edge cases) */
-.ph-logo-dark {
+/* Theme-switched SVG lockups & architectural diagrams (unscoped to avoid Vue SFC :global edge cases) */
+.ph-logo-dark,
+.ph-theme-dark {
   display: none;
 }
-.ph-logo-light {
+.ph-logo-light,
+.ph-theme-light {
   display: block;
 }
-html.dark .ph-logo-dark {
+html.dark .ph-logo-dark,
+html.dark .ph-theme-dark {
   display: block;
 }
-html.dark .ph-logo-light {
+html.dark .ph-logo-light,
+html.dark .ph-theme-light {
   display: none;
 }

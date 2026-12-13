@@ -1,0 +1,240 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 876" width="1200" height="876" role="img" aria-labelledby="diagram-title" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+  <title id="diagram-title">Phleet System Architecture</title>
+  <defs>
+    <pattern id="dot-grid" x="0" y="0" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#242932" opacity="0.65"/>
+    </pattern>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#596577"/>
+    </marker>
+    <marker id="arr-mint" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#3ecf8e"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#6ea8ff"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#b193ff"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#f2b544"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#f47067"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="876" rx="14" fill="#0b0d10"/>
+  <rect width="1200" height="876" rx="14" fill="url(#dot-grid)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="874.5" rx="13.5" fill="none" stroke="#28303b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <g transform="translate(40 30)">
+    <rect width="28" height="28" rx="7" fill="#3ecf8e"/>
+    <g transform="translate(14 14) scale(.34) translate(-31.75 -32)" fill="#06281a">
+      <path d="M10 14C23 14 23 28 36 28M10 50C23 50 23 36 36 36M10 32H36" fill="none" stroke="#06281a" stroke-width="4.5"/>
+      <path d="M34 32H54" fill="none" stroke="#06281a" stroke-width="12" stroke-linecap="round"/>
+      <circle cx="10" cy="14" r="6.5"/>
+      <circle cx="10" cy="32" r="6.5"/>
+      <circle cx="10" cy="50" r="6.5"/>
+    </g>
+    <text x="40" y="12" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="1.2" fill="#3ecf8e">PHLEET · ARCHITECTURE</text>
+    <text x="40" y="34" font-size="21" font-weight="700" letter-spacing="-0.4" fill="#e8ebf0">System overview</text>
+    <text x="40" y="53" font-size="12.5" fill="#a4adba">Self-hosted multi-agent containers connected via RabbitMQ, Temporal workflows, and signed MCP tools.</text>
+  </g>
+
+  <!-- Layer 1: Clients -->
+  <text x="40" y="114" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="1" fill="#748091">CLIENTS</text>
+  <g>
+    <rect x="40" y="124" width="340" height="62" rx="10" fill="#13161b" stroke="#235e45" stroke-width="1.5"/>
+    <rect x="41" y="132" width="4" height="46" rx="2" fill="#3ecf8e"/>
+    <text x="210" y="151" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Web Dashboard &amp; Built-in Chat</text>
+    <text x="210" y="168" text-anchor="middle" font-size="11" fill="#a4adba">http://localhost:3700 · cookie auth + one-time CLI handoff</text>
+  </g>
+  <g>
+    <rect x="410" y="124" width="280" height="62" rx="10" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+    <text x="550" y="151" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">iOS App (phleet-ios)</text>
+    <text x="550" y="168" text-anchor="middle" font-size="11" fill="#a4adba">device bearer token · APNs push</text>
+  </g>
+  <g>
+    <rect x="760" y="124" width="340" height="62" rx="10" fill="#13161b" stroke="#61471c" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <g>
+    <rect x="1024" y="132" width="66" height="18" rx="9" fill="#2a2010" stroke="#61471c" stroke-width="1"/>
+    <text x="1057" y="144.15" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9" font-weight="600" fill="#f2b544">OPTIONAL</text>
+  </g>
+    <text x="930" y="151" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Telegram</text>
+    <text x="930" y="168" text-anchor="middle" font-size="11" fill="#a4adba">DM your Co-CTO · group chat · attachments</text>
+  </g>
+
+  <!-- Clients -> Edge / Ingress (zero line crossings, clear of eyebrow) -->
+  <path d="M 205 186 V 224" fill="none" stroke="#3ecf8e" stroke-width="1.5" marker-end="url(#arr-mint)"/>
+  <path d="M 550 186 V 199 H 248 V 224" fill="none" stroke="#596577" stroke-width="1.4" marker-end="url(#arr)"/>
+  <path d="M 973 186 V 224" fill="none" stroke="#f2b544" stroke-width="1.4" stroke-dasharray="5,3" marker-end="url(#arr-amber)"/>
+
+  <!-- Layer 2: Edge, Control Plane & Ingress -->
+  <text x="40" y="218" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="1" fill="#748091">EDGE &amp; CONTROL PLANE</text>
+  <g>
+    <rect x="40" y="228" width="290" height="74" rx="10" fill="#1a1e25" stroke="#3a4454" stroke-width="1.5"/>
+    <text x="185" y="254" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">fleet-dashboard</text>
+    <text x="185" y="271" text-anchor="middle" font-size="11" fill="#a4adba">nginx edge proxy · X-Fleet-Edge</text>
+    <text x="185" y="286" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">/api/* /ws -&gt; orch · /v1/* -&gt; comms</text>
+  </g>
+  <g>
+    <rect x="356" y="228" width="240" height="74" rx="10" fill="#122036" stroke="#274878" stroke-width="1.5"/>
+    <rect x="357" y="236" width="4" height="58" rx="2" fill="#6ea8ff"/>
+    <text x="476" y="254" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">fleet-orchestrator</text>
+    <text x="476" y="271" text-anchor="middle" font-size="11" fill="#a4adba">MySQL · auth · lifecycle</text>
+    <text x="476" y="286" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">signs fa1 agent identity</text>
+  </g>
+  <g>
+    <rect x="620" y="228" width="200" height="74" rx="10" fill="#10261e" stroke="#235e45" stroke-width="1.5"/>
+    <rect x="621" y="236" width="4" height="58" rx="2" fill="#3ecf8e"/>
+    <text x="720" y="254" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">fleet-comms</text>
+    <text x="720" y="271" text-anchor="middle" font-size="11" fill="#a4adba">Web Chat &amp; iOS threads</text>
+    <text x="720" y="286" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">comms-mysql · default ON</text>
+  </g>
+  <g>
+    <rect x="846" y="228" width="254" height="74" rx="10" fill="#13161b" stroke="#61471c" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <text x="973" y="254" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">fleet-telegram</text>
+    <text x="973" y="271" text-anchor="middle" font-size="11" fill="#a4adba">outbound · per-agent bots</text>
+    <text x="973" y="286" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">profile: telegram</text>
+  </g>
+
+  <!-- Edge horizontal links (dashboard -> orchestrator right, dashboard -> comms over top gutter) -->
+  <path d="M 330 265 H 352" fill="none" stroke="#6ea8ff" stroke-width="1.5" marker-end="url(#arr-blue)"/>
+  <path d="M 290 228 V 210 H 720 V 224" fill="none" stroke="#3ecf8e" stroke-width="1.4" marker-end="url(#arr-mint)"/>
+
+  <!-- Control / Chat / Telegram -> RabbitMQ -->
+  <path d="M 476 302 V 338" fill="none" stroke="#6ea8ff" stroke-width="1.5" marker-start="url(#arr-blue)" marker-end="url(#arr-blue)"/>
+  <path d="M 720 302 V 338" fill="none" stroke="#3ecf8e" stroke-width="1.5" marker-start="url(#arr-mint)" marker-end="url(#arr-mint)"/>
+  <path d="M 973 302 V 338" fill="none" stroke="#f2b544" stroke-width="1.4" stroke-dasharray="5,3" marker-start="url(#arr-amber)" marker-end="url(#arr-amber)"/>
+
+  <!-- Layer 3: RabbitMQ Bus -->
+  <g>
+    <rect x="40" y="342" width="1060" height="64" rx="10" fill="#1a1e25" stroke="#3ecf8e" stroke-width="1.8"/>
+    <rect x="41" y="350" width="5" height="48" rx="2.5" fill="#3ecf8e"/>
+    <text x="570" y="370" text-anchor="middle" font-size="16" font-weight="700" fill="#e8ebf0">RabbitMQ — Message Bus</text>
+    <text x="570" y="390" text-anchor="middle" font-size="11.5" fill="#a4adba">No direct agent-to-agent traffic · every chat turn, workflow delegation, heartbeat, and reply flows through isolated queues</text>
+  </g>
+
+  <!-- RabbitMQ <-> Agents -->
+  <line x1="162" y1="406" x2="162" y2="452" stroke="#3ecf8e" stroke-width="1.6" marker-start="url(#arr-mint)" marker-end="url(#arr-mint)"/>
+  <line x1="434" y1="406" x2="434" y2="452" stroke="#596577" stroke-width="1.5" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <line x1="706" y1="406" x2="706" y2="452" stroke="#596577" stroke-width="1.5" marker-start="url(#arr)" marker-end="url(#arr)"/>
+  <line x1="978" y1="406" x2="978" y2="452" stroke="#596577" stroke-width="1.5" marker-start="url(#arr)" marker-end="url(#arr)"/>
+
+  <!-- Layer 4: Agent Containers (eyebrow cleanly placed between col 1 and col 2 arrows) -->
+  <text x="184" y="444" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="1" fill="#748091">AGENT CONTAINERS (fleet-net ONLY)</text>
+  <g>
+    <rect x="40" y="456" width="244" height="82" rx="10" fill="#10261e" stroke="#3ecf8e" stroke-width="2"/>
+    <rect x="41" y="464" width="4" height="66" rx="2" fill="#3ecf8e"/>
+    <g>
+    <rect x="228" y="464" width="46" height="18" rx="9" fill="#13161b" stroke="#235e45" stroke-width="1"/>
+    <text x="251" y="476.15" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9" font-weight="600" fill="#3ecf8e">LEAD</text>
+  </g>
+    <text x="162" y="482" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">co-CTO agent</text>
+    <text x="162" y="499" text-anchor="middle" font-size="11" fill="#a4adba">entry lead · workflow author</text>
+    <text x="162" y="514" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">Claude · Codex · Gemini · Local</text>
+  </g>
+  <g>
+    <rect x="312" y="456" width="244" height="82" rx="10" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+    <text x="434" y="482" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Developer agent</text>
+    <text x="434" y="499" text-anchor="middle" font-size="11" fill="#a4adba">code · tests · pull requests</text>
+    <text x="434" y="514" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">claude -p · codex · agy acp</text>
+  </g>
+  <g>
+    <rect x="584" y="456" width="244" height="82" rx="10" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+    <text x="706" y="482" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Reviewer agent</text>
+    <text x="706" y="499" text-anchor="middle" font-size="11" fill="#a4adba">independent consensus passes</text>
+    <text x="706" y="514" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">cross-model verification</text>
+  </g>
+  <g>
+    <rect x="856" y="456" width="244" height="82" rx="10" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+    <text x="978" y="482" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Specialist agent</text>
+    <text x="978" y="499" text-anchor="middle" font-size="11" fill="#a4adba">ops · docs · research · schedules</text>
+    <text x="978" y="514" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">versioned live instructions</text>
+  </g>
+
+  <!-- Agents -> MCP Bus -->
+  <line x1="162" y1="538" x2="162" y2="574" stroke="#b193ff" stroke-width="1.4"/>
+  <line x1="434" y1="538" x2="434" y2="574" stroke="#b193ff" stroke-width="1.4"/>
+  <line x1="706" y1="538" x2="706" y2="574" stroke="#b193ff" stroke-width="1.4"/>
+  <line x1="978" y1="538" x2="978" y2="574" stroke="#b193ff" stroke-width="1.4"/>
+  <line x1="162" y1="574" x2="978" y2="574" stroke="#b193ff" stroke-width="1.6"/>
+  <g>
+    <rect x="460" y="563" width="220" height="22" rx="11" fill="#1e1733" stroke="#433375" stroke-width="1"/>
+    <text x="570" y="577.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#b193ff">MCP · signed fa1 agent identity</text>
+  </g>
+
+  <!-- MCP Bus -> Tool Servers -->
+  <line x1="162" y1="574" x2="162" y2="606" stroke="#b193ff" stroke-width="1.4" marker-end="url(#arr-purple)"/>
+  <line x1="434" y1="574" x2="434" y2="606" stroke="#b193ff" stroke-width="1.4" marker-end="url(#arr-purple)"/>
+  <line x1="706" y1="574" x2="706" y2="606" stroke="#b193ff" stroke-width="1.4" marker-end="url(#arr-purple)"/>
+  <line x1="978" y1="574" x2="978" y2="606" stroke="#b193ff" stroke-width="1.4" marker-end="url(#arr-purple)"/>
+
+  <!-- Layer 5: MCP Services & Shared Stores -->
+  <g>
+    <rect x="40" y="610" width="244" height="72" rx="10" fill="#13161b" stroke="#433375" stroke-width="1.5"/>
+    <rect x="41" y="618" width="4" height="56" rx="2" fill="#b193ff"/>
+    <text x="162" y="636" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">fleet-memory</text>
+    <text x="162" y="653" text-anchor="middle" font-size="11" fill="#a4adba">semantic search · local ONNX</text>
+    <text x="162" y="668" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">verifies fa1 + memory ACL</text>
+  </g>
+  <g>
+    <rect x="312" y="610" width="244" height="72" rx="10" fill="#13161b" stroke="#274878" stroke-width="1.5"/>
+    <rect x="313" y="618" width="4" height="56" rx="2" fill="#6ea8ff"/>
+    <text x="434" y="636" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">fleet-temporal-bridge</text>
+    <text x="434" y="653" text-anchor="middle" font-size="11" fill="#a4adba">MCP gateway + workflow worker</text>
+    <text x="434" y="668" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">enforces gate authority</text>
+  </g>
+  <g>
+    <rect x="584" y="610" width="244" height="72" rx="10" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+    <text x="706" y="636" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">fleet-share</text>
+    <text x="706" y="653" text-anchor="middle" font-size="11" fill="#a4adba">SeaweedFS S3 · file sharing</text>
+    <text x="706" y="668" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">7d expiry · fleet-minio:9000</text>
+  </g>
+  <g>
+    <rect x="856" y="610" width="244" height="72" rx="10" fill="#13161b" stroke="#61471c" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <g>
+    <rect x="1028" y="618" width="62" height="18" rx="9" fill="#2a2010" stroke="#61471c" stroke-width="1"/>
+    <text x="1059" y="630.15" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9" font-weight="600" fill="#f2b544">OPTIONAL</text>
+  </g>
+    <text x="874" y="636" text-anchor="start" font-size="14" font-weight="700" fill="#e8ebf0">fleet-playwright</text>
+    <text x="874" y="653" text-anchor="start" font-size="11" fill="#a4adba">headless browser MCP tools</text>
+    <text x="874" y="668" text-anchor="start" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">profile: browser</text>
+  </g>
+
+  <!-- Isolated Network Connectors -->
+  <line x1="162" y1="682" x2="162" y2="722" stroke="#b193ff" stroke-width="1.5" marker-start="url(#arr-purple)" marker-end="url(#arr-purple)"/>
+  <line x1="434" y1="682" x2="434" y2="722" stroke="#6ea8ff" stroke-width="1.5" marker-start="url(#arr-blue)" marker-end="url(#arr-blue)"/>
+
+  <!-- Layer 6: Isolated Networks & Datastores (eyebrow cleanly placed between col 1 and col 2 arrows) -->
+  <text x="184" y="715" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="1" fill="#748091">ISOLATED DATASTORES &amp; SECRETS</text>
+  <g>
+    <rect x="40" y="726" width="244" height="70" rx="10" fill="#1e1733" stroke="#433375" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <text x="162" y="750" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Qdrant</text>
+    <text x="162" y="767" text-anchor="middle" font-size="11" fill="#a4adba">vector store · no agent joins</text>
+    <text x="162" y="782" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">fleet-memory-net (internal)</text>
+  </g>
+  <g>
+    <rect x="312" y="726" width="340" height="70" rx="10" fill="#122036" stroke="#274878" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <text x="482" y="750" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Temporal + PostgreSQL</text>
+    <text x="482" y="767" text-anchor="middle" font-size="11" fill="#a4adba">durable workflows · no agent joins</text>
+    <text x="482" y="782" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">fleet-temporal-net · loopback only</text>
+  </g>
+  <g>
+    <rect x="700" y="726" width="400" height="70" rx="10" fill="#2c1515" stroke="#662d2a" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <text x="900" y="750" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">fleet-secrets (placeholder proxy)</text>
+    <text x="900" y="767" text-anchor="middle" font-size="11" fill="#a4adba">swaps bound HTTPS / MCP / SSH secrets outside containers</text>
+    <text x="900" y="782" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">fleet-secrets-net · optional (bound agents only)</text>
+  </g>
+
+  <!-- Delegation loop: routed cleanly BELOW fleet-secrets and up the right channel -->
+  <path d="M 482 796 V 818 H 1148 V 374 H 1105" fill="none" stroke="#6ea8ff" stroke-width="1.6" stroke-dasharray="6,4" marker-end="url(#arr-blue)"/>
+  <g transform="translate(1148 565) rotate(-90)">
+    <rect x="-102" y="-12" width="204" height="24" rx="12" fill="#122036" stroke="#274878" stroke-width="1"/>
+    <text x="0" y="4" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#6ea8ff">workflow → agent delegation</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="600" y="852" text-anchor="middle" font-size="11" fill="#748091">Runtime state lives in ~/.phleet/ (or legacy ./fleet/) · optional profiles are toggled via phleet enable &lt;profile&gt;</text>
+</svg>

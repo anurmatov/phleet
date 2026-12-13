@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760" role="img" aria-labelledby="diagram-title" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+  <title id="diagram-title">Phleet Consensus Review Flow</title>
+  <defs>
+    <pattern id="dot-grid" x="0" y="0" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#242932" opacity="0.65"/>
+    </pattern>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#596577"/>
+    </marker>
+    <marker id="arr-mint" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#3ecf8e"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#6ea8ff"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#b193ff"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#f2b544"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#f47067"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="760" rx="14" fill="#0b0d10"/>
+  <rect width="1200" height="760" rx="14" fill="url(#dot-grid)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="758.5" rx="13.5" fill="none" stroke="#28303b" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <g transform="translate(40 30)">
+    <rect width="28" height="28" rx="7" fill="#3ecf8e"/>
+    <g transform="translate(14 14) scale(.34) translate(-31.75 -32)" fill="#06281a">
+      <path d="M10 14C23 14 23 28 36 28M10 50C23 50 23 36 36 36M10 32H36" fill="none" stroke="#06281a" stroke-width="4.5"/>
+      <path d="M34 32H54" fill="none" stroke="#06281a" stroke-width="12" stroke-linecap="round"/>
+      <circle cx="10" cy="14" r="6.5"/>
+      <circle cx="10" cy="32" r="6.5"/>
+      <circle cx="10" cy="50" r="6.5"/>
+    </g>
+    <text x="40" y="12" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="1.2" fill="#3ecf8e">PHLEET · CONSENSUS REVIEW</text>
+    <text x="40" y="34" font-size="21" font-weight="700" letter-spacing="-0.4" fill="#e8ebf0">Multi-model consensus loop</text>
+    <text x="40" y="53" font-size="12.5" fill="#a4adba">Independent reviewer agents evaluate in parallel. Findings synthesize into a verdict and loop until convergence.</text>
+  </g>
+
+  <!-- Subject -->
+  <g>
+    <rect x="460" y="108" width="280" height="64" rx="10" fill="#122036" stroke="#6ea8ff" stroke-width="1.8"/>
+    <rect x="461" y="116" width="4" height="48" rx="2" fill="#6ea8ff"/>
+    <text x="600" y="136" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Subject under review</text>
+    <text x="600" y="153" text-anchor="middle" font-size="11" fill="#a4adba">PR diff · design spec · memory entry</text>
+  </g>
+
+  <!-- Orthogonal fan-out: Subject -> 3 Reviewers -->
+  <path d="M 600 172 V 198" fill="none" stroke="#596577" stroke-width="1.6"/>
+  <path d="M 330 198 H 870" fill="none" stroke="#596577" stroke-width="1.6"/>
+  <path d="M 330 198 V 224" fill="none" stroke="#596577" stroke-width="1.6" marker-end="url(#arr)"/>
+  <path d="M 600 198 V 224" fill="none" stroke="#596577" stroke-width="1.6" marker-end="url(#arr)"/>
+  <path d="M 870 198 V 224" fill="none" stroke="#596577" stroke-width="1.6" marker-end="url(#arr)"/>
+  <g>
+    <rect x="524" y="187" width="152" height="22" rx="11" fill="#1a1e25" stroke="#3a4454" stroke-width="1"/>
+    <text x="600" y="201.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#a4adba">parallel fan-out</text>
+  </g>
+
+  <!-- 3 Reviewer cards -->
+  <g>
+    <rect x="220" y="228" width="220" height="72" rx="10" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+    <rect x="221" y="236" width="4" height="56" rx="2" fill="#3ecf8e"/>
+    <text x="330" y="254" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Reviewer A</text>
+    <text x="330" y="271" text-anchor="middle" font-size="11" fill="#a4adba">e.g. Claude Opus</text>
+    <text x="330" y="286" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">independent pass</text>
+  </g>
+  <g>
+    <rect x="490" y="228" width="220" height="72" rx="10" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+    <rect x="491" y="236" width="4" height="56" rx="2" fill="#6ea8ff"/>
+    <text x="600" y="254" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Reviewer B</text>
+    <text x="600" y="271" text-anchor="middle" font-size="11" fill="#a4adba">e.g. OpenAI Codex</text>
+    <text x="600" y="286" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">independent pass</text>
+  </g>
+  <g>
+    <rect x="760" y="228" width="220" height="72" rx="10" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+    <rect x="761" y="236" width="4" height="56" rx="2" fill="#b193ff"/>
+    <text x="870" y="254" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Reviewer C</text>
+    <text x="870" y="271" text-anchor="middle" font-size="11" fill="#a4adba">e.g. Gemini / Local</text>
+    <text x="870" y="286" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">independent pass</text>
+  </g>
+
+  <!-- Orthogonal merge: 3 Reviewers -> Synthesizer -->
+  <path d="M 330 300 V 332 H 870 V 300" fill="none" stroke="#596577" stroke-width="1.6"/>
+  <path d="M 600 300 V 364" fill="none" stroke="#596577" stroke-width="1.6" marker-end="url(#arr)"/>
+  <g>
+    <rect x="512" y="321" width="176" height="22" rx="11" fill="#1a1e25" stroke="#3a4454" stroke-width="1"/>
+    <text x="600" y="335.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#a4adba">verdicts + findings</text>
+  </g>
+
+  <!-- Synthesizer -->
+  <g>
+    <rect x="460" y="368" width="280" height="66" rx="10" fill="#1e1733" stroke="#b193ff" stroke-width="1.6"/>
+    <rect x="461" y="376" width="4" height="50" rx="2" fill="#b193ff"/>
+    <text x="600" y="397" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Synthesizer</text>
+    <text x="600" y="414" text-anchor="middle" font-size="11" fill="#a4adba">aggregates verdicts · deduplicates findings</text>
+  </g>
+
+  <!-- Synthesizer -> Verdict gate -->
+  <line x1="600" y1="434" x2="600" y2="472" stroke="#b193ff" stroke-width="1.6" marker-end="url(#arr-purple)"/>
+
+  <!-- Verdict decision hexagon/pill -->
+  <g>
+    <polygon points="495,512 520,476 680,476 705,512 680,548 520,548" fill="#1a1e25" stroke="#3a4454" stroke-width="1.8"/>
+    <text x="600" y="508" text-anchor="middle" font-size="13.5" font-weight="700" fill="#e8ebf0">Consensus</text>
+    <text x="600" y="525" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">verdict?</text>
+  </g>
+
+  <!-- Approved path (down) -->
+  <line x1="600" y1="548" x2="600" y2="622" stroke="#3ecf8e" stroke-width="2" marker-end="url(#arr-mint)"/>
+  <g>
+    <rect x="550" y="572" width="100" height="22" rx="11" fill="#10261e" stroke="#235e45" stroke-width="1"/>
+    <text x="600" y="586.675" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#3ecf8e">approved</text>
+  </g>
+  <g>
+    <rect x="420" y="626" width="360" height="74" rx="10" fill="#10261e" stroke="#3ecf8e" stroke-width="1.8"/>
+    <rect x="421" y="634" width="4" height="58" rx="2" fill="#3ecf8e"/>
+    <text x="600" y="652" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Passes consensus</text>
+    <text x="600" y="669" text-anchor="middle" font-size="11" fill="#a4adba">Proceeds to human approval gate (design / merge)</text>
+    <text x="600" y="684" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">auto-proceeds when Autonomous: true + CI green</text>
+  </g>
+
+  <!-- Rejected path (right) -->
+  <path d="M 705 512 H 894" fill="none" stroke="#f47067" stroke-width="1.7" stroke-dasharray="6,4" marker-end="url(#arr-coral)"/>
+  <g>
+    <rect x="752" y="501" width="94" height="22" rx="11" fill="#2c1515" stroke="#662d2a" stroke-width="1"/>
+    <text x="799" y="515.675" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#f47067">rejected</text>
+  </g>
+  <g>
+    <rect x="898" y="474" width="246" height="76" rx="10" fill="#2c1515" stroke="#662d2a" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <rect x="899" y="482" width="4" height="60" rx="2" fill="#f47067"/>
+    <text x="1021" y="500" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Escalate to human</text>
+    <text x="1021" y="517" text-anchor="middle" font-size="11" fill="#a4adba">stops loop · notifies operator</text>
+    <text x="1021" y="532" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">dashboard · Web Chat · push</text>
+  </g>
+
+  <!-- Changes requested loop (left, cleanly routed outside Reviewer A with opaque pill label) -->
+  <path d="M 495 512 H 118 V 140 H 456" fill="none" stroke="#f2b544" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-amber)"/>
+  <g>
+    <rect x="38" y="302" width="160" height="48" rx="10" fill="#2a2010" stroke="#61471c" stroke-width="1.3"/>
+    <text x="118" y="322" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#f2b544">changes_requested</text>
+    <text x="118" y="339" text-anchor="middle" font-size="10.5" fill="#a4adba">author revises · re-review</text>
+  </g>
+
+  <!-- Footer -->
+  <text x="600" y="734" text-anchor="middle" font-size="11" fill="#748091">Solid = forward convergence · dashed = revision or escalation · used in UweDesignWorkflow, UwePrImplementationWorkflow, and MemoryStoreRequestWorkflow</text>
+</svg>

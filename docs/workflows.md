@@ -33,7 +33,11 @@ Compiled built-in workflows also include `ConsensusReviewWorkflow` (parallel mul
 ## Consensus review
 
 <p align="center">
-  <img src="../.github/assets/phleet-consensus-review.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel, a synthesizer aggregates verdicts, then approved, rejected, or changes_requested branches" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-consensus-review-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-consensus-review-light.svg">
+    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel, a synthesizer aggregates verdicts, then approved, rejected, or changes_requested branches" width="960">
+  </picture>
 </p>
 
 Delivery workflows fan out to multiple reviewer agents in parallel — typically across different models or providers — and feed their findings to a synthesizer:

@@ -721,6 +721,96 @@ public sealed class TemporalWorkflowTools(
         }
     }
 
+    [McpServerTool(Name = "temporal_schedule_once")]
+    [Description("Start one workflow once after a delay, with no schedule to delete afterwards. " +
+                 "Same rules as temporal_create_schedule: an agent may start only FireAndForgetTaskWorkflow or TaskDelegationWorkflow " +
+                 "with input TargetAgent equal to itself, unless the operator set manageAllSchedules for it. An agent's run gets the " +
+                 "workflow id 'agent:<agent>:<schedule_id>' and is recorded as owned by it; ids starting with 'agent:' are reserved for that.")]
+    public async Task<string> ScheduleOnceAsync(
+        [Description("Identifier for this one-time run (e.g. remind-pr-42)")] string schedule_id,
+        [Description("Registered workflow type name")] string workflow_type,
+        [Description("Delay in seconds before the workflow starts: 1 to 31536000 (365 days)")] int start_delay_seconds,
+        [Description("Workflow input as a JSON string (optional)")] string? input = null,
+        [Description("Task queue name. Defaults to namespace name if omitted.")] string? task_queue = null,
+        [Description("Temporal namespace. Default: fleet.")] string @namespace = DefaultNamespace)
+    {
+        if (string.IsNullOrWhiteSpace(schedule_id))
+            return "Error: workflow not scheduled because schedule_id is required.";
+        if (start_delay_seconds is < 1 or > MaxStartDelaySeconds)
+            return $"Error: workflow not scheduled because start_delay_seconds must be between 1 and {MaxStartDelaySeconds} (365 days).";
+        if (HumanInputRequestContract.IsWorkflowType(workflow_type))
+            return $"Error: workflow not scheduled because {HumanInputRequestContract.WorkflowType} is started only with temporal_start_workflow.";
+
+        task_queue ??= @namespace;
+        object? inputObj = null;
+        if (!string.IsNullOrWhiteSpace(input))
+        {
+            try
+            {
+                inputObj = JsonSerializer.Deserialize<JsonElement>(input);
+            }
+            catch (JsonException ex)
+            {
+                return $"Error: invalid JSON in input — {ex.Message}";
+            }
+        }
+
+        // The caller rules of CreateScheduleAsync, for a run that happens once.
+        var caller = AgentCallerHttp.Of(httpContextAccessor);
+        var workflowId = schedule_id;
+        Dictionary<string, object>? memo = null;
+        if (caller.Kind == AgentCallerKind.Agent)
+        {
+            var refusal = AgentScheduleRefusal(caller.Name, workflow_type, inputObj as JsonElement?);
+            if (refusal is not null && !await scheduleManagers.ManagesAllSchedulesAsync(caller.Name))
+            {
+                logger.LogWarning(
+                    "Blocked one-time schedule {ScheduleId}; caller={Caller}; reason={Reason}",
+                    schedule_id, caller.Name, refusal);
+                return $"Error: workflow not scheduled because {refusal}. " +
+                       $"An agent may schedule only {string.Join(" or ", AgentSchedulableWorkflowTypes)} with input TargetAgent equal to itself.";
+            }
+
+            workflowId = AgentSchedules.IdFor(caller.Name, schedule_id);
+            memo = new Dictionary<string, object> { [ScheduleOwnerMemo] = caller.Name };
+        }
+        else if (caller.Kind != AgentCallerKind.Service)
+        {
+            return "Error: workflow not scheduled because the caller identity is unresolved.";
+        }
+        else if (AgentSchedules.IsReserved(schedule_id))
+        {
+            return $"Error: workflow not scheduled because ids starting with '{AgentSchedules.IdPrefix}' are reserved for agent-managed schedules.";
+        }
+
+        try
+        {
+            var client = await clientFactory.GetClientAsync(@namespace);
+            var handle = await client.StartWorkflowAsync(
+                workflow_type,
+                inputObj is null ? [] : [inputObj],
+                new WorkflowOptions(id: workflowId, taskQueue: task_queue)
+                {
+                    StartDelay = TimeSpan.FromSeconds(start_delay_seconds),
+                    Memo = memo,
+                });
+
+            return JsonSerializer.Serialize(new
+            {
+                workflowId = handle.Id,
+                runId = handle.ResultRunId,
+                workflowType = workflow_type,
+                @namespace,
+                status = "started",
+                startDelaySeconds = start_delay_seconds,
+            });
+        }
+        catch (Exception ex)
+        {
+            return $"Error scheduling workflow: {ex.Message}";
+        }
+    }
+
     [McpServerTool(Name = "temporal_list_schedules")]
     [Description("List all active Temporal schedules.")]
     public async Task<string> ListSchedulesAsync(

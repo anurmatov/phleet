@@ -151,7 +151,10 @@ Each `WorkflowSummary` (`/api/workflows`, dashboard socket, iOS app) includes `p
 ## Agent-managed schedules (#670)
 
 An agent's `temporal_create_schedule` is created as `agent:<agent>:<schedule_id>` (`AgentSchedules`
-in `Fleet.Contracts`). The bridge records the verified caller in the schedule memo
+in `Fleet.Contracts`). `temporal_schedule_once` (#736) applies the same caller rules to a single run:
+the workflow id is `agent:<agent>:<schedule_id>`, the owner memo is set, and it starts once with
+`start_delay_seconds` (1..31536000) as the Temporal start delay, creating no schedule;
+`UweHumanInputWorkflow` is refused there (it goes through `temporal_start_workflow`). The bridge records the verified caller in the schedule memo
 `FleetScheduleOwner`, never from a tool argument. The agent may schedule only
 `FireAndForgetTaskWorkflow`/`TaskDelegationWorkflow` with `TargetAgent` equal to itself.
 Ids starting with `agent:` (any case) are refused on every other create path: a bridge service

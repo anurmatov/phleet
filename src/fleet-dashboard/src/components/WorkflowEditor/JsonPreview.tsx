@@ -40,6 +40,7 @@ export default function JsonPreview({ root, onApply, onDraftDirtyChange }: JsonP
       const formatted = JSON.stringify(JSON.parse(draft), null, 2)
       setEdited({ base: canonicalJson, text: formatted })
       setApplyError(null)
+      onDraftDirtyChange?.(formatted !== canonicalJson)
     } catch (e: unknown) {
       setApplyError(e instanceof Error ? e.message : String(e))
     }
@@ -56,6 +57,7 @@ export default function JsonPreview({ root, onApply, onDraftDirtyChange }: JsonP
       const next = deserializeStep(draft)
       setApplyError(null)
       setEdited(null)
+      onDraftDirtyChange?.(false)
       onApply(next)
       setAppliedFlash(true)
       setTimeout(() => setAppliedFlash(false), 1400)
@@ -81,6 +83,7 @@ export default function JsonPreview({ root, onApply, onDraftDirtyChange }: JsonP
                 onClick={() => {
                   setEdited(null)
                   setApplyError(null)
+                  onDraftDirtyChange?.(false)
                 }}
               >
                 Reset
@@ -111,8 +114,10 @@ export default function JsonPreview({ root, onApply, onDraftDirtyChange }: JsonP
             className="wfe-json-editor"
             value={draft}
             onChange={e => {
-              setEdited({ base: canonicalJson, text: e.target.value })
+              const nextText = e.target.value
+              setEdited({ base: canonicalJson, text: nextText })
               setApplyError(null)
+              onDraftDirtyChange?.(nextText !== canonicalJson)
             }}
             spellCheck={false}
             aria-label="Workflow definition JSON"

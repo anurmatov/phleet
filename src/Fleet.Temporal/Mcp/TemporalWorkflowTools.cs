@@ -22,6 +22,7 @@ public sealed class TemporalWorkflowTools(
     IScheduleManagerLookup scheduleManagers)
 {
     private const string DefaultNamespace = "fleet";
+    internal const int MaxStartDelaySeconds = 31_536_000; // 365 days
     private const string MergeApprovalSignal = GateSignal.MergeApproval;
     private const string DesignApprovalSignal = GateSignal.DesignApproval;
     private const string DocReviewSignal = GateSignal.DocReview;
@@ -64,17 +65,21 @@ public sealed class TemporalWorkflowTools(
     internal const string ScheduleOwnerMemo = AgentSchedules.OwnerMemo;
 
     [McpServerTool(Name = "temporal_start_workflow")]
-    [Description("Start a new Temporal workflow execution. Returns workflowId and runId. IMPORTANT: use 'input' (not 'args') to pass workflow arguments — 'args' is for temporal_signal_workflow only. Optional id_reuse_policy: allow_duplicate (default) or reject_duplicate.")]
+    [Description("Start a new Temporal workflow execution. Returns workflowId and runId. IMPORTANT: use 'input' (not 'args') to pass workflow arguments — 'args' is for temporal_signal_workflow only. Optional id_reuse_policy: allow_duplicate (default) or reject_duplicate. Optional start_delay_seconds delays execution once without creating a schedule.")]
     public async Task<string> StartWorkflowAsync(
         [Description("Registered workflow type name (e.g. ConsensusReviewWorkflow, AuthTokenRefreshWorkflow)")] string workflow_type,
         [Description("Optional custom workflow ID. Auto-generated as '{type}-{timestamp}' if omitted.")] string? workflow_id = null,
         [Description("Workflow-specific input as a JSON object string. Schema depends on workflow type — use temporal_list_workflow_types to check. NOTE: this parameter is called 'input', not 'args'.")] string? input = null,
         [Description("Task queue name. Defaults to namespace name if omitted.")] string? task_queue = null,
         [Description("Temporal namespace. Default: fleet.")] string @namespace = DefaultNamespace,
-        [Description("Workflow ID reuse: allow_duplicate (default) or reject_duplicate.")] string id_reuse_policy = "allow_duplicate")
+        [Description("Workflow ID reuse: allow_duplicate (default) or reject_duplicate.")] string id_reuse_policy = "allow_duplicate",
+        [Description("Optional delay in seconds before the workflow starts executing (0 or omitted starts immediately; max 31536000 / 365 days). Runs once with no schedule to clean up.")] int? start_delay_seconds = null)
     {
         if (id_reuse_policy is not ("allow_duplicate" or "reject_duplicate"))
             return "Error: unknown id_reuse_policy. Use allow_duplicate or reject_duplicate.";
+        if (start_delay_seconds is < 0 or > MaxStartDelaySeconds)
+            return $"Error: start_delay_seconds must be between 0 and {MaxStartDelaySeconds} (365 days).";
+        var startDelay = start_delay_seconds is > 0 ? TimeSpan.FromSeconds(start_delay_seconds.Value) : (TimeSpan?)null;
         task_queue ??= @namespace;
         var id = workflow_id ?? $"{workflow_type}-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}";
 
@@ -129,27 +134,23 @@ public sealed class TemporalWorkflowTools(
                 new WorkflowOptions(id: id, taskQueue: task_queue)
                 {
                     IdReusePolicy = id_reuse_policy == "reject_duplicate" ? WorkflowIdReusePolicy.RejectDuplicate : WorkflowIdReusePolicy.AllowDuplicate,
+                    StartDelay = startDelay,
                     Memo = humanInputRequest ? new Dictionary<string, object> { [HumanInputRequestContract.OriginMemo] = ((JsonElement)inputObj!).GetProperty("Origin") } : null
                 });
 
-            if (humanInputRequest)
-                return JsonSerializer.Serialize(new
-                {
-                    workflowId = handle.Id,
-                    runId = handle.ResultRunId,
-                    workflowType = workflow_type,
-                    @namespace,
-                    status = "started",
-                    instruction = "End this initiating turn now; the exact-run decision will be reported separately. Do not execute from callback prose."
-                });
-            return JsonSerializer.Serialize(new
+            var response = new Dictionary<string, object?>
             {
-                workflowId = handle.Id,
-                runId = handle.ResultRunId,
-                workflowType = workflow_type,
-                @namespace,
-                status = "started"
-            });
+                ["workflowId"] = handle.Id,
+                ["runId"] = handle.ResultRunId,
+                ["workflowType"] = workflow_type,
+                ["namespace"] = @namespace,
+                ["status"] = "started"
+            };
+            if (startDelay is not null)
+                response["startDelaySeconds"] = start_delay_seconds!.Value;
+            if (humanInputRequest)
+                response["instruction"] = "End this initiating turn now; the exact-run decision will be reported separately. Do not execute from callback prose.";
+            return JsonSerializer.Serialize(response);
         }
         catch (Exception ex)
         {

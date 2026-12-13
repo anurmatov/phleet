@@ -6,7 +6,7 @@
       "method": "sendPhoto",
       "chatId": 111,
       "caption": "Here is the chart:",
-      "parseMode": null,
+      "parseMode": "Html",
       "file": "chart.png",
       "replyTo": null,
       "outcome": "ok"

@@ -808,11 +808,34 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         try
         {
             var bytes = await File.ReadAllBytesAsync(filePath, ct);
-            using var stream = new MemoryStream(bytes);
-            var inputFile = InputFile.FromStream(stream, Path.GetFileName(filePath));
-            var sent = await _bot.SendPhoto(chatId, inputFile, caption: caption, cancellationToken: ct);
+            InputFile Photo() => InputFile.FromStream(new MemoryStream(bytes), Path.GetFileName(filePath));
+
+            // #715: the caption renders as the reply's text does, Markdown to Telegram HTML, except
+            // in PlainText mode. A caption Telegram refuses as HTML is sent again as plain text.
+            Message sent;
+            var journalText = journalCaption;
+            var journalFormat = JournalTextFormat.Plain;
+            if (CaptionHtml(caption) is { } html)
+            {
+                try
+                {
+                    sent = await _bot.SendPhoto(chatId, Photo(), caption: html, parseMode: ParseMode.Html, cancellationToken: ct);
+                    (journalText, journalFormat) = (CaptionHtml(journalCaption) ?? journalCaption, JournalTextFormat.Html);
+                }
+                catch (Exception ex) when (IsParseEntitiesError(ex))
+                {
+                    _logger.LogWarning(ex, "Parse-entities error on a photo caption for chat {ChatId} — falling back to plain text", chatId);
+                    sent = await _bot.SendPhoto(chatId, Photo(), caption: TelegramFormatter.StripHtmlTagsToPlain(html), cancellationToken: ct);
+                    journalText = CaptionHtml(journalCaption) is { } journalHtml ? TelegramFormatter.StripHtmlTagsToPlain(journalHtml) : journalCaption;
+                }
+            }
+            else
+            {
+                sent = await _bot.SendPhoto(chatId, Photo(), caption: caption, cancellationToken: ct);
+            }
+
             // The bytes Telegram received, copied now: a workspace file can be overwritten later.
-            JournalSent(journal, chatId, sent, journalCaption, JournalTextFormat.Plain, new JournalMediaItem(
+            JournalSent(journal, chatId, sent, journalText, journalFormat, new JournalMediaItem(
                 JournalAttachmentKind.Photo, InferMimeType(ExtractSafeExtension(filePath, ".jpg")), bytes.LongLength,
                 Path.GetFileName(filePath), sent.Photo?.LastOrDefault()?.FileUniqueId, Bytes: bytes, FileId: sent.Photo?.LastOrDefault()?.FileId));
         }
@@ -824,6 +847,14 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             await _bot.SendMessage(chatId, PhotoUnconfirmedNotice, cancellationToken: ct);
         }
     }
+
+    /// <summary>
+    /// A photo caption as Telegram HTML (#715), or null when it is sent as it is: empty, PlainText
+    /// mode, or too long to be one HTML piece. A photo caption cannot be a rich message.
+    /// </summary>
+    private string? CaptionHtml(string? caption) =>
+        caption is { Length: > 0 } && _agentConfig.FormattingMode != FormattingMode.PlainText
+        && TelegramFormatter.FormatAndSplit(caption) is [var html] ? html : null;
 
     public async Task SendTypingAsync(long chatId, CancellationToken ct = default)
     {

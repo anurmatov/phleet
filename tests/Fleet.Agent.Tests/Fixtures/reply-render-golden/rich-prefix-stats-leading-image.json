@@ -5,8 +5,8 @@
     {
       "method": "sendPhoto",
       "chatId": 111,
-      "caption": "The chart shows **steady** growth.\n(12k in / 340 out | cache: 5k | $2 | ctx: 17%)",
-      "parseMode": null,
+      "caption": "The chart shows <b>steady</b> growth.\n(12k in / 340 out | cache: 5k | $2 | ctx: 17%)",
+      "parseMode": "Html",
       "file": "chart.png",
       "replyTo": null,
       "outcome": "ok"

@@ -242,6 +242,60 @@ public sealed class ReplyRenderGoldenTests : IDisposable
         Assert.True(photo.Ok);
     }
 
+    private const string MarkdownCaption = "A **bold** claim, `code` and [the docs](https://example.com/docs).";
+
+    /// <summary>#715: an inline [IMAGE:] caption renders as the reply's text does, as Telegram HTML.</summary>
+    [Theory]
+    [InlineData(FormattingMode.LegacyHtml)]
+    [InlineData(FormattingMode.Rich)]
+    public async Task An_image_caption_is_sent_as_telegram_html(FormattingMode mode)
+    {
+        var rig = await CaptionedPhotoAsync(mode, failHtml: false);
+
+        var photo = Assert.Single(rig.Bot.Calls);
+        Assert.Equal(("sendPhoto", ParseMode.Html, true), (photo.Method, photo.ParseMode, photo.Ok));
+        Assert.Equal("A <b>bold</b> claim, <code>code</code> and <a href=\"https://example.com/docs\">the docs</a>.", photo.Caption);
+        var record = Assert.Single(rig.Spool!.Pending()).Record;
+        Assert.Equal(("html", photo.Caption), (record["textFormat"]!.GetValue<string>(), record["text"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task An_image_caption_telegram_refuses_as_html_is_sent_again_as_plain_text()
+    {
+        var rig = await CaptionedPhotoAsync(FormattingMode.LegacyHtml, failHtml: true);
+
+        var calls = rig.Bot.Calls;
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(("sendPhoto", ParseMode.Html, false), (calls[0].Method, calls[0].ParseMode, calls[0].Ok));
+        Assert.Equal(("sendPhoto", default(ParseMode), true), (calls[1].Method, calls[1].ParseMode, calls[1].Ok));
+        Assert.Equal("A bold claim, code and the docs (https://example.com/docs).", calls[1].Caption);
+        var record = Assert.Single(rig.Spool!.Pending()).Record;
+        Assert.Equal(("plain", calls[1].Caption), (record["textFormat"]!.GetValue<string>(), record["text"]!.GetValue<string>()));
+    }
+
+    [Fact]
+    public async Task An_image_caption_in_plain_text_mode_is_sent_as_it_is()
+    {
+        var rig = await CaptionedPhotoAsync(FormattingMode.PlainText, failHtml: false);
+
+        var photo = Assert.Single(rig.Bot.Calls);
+        Assert.Equal((default(ParseMode), MarkdownCaption), (photo.ParseMode, photo.Caption));
+    }
+
+    private async Task<ReplyRig> CaptionedPhotoAsync(FormattingMode mode, bool failHtml)
+    {
+        var root = Path.Combine(_root, $"caption-{mode}-{failHtml}");
+        Directory.CreateDirectory(root);
+        var rig = ReplyRig.Build(root, mode);
+        rig.Bot.FailParseEntities = failHtml;
+        var path = Path.Combine(root, GoldenRow.ImageName);
+        await File.WriteAllBytesAsync(path, [0x89, 0x50, 0x4E, 0x47]);
+        var content = $"{MarkdownCaption}\n[IMAGE:{path}]";
+        await rig.RunTurnAsync(GoldenRow.Chat,
+            [new AgentProgress { Summary = content, EventType = "result", FinalResult = content }]);
+        return rig;
+    }
+
     [Fact]
     public async Task Stats_as_the_only_caption_journals_the_photo_with_no_caption()
     {
@@ -265,7 +319,10 @@ public sealed class ReplyRenderGoldenTests : IDisposable
 
         Assert.EndsWith(GoldenRow.StatsLine, Assert.Single(run.Bot.Calls).Caption);
         var record = Assert.Single(run.Records());
-        Assert.Equal("The chart shows **steady** growth.", record["text"]!.GetValue<string>());
+        // Journaled as sent (#715): HTML outside PlainText mode.
+        var html = row.Mode != FormattingMode.PlainText;
+        Assert.Equal(html ? "The chart shows <b>steady</b> growth." : "The chart shows **steady** growth.", record["text"]!.GetValue<string>());
+        Assert.Equal(html ? "html" : "plain", record["textFormat"]!.GetValue<string>());
         Assert.Single(record["attachments"]!.AsArray());
     }
 
@@ -715,7 +772,7 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
     /// <summary>Every sendRichMessage fails, forcing the LegacyHtml fallback.</summary>
     public bool FailRich { get; set; }
 
-    /// <summary>Every HTML sendMessage is refused with a parse-entities error, forcing the plain fallback.</summary>
+    /// <summary>Every HTML sendMessage or photo caption is refused with a parse-entities error, forcing the plain fallback.</summary>
     public bool FailParseEntities { get; set; }
 
     /// <summary>Every sendPhoto times out (a synthetic timeout), forcing the photo-failed notice.</summary>
@@ -806,6 +863,11 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
                 var chat = p.ChatId.Identifier ?? 0;
                 var file = p.Photo is InputFileStream stream ? stream.FileName : p.Photo?.ToString();
                 if (p.Photo is InputFileStream upload) ObservePhoto?.Invoke(upload);
+                if (FailParseEntities && p.ParseMode == ParseMode.Html)
+                {
+                    Record(new BotCall("sendPhoto", chat, null, p.Caption, p.ParseMode, p.ReplyParameters?.MessageId, null, file, false));
+                    throw new ApiRequestException("Bad Request: can't parse entities: unsupported start tag", 400);
+                }
                 if (TimeoutPhoto)
                 {
                     Record(new BotCall("sendPhoto", chat, null, p.Caption, p.ParseMode, p.ReplyParameters?.MessageId, null, file, false));

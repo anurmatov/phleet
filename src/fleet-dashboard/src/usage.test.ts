@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  DEFAULT_USAGE_FILTERS, chartSeries, coverageState, coverageText, formatValue, parseUsageSummary,
+  DEFAULT_USAGE_FILTERS, aggregateModelUsage, chartSeries, coverageState, coverageText, formatValue, parseUsageSummary,
   usageFailure, usageQuery, usageRange, utcHourLabel, valueLabel,
 } from './usage.ts'
 import type { UsageGroup, UsageSummary } from './usage.ts'
@@ -111,4 +111,44 @@ test('chart hours stay UTC in a browser east of UTC', () => {
     if (previous === undefined) delete process.env.TZ
     else process.env.TZ = previous
   }
+})
+
+test('model usage sums exact integer subtotals across agents without double-counting turns', () => {
+  const input = summary({ metric: 'input_tokens', groups: [
+    group({ reported_value: '9007199254740993' }),
+    group({ agent: 'agent-b', reported_value: '29', eligible_turns: 2 }),
+    group({ agent: 'agent-c', reported_value: '5', eligible_turns: 2 }),
+  ] })
+  const output = summary({ truncated: true, groups: [
+    group({ reported_value: '9007199254740994' }),
+    group({ agent: 'agent-b', reported_value: null, measured_turns: 0, eligible_turns: 2 }),
+    group({ agent: 'agent-d', reported_value: '7', eligible_turns: 4 }),
+  ] })
+  assert.deepEqual(aggregateModelUsage(input, output), {
+    models: [{ provider: 'claude', model: 'model-x', inputTokens: 9007199254741027n, outputTokens: 9007199254741001n, turns: 11 }],
+    partial: true,
+  })
+  assert.equal(aggregateModelUsage({ ...input, truncated: true }, { ...output, truncated: false }).partial, true)
+  assert.equal(aggregateModelUsage(input, { ...output, truncated: false }).partial, false)
+})
+
+test('model usage preserves unknowns and measured zeros, omits empty/reset-only groups and ranks by output then input', () => {
+  const input = summary({ metric: 'input_tokens', groups: [
+    group({ model: 'b', reported_value: '10' }),
+    group({ model: 'a', reported_value: '10' }),
+    group({ model: 'c', reported_value: '11' }),
+    group({ provider: 'codex', model: 'a', reported_value: '9999' }),
+    group({ model: 'unknown', reported_value: null, measured_turns: 0 }),
+    group({ model: 'reset', reported_value: null, measured_turns: 0, eligible_turns: 0 }),
+    group({ model: 'empty', reported_value: null, measured_turns: 0, eligible_turns: 0, reset_excluded: 0 }),
+  ] })
+  const output = summary({ groups: [
+    ...['a', 'b', 'c'].map(model => group({ model, reported_value: '11' })),
+    group({ model: 'zero', reported_value: '0' }),
+  ] })
+  const { models } = aggregateModelUsage(input, output)
+  assert.deepEqual(models.map(m => [m.provider, m.model, m.inputTokens, m.outputTokens]), [
+    ['claude', 'c', 11n, 11n], ['claude', 'a', 10n, 11n], ['claude', 'b', 10n, 11n],
+    ['claude', 'zero', null, 0n], ['codex', 'a', 9999n, null], ['claude', 'unknown', null, null],
+  ])
 })

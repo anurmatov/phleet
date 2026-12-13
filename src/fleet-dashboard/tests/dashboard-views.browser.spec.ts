@@ -1661,7 +1661,7 @@ for (const scenario of ['disabled', 'empty', 'failed', 'visible'] as const) {
 
     if (scenario === 'visible') {
       await expect(strip.locator('.pill')).toHaveCount(5)
-      await expect(strip.locator('.pill').first()).toHaveText('model-1: 1.2M in · 11K out · 3 turns')
+      await expect(strip.locator('.pill').first()).toHaveText('model-1: 1.2M in · 11K out · 3 turns · subtotal')
       await expect(strip).toContainText('+1 more')
       await expect(strip).toContainText('partial')
       await strip.getByRole('link').click()

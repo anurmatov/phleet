@@ -36,8 +36,8 @@ export default function ModelUsageStrip() {
       <a href="#usage">24h Usage by model</a>
       {models.slice(0, LIMIT).map(m => (
         <span className="pill" key={JSON.stringify([m.provider, m.model])}
-          title={`${m.provider} / ${m.model}: ${exact(m.inputTokens)} in · ${exact(m.outputTokens)} out`}>
-          {m.model}: {compact(m.inputTokens)} in · {compact(m.outputTokens)} out · {m.turns} {m.turns === 1 ? 'turn' : 'turns'}
+          title={`${m.provider} / ${m.model}: ${exact(m.inputTokens)} in · ${exact(m.outputTokens)} out${m.incomplete ? ' (subtotal: some eligible turns were not measured)' : ''}`}>
+          {m.model}: {compact(m.inputTokens)} in · {compact(m.outputTokens)} out · {m.turns} {m.turns === 1 ? 'turn' : 'turns'}{m.incomplete ? ' · subtotal' : ''}
         </span>
       ))}
       {models.length > LIMIT && <span>+{models.length - LIMIT} more</span>}

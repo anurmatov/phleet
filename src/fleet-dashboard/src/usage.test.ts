@@ -125,7 +125,7 @@ test('model usage sums exact integer subtotals across agents without double-coun
     group({ agent: 'agent-d', reported_value: '7', eligible_turns: 4 }),
   ] })
   assert.deepEqual(aggregateModelUsage(input, output), {
-    models: [{ provider: 'claude', model: 'model-x', inputTokens: 9007199254741027n, outputTokens: 9007199254741001n, turns: 11 }],
+    models: [{ provider: 'claude', model: 'model-x', inputTokens: 9007199254741027n, outputTokens: 9007199254741001n, turns: 11, incomplete: true }],
     partial: true,
   })
   assert.equal(aggregateModelUsage({ ...input, truncated: true }, { ...output, truncated: false }).partial, true)
@@ -151,4 +151,17 @@ test('model usage preserves unknowns and measured zeros, omits empty/reset-only 
     ['claude', 'c', 11n, 11n], ['claude', 'a', 10n, 11n], ['claude', 'b', 10n, 11n],
     ['claude', 'zero', null, 0n], ['codex', 'a', 9999n, null], ['claude', 'unknown', null, null],
   ])
+})
+
+test('one measured zero across 20 eligible turns is a subtotal; 20 measured zeros are not', () => {
+  const zero = group({ reported_value: '0', eligible_turns: 20, measured_turns: 20, reset_excluded: 0 })
+  for (const [inputMeasured, outputMeasured, incomplete] of [[1, 20, true], [20, 1, true], [20, 20, false]] as const) {
+    const input = summary({ metric: 'input_tokens', groups: [{ ...zero, measured_turns: inputMeasured }] })
+    const output = summary({ groups: [{ ...zero, measured_turns: outputMeasured }] })
+    const result = aggregateModelUsage(input, output)
+    assert.deepEqual(result.models[0], {
+      provider: zero.provider, model: zero.model, inputTokens: 0n, outputTokens: 0n, turns: 20, incomplete,
+    })
+    assert.equal(result.partial, false) // Coverage and response truncation are independent.
+  }
 })

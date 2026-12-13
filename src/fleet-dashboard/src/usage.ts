@@ -225,6 +225,7 @@ export interface ModelUsage {
   inputTokens: bigint | null
   outputTokens: bigint | null
   turns: number
+  incomplete: boolean
 }
 
 /** Add reported subtotals, without counting the same agent's eligible turns for both metrics. */
@@ -238,13 +239,14 @@ export function aggregateModelUsage(input: UsageSummary, output: UsageSummary) {
       let entry = models.get(key)
       if (!entry) {
         entry = {
-          usage: { provider: g.provider, model: g.model, inputTokens: null, outputTokens: null, turns: 0 },
+          usage: { provider: g.provider, model: g.model, inputTokens: null, outputTokens: null, turns: 0, incomplete: false },
           agentTurns: new Map(),
         }
         models.set(key, entry)
       }
       if (reported !== null)
         entry.usage[metric] = (entry.usage[metric] ?? 0n) + BigInt(reported)
+      entry.usage.incomplete ||= g.measured_turns < g.eligible_turns
       const previous = entry.agentTurns.get(g.agent) ?? 0
       const turns = Math.max(previous, g.eligible_turns)
       entry.agentTurns.set(g.agent, turns)

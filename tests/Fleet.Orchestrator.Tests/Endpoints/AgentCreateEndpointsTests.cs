@@ -61,7 +61,7 @@ public sealed class AgentCreateEndpointsTests : IAsyncLifetime
         builder.Services.AddSingleton(new AgentRegistry(null!, NullLogger<AgentRegistry>.Instance));
         builder.Services.AddSingleton(sp => new SetupService(
             config, null!, null!, sp.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<SetupService>.Instance, Substitute.For<ICredentialsReader>()));
+            NullLogger<SetupService>.Instance, Substitute.For<ICredentialsReader>(), new UsageReadiness(config)));
         builder.Services.AddSingleton(sp => new ConfigService(
             config, Options.Create(new RabbitMqOptions()), sp.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<ConfigService>.Instance));

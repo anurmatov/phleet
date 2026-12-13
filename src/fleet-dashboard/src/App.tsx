@@ -443,6 +443,7 @@ export default function App() {
 
       <Sidenav
         activeView={activeView}
+        usageEnabled={catalog.setupStatus?.usageEnabled === true}
         onNavigate={view => {
           setActiveView(view)
           if (view === 'wf-definitions' && !wfDefs.loaded) wfDefs.load()

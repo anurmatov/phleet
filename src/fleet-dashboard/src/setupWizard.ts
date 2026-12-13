@@ -22,6 +22,7 @@ export interface SetupStatus {
   telegram: { configured: boolean; groupChatEnabled: boolean }
   gitHub: { configured: boolean }
   chatAvailable?: boolean
+  usageEnabled?: boolean
   providers?: ProvidersStatus | null
 }
 

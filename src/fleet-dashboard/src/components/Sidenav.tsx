@@ -9,6 +9,7 @@ declare const __APP_VERSION__: string
 
 interface SidenavProps {
   activeView: ActiveView
+  usageEnabled: boolean
   onNavigate: (view: ActiveView) => void
   /** What each page's count is, by view. A page with no entry shows none. */
   counts: Partial<Record<ActiveView, number>>
@@ -56,7 +57,7 @@ function ReprovisionAllConfirm({ onStillDeciding, onConfirm, onCancel }: {
  * what agents are told, what runs on its own, and the settings.
  */
 export default function Sidenav({
-  activeView, onNavigate, counts, attentionWorkflowCount, unreadAlertCount, unreadChatCount,
+  activeView, usageEnabled, onNavigate, counts, attentionWorkflowCount, unreadAlertCount, unreadChatCount,
   reprovisionAllState, reprovisionAllMsg,
   onReprovisionAll, onReprovisionAllConfirm, onReprovisionAllCancel,
   onNewAgent, wsStatus, lastUpdated, navOpen, onNavClose,
@@ -97,7 +98,7 @@ export default function Sidenav({
           {NAV_GROUPS.map(group => (
             <div className="sidenav-group" key={group.label}>
               <div className="sidenav-section-label">{group.label}</div>
-              {group.items.map(item => (
+              {group.items.filter(item => item.view !== 'usage' || usageEnabled).map(item => (
                 <button
                   key={item.view}
                   className={`sidenav-item${activeView === item.view ? ' active' : ''}`}

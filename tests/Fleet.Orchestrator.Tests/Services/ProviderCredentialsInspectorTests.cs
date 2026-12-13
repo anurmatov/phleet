@@ -213,7 +213,7 @@ public sealed class ProviderCredentialsInspectorTests : IDisposable
         builder.Services.AddSingleton(new AgentRegistry(null!, NullLogger<AgentRegistry>.Instance));
         builder.Services.AddSingleton(sp => new SetupService(
             config, null!, null!, sp.GetRequiredService<IServiceScopeFactory>(),
-            NullLogger<SetupService>.Instance, Substitute.For<ICredentialsReader>()));
+            NullLogger<SetupService>.Instance, Substitute.For<ICredentialsReader>(), new UsageReadiness(config)));
         builder.Services.AddSingleton(sp => new ConfigService(
             config, Options.Create(new RabbitMqOptions()), sp.GetRequiredService<IServiceScopeFactory>(),
             NullLogger<ConfigService>.Instance));
@@ -236,6 +236,7 @@ public sealed class ProviderCredentialsInspectorTests : IDisposable
         var status = await statusResp.Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(status.GetProperty("telegram").GetProperty("configured").GetBoolean());
         Assert.True(status.GetProperty("chatAvailable").GetBoolean());
+        Assert.False(status.GetProperty("usageEnabled").GetBoolean());
         Assert.True(status.GetProperty("providers").GetProperty("claude").GetProperty("connected").GetBoolean());
         Assert.False(status.GetProperty("providers").GetProperty("codex").GetProperty("connected").GetBoolean());
 

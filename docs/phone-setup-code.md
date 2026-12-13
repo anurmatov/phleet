@@ -19,18 +19,27 @@ port forwarded to the internet.
    `https://<host>.<tailnet>.ts.net`, with a certificate Tailscale issues and renews.
 4. Enter that address as the phone's address in **Connect a phone**. The phone reaches it over Wi-Fi
    and cellular whenever Tailscale is on.
-5. Close the plain HTTP port. `tailscale serve` adds a route; it does not close port 3700, which Docker
-   publishes on every network interface of the host. From another device on your network, check that
-   `curl -m 5 http://<host-address>:3700/` does not connect. If it does, block port 3700 at your
-   router or cloud firewall, or on a Linux host in Docker's `DOCKER-USER` chain (host firewalls such as
-   `ufw` do not filter ports Docker publishes):
+5. Close the plain HTTP port, over both IPv4 and IPv6. `tailscale serve` adds a route; it does not
+   close port 3700, which Docker publishes on every network interface of the host. From another device,
+   check that neither of these connects:
+
+   ```bash
+   curl -m 5 http://<host-ipv4>:3700/
+   curl -m 5 -g "http://[<host-ipv6>]:3700/"
+   ```
+
+   If either does, block port 3700 for IPv4 and IPv6 at your router or cloud firewall, or on a Linux
+   host in Docker's `DOCKER-USER` chain (host firewalls such as `ufw` do not filter ports Docker
+   publishes). On a dual-stack host, add both rules:
 
    ```bash
    sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 3700 --ctdir ORIGINAL -j DROP
+   sudo ip6tables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 3700 --ctdir ORIGINAL -j DROP
    ```
 
-   This drops only connections from other machines: `tailscale serve` reaches the dashboard through
-   `127.0.0.1` and keeps working. Make the rule persistent with your distribution's iptables tooling.
+   These drop only connections from other machines: `tailscale serve` reaches the dashboard through
+   `127.0.0.1` and keeps working. Repeat both checks afterwards, and make the rules persistent with your
+   distribution's iptables tooling.
 
 **Public HTTPS.** Use this only if phones must connect without Tailscale.
 
@@ -49,8 +58,8 @@ port forwarded to the internet.
   service token and paste its client ID and secret in **Connect a phone**. The code carries them as
   `accessClientId` and `accessClientSecret`.
 
-A public address puts the sign-in page on the internet. The sign-in page and health checks answer
-anyone; everything else needs a browser or device credential ([sign-in](sign-in.md)).
+A public address puts the sign-in page on the internet. Protected operations require a browser or
+device credential (a new phone first exchanges its one-time enrollment code) ([sign-in](sign-in.md)).
 
 ## What the code is
 

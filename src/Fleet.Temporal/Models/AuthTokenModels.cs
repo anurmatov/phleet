@@ -31,4 +31,5 @@ public sealed record AgentTokenResult(
     string? RateLimitTier = null,
     // Codex-specific fields
     string? IdToken = null,
-    string? AccountId = null);
+    string? AccountId = null,
+    long? Generation = null);

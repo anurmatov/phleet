@@ -13,6 +13,7 @@ Delete /api/push/devices/{deviceId}
 Delete /api/repositories/{name}
 Delete /api/schedules/{ns}/{**id}
 Delete /api/secret-bindings/{key}
+Delete /api/setup/providers/relogin/{id}
 Get /api/agent-templates
 Get /api/agent-templates/{name}
 Get /api/agents
@@ -51,6 +52,7 @@ Get /api/search-attributes
 Get /api/secret-bindings
 Get /api/setup/providers/quota
 Get /api/setup/providers/refresh
+Get /api/setup/providers/relogin/{id}
 Get /api/setup/status
 Get /api/signals
 Get /api/workflow-definitions
@@ -106,6 +108,8 @@ Post /api/schedules/{ns}/unpause/{**id}
 Post /api/services/restart
 Post /api/setup/github/save
 Post /api/setup/github/validate
+Post /api/setup/providers/relogin
+Post /api/setup/providers/relogin/{id}/code
 Post /api/setup/telegram/save
 Post /api/setup/telegram/validate
 Post /api/workflow-definitions

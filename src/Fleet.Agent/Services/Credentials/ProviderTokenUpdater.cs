@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fleet.Agent.Configuration;
@@ -17,6 +18,7 @@ internal sealed class ProviderTokenUpdater(AgentOptions agentConfig, IAgentExecu
     private readonly AgentOptions _agentConfig = agentConfig;
     private readonly IAgentExecutor _executor = executor;
     private readonly ILogger _logger = logger;
+    private readonly SemaphoreSlim _updateGate = new(1, 1);
 
     /// <summary>Where a codex token broadcast writes. Settable so tests do not touch the real home.</summary>
     internal string CodexAuthPath { get; set; } = "/root/.codex/auth.json";
@@ -51,37 +53,81 @@ internal sealed class ProviderTokenUpdater(AgentOptions agentConfig, IAgentExecu
             return;
         }
 
-        if (provider == "codex")
+        // Hosted/local models must not acquire credentials as a side effect of a broadcast.
+        if (agentProvider == "codex" && _agentConfig.HostedProvider)
         {
-            // A hosted-provider agent holds no OpenAI credential (#335 D6), and this broadcast would
-            // recreate auth.json in the persisted workspace volume. Nothing to restart either.
-            if (_agentConfig.HostedProvider)
+            _logger.LogDebug("Codex token update ignored — this agent routes to a hosted provider");
+            return;
+        }
+        if (ClaudeLocalModel.IsEnabled(agentProvider, _agentConfig.AnthropicBaseUrl))
+        {
+            _logger.LogInformation("Claude token update ignored — local model mode");
+            return;
+        }
+
+        long? generation = null;
+        if (shared?["generation"] is { } generationNode)
+        {
+            if (generationNode is not JsonValue value || !value.TryGetValue<long>(out var parsed) || parsed <= 0)
             {
-                _logger.LogDebug("Codex token update ignored — this agent routes to a hosted provider");
+                _logger.LogWarning("Invalid token update generation");
                 return;
             }
-
-            await ApplyCodexTokenUpdateAsync(shared!, newAccessToken, newRefreshToken, newExpiresAt.Value);
+            generation = parsed;
         }
-        else if (provider == "gemini")
+
+        var path = agentProvider switch
         {
-            await ApplyGeminiTokenUpdateAsync(shared!, newAccessToken, newRefreshToken, newExpiresAt.Value);
-        }
-        else
+            "codex" => CodexAuthPath,
+            "gemini" => GeminiTokenPath,
+            "claude" => ClaudeCredentialsPath,
+            _ => null,
+        };
+        if (path is null) return;
+
+        await _updateGate.WaitAsync();
+        try
         {
-            // A local-model agent holds no Claude credential (#340 D3), and this broadcast would
-            // create one in the persisted /root/.claude. Nothing to restart either.
-            if (ClaudeLocalModel.IsEnabled(_agentConfig.Provider, _agentConfig.AnthropicBaseUrl))
-            {
-                _logger.LogInformation("Claude token update ignored — local model mode");
-                return;
-            }
+            if (!await AcceptGenerationAsync(path + ".generation", generation)) return;
 
-            await ApplyClaudeTokenUpdateAsync(newAccessToken, newRefreshToken, newExpiresAt.Value);
+            if (agentProvider == "codex")
+                await ApplyCodexTokenUpdateAsync(shared!, newAccessToken, newRefreshToken, newExpiresAt.Value);
+            else if (agentProvider == "gemini")
+                await ApplyGeminiTokenUpdateAsync(shared!, newAccessToken, newRefreshToken, newExpiresAt.Value);
+            else
+                await ApplyClaudeTokenUpdateAsync(newAccessToken, newRefreshToken, newExpiresAt.Value);
+
+            if (!await _executor.TryStopProcessAsync())
+                _executor.RequestRestart();
         }
+        finally
+        {
+            _updateGate.Release();
+        }
+    }
 
-        if (!await _executor.TryStopProcessAsync())
-            _executor.RequestRestart();
+    private static async Task<bool> AcceptGenerationAsync(string path, long? generation)
+    {
+        long previous = 0;
+        try
+        {
+            previous = long.Parse(await File.ReadAllTextAsync(path), NumberStyles.None, CultureInfo.InvariantCulture);
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
+
+        if (!generation.HasValue) return previous == 0;
+        if (generation.Value < previous) return false;
+        if (generation.Value > previous)
+        {
+            // Fence older deliveries before writing credentials. A same-generation retry can
+            // finish applying the same payload if the process stopped between the writes.
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var tmpPath = path + ".tmp";
+            await File.WriteAllTextAsync(tmpPath, generation.Value.ToString(CultureInfo.InvariantCulture));
+            File.Move(tmpPath, path, overwrite: true);
+        }
+        return true;
     }
 
     private async Task ApplyClaudeTokenUpdateAsync(string newAccessToken, string? newRefreshToken, long newExpiresAt)

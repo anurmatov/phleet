@@ -5,6 +5,7 @@ import { providerHealth, syncToAgentsRequest, type ProviderHealth, type Provider
 import { asOfText, quotaAttention, quotaOf, type ProviderQuota } from '../providerQuota'
 import CopyButton from './CopyButton'
 import QuotaWindowRows from './QuotaWindowRows'
+import ProviderRelogin from './ProviderRelogin'
 
 function ProviderBadge({ p }: { p: ProviderHealth }) {
   const [tone, text] = !p.connected ? ['pill-warn', 'Not connected']
@@ -80,13 +81,14 @@ function ProviderCard({ p, quota, onSynced }: { p: ProviderHealth; quota: Provid
           <CopyButton text={p.authCommand} label={`Copy ${p.authCommand}`} />
         </div>
       </div>
-      {p.connected && (
-        <div className="cred-card-actions">
+      <div className="cred-card-actions">
+        <ProviderRelogin provider={p.id} label={p.label} onChanged={onSynced} onRetry={() => void sync()} />
+        {p.connected && (
           <button title="Check the refresh token now and sync credentials to running agents" className="wfd-cancel-btn" disabled={state === 'syncing'} onClick={() => void sync()}>
             {state === 'syncing' ? 'Checking…' : 'Check & sync'}
           </button>
-        </div>
-      )}
+        )}
+      </div>
       {message && <div className={`cred-test-result ${state === 'ok' ? 'ok' : 'failed'}`}>{message}</div>}
     </div>
   )

@@ -28,4 +28,5 @@ public sealed record TokenUpdatePayload(
     [property: JsonPropertyName("subscriptionType")] string? SubscriptionType,
     [property: JsonPropertyName("rateLimitTier")] string? RateLimitTier,
     [property: JsonPropertyName("idToken")] string? IdToken,
-    [property: JsonPropertyName("accountId")] string? AccountId);
+    [property: JsonPropertyName("accountId")] string? AccountId,
+    [property: JsonPropertyName("generation"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Generation = null);

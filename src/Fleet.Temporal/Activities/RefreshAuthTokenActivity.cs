@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Fleet.Shared;
 using Fleet.Temporal.Configuration;
 using Fleet.Temporal.Models;
 using Microsoft.Extensions.Logging;
@@ -20,12 +21,12 @@ namespace Fleet.Temporal.Activities;
 public sealed class RefreshAuthTokenActivity
 {
     // --- Claude constants ---
-    private const string ClaudeCredentialsPath = "/root/.claude/.credentials.json";
+    internal string ClaudeCredentialsPath { get; init; } = "/root/.claude/.credentials.json";
     private const string ClaudeTokenEndpoint = "https://platform.claude.com/v1/oauth/token";
     private static readonly TimeSpan ClaudeRefreshThreshold = TimeSpan.FromMinutes(45);
 
     // --- Codex constants ---
-    private const string CodexCredentialsPath = "/root/.codex/auth.json";
+    internal string CodexCredentialsPath { get; init; } = "/root/.codex/auth.json";
     private const string CodexTokenEndpoint = "https://auth.openai.com/oauth/token";
     private static readonly TimeSpan CodexRefreshThreshold = TimeSpan.FromDays(1);
 
@@ -60,17 +61,63 @@ public sealed class RefreshAuthTokenActivity
     }
 
     [Activity]
-    public Task<AgentTokenResult> CheckAndRefreshAsync(string provider = "claude", bool forceRefresh = false) =>
-        CheckAndRefreshAsync(provider, forceRefresh, ActivityExecutionContext.Current.CancellationToken);
+    public async Task<AgentTokenResult> CheckAndRefreshAsync(string provider = "claude", bool forceRefresh = false)
+    {
+        var ct = ActivityExecutionContext.Current.CancellationToken;
+        try
+        {
+            return await ProviderCredentialOrder.RunAsync(ProviderCredentialOrder.BridgeStateDirectory,
+                NormalizeProvider(provider), async next =>
+                {
+                    // A crash may leave a gap but can never reuse a generation.
+                    var generation = next();
+                    var result = await CheckAndRefreshAsync(provider, forceRefresh, ct);
+                    return result.Refreshed ? result with { Generation = generation } : result;
+                }, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // Neither Temporal failure history nor worker logs should carry upstream bodies.
+            throw new ApplicationFailureException(TokenRefreshFailure.Categorize(ex.Message),
+                nonRetryable: ex is ApplicationFailureException { NonRetryable: true });
+        }
+    }
+
+    private static string NormalizeProvider(string provider) => provider.ToLowerInvariant() switch
+    {
+        "codex" => "codex",
+        "gemini" => "gemini",
+        _ => "claude",
+    };
 
     internal async Task<AgentTokenResult> CheckAndRefreshAsync(string provider, bool forceRefresh, CancellationToken ct)
     {
-        return provider.ToLowerInvariant() switch
+        return NormalizeProvider(provider) switch
         {
             "codex" => await RefreshCodexAsync(ct, forceRefresh),
             "gemini" => await RefreshGeminiAsync(ct, forceRefresh),
             _ => await RefreshClaudeAsync(ct, forceRefresh),
         };
+    }
+
+    private static async Task WritePrivateCredentialAsync(string path, string content, CancellationToken ct)
+    {
+        const UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        var options = new FileStreamOptions
+        {
+            Mode = FileMode.OpenOrCreate,
+            Access = FileAccess.Write,
+            Share = FileShare.Read,
+            Options = FileOptions.Asynchronous,
+        };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = mode;
+
+        // Do not replace the inode: Docker single-file bind mounts keep reading it.
+        await using var file = new FileStream(path, options);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(file.SafeFileHandle, mode);
+        var bytes = Encoding.UTF8.GetBytes(content);
+        await file.WriteAsync(bytes, ct);
+        file.SetLength(bytes.Length);
     }
 
     // -------------------------------------------------------------------------
@@ -113,7 +160,7 @@ public sealed class RefreshAuthTokenActivity
             "Claude token expires in {Minutes:F0} minutes (threshold: {Threshold}m), refreshing",
             expiresInMs / 60_000.0, ClaudeRefreshThreshold.TotalMinutes);
 
-        File.Copy(ClaudeCredentialsPath, ClaudeCredentialsPath + ".backup.json", overwrite: true);
+        await WritePrivateCredentialAsync(ClaudeCredentialsPath + ".backup.json", json, ct);
 
         using var client = _httpClientFactory.CreateClient();
         var requestContent = new FormUrlEncodedContent(new Dictionary<string, string>
@@ -147,11 +194,8 @@ public sealed class RefreshAuthTokenActivity
         oauth["refreshToken"] = newRefreshToken;
         oauth["expiresAt"] = newExpiresAt;
 
-        var tmpPath = ClaudeCredentialsPath + ".tmp";
-        await File.WriteAllTextAsync(tmpPath,
+        await WritePrivateCredentialAsync(ClaudeCredentialsPath,
             creds.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
-        File.Copy(tmpPath, ClaudeCredentialsPath, overwrite: true);
-        File.Delete(tmpPath);
 
         var scopes = oauth["scopes"]?.AsArray()
             .Select(s => s?.GetValue<string>())
@@ -205,9 +249,9 @@ public sealed class RefreshAuthTokenActivity
         {
             expSeconds = DecodeJwtExpiry(accessToken);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            _logger.LogWarning(ex, "Could not decode Codex access_token JWT exp claim — refreshing unconditionally");
+            _logger.LogWarning("Could not decode Codex access_token JWT exp claim — refreshing unconditionally");
             expSeconds = 0;
         }
 
@@ -229,7 +273,7 @@ public sealed class RefreshAuthTokenActivity
             "Codex token expires in {Days:F1} days (threshold: {Threshold}d), refreshing",
             remainingSeconds / 86400.0, CodexRefreshThreshold.TotalDays);
 
-        File.Copy(CodexCredentialsPath, CodexCredentialsPath + ".backup.json", overwrite: true);
+        await WritePrivateCredentialAsync(CodexCredentialsPath + ".backup.json", json, ct);
 
         using var client = _httpClientFactory.CreateClient();
         var requestContent = new FormUrlEncodedContent(new Dictionary<string, string>
@@ -269,18 +313,15 @@ public sealed class RefreshAuthTokenActivity
 
         var newExpiresAt = newExpSeconds * 1000L; // convert to milliseconds for broadcast consistency
 
-        // Update auth.json atomically, preserving auth_mode, OPENAI_API_KEY, account_id
+        // Update auth.json in place, preserving auth_mode, OPENAI_API_KEY, account_id
         tokens["access_token"] = newAccessToken;
         tokens["refresh_token"] = newRefreshToken;
         if (newIdToken is not null)
             tokens["id_token"] = newIdToken;
         auth["last_refresh"] = DateTimeOffset.UtcNow.ToString("O");
 
-        var tmpPath = CodexCredentialsPath + ".tmp";
-        await File.WriteAllTextAsync(tmpPath,
+        await WritePrivateCredentialAsync(CodexCredentialsPath,
             auth.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
-        File.Copy(tmpPath, CodexCredentialsPath, overwrite: true);
-        File.Delete(tmpPath);
 
         _logger.LogInformation("Codex token refreshed, new expiry: {Expiry}",
             DateTimeOffset.FromUnixTimeSeconds(newExpSeconds));
@@ -345,7 +386,7 @@ public sealed class RefreshAuthTokenActivity
 
         // Work inside an isolated temp HOME so agy's atomic rename never hits EBUSY on a Docker
         // single-file bind mount, and force expiry into the past so agy always refreshes now.
-        var workHome = Path.Combine(Path.GetTempPath(), $"agy-refresh-{Guid.NewGuid():N}");
+        var workHome = Directory.CreateTempSubdirectory("agy-refresh-").FullName;
         var cliDir = Path.Combine(workHome, ".gemini", "antigravity-cli");
         var cfgDir = Path.Combine(workHome, ".gemini", "config");
         var workTokenPath = Path.Combine(cliDir, "antigravity-oauth-token");
@@ -364,11 +405,9 @@ public sealed class RefreshAuthTokenActivity
 
             var workingCreds = creds.DeepClone().AsObject();
             workingCreds["token"]!.AsObject()["expiry"] = "1970-01-01T00:00:00Z";
-            await File.WriteAllTextAsync(
+            await WritePrivateCredentialAsync(
                 workTokenPath,
                 workingCreds.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), ct);
-            if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-                File.SetUnixFileMode(workTokenPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
 
             var (exitCode, stdout, stderr) = await AgyRefreshRunner(workHome, ct);
             if (exitCode != 0)
@@ -411,14 +450,13 @@ public sealed class RefreshAuthTokenActivity
             var newExpiresAtMs = newExpiryDto.ToUnixTimeMilliseconds();
             var updatedEmail = updatedCreds["id_token_email"]?.GetValue<string>() ?? email;
 
-            try { File.Copy(sourcePath, sourcePath + ".backup.json", overwrite: true); }
+            try { await WritePrivateCredentialAsync(sourcePath + ".backup.json", json, ct); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 _logger.LogDebug(ex, "Could not write backup beside {Path}", sourcePath);
             }
 
-            // Copy directly over the bind-mounted target (same inode; avoids EBUSY from rename(2)).
-            File.Copy(workTokenPath, sourcePath, overwrite: true);
+            await WritePrivateCredentialAsync(sourcePath, updatedJson, ct);
 
             _logger.LogInformation(
                 "Gemini (Antigravity) token refreshed via agy, new expiry: {Expiry}", newExpiryDto);

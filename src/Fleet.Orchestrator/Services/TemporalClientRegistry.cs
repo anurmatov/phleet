@@ -195,6 +195,27 @@ public sealed class TemporalClientRegistry(
     // A closed run's result never changes, so each is read from Temporal once. Bounded: cleared
     // when it grows past what a week of 30-minute refresh runs for three providers holds.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _refreshResults = new();
+    internal async Task PublishReloginAsync(string provider, string workflowId, CancellationToken ct)
+    {
+        const string workflow = "AuthTokenRefreshWorkflow";
+        const string ns = "fleet";
+        var scheduleId = $"auth-token-refresh-{provider}-30m";
+        try
+        {
+            await CreateScheduleAsync(ns, scheduleId, workflow, ns, "*/30 * * * *",
+                new { Providers = new[] { provider } }, "Refresh provider credentials", false, ct);
+        }
+        catch (Temporalio.Exceptions.ScheduleAlreadyRunningException) { }
+
+        var input = System.Text.Json.JsonSerializer.Serialize(new { Providers = new[] { provider }, ForceRefresh = true });
+        await StartWorkflowAsync(workflow, workflowId, ns, ns, input, ct);
+        var client = await GetClientAsync(ns, ct) ?? throw new InvalidOperationException();
+        var result = await client.GetWorkflowHandle(workflowId).GetResultAsync<string>(
+            followRuns: false, rpcOptions: new RpcOptions { CancellationToken = ct });
+        if (!string.Equals(result, $"{provider}:refreshed and broadcast", StringComparison.Ordinal))
+            throw new InvalidOperationException("Provider update was not broadcast.");
+    }
+
     private static readonly string[] RefreshProviders = ["claude", "codex", "gemini"];
 
     /// <summary>
@@ -409,7 +430,7 @@ public sealed class TemporalClientRegistry(
         var events = new List<Models.WorkflowEventSummary>();
         // Map from scheduledEventId → (ActivityType, InputSummary) for correlating Completed/Failed events
         var activityTypeMap  = new Dictionary<long, string>();
-        var activityInputMap = new Dictionary<long, string>();
+        var activityInputMap = new Dictionary<long, string?>();
         var agentMap         = new Dictionary<long, string?>();
 
         foreach (var e in history.Events)
@@ -481,9 +502,10 @@ public sealed class TemporalClientRegistry(
                 {
                     var attrs = e.ActivityTaskScheduledEventAttributes;
                     var actType  = attrs?.ActivityType?.Name ?? "";
-                    var inputStr = DecodePayloads(attrs?.Input?.Payloads_);
+                    var privateInput = IsPrivateActivityValue(actType, "input");
+                    var inputStr = privateInput ? null : DecodePayloads(attrs?.Input?.Payloads_);
                     activityTypeMap[e.EventId]  = actType;
-                    activityInputMap[e.EventId] = inputStr ?? "";
+                    activityInputMap[e.EventId] = privateInput ? null : inputStr ?? "";
 
                     // Extract agent name from DelegateToAgentActivity: first string payload
                     string? agent = null;
@@ -526,7 +548,7 @@ public sealed class TemporalClientRegistry(
                         ActivityType: actType,
                         Agent: agentMap.GetValueOrDefault(scheduledId),
                         InputSummary: inputStr,
-                        OutputSummary: DecodePayloads(attrs?.Result?.Payloads_),
+                        OutputSummary: IsPrivateActivityValue(actType, "output") ? null : DecodePayloads(attrs?.Result?.Payloads_),
                         SignalName: null,
                         FailureMessage: null));
                     break;
@@ -546,7 +568,7 @@ public sealed class TemporalClientRegistry(
                         InputSummary: null,
                         OutputSummary: null,
                         SignalName: null,
-                        FailureMessage: attrs?.Failure?.Message));
+                        FailureMessage: IsPrivateActivityValue(actType, "failure") ? null : attrs?.Failure?.Message));
                     break;
                 }
                 case Temporalio.Api.Enums.V1.EventType.WorkflowExecutionSignaled:
@@ -572,7 +594,7 @@ public sealed class TemporalClientRegistry(
 
     /// <summary>
     /// Read one exact-run field without collecting the whole history or using a lossy preview.
-    /// A completed activity's input needs a second scan for its own scheduled event only.
+    /// Activity values may need a second scan for their scheduled event to identify sensitive activity types.
     /// </summary>
     public async Task<WorkflowEventValue> FetchWorkflowEventValueAsync(
         string ns, string workflowId, string runId, long eventId, string field, CancellationToken ct = default)
@@ -605,6 +627,15 @@ public sealed class TemporalClientRegistry(
                 return null;
             }
 
+            async Task<ActivityTaskScheduledEventAttributes> FindSchedule(long id)
+            {
+                if (id <= 0 || id >= eventId) throw new InvalidOperationException();
+                var scheduled = await Find(id);
+                return scheduled?.EventType == EventType.ActivityTaskScheduled
+                    ? scheduled.ActivityTaskScheduledEventAttributes ?? throw new InvalidOperationException()
+                    : throw new InvalidOperationException();
+            }
+
             var selected = await Find(eventId) ?? throw new KeyNotFoundException();
             var sourceId = eventId;
             Payloads? payloads = null;
@@ -617,7 +648,11 @@ public sealed class TemporalClientRegistry(
                     break;
                 case EventType.ActivityTaskScheduled:
                     var scheduled = selected.ActivityTaskScheduledEventAttributes ?? throw new InvalidOperationException();
-                    if (field == "input") payloads = scheduled.Input;
+                    if (field == "input")
+                    {
+                        if (IsPrivateActivityValue(scheduled.ActivityType?.Name, field)) return Empty("absent", "redacted");
+                        payloads = scheduled.Input;
+                    }
                     break;
                 case EventType.WorkflowExecutionSignaled:
                     var signaled = selected.WorkflowExecutionSignaledEventAttributes ?? throw new InvalidOperationException();
@@ -629,16 +664,16 @@ public sealed class TemporalClientRegistry(
                     break;
                 case EventType.ActivityTaskCompleted:
                     var activity = selected.ActivityTaskCompletedEventAttributes ?? throw new InvalidOperationException();
-                    if (field == "output") payloads = activity.Result;
-                    if (field == "input")
+                    if (field is "input" or "output")
                     {
-                        sourceId = activity.ScheduledEventId;
-                        if (sourceId <= 0 || sourceId >= eventId) throw new InvalidOperationException();
-                        var inputEvent = await Find(sourceId);
-                        if (inputEvent?.EventType != EventType.ActivityTaskScheduled
-                            || inputEvent.ActivityTaskScheduledEventAttributes is not { } inputAttrs)
-                            throw new InvalidOperationException();
-                        payloads = inputAttrs.Input;
+                        var schedule = await FindSchedule(activity.ScheduledEventId);
+                        if (IsPrivateActivityValue(schedule.ActivityType?.Name, field)) return Empty("absent", "redacted");
+                        if (field == "output") payloads = activity.Result;
+                        else
+                        {
+                            sourceId = activity.ScheduledEventId;
+                            payloads = schedule.Input;
+                        }
                     }
                     break;
                 case EventType.WorkflowExecutionFailed:
@@ -647,7 +682,12 @@ public sealed class TemporalClientRegistry(
                     break;
                 case EventType.ActivityTaskFailed:
                     var activityFailed = selected.ActivityTaskFailedEventAttributes ?? throw new InvalidOperationException();
-                    if (field == "failure") failure = activityFailed.Failure;
+                    if (field == "failure")
+                    {
+                        var schedule = await FindSchedule(activityFailed.ScheduledEventId);
+                        if (IsPrivateActivityValue(schedule.ActivityType?.Name, field)) return Empty("absent", "redacted");
+                        failure = activityFailed.Failure;
+                    }
                     break;
                 case EventType.WorkflowExecutionCanceled:
                     break;
@@ -699,6 +739,12 @@ public sealed class TemporalClientRegistry(
         catch (Exception) when (deadline.IsCancellationRequested)
         { throw new WorkflowEventValueTimeoutException(); }
     }
+
+    // Legacy histories can contain OAuth payloads (including provider response bodies in refresh failures).
+    private static bool IsPrivateActivityValue(string? activityType, string field) =>
+        string.IsNullOrEmpty(activityType)
+        || (activityType == "CheckAndRefresh" && field is "output" or "failure")
+        || (activityType is "Broadcast" or "BroadcastVersioned" && field == "input");
 
     /// Decodes all payloads in a list, joins with newline. Returns null if empty.
     private static string? DecodePayloads(Google.Protobuf.Collections.RepeatedField<Temporalio.Api.Common.V1.Payload>? payloads)

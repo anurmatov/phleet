@@ -60,6 +60,8 @@ builder.Services.AddSingleton<Fleet.Orchestrator.Services.McpTools.McpToolDiscov
 builder.Services.AddSingleton(_ => new TelegramMembershipClient());
 builder.Services.AddSingleton<CommsJournalStatusProxy>();
 builder.Services.AddSingleton<SetupService>();
+builder.Services.AddSingleton<ProviderRelogin>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<ProviderRelogin>());
 builder.Services.AddSingleton<ICredentialsReader, EnvFileCredentialsReader>();
 builder.Services.AddSingleton<ConfigService>();
 builder.Services.AddSingleton<IConfigWriter>(sp => sp.GetRequiredService<ConfigService>());

@@ -67,8 +67,9 @@ public class AuthTokenRefreshWorkflow
         }
         catch (Exception ex)
         {
-            Workflow.Logger.LogError(ex, "{Provider} token check/refresh failed", provider);
-            return $"failed: {TokenRefreshFailure.Categorize(Cause(ex))}";
+            var category = TokenRefreshFailure.Categorize(Cause(ex));
+            Workflow.Logger.LogError("{Provider} token check/refresh failed: {Category}", provider, category);
+            return $"failed: {category}";
         }
 
         if (!tokenResult.Refreshed)
@@ -88,22 +89,27 @@ public class AuthTokenRefreshWorkflow
 
         try
         {
-            await Workflow.ExecuteActivityAsync(
-                (BroadcastTokenUpdateActivity a) => a.BroadcastAsync(
-                    provider,
-                    tokenResult.AccessToken,
-                    tokenResult.RefreshToken,
-                    tokenResult.ExpiresAt.Value,
-                    tokenResult.Scopes,
-                    tokenResult.SubscriptionType,
-                    tokenResult.RateLimitTier,
-                    tokenResult.IdToken,
-                    tokenResult.AccountId),
-                BroadcastOptions);
+            if (tokenResult.Generation.HasValue)
+                await Workflow.ExecuteActivityAsync(
+                    (BroadcastTokenUpdateActivity a) => a.BroadcastVersionedAsync(tokenResult),
+                    BroadcastOptions);
+            else
+                await Workflow.ExecuteActivityAsync(
+                    (BroadcastTokenUpdateActivity a) => a.BroadcastAsync(
+                        provider,
+                        tokenResult.AccessToken,
+                        tokenResult.RefreshToken,
+                        tokenResult.ExpiresAt.Value,
+                        tokenResult.Scopes,
+                        tokenResult.SubscriptionType,
+                        tokenResult.RateLimitTier,
+                        tokenResult.IdToken,
+                        tokenResult.AccountId),
+                    BroadcastOptions);
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            Workflow.Logger.LogError(ex, "{Provider} token broadcast failed", provider);
+            Workflow.Logger.LogError("{Provider} token broadcast failed", provider);
             return $"refreshed but broadcast failed: {TokenRefreshFailure.BroadcastFailed}";
         }
 

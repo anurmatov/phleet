@@ -126,7 +126,8 @@ internal sealed class SignInHost : IAsyncDisposable
     /// <param name="tokenKey">The key shared with the chat service. Null starts a deployment that has none.</param>
     public static async Task<SignInHost> StartAsync(
         string? serviceToken = ServiceToken, string? configToken = ConfigToken, bool durable = false,
-        string? tokenKey = "default", IWorkflowSignalClient? signalClient = null, bool push = false, bool sockets = false)
+        string? tokenKey = "default", IWorkflowSignalClient? signalClient = null, bool push = false, bool sockets = false,
+        ProviderRelogin? relogin = null)
     {
         if (tokenKey == "default") tokenKey = TokenKey;
 
@@ -173,6 +174,13 @@ internal sealed class SignInHost : IAsyncDisposable
             rl.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
         });
 
+        if (relogin is not null)
+        {
+            builder.Services.AddSingleton(relogin);
+            builder.Services.AddSingleton<SetupService>(_ => throw new NotSupportedException());
+            builder.Services.AddSingleton<ConfigService>(_ => throw new NotSupportedException());
+            builder.Services.AddSingleton<TemporalClientRegistry>(_ => throw new NotSupportedException());
+        }
         if (signalClient is not null) builder.Services.AddSingleton(signalClient);
         if (push)
         {
@@ -197,6 +205,7 @@ internal sealed class SignInHost : IAsyncDisposable
         app.UseRateLimiter();
         app.UseFleetAccess();
         app.MapAuthEndpoints();
+        if (relogin is not null) app.MapSetupEndpoints();
         if (signalClient is not null) app.MapWorkflowSignalEndpoints();
         if (push) app.MapPushEndpoints();
         app.MapGet("/api/agents", () => Results.Ok(new { read = true }));

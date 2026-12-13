@@ -85,6 +85,52 @@ public sealed class WorkflowEventValueEndpointsTests
         Assert.All(h.Reads, r => Assert.False(r.WaitNewEvent));
     }
 
+    [Theory]
+    [InlineData("Broadcast")]
+    [InlineData("BroadcastVersioned")]
+    public async Task CredentialActivityValuesAreHiddenButPublicationOutcomeIsVisible(string broadcast)
+    {
+        const string outcome = "claude:refreshed and broadcast";
+        var secret = P("json/plain", JsonSerializer.Serialize(new { accessToken = Sentinel, refreshToken = "synthetic-refresh-secret" }));
+        var broadcastInput = broadcast == "Broadcast"
+            ? Ps(P("json/plain", "\"claude\""), P("json/plain", JsonSerializer.Serialize(Sentinel)), P("json/plain", "\"synthetic-refresh-secret\""))
+            : Ps(secret);
+        var events = new[]
+        {
+            new HistoryEvent { EventId = 2, EventType = EventType.ActivityTaskScheduled,
+                ActivityTaskScheduledEventAttributes = new() { ActivityType = new() { Name = "CheckAndRefresh" } } },
+            new HistoryEvent { EventId = 3, EventType = EventType.ActivityTaskCompleted,
+                ActivityTaskCompletedEventAttributes = new() { ScheduledEventId = 2, Result = Ps(secret) } },
+            new HistoryEvent { EventId = 4, EventType = EventType.ActivityTaskScheduled,
+                ActivityTaskScheduledEventAttributes = new() { ActivityType = new() { Name = broadcast }, Input = broadcastInput } },
+            new HistoryEvent { EventId = 5, EventType = EventType.ActivityTaskCompleted,
+                ActivityTaskCompletedEventAttributes = new() { ScheduledEventId = 4 } },
+            new HistoryEvent { EventId = 6, EventType = EventType.WorkflowExecutionCompleted,
+                WorkflowExecutionCompletedEventAttributes = new() { Result = Ps(P("json/plain", JsonSerializer.Serialize(outcome))) } },
+            Failed(7, Sentinel, activity: true),
+        };
+        await using var h = await Host.Start(events, pageSize: 2);
+
+        using var preview = await h.Client.GetAsync("/api/workflows/alpha/history/wf?runId=run-one");
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        var body = await preview.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(Sentinel, body);
+        Assert.DoesNotContain("synthetic-refresh-secret", body);
+        var summaries = JsonDocument.Parse(body).RootElement;
+        Assert.Equal(JsonValueKind.Null, summaries[1].GetProperty("outputSummary").ValueKind);
+        Assert.Equal(JsonValueKind.Null, summaries[2].GetProperty("inputSummary").ValueKind);
+        Assert.Equal(JsonValueKind.Null, summaries[3].GetProperty("inputSummary").ValueKind);
+        Assert.Contains(outcome, summaries[4].GetProperty("outputSummary").GetString());
+        Assert.Equal(JsonValueKind.Null, summaries[5].GetProperty("failureMessage").ValueKind);
+
+        foreach (var (id, field) in new[] { (3, "output"), (4, "input"), (5, "input"), (7, "failure") })
+            Empty(await h.Value(eventId: id, field: field), "absent", "redacted");
+
+        var published = await h.Value(eventId: 6, field: "output");
+        Assert.Equal("complete", published.GetProperty("status").GetString());
+        Assert.Equal(JsonSerializer.Serialize(outcome), published.GetProperty("values")[0].GetProperty("text").GetString());
+    }
+
     [Fact]
     public async Task IdentityIsExact_AcrossRunsNamespacesAndEscapedIds()
     {
@@ -371,7 +417,7 @@ public sealed class WorkflowEventValueEndpointsTests
     private static HistoryEvent Failed(long id,string message,bool activity=false,bool encoded=false)
     {
         var failure=new Failure{Message=message,EncodedAttributes=encoded?P("binary/plain","encoded"):null};
-        return activity?new(){EventId=id,EventType=EventType.ActivityTaskFailed,ActivityTaskFailedEventAttributes=new(){Failure=failure}}:
+        return activity?new(){EventId=id,EventType=EventType.ActivityTaskFailed,ActivityTaskFailedEventAttributes=new(){ScheduledEventId=2,Failure=failure}}:
             new(){EventId=id,EventType=EventType.WorkflowExecutionFailed,WorkflowExecutionFailedEventAttributes=new(){Failure=failure}};
     }
 

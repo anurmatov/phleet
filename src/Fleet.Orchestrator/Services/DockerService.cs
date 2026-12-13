@@ -13,7 +13,7 @@ namespace Fleet.Orchestrator.Services;
 /// environment variable). This is needed on macOS with Colima, where the socket
 /// lives at ~/.colima/default/docker.sock.
 /// </summary>
-public sealed class DockerService : IDisposable
+public sealed partial class DockerService : IDisposable
 {
     private const string DefaultSocketPath = "/var/run/docker.sock";
     private const string DockerApiVer      = "v1.41";

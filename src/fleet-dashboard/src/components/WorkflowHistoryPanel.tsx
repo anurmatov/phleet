@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { WorkflowActions } from '../hooks/useWorkflowActions.ts'
-import type { WorkflowDefinitionDetail } from '../types.ts'
+import type { WorkflowDefinitionDetail, WorkflowSummary } from '../types.ts'
 import { apiGet, decodeUnicode } from '../utils'
 import Modal from './Modal.tsx'
 import Icon from './Icon.tsx'
@@ -24,15 +24,29 @@ interface WorkflowHistoryPanelProps {
  * For compiled workflows (no UWE definition), stays cleanly on the Timeline view.
  */
 export default function WorkflowHistoryPanel({ actions, onEditDefinition }: WorkflowHistoryPanelProps) {
-  const { selectedWf, history, historyLoading, historyError, expandedEvents, toggleEvent, closeDetail, refreshDetail } = actions
+  if (!actions.selectedWf) return null
+  return (
+    <WorkflowHistoryPanelOpen
+      actions={actions}
+      selectedWf={actions.selectedWf}
+      onEditDefinition={onEditDefinition}
+    />
+  )
+}
+
+function WorkflowHistoryPanelOpen({
+  actions,
+  selectedWf,
+  onEditDefinition,
+}: WorkflowHistoryPanelProps & { selectedWf: WorkflowSummary }) {
+  const { history, historyLoading, historyError, expandedEvents, toggleEvent, closeDetail, refreshDetail } = actions
   const [loadedDef, setLoadedDef] = useState<{ workflowType: string; root: AnyStep } | null>(null)
   const [preferredTab, setPreferredTab] = useState<DetailTab>('graph')
   const [selectedPath, setSelectedPath] = useState<StepPath>([])
 
-  const wfType = selectedWf?.workflowType ?? null
+  const wfType = selectedWf.workflowType
 
   useEffect(() => {
-    if (!wfType) return
     let cancelled = false
     apiGet<WorkflowDefinitionDetail>(`/api/workflow-definitions/${encodeURIComponent(wfType)}`)
       .then(data => {
@@ -54,14 +68,12 @@ export default function WorkflowHistoryPanel({ actions, onEditDefinition }: Work
     }
   }, [wfType])
 
-  const activeDef = wfType && loadedDef?.workflowType === wfType ? loadedDef.root : null
+  const activeDef = loadedDef?.workflowType === wfType ? loadedDef.root : null
 
   const overlay = useMemo(() => {
-    if (!activeDef || !selectedWf) return null
+    if (!activeDef) return null
     return computeExecutionOverlay(activeDef, selectedWf, history)
   }, [activeDef, selectedWf, history])
-
-  if (!selectedWf) return null
 
   const showGraph = Boolean(activeDef) && preferredTab === 'graph'
 

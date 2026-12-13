@@ -11,7 +11,8 @@
     "test": "node --test src/*.test.ts",
     "test:human-input-browser": "playwright test --config playwright.human-input.config.ts",
     "test:views-browser": "playwright test --config playwright.views.config.ts",
-    "test:tour": "playwright test --config playwright.tour.config.ts"
+    "test:tour": "playwright test --config playwright.tour.config.ts",
+    "capture:readme": "playwright test --config playwright.readme.config.ts"
   },
   "dependencies": {
     "@xyflow/react": "^13.1.0",

@@ -1,36 +1,48 @@
-import type { AnyStep, StepType } from './editorTypes'
-import { genId } from './treeUtils'
+import type { AnyStep, StepType } from './editorTypes.ts'
 
 export function makeStep(type: StepType): AnyStep {
-  const base: AnyStep = { type, _id: genId() }
   switch (type) {
     case 'sequence':
-      return { ...base, steps: [] }
+      return { type: 'sequence', steps: [] }
     case 'parallel':
-      return { ...base, steps: [] }
+      return { type: 'parallel', steps: [] }
     case 'loop':
-      return { ...base, maxIterations: 5, steps: [] }
+      return { type: 'loop', maxIterations: 5, steps: [] }
     case 'branch':
-      return { ...base, on: '', cases: {} }
+      return { type: 'branch', on: '{{vars.result}}', cases: { approved: { type: 'break' } } }
+    case 'break':
+      return { type: 'break' }
+    case 'continue':
+      return { type: 'continue' }
+    case 'fail':
+      return { type: 'fail', message: '' }
+    case 'noop':
+      return { type: 'noop' }
     case 'delegate':
-      return { ...base, target: '', instruction: '', timeoutMinutes: 30, retryOnIncomplete: true, maxIncompleteRetries: 3 }
+      return { type: 'delegate', target: '', instruction: '' }
     case 'delegate_with_escalation':
-      return { ...base, target: '', instruction: '', timeoutMinutes: 30, retryOnIncomplete: true, maxIncompleteRetries: 3 }
+      return { type: 'delegate_with_escalation', target: '', instruction: '' }
     case 'wait_for_signal':
-      return { ...base, signalName: '', maxReminders: 3 }
+      return { type: 'wait_for_signal', signalName: '' }
+    case 'signal_workflow':
+      return { type: 'signal_workflow', workflowId: '', signalName: '', ignoreFailure: true }
     case 'child_workflow':
-      return { ...base, workflowType: '' }
+      return { type: 'child_workflow', workflowType: '', args: {} }
     case 'fire_and_forget':
-      return { ...base, workflowType: '' }
+      return { type: 'fire_and_forget', workflowType: '', args: {} }
     case 'cross_namespace_start':
-      return { ...base, workflowType: '', namespace: '', taskQueue: '' }
+      return { type: 'cross_namespace_start', workflowType: '', namespace: '', taskQueue: '', args: {} }
+    case 'set_variable':
+      return { type: 'set_variable', vars: {} }
     case 'set_attribute':
-      return { ...base, attributes: [] }
+      return { type: 'set_attribute', attributes: {} }
     case 'http_request':
-      return { ...base, url: '', method: 'GET', timeoutSeconds: 30 }
+      return { type: 'http_request', url: '', method: 'GET', timeoutSeconds: 30 }
     case 'sleep':
-      return { ...base, seconds: 60 }
-    default:
-      return base
+      return { type: 'sleep', seconds: 60 }
   }
+}
+
+export function makeEmptyRoot(): AnyStep {
+  return { type: 'sequence', steps: [] }
 }

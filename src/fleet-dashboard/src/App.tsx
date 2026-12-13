@@ -503,6 +503,7 @@ export default function App() {
             onNewAgent={() => create.open()}
             chatAgents={chatAgentNames}
             onChat={openChat}
+            onEditDefinition={wfDefs.openEditor}
           />
         )}
 
@@ -514,6 +515,7 @@ export default function App() {
             agentByWorkflow={agentByWorkflow}
             highlightedEntityId={highlightedEntityId}
             onClearHighlight={onClearHighlight}
+            onEditDefinition={wfDefs.openEditor}
           />
         )}
 

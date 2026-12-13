@@ -34,12 +34,13 @@ interface AgentsViewProps {
   onChat: (agentName: string) => void
   /** What is still to be set up, shown under the title while there is anything. */
   banner?: React.ReactNode
+  onEditDefinition?: (defName: string) => void
 }
 
 export default function AgentsView({
   sorted, actions, configAgent, logViewer, onViewLogs, onEditConfig,
   workflowByAgent, workflows, agentByWorkflow, workflowActions,
-  highlightedEntityId, onClearHighlight, onNewAgent, banner, chatAgents, onChat,
+  highlightedEntityId, onClearHighlight, onNewAgent, banner, chatAgents, onChat, onEditDefinition,
 }: AgentsViewProps) {
   const {
     expandedAgent, taskHistory, historyLoading, expandedTasks, copiedContainer,
@@ -313,7 +314,7 @@ export default function AgentsView({
         </div>
       )}
 
-      <WorkflowHistoryPanel actions={workflowActions} />
+      <WorkflowHistoryPanel actions={workflowActions} onEditDefinition={onEditDefinition} />
 
       {/* How the message journal is doing: worth a glance now and then, never the first thing. */}
       <CommsJournalPanel />

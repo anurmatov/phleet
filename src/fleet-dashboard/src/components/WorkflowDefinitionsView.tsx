@@ -6,13 +6,7 @@ import { definitionVersions, type ComparedVersion } from '../versionHistory'
 import FieldHint from './FieldHint'
 import Icon from './Icon'
 import VersionCompare, { CompareButton, openFromRow } from './VersionCompare'
-
-const VALID_STEP_TYPES = new Set([
-  'sequence', 'parallel', 'loop', 'branch', 'break', 'continue', 'noop',
-  'delegate', 'delegate_with_escalation',
-  'wait_for_signal', 'child_workflow', 'fire_and_forget', 'cross_namespace_start',
-  'set_variable', 'set_attribute', 'http_request', 'sleep',
-])
+import { validateDefinitionJson } from './WorkflowEditor/validation'
 
 // A namespace keeps one colour across the list, taken from the theme so it reads in both.
 const NS_COLOR_PALETTE = ['var(--info)', 'var(--purple)', 'var(--accent)', 'var(--warn)', 'var(--danger)']
@@ -29,87 +23,13 @@ function formatWhen(iso: string): string {
   return Number.isNaN(date.getTime()) ? iso : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-interface ValidationError { message: string; blocking: boolean }
-
-function validateDefinition(json: string): ValidationError[] {
-  const errors: ValidationError[] = []
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(json)
-  } catch (e: unknown) {
-    errors.push({ message: `JSON parse error: ${e instanceof Error ? e.message : String(e)}`, blocking: true })
-    return errors
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    errors.push({ message: 'Root must be a JSON object', blocking: true })
-    return errors
-  }
-  validateStep(parsed as Record<string, unknown>, errors, 'root')
-  return errors
-}
-
-function validateStep(step: Record<string, unknown>, errors: ValidationError[], path: string) {
-  if (!('type' in step)) {
-    errors.push({ message: `${path}: missing "type" field`, blocking: true })
-    return
-  }
-  const type = step.type as string
-  if (!VALID_STEP_TYPES.has(type)) {
-    errors.push({ message: `${path}: unknown step type "${type}"`, blocking: true })
-  }
-  if (type === 'delegate' || type === 'delegate_with_escalation') {
-    if (!step.target) errors.push({ message: `${path}: "target" is required`, blocking: true })
-    if (!step.instruction)
-      errors.push({ message: `${path}: "instruction" is required`, blocking: true })
-  }
-  if (type === 'wait_for_signal') {
-    if (!step.signalName) errors.push({ message: `${path}: "signalName" is required`, blocking: true })
-  }
-  if (type === 'child_workflow' || type === 'fire_and_forget' || type === 'cross_namespace_start') {
-    if (!step.workflowType) errors.push({ message: `${path}: "workflowType" is required`, blocking: true })
-    if (type === 'cross_namespace_start') {
-      if (!step.namespace) errors.push({ message: `${path}: "namespace" is required`, blocking: true })
-      if (!step.taskQueue) errors.push({ message: `${path}: "taskQueue" is required`, blocking: true })
-    }
-  }
-  if (type === 'http_request') {
-    if (!step.url) errors.push({ message: `${path}: "url" is required`, blocking: true })
-  }
-  if (type === 'sleep') {
-    const s = step.seconds
-    if (s === undefined || s === null || typeof s !== 'number' || !Number.isInteger(s) || s < 1 || s > 2592000)
-      errors.push({ message: `${path}: "seconds" must be an integer in 1..2592000 (30 days)`, blocking: true })
-  }
-  if (type === 'branch') {
-    if (!step.on) errors.push({ message: `${path}: "on" expression is required`, blocking: true })
-    if (!step.cases || typeof step.cases !== 'object' || Object.keys(step.cases as object).length === 0) {
-      errors.push({ message: `${path}: at least one case is required`, blocking: true })
-    } else {
-      const cases = step.cases as Record<string, unknown>
-      Object.entries(cases).forEach(([caseKey, caseVal]) => {
-        if (caseVal && typeof caseVal === 'object')
-          validateStep(caseVal as Record<string, unknown>, errors, `${path}.cases["${caseKey}"]`)
-      })
-      if (step.default && typeof step.default === 'object')
-        validateStep(step.default as Record<string, unknown>, errors, `${path}.default`)
-    }
-  }
-  if (type === 'loop' || type === 'sequence') {
-    const steps = step.steps as unknown[]
-    if (!Array.isArray(steps) || steps.length === 0)
-      errors.push({ message: `${path}: "steps" must be a non-empty array`, blocking: true })
-    else steps.forEach((s, i) => validateStep(s as Record<string, unknown>, errors, `${path}.steps[${i}]`))
-  }
-  if (type === 'parallel') {
-    const steps = step.steps as unknown[]
-    if (Array.isArray(steps))
-      steps.forEach((s, i) => validateStep(s as Record<string, unknown>, errors, `${path}.steps[${i}]`))
-  }
-  // Template syntax warnings
-  const json = JSON.stringify(step)
-  const openCount = (json.match(/\{\{/g) || []).length
-  const closeCount = (json.match(/\}\}/g) || []).length
-  if (openCount > closeCount) errors.push({ message: `${path}: unclosed {{ expression`, blocking: false })
+function validateDefinition(json: string) {
+  return validateDefinitionJson(json).map(e => ({
+    message: e.pathStr && !e.message.startsWith('JSON parse error') && !e.message.startsWith('Root must be')
+      ? `${e.pathStr}: ${e.message}`
+      : e.message,
+    blocking: e.blocking,
+  }))
 }
 
 interface WorkflowDefinitionsViewProps {

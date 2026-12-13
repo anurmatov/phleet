@@ -1,16 +1,38 @@
 import { useState, useRef, useEffect } from 'react'
-import type { AnyStep, StepPath, StepType } from './editorTypes'
-import { STEP_COLORS, STEP_TYPES } from './editorTypes'
-import { updateStepAtPath, updateBranchCase, removeBranchCase, renameBranchCase, ensureIds, getStepAtPath } from './treeUtils'
-import { makeStep } from './stepDefaults'
-import KeyValueEditor from './KeyValueEditor'
+import {
+  PATH_DEFAULT,
+  PATH_FOREACH_STEP,
+  PATH_NOTIFY_STEP,
+  STEP_COLORS,
+  STEP_META,
+  STEP_TYPES,
+  type AnyStep,
+  type StepPath,
+  type StepType,
+} from './editorTypes.ts'
+import {
+  ensureIds,
+  getStepAtPath,
+  kvRowsToPayload,
+  kvRowsToRecord,
+  payloadToKvRows,
+  recordToKvRows,
+  removeBranchCase,
+  renameBranchCase,
+  setParallelForEach,
+  updateBranchCase,
+  updateStepAtPath,
+} from './treeUtils.ts'
+import { makeStep } from './stepDefaults.ts'
+import KeyValueEditor from './KeyValueEditor.tsx'
 import { apiGet } from '../../utils'
-import { agentNamesFromList } from '../../agentList'
-import { parseSchema, SchemaField, WorkflowTypeSelector, convertFieldValue } from './schemaUtils'
-import type { SchemaProperty } from './schemaUtils'
-import type { WorkflowTypeInfo } from '../../types'
+import { agentNamesFromList } from '../../agentList.ts'
+import { parseSchema, SchemaField, WorkflowTypeSelector, convertFieldValue } from './schemaUtils.tsx'
+import type { SchemaProperty } from './schemaUtils.tsx'
+import type { AgentState, WorkflowTypeInfo } from '../../types.ts'
+import { StepIcon, ToolIcon } from './StepIcons.tsx'
+import Icon from '../Icon.tsx'
 
-// Convert a stored (typed) arg value back to the string|boolean SchemaField expects
 function toFormValue(value: unknown, prop: SchemaProperty): string | boolean {
   if (value === undefined || value === null) return prop.type === 'boolean' ? false : ''
   if (prop.type === 'boolean') return typeof value === 'boolean' ? value : value === 'true'
@@ -18,19 +40,38 @@ function toFormValue(value: unknown, prop: SchemaProperty): string | boolean {
   return String(value)
 }
 
-// Fallback agent list — overridden at runtime by GET /api/agents
 const DEFAULT_AGENT_CHIPS: string[] = []
-// Fallback attribute names — overridden at runtime by GET /api/search-attributes
-const DEFAULT_ATTRIBUTE_NAMES = ['IssueNumber', 'PrNumber', 'Phase', 'Repo', 'DocPrs', 'ReviewDate', 'PositionId']
+const DEFAULT_ATTRIBUTE_NAMES = ['IssueNumber', 'PrNumber', 'Phase', 'Repo', 'GateRef', 'ReviewRef', 'ReviewScrub', 'DocPrs', 'ReviewDate', 'PositionId']
 
 interface StepConfigPanelProps {
   root: AnyStep
   selectedPath: StepPath
   onChange: (newRoot: AnyStep) => void
+  onSelect?: (path: StepPath) => void
+  onDelete?: (path: StepPath) => void
+  onDuplicate?: (path: StepPath) => void
+  onWrap?: (path: StepPath, container: 'loop' | 'branch' | 'parallel') => void
   workflowTypes?: WorkflowTypeInfo[]
 }
 
-export default function StepConfigPanel({ root, selectedPath, onChange, workflowTypes = [] }: StepConfigPanelProps) {
+function formatSegmentLabel(seg: number | string): string {
+  if (typeof seg === 'number') return `#${seg + 1}`
+  if (seg === PATH_DEFAULT) return 'default'
+  if (seg === PATH_FOREACH_STEP) return 'forEach.step'
+  if (seg === PATH_NOTIFY_STEP) return 'notifyStep'
+  return seg
+}
+
+export default function StepConfigPanel({
+  root,
+  selectedPath,
+  onChange,
+  onSelect,
+  onDelete,
+  onDuplicate,
+  onWrap,
+  workflowTypes = [],
+}: StepConfigPanelProps) {
   const [agentNames, setAgentNames] = useState<string[]>(DEFAULT_AGENT_CHIPS)
   const [attributeNames, setAttributeNames] = useState<string[]>(DEFAULT_ATTRIBUTE_NAMES)
 
@@ -50,19 +91,31 @@ export default function StepConfigPanel({ root, selectedPath, onChange, workflow
 
   const step = getStepAtPath(root, selectedPath)
   if (!step) {
-    return <div className="wfe-config-empty">Select a step to configure</div>
+    return (
+      <div className="wfe-config-empty">
+        Click any step or group on the canvas to inspect and edit its settings.
+      </div>
+    )
   }
+
+  const meta = STEP_META[step.type]
 
   function updateStep(updater: (s: AnyStep) => AnyStep) {
     onChange(updateStepAtPath(root, selectedPath, updater))
   }
 
   function setField<K extends keyof AnyStep>(key: K, value: AnyStep[K]) {
-    updateStep(s => ({ ...s, [key]: value }))
+    updateStep(s => {
+      if (value === undefined) {
+        const next = { ...s }
+        delete next[key]
+        return next
+      }
+      return { ...s, [key]: value }
+    })
   }
 
-  // Minimal AgentState objects for SchemaField agent pills (names only)
-  const minimalAgents: import('../../types').AgentState[] = agentNames.map(name => ({
+  const minimalAgents: AgentState[] = agentNames.map(name => ({
     agentName: name,
     displayName: null,
     shortName: null,
@@ -83,12 +136,84 @@ export default function StepConfigPanel({ root, selectedPath, onChange, workflow
     hostPort: null,
   }))
 
+  const isRoot = selectedPath.length === 0
+  const canDuplicate = !isRoot && typeof selectedPath[selectedPath.length - 1] === 'number'
+
   return (
     <div className="wfe-config-panel">
-      <div className="wfe-config-title">
-        <span className="wfe-config-type" style={{ color: STEP_COLORS[step.type] ?? 'var(--text-3)' }}>
-          {step.type}
-        </span>
+      {/* Breadcrumb trail for nested slots */}
+      {selectedPath.length > 0 && onSelect && (
+        <div className="wfe-breadcrumb" aria-label="Step path">
+          <button type="button" className="wfe-crumb" onClick={() => onSelect([])}>root</button>
+          {selectedPath.map((seg, i) => {
+            const subPath = selectedPath.slice(0, i + 1)
+            const isLast = i === selectedPath.length - 1
+            return (
+              <span key={i} className="wfe-crumb-pair">
+                <span className="wfe-crumb-sep">›</span>
+                {isLast ? (
+                  <span className="wfe-crumb current">{formatSegmentLabel(seg)}</span>
+                ) : (
+                  <button type="button" className="wfe-crumb" onClick={() => onSelect(subPath)}>
+                    {formatSegmentLabel(seg)}
+                  </button>
+                )}
+              </span>
+            )
+          })}
+        </div>
+      )}
+
+      {/* Header */}
+      <div className="wfe-config-header">
+        <div className="wfe-config-title">
+          {meta && (
+            <span className="wfe-config-icon" style={{ color: meta.color }}>
+              <StepIcon kind={meta.icon} size={16} />
+            </span>
+          )}
+          <div>
+            <div className="wfe-config-type" style={{ color: STEP_COLORS[step.type] ?? 'var(--text-2)' }}>
+              {meta?.label ?? step.type}
+            </div>
+            <div className="wfe-config-type-raw">{step.type}</div>
+          </div>
+        </div>
+
+        {!isRoot && (onDuplicate || onWrap || onDelete) && (
+          <div className="wfe-config-quick">
+            {canDuplicate && onDuplicate && (
+              <button
+                type="button"
+                className="wfe-btn-sm"
+                title="Duplicate step"
+                onClick={() => onDuplicate(selectedPath)}
+              >
+                <ToolIcon name="duplicate" size={13} />
+              </button>
+            )}
+            {onWrap && (
+              <button
+                type="button"
+                className="wfe-btn-sm"
+                title="Wrap in Loop"
+                onClick={() => onWrap(selectedPath, 'loop')}
+              >
+                <StepIcon kind="loop" size={13} />
+              </button>
+            )}
+            {onDelete && (
+              <button
+                type="button"
+                className="wfe-btn-sm wfe-btn-danger"
+                title="Delete step"
+                onClick={() => onDelete(selectedPath)}
+              >
+                <Icon name="trash" size={13} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Common fields */}
@@ -99,22 +224,42 @@ export default function StepConfigPanel({ root, selectedPath, onChange, workflow
         <DelegateFields step={step} setField={setField} agentNames={agentNames} />
       )}
       {step.type === 'wait_for_signal' && (
-        <WaitForSignalFields step={step} setField={setField} agentNames={agentNames} />
+        <WaitForSignalFields
+          step={step}
+          setField={setField}
+          agentNames={agentNames}
+          onEditNotify={onSelect ? () => onSelect([...selectedPath, PATH_NOTIFY_STEP]) : undefined}
+        />
+      )}
+      {step.type === 'signal_workflow' && (
+        <SignalWorkflowFields step={step} setField={setField} />
+      )}
+      {step.type === 'fail' && (
+        <FailFields step={step} setField={setField} />
       )}
       {step.type === 'branch' && (
-        <BranchFields step={step} path={selectedPath} root={root} onChange={onChange} />
+        <BranchFields step={step} path={selectedPath} root={root} onChange={onChange} onSelect={onSelect} />
       )}
       {step.type === 'loop' && (
         <LoopFields step={step} setField={setField} />
       )}
       {step.type === 'parallel' && (
-        <ParallelFields step={step} setField={setField} agentNames={agentNames} />
+        <ParallelFields
+          step={step}
+          setField={setField}
+          setForEach={on => updateStep(s => setParallelForEach(s, on))}
+          agentNames={agentNames}
+          onEditTemplate={onSelect ? () => onSelect([...selectedPath, PATH_FOREACH_STEP]) : undefined}
+        />
       )}
       {(step.type === 'child_workflow' || step.type === 'fire_and_forget') && (
         <ChildWorkflowFields step={step} setField={setField} workflowTypes={workflowTypes} agents={minimalAgents} />
       )}
       {step.type === 'cross_namespace_start' && (
         <CrossNamespaceFields step={step} setField={setField} workflowTypes={workflowTypes} agents={minimalAgents} />
+      )}
+      {step.type === 'set_variable' && (
+        <SetVariableFields step={step} setField={setField} />
       )}
       {step.type === 'set_attribute' && (
         <SetAttributeFields step={step} setField={setField} attributeNames={attributeNames} />
@@ -141,15 +286,32 @@ function CommonFields({ step, setField }: FieldProps) {
     <div className="wfe-config-section">
       <div className="wfe-config-row">
         <label className="wfe-config-label">name</label>
-        <input className="config-input" value={step.name ?? ''} onChange={e => setField('name', e.target.value || undefined)} placeholder="optional" />
+        <input
+          className="config-input"
+          value={step.name ?? ''}
+          onChange={e => setField('name', e.target.value || undefined)}
+          placeholder="optional step identifier"
+        />
       </div>
       <div className="wfe-config-row">
         <label className="wfe-config-label">outputVar</label>
-        <input className="config-input" value={step.outputVar ?? ''} onChange={e => setField('outputVar', e.target.value || undefined)} placeholder="optional" />
+        <input
+          className="config-input"
+          value={step.outputVar ?? ''}
+          onChange={e => setField('outputVar', e.target.value || undefined)}
+          placeholder="optional vars key"
+        />
       </div>
       <div className="wfe-config-row wfe-config-row-toggle">
         <label className="wfe-config-label">ignoreFailure</label>
-        <input type="checkbox" checked={step.ignoreFailure ?? false} onChange={e => setField('ignoreFailure', e.target.checked || undefined)} />
+        <input
+          type="checkbox"
+          checked={step.ignoreFailure ?? (step.type === 'signal_workflow')}
+          onChange={e => {
+            if (step.type === 'signal_workflow') setField('ignoreFailure', e.target.checked)
+            else setField('ignoreFailure', e.target.checked || undefined)
+          }}
+        />
       </div>
     </div>
   )
@@ -167,34 +329,94 @@ function DelegateFields({ step, setField, agentNames }: DelegateFieldsProps) {
       <div className="wfe-config-row">
         <label className="wfe-config-label">target *</label>
         <div>
-          <input className="config-input" value={step.target ?? ''} onChange={e => setField('target', e.target.value)} placeholder="agent name" />
-          <div className="wfe-agent-chips">
-            {agentNames.map(a => (
-              <button key={a} className={`wfe-chip${step.target === a ? ' active' : ''}`} onClick={() => setField('target', a)}>{a}</button>
-            ))}
-          </div>
+          <input
+            className="config-input"
+            value={step.target ?? ''}
+            onChange={e => setField('target', e.target.value)}
+            placeholder="agent name or {{expr}}"
+          />
+          {agentNames.length > 0 && (
+            <div className="wfe-agent-chips">
+              {agentNames.map(a => (
+                <button
+                  key={a}
+                  type="button"
+                  className={`wfe-chip${step.target === a ? ' active' : ''}`}
+                  onClick={() => setField('target', a)}
+                >
+                  {a}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
       <div className="wfe-config-row">
         <label className="wfe-config-label">instruction *</label>
-        <ExprInput value={step.instruction ?? ''} onChange={v => setField('instruction', v)} rows={4} placeholder="task description..." />
+        <ExprInput value={step.instruction ?? ''} onChange={v => setField('instruction', v)} rows={5} placeholder="task description…" />
       </div>
 
       <div className="wfe-config-row">
         <label className="wfe-config-label">timeoutMinutes</label>
-        <input className="config-input" type="number" value={step.timeoutMinutes ?? 30} onChange={e => setField('timeoutMinutes', Number(e.target.value))} />
+        <input
+          className="config-input"
+          type="number"
+          value={step.timeoutMinutes ?? 30}
+          onChange={e => setField('timeoutMinutes', e.target.value ? Number(e.target.value) : undefined)}
+        />
       </div>
       <div className="wfe-config-row wfe-config-row-toggle">
         <label className="wfe-config-label">retryOnIncomplete</label>
-        <input type="checkbox" checked={step.retryOnIncomplete ?? true} onChange={e => setField('retryOnIncomplete', e.target.checked)} />
+        <input
+          type="checkbox"
+          checked={step.retryOnIncomplete ?? true}
+          onChange={e => setField('retryOnIncomplete', e.target.checked)}
+        />
       </div>
       {(step.retryOnIncomplete ?? true) && (
         <div className="wfe-config-row">
           <label className="wfe-config-label">maxIncompleteRetries</label>
-          <input className="config-input" type="number" value={step.maxIncompleteRetries ?? 3} onChange={e => setField('maxIncompleteRetries', Number(e.target.value))} />
+          <input
+            className="config-input"
+            type="number"
+            value={step.maxIncompleteRetries ?? 3}
+            onChange={e => setField('maxIncompleteRetries', Number(e.target.value))}
+          />
         </div>
       )}
+
+      <details className="wfe-custom-args" open={Boolean(step.repo || step.statusVar || step.noRedelivery)}>
+        <summary>Advanced delegation options</summary>
+        <div className="wfe-config-row">
+          <label className="wfe-config-label">repo (owner/name)</label>
+          <input
+            className="config-input"
+            value={step.repo ?? ''}
+            onChange={e => setField('repo', e.target.value || undefined)}
+            placeholder="{{input.Repo}}"
+          />
+        </div>
+        <div className="wfe-config-row">
+          <label className="wfe-config-label">statusVar</label>
+          <input
+            className="config-input"
+            value={step.statusVar ?? ''}
+            onChange={e => setField('statusVar', e.target.value || undefined)}
+            placeholder="literal vars key"
+          />
+        </div>
+        {step.type === 'delegate' && (
+          <div className="wfe-config-row wfe-config-row-toggle">
+            <label className="wfe-config-label">noRedelivery (at-most-once)</label>
+            <input
+              type="checkbox"
+              checked={step.noRedelivery ?? false}
+              onChange={e => setField('noRedelivery', e.target.checked || undefined)}
+            />
+          </div>
+        )}
+      </details>
     </div>
   )
 }
@@ -203,9 +425,10 @@ function DelegateFields({ step, setField, agentNames }: DelegateFieldsProps) {
 
 interface WaitForSignalFieldsProps extends FieldProps {
   agentNames: string[]
+  onEditNotify?: () => void
 }
 
-function WaitForSignalFields({ step, setField, agentNames }: WaitForSignalFieldsProps) {
+function WaitForSignalFields({ step, setField, agentNames, onEditNotify }: WaitForSignalFieldsProps) {
   const hasNotify = !!step.notifyStep
 
   function addNotifyStep() {
@@ -232,26 +455,69 @@ function WaitForSignalFields({ step, setField, agentNames }: WaitForSignalFields
       </div>
       <div className="wfe-config-row">
         <label className="wfe-config-label">timeoutMinutes</label>
-        <input className="config-input" type="number" value={step.timeoutMinutes ?? ''} onChange={e => setField('timeoutMinutes', e.target.value ? Number(e.target.value) : undefined)} placeholder="indefinite" />
+        <input
+          className="config-input"
+          type="number"
+          value={step.timeoutMinutes ?? ''}
+          onChange={e => setField('timeoutMinutes', e.target.value ? Number(e.target.value) : undefined)}
+          placeholder="indefinite"
+        />
       </div>
       <div className="wfe-config-row">
-        <label className="wfe-config-label">reminderInterval</label>
-        <input className="config-input" type="number" value={step.reminderIntervalMinutes ?? ''} onChange={e => setField('reminderIntervalMinutes', e.target.value ? Number(e.target.value) : undefined)} placeholder="optional" />
+        <label className="wfe-config-label">reminderIntervalMinutes</label>
+        <input
+          className="config-input"
+          type="number"
+          value={step.reminderIntervalMinutes ?? ''}
+          onChange={e => setField('reminderIntervalMinutes', e.target.value ? Number(e.target.value) : undefined)}
+          placeholder="optional"
+        />
       </div>
       <div className="wfe-config-row">
         <label className="wfe-config-label">maxReminders</label>
-        <input className="config-input" type="number" value={step.maxReminders ?? 3} onChange={e => setField('maxReminders', Number(e.target.value))} />
+        <input
+          className="config-input"
+          type="number"
+          value={step.maxReminders ?? 3}
+          onChange={e => setField('maxReminders', Number(e.target.value))}
+        />
       </div>
       <div className="wfe-config-row wfe-config-row-toggle">
         <label className="wfe-config-label">autoCompleteOnTimeout</label>
-        <input type="checkbox" checked={step.autoCompleteOnTimeout ?? false} onChange={e => setField('autoCompleteOnTimeout', e.target.checked || undefined)} />
+        <input
+          type="checkbox"
+          checked={step.autoCompleteOnTimeout ?? false}
+          onChange={e => setField('autoCompleteOnTimeout', e.target.checked || undefined)}
+        />
       </div>
-      <div className="wfe-config-row wfe-config-row-toggle">
+
+      <details className="wfe-custom-args" open={Boolean(step.bindTo || step.bindField || step.visitVar)}>
+        <summary>Correlation &amp; gate visit</summary>
+        <div className="wfe-config-row">
+          <label className="wfe-config-label">bindTo</label>
+          <input className="config-input" value={step.bindTo ?? ''} onChange={e => setField('bindTo', e.target.value || undefined)} placeholder="optional correlation expr" />
+        </div>
+        <div className="wfe-config-row">
+          <label className="wfe-config-label">bindField</label>
+          <input className="config-input" value={step.bindField ?? ''} onChange={e => setField('bindField', e.target.value || undefined)} placeholder="blockerRef" />
+        </div>
+        <div className="wfe-config-row">
+          <label className="wfe-config-label">visitVar</label>
+          <input className="config-input" value={step.visitVar ?? ''} onChange={e => setField('visitVar', e.target.value || undefined)} placeholder="literal vars key" />
+        </div>
+      </details>
+
+      <div className="wfe-config-row wfe-config-row-toggle" style={{ marginTop: 10 }}>
         <label className="wfe-config-label">notifyStep</label>
-        {hasNotify
-          ? <button className="wfe-btn-sm" onClick={removeNotifyStep}>Remove</button>
-          : <button className="wfe-btn-sm" onClick={addNotifyStep}>Add</button>
-        }
+        <div style={{ display: 'flex', gap: 4 }}>
+          {hasNotify && onEditNotify && (
+            <button type="button" className="wfe-btn-sm" onClick={onEditNotify}>Focus →</button>
+          )}
+          {hasNotify
+            ? <button type="button" className="wfe-btn-sm" onClick={removeNotifyStep}>Remove</button>
+            : <button type="button" className="wfe-btn-sm" onClick={addNotifyStep}>Add</button>
+          }
+        </div>
       </div>
       {hasNotify && step.notifyStep && (
         <div className="wfe-notify-step-section">
@@ -263,6 +529,61 @@ function WaitForSignalFields({ step, setField, agentNames }: WaitForSignalFields
   )
 }
 
+// ─── SignalWorkflow fields ────────────────────────────────────────────────────
+
+function SignalWorkflowFields({ step, setField }: FieldProps) {
+  const payloadRows = payloadToKvRows(step.payload)
+
+  return (
+    <div className="wfe-config-section">
+      <div className="wfe-config-row">
+        <label className="wfe-config-label">workflowId *</label>
+        <ExprInput
+          value={step.workflowId ?? ''}
+          onChange={v => setField('workflowId', v)}
+          placeholder="{{input.WaiterWorkflowId | default: ''}}"
+        />
+      </div>
+      <div className="wfe-config-row">
+        <label className="wfe-config-label">signalName *</label>
+        <input
+          className="config-input"
+          value={step.signalName ?? ''}
+          onChange={e => setField('signalName', e.target.value)}
+          placeholder="blocker-resolved"
+        />
+      </div>
+      <div className="wfe-config-row">
+        <label className="wfe-config-label">payload</label>
+        <KeyValueEditor
+          rows={payloadRows}
+          keyPlaceholder="field"
+          valuePlaceholder="value or {{expr}}"
+          onChange={rows => setField('payload', kvRowsToPayload(rows, step.payload))}
+        />
+      </div>
+    </div>
+  )
+}
+
+// ─── Fail fields ──────────────────────────────────────────────────────────────
+
+function FailFields({ step, setField }: FieldProps) {
+  return (
+    <div className="wfe-config-section">
+      <div className="wfe-config-row">
+        <label className="wfe-config-label">message *</label>
+        <ExprInput
+          value={step.message ?? ''}
+          onChange={v => setField('message', v)}
+          rows={3}
+          placeholder="Non-retryable failure reason (supports {{expr}})"
+        />
+      </div>
+    </div>
+  )
+}
+
 // ─── Branch fields ────────────────────────────────────────────────────────────
 
 interface BranchFieldsProps {
@@ -270,9 +591,10 @@ interface BranchFieldsProps {
   path: StepPath
   root: AnyStep
   onChange: (newRoot: AnyStep) => void
+  onSelect?: (path: StepPath) => void
 }
 
-function BranchFields({ step, path, root, onChange }: BranchFieldsProps) {
+function BranchFields({ step, path, root, onChange, onSelect }: BranchFieldsProps) {
   const cases = step.cases ?? {}
   const [editingKey, setEditingKey] = useState<Record<string, string>>({})
 
@@ -281,7 +603,9 @@ function BranchFields({ step, path, root, onChange }: BranchFieldsProps) {
   }
 
   function addCase() {
-    const key = `case${Object.keys(cases).length + 1}`
+    let n = Object.keys(cases).length + 1
+    let key = `case${n}`
+    while (key in cases) key = `case${++n}`
     onChange(updateBranchCase(root, path, key, makeStep('break')))
   }
 
@@ -289,38 +613,24 @@ function BranchFields({ step, path, root, onChange }: BranchFieldsProps) {
     onChange(removeBranchCase(root, path, key))
   }
 
-  function setCaseType(key: string, type: 'action' | 'step') {
-    const val = type === 'action' ? makeStep('break') : ensureIds(makeStep('delegate'))
-    onChange(updateBranchCase(root, path, key, val))
-  }
-
-  function setCaseAction(key: string, action: 'break' | 'continue') {
-    onChange(updateBranchCase(root, path, key, makeStep(action)))
-  }
-
   function setCaseStepType(key: string, stepType: string) {
-    const newStep = ensureIds(makeStep(stepType as import('./editorTypes').StepType))
+    const newStep = ensureIds(makeStep(stepType as StepType))
     onChange(updateBranchCase(root, path, key, newStep))
   }
 
   function renameKey(oldKey: string, newKey: string) {
-    if (newKey && newKey !== oldKey && !cases[newKey]) {
-      onChange(renameBranchCase(root, path, oldKey, newKey))
-      setEditingKey(prev => { const n = { ...prev }; delete n[oldKey]; return n })
+    const trimmed = newKey.trim()
+    if (trimmed && trimmed !== oldKey && !cases[trimmed]) {
+      onChange(renameBranchCase(root, path, oldKey, trimmed))
+      setEditingKey(prev => {
+        const next = { ...prev }
+        delete next[oldKey]
+        return next
+      })
     }
   }
 
-  // Default case helpers
   const defaultCase = step.default
-
-  function setDefaultType(type: 'action' | 'step') {
-    const val = type === 'action' ? makeStep('break') : ensureIds(makeStep('delegate'))
-    onChange(updateStepAtPath(root, path, s => ({ ...s, default: val })))
-  }
-
-  function setDefaultAction(action: 'break' | 'continue') {
-    onChange(updateStepAtPath(root, path, s => ({ ...s, default: makeStep(action) })))
-  }
 
   function setDefaultStepType(stepType: string) {
     const newStep = ensureIds(makeStep(stepType as StepType))
@@ -328,7 +638,13 @@ function BranchFields({ step, path, root, onChange }: BranchFieldsProps) {
   }
 
   function clearDefault() {
-    onChange(updateStepAtPath(root, path, ({ default: _d, ...rest }) => rest as AnyStep))
+    onChange(
+      updateStepAtPath(root, path, s => {
+        const next = { ...s }
+        delete next.default
+        return next
+      }),
+    )
   }
 
   return (
@@ -339,89 +655,68 @@ function BranchFields({ step, path, root, onChange }: BranchFieldsProps) {
       </div>
       <div className="wfe-config-label" style={{ marginBottom: 6 }}>Cases</div>
       <div className="wfe-branch-cases">
-        {Object.entries(cases).map(([key, val]) => {
-          const isAction = (val as AnyStep).type === 'break' || (val as AnyStep).type === 'continue'
-          return (
-            <div key={key} className="wfe-branch-case">
-              <div className="wfe-branch-case-header">
-                <input
-                  className="config-input wfe-branch-key"
-                  value={editingKey[key] ?? key}
-                  onChange={e => setEditingKey(prev => ({ ...prev, [key]: e.target.value }))}
-                  onBlur={e => renameKey(key, e.target.value)}
-                  placeholder="case value"
-                />
-                <select
-                  className="config-input wfe-branch-type-sel"
-                  value={isAction ? 'action' : 'step'}
-                  onChange={e => setCaseType(key, e.target.value as 'action' | 'step')}
+        {Object.entries(cases).map(([key, val]) => (
+          <div key={key} className="wfe-branch-case">
+            <div className="wfe-branch-case-row">
+              <input
+                className="config-input wfe-branch-key"
+                value={editingKey[key] ?? key}
+                onChange={e => setEditingKey(prev => ({ ...prev, [key]: e.target.value }))}
+                onBlur={e => renameKey(key, e.target.value)}
+                placeholder="case value"
+              />
+              {onSelect && (
+                <button
+                  type="button"
+                  className="wfe-btn-sm wfe-branch-jump"
+                  title={`Edit "${key}" step`}
+                  onClick={() => onSelect([...path, key])}
                 >
-                  <option value="action">action</option>
-                  <option value="step">step</option>
-                </select>
-                {isAction ? (
-                  <select
-                    className="config-input wfe-branch-action-sel"
-                    value={(val as AnyStep).type}
-                    onChange={e => setCaseAction(key, e.target.value as 'break' | 'continue')}
-                  >
-                    <option value="break">break</option>
-                    <option value="continue">continue</option>
-                  </select>
-                ) : (
-                  <select
-                    className="config-input wfe-branch-step-sel"
-                    value={(val as AnyStep).type}
-                    onChange={e => setCaseStepType(key, e.target.value)}
-                  >
-                    {STEP_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-                  </select>
-                )}
-                <button className="wfe-kv-remove" onClick={() => removeCase(key)}>✕</button>
-              </div>
+                  Edit →
+                </button>
+              )}
+              <button type="button" className="wfe-kv-remove" onClick={() => removeCase(key)} title="Remove case">✕</button>
             </div>
-          )
-        })}
-        <button className="wfe-add-btn" onClick={addCase}>+ Add case</button>
+            <select
+              className="config-input wfe-branch-step-sel"
+              value={val.type}
+              onChange={e => setCaseStepType(key, e.target.value)}
+            >
+              {STEP_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+          </div>
+        ))}
+        <button type="button" className="wfe-add-btn" onClick={addCase}>+ Add case</button>
       </div>
 
       <div className="wfe-config-label" style={{ marginBottom: 6, marginTop: 12 }}>Default case</div>
       <div className="wfe-branch-cases">
         {defaultCase !== undefined ? (
           <div className="wfe-branch-case">
-            <div className="wfe-branch-case-header">
+            <div className="wfe-branch-case-row">
               <span className="wfe-branch-key-label">default</span>
-              <select
-                className="config-input wfe-branch-type-sel"
-                value={(defaultCase as AnyStep).type === 'break' || (defaultCase as AnyStep).type === 'continue' ? 'action' : 'step'}
-                onChange={e => setDefaultType(e.target.value as 'action' | 'step')}
-              >
-                <option value="action">action</option>
-                <option value="step">step</option>
-              </select>
-              {((defaultCase as AnyStep).type === 'break' || (defaultCase as AnyStep).type === 'continue') ? (
-                <select
-                  className="config-input wfe-branch-action-sel"
-                  value={(defaultCase as AnyStep).type}
-                  onChange={e => setDefaultAction(e.target.value as 'break' | 'continue')}
+              {onSelect && (
+                <button
+                  type="button"
+                  className="wfe-btn-sm wfe-branch-jump"
+                  title="Edit default step"
+                  onClick={() => onSelect([...path, PATH_DEFAULT])}
                 >
-                  <option value="break">break</option>
-                  <option value="continue">continue</option>
-                </select>
-              ) : (
-                <select
-                  className="config-input wfe-branch-step-sel"
-                  value={(defaultCase as AnyStep).type}
-                  onChange={e => setDefaultStepType(e.target.value)}
-                >
-                  {STEP_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-                </select>
+                  Edit →
+                </button>
               )}
-              <button className="wfe-kv-remove" onClick={clearDefault}>✕</button>
+              <button type="button" className="wfe-kv-remove" onClick={clearDefault} title="Remove default">✕</button>
             </div>
+            <select
+              className="config-input wfe-branch-step-sel"
+              value={defaultCase.type}
+              onChange={e => setDefaultStepType(e.target.value)}
+            >
+              {STEP_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
           </div>
         ) : (
-          <button className="wfe-add-btn" onClick={() => setDefaultType('action')}>+ Add default case</button>
+          <button type="button" className="wfe-add-btn" onClick={() => setDefaultStepType('noop')}>+ Add default case</button>
         )}
       </div>
     </div>
@@ -435,7 +730,13 @@ function LoopFields({ step, setField }: FieldProps) {
     <div className="wfe-config-section">
       <div className="wfe-config-row">
         <label className="wfe-config-label">maxIterations</label>
-        <input className="config-input" type="number" value={step.maxIterations ?? 5} onChange={e => setField('maxIterations', Number(e.target.value))} />
+        <input
+          className="config-input"
+          type="number"
+          min={1}
+          value={step.maxIterations ?? 5}
+          onChange={e => setField('maxIterations', Number(e.target.value))}
+        />
       </div>
     </div>
   )
@@ -444,13 +745,17 @@ function LoopFields({ step, setField }: FieldProps) {
 // ─── Parallel fields ──────────────────────────────────────────────────────────
 
 interface ParallelFieldsProps extends FieldProps {
+  /** Switches static/forEach mode as one edit (several setField calls would each start from the old step). */
+  setForEach: (on: boolean) => void
   agentNames: string[]
+  onEditTemplate?: () => void
 }
 
-function ParallelFields({ step, setField, agentNames }: ParallelFieldsProps) {
-  const isForEach = !!(step.forEach !== undefined && step.forEach !== '') || !!(step.itemVar)
+function ParallelFields({ step, setField, setForEach, agentNames, onEditTemplate }: ParallelFieldsProps) {
+  const isForEach = Boolean(step.forEach !== undefined && step.forEach !== '') || Boolean(step.itemVar)
 
   function setTemplateStepType(type: string) {
+    if (!type) return
     setField('step', ensureIds(makeStep(type as StepType)))
   }
 
@@ -462,10 +767,11 @@ function ParallelFields({ step, setField, agentNames }: ParallelFieldsProps) {
     <div className="wfe-config-section">
       <div className="wfe-config-row wfe-config-row-toggle">
         <label className="wfe-config-label">forEach mode</label>
-        <input type="checkbox" checked={isForEach} onChange={e => {
-          if (e.target.checked) setField('forEach', '')
-          else { setField('forEach', undefined); setField('itemVar', undefined); setField('step', undefined) }
-        }} />
+        <input
+          type="checkbox"
+          checked={isForEach}
+          onChange={e => setForEach(e.target.checked)}
+        />
       </div>
       {isForEach && (
         <>
@@ -478,7 +784,12 @@ function ParallelFields({ step, setField, agentNames }: ParallelFieldsProps) {
             <input className="config-input" value={step.itemVar ?? ''} onChange={e => setField('itemVar', e.target.value)} placeholder="item" />
           </div>
           <div className="wfe-config-row">
-            <label className="wfe-config-label">step type *</label>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <label className="wfe-config-label" style={{ marginBottom: 0 }}>step type *</label>
+              {step.step && onEditTemplate && (
+                <button type="button" className="wfe-btn-sm" onClick={onEditTemplate}>Edit on canvas →</button>
+              )}
+            </div>
             <select className="config-input" value={step.step?.type ?? ''} onChange={e => setTemplateStepType(e.target.value)}>
               <option value="">— select —</option>
               {STEP_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
@@ -488,11 +799,6 @@ function ParallelFields({ step, setField, agentNames }: ParallelFieldsProps) {
             <div className="wfe-notify-step-section">
               <div className="wfe-config-sublabel">template step config</div>
               <DelegateFields step={step.step} setField={setTemplateField} agentNames={agentNames} />
-            </div>
-          )}
-          {step.step && step.step.type !== 'delegate' && step.step.type !== 'delegate_with_escalation' && (
-            <div className="wfe-config-row">
-              <span className="wfe-config-note">Step type &quot;{step.step.type}&quot; configured ✓</span>
             </div>
           )}
         </>
@@ -505,7 +811,7 @@ function ParallelFields({ step, setField, agentNames }: ParallelFieldsProps) {
 
 interface ChildWorkflowFieldsProps extends FieldProps {
   workflowTypes: WorkflowTypeInfo[]
-  agents: import('../../types').AgentState[]
+  agents: AgentState[]
 }
 
 function ChildWorkflowFields({ step, setField, workflowTypes, agents }: ChildWorkflowFieldsProps) {
@@ -540,6 +846,19 @@ function ChildWorkflowFields({ step, setField, workflowTypes, agents }: ChildWor
         <label className="wfe-config-label">taskQueue</label>
         <input className="config-input" value={step.taskQueue ?? ''} onChange={e => setField('taskQueue', e.target.value || undefined)} />
       </div>
+      {step.type === 'child_workflow' && (
+        <div className="wfe-config-row">
+          <label className="wfe-config-label">executionTimeoutMinutes</label>
+          <input
+            className="config-input"
+            type="number"
+            min={1}
+            value={step.executionTimeoutMinutes ?? ''}
+            onChange={e => setField('executionTimeoutMinutes', e.target.value ? Number(e.target.value) : undefined)}
+            placeholder="optional deadline"
+          />
+        </div>
+      )}
       <div className="wfe-config-row wfe-config-row-col">
         <label className="wfe-config-label">args</label>
         {schema?.hasFields ? (
@@ -554,8 +873,9 @@ function ChildWorkflowFields({ step, setField, workflowTypes, agents }: ChildWor
                 onChange={v => {
                   const typed = convertFieldValue(v, prop, key)
                   if (typed === undefined) {
-                    const { [key]: _, ...rest } = (step.args ?? {})
-                    setField('args', rest)
+                    const nextArgs = { ...(step.args ?? {}) }
+                    delete nextArgs[key]
+                    setField('args', nextArgs)
                   } else {
                     setField('args', { ...(step.args ?? {}), [key]: typed })
                   }
@@ -581,7 +901,7 @@ function ChildWorkflowFields({ step, setField, workflowTypes, agents }: ChildWor
         ) : (
           <KeyValueEditor
             rows={argsRows}
-            valuePlaceholder="JSON value"
+            valuePlaceholder="JSON value or {{expr}}"
             onChange={rows => setField('args', Object.fromEntries(rows.map(r => [r.key, r.value])))}
           />
         )}
@@ -592,12 +912,7 @@ function ChildWorkflowFields({ step, setField, workflowTypes, agents }: ChildWor
 
 // ─── CrossNamespace fields ────────────────────────────────────────────────────
 
-interface CrossNamespaceFieldsProps extends FieldProps {
-  workflowTypes: WorkflowTypeInfo[]
-  agents: import('../../types').AgentState[]
-}
-
-function CrossNamespaceFields({ step, setField, workflowTypes, agents }: CrossNamespaceFieldsProps) {
+function CrossNamespaceFields({ step, setField, workflowTypes, agents }: ChildWorkflowFieldsProps) {
   const selectedType = workflowTypes.find(t => t.name === step.workflowType)
   const schema = selectedType ? parseSchema(selectedType.inputSchema) : null
   const schemaKeys = new Set(Object.keys(schema?.properties ?? {}))
@@ -647,8 +962,9 @@ function CrossNamespaceFields({ step, setField, workflowTypes, agents }: CrossNa
                 onChange={v => {
                   const typed = convertFieldValue(v, prop, key)
                   if (typed === undefined) {
-                    const { [key]: _, ...rest } = (step.args ?? {})
-                    setField('args', rest)
+                    const nextArgs = { ...(step.args ?? {}) }
+                    delete nextArgs[key]
+                    setField('args', nextArgs)
                   } else {
                     setField('args', { ...(step.args ?? {}), [key]: typed })
                   }
@@ -674,7 +990,7 @@ function CrossNamespaceFields({ step, setField, workflowTypes, agents }: CrossNa
         ) : (
           <KeyValueEditor
             rows={argsRows}
-            valuePlaceholder="JSON value"
+            valuePlaceholder="JSON value or {{expr}}"
             onChange={rows => setField('args', Object.fromEntries(rows.map(r => [r.key, r.value])))}
           />
         )}
@@ -683,34 +999,78 @@ function CrossNamespaceFields({ step, setField, workflowTypes, agents }: CrossNa
   )
 }
 
+// ─── SetVariable fields ───────────────────────────────────────────────────────
+
+function SetVariableFields({ step, setField }: FieldProps) {
+  const rows = Object.entries(step.vars ?? {}).map(([key, value]) => ({ key, value: String(value ?? '') }))
+  return (
+    <div className="wfe-config-section">
+      <div className="wfe-config-label" style={{ marginBottom: 6 }}>Variables</div>
+      <KeyValueEditor
+        rows={rows}
+        keyPlaceholder="var name"
+        valuePlaceholder="value or {{expr}}"
+        onChange={nextRows => setField('vars', kvRowsToRecord(nextRows))}
+      />
+    </div>
+  )
+}
+
 // ─── SetAttribute fields ──────────────────────────────────────────────────────
 
 function SetAttributeFields({ step, setField, attributeNames }: FieldProps & { attributeNames: string[] }) {
-  const attrs = step.attributes ?? []
-  function updateAttr(i: number, field: 'name' | 'value', val: string) {
-    const next = attrs.map((a, idx) => idx === i ? { ...a, [field]: val } : a)
-    setField('attributes', next)
+  const rows = recordToKvRows(step.attributes)
+  const listId = 'wfe-search-attr-datalist'
+
+  function updateRow(i: number, field: 'key' | 'value', val: string) {
+    const next = rows.map((r, idx) => (idx === i ? { ...r, [field]: val } : r))
+    setField('attributes', kvRowsToRecord(next))
   }
-  function removeAttr(i: number) {
-    setField('attributes', attrs.filter((_, idx) => idx !== i))
+
+  function removeRow(i: number) {
+    setField('attributes', kvRowsToRecord(rows.filter((_, idx) => idx !== i)))
   }
-  function addAttr() {
-    setField('attributes', [...attrs, { name: '', value: '' }])
+
+  function addRow() {
+    // Pick the first unused search attribute as default key so the row persists in the record immediately
+    const existing = new Set(rows.map(r => r.key))
+    const suggestion = attributeNames.find(n => !existing.has(n)) ?? `Attr${rows.length + 1}`
+    setField('attributes', kvRowsToRecord([...rows, { key: suggestion, value: '' }]))
   }
+
   return (
     <div className="wfe-config-section">
+      <div className="wfe-config-row wfe-config-row-toggle">
+        <label className="wfe-config-label">required (fail if unknown)</label>
+        <input
+          type="checkbox"
+          checked={step.required ?? false}
+          onChange={e => setField('required', e.target.checked || undefined)}
+        />
+      </div>
       <div className="wfe-config-label" style={{ marginBottom: 6 }}>Attributes</div>
-      {attrs.map((attr, i) => (
+      <datalist id={listId}>
+        {attributeNames.map(n => <option key={n} value={n} />)}
+      </datalist>
+      {rows.map((attr, i) => (
         <div key={i} className="wfe-kv-row">
-          <select className="config-input wfe-kv-key" value={attr.name} onChange={e => updateAttr(i, 'name', e.target.value)}>
-            <option value="">— select —</option>
-            {attributeNames.map((n: string) => <option key={n} value={n}>{n}</option>)}
-          </select>
-          <input className="config-input wfe-kv-val" value={attr.value} onChange={e => updateAttr(i, 'value', e.target.value)} placeholder="value or {{expr}}" />
-          <button className="wfe-kv-remove" onClick={() => removeAttr(i)}>✕</button>
+          <input
+            list={listId}
+            className="config-input wfe-kv-key"
+            value={attr.key}
+            onChange={e => updateRow(i, 'key', e.target.value)}
+            placeholder="Attribute"
+          />
+          <input
+            className="config-input wfe-kv-val"
+            value={attr.value}
+            onChange={e => updateRow(i, 'value', e.target.value)}
+            placeholder="value or {{expr}}"
+          />
+          <button type="button" className="wfe-kv-remove" onClick={() => removeRow(i)}>✕</button>
         </div>
       ))}
-      <button className="wfe-add-btn" onClick={addAttr}>+ Add attribute</button>
+      <button type="button" className="wfe-add-btn" onClick={addRow}>+ Add attribute</button>
     </div>
   )
 }
@@ -718,15 +1078,24 @@ function SetAttributeFields({ step, setField, attributeNames }: FieldProps & { a
 // ─── HttpRequest fields ───────────────────────────────────────────────────────
 
 function HttpRequestFields({ step, setField }: FieldProps) {
-  const headersRows = (step.headers ?? []).map(h => ({ key: h.name, value: h.value }))
+  const headersRows = recordToKvRows(step.headers)
   const statusCodesStr = (step.expectedStatusCodes ?? []).join(', ')
+  const bodyStr =
+    step.body === undefined || step.body === null
+      ? ''
+      : typeof step.body === 'string'
+        ? step.body
+        : JSON.stringify(step.body, null, 2)
 
   function setHeaders(rows: Array<{ key: string; value: string }>) {
-    setField('headers', rows.map(r => ({ name: r.key, value: r.value })))
+    setField('headers', rows.length > 0 ? kvRowsToRecord(rows) : undefined)
   }
 
   function setExpectedStatusCodes(val: string) {
-    const codes = val.split(',').map(s => parseInt(s.trim(), 10)).filter(n => !isNaN(n))
+    const codes = val
+      .split(',')
+      .map(s => parseInt(s.trim(), 10))
+      .filter(n => !Number.isNaN(n))
     setField('expectedStatusCodes', codes.length > 0 ? codes : undefined)
   }
 
@@ -748,7 +1117,12 @@ function HttpRequestFields({ step, setField }: FieldProps) {
       </div>
       <div className="wfe-config-row">
         <label className="wfe-config-label">timeoutSeconds</label>
-        <input className="config-input" type="number" value={step.timeoutSeconds ?? 30} onChange={e => setField('timeoutSeconds', Number(e.target.value))} />
+        <input
+          className="config-input"
+          type="number"
+          value={step.timeoutSeconds ?? 30}
+          onChange={e => setField('timeoutSeconds', Number(e.target.value))}
+        />
       </div>
       <div className="wfe-config-row">
         <label className="wfe-config-label">expectedStatusCodes</label>
@@ -758,13 +1132,14 @@ function HttpRequestFields({ step, setField }: FieldProps) {
         <label className="wfe-config-label">headers</label>
         <KeyValueEditor
           rows={headersRows}
+          keyPlaceholder="Header"
           valuePlaceholder="value or {{expr}}"
           onChange={setHeaders}
         />
       </div>
       <div className="wfe-config-row">
         <label className="wfe-config-label">body</label>
-        <ExprInput value={step.body ?? ''} onChange={v => setField('body', v || undefined)} rows={3} placeholder="JSON body or {{vars.payload}}" />
+        <ExprInput value={bodyStr} onChange={v => setField('body', v || undefined)} rows={3} placeholder="JSON body or {{vars.payload}}" />
       </div>
     </div>
   )
@@ -804,15 +1179,14 @@ function ExprInput({ value, onChange, placeholder, rows }: ExprInputProps) {
   const [showAc, setShowAc] = useState(false)
   const ref = useRef<HTMLTextAreaElement>(null)
 
-  const SCOPES = ['input.', 'vars.', 'config.']
+  const SCOPES = ['input.', 'vars.', 'config.', 'workflow.']
   const FILTERS = ['| default:', '| extract:', '| json']
 
-  function handleKeyDown(e: React.KeyboardEvent) {
+  function handleKeyUp(e: React.KeyboardEvent) {
     const val = (e.target as HTMLTextAreaElement).value
     const pos = (e.target as HTMLTextAreaElement).selectionStart
     const before = val.slice(0, pos)
-    if (before.endsWith('{{')) setShowAc(true)
-    else setShowAc(false)
+    setShowAc(before.endsWith('{{'))
   }
 
   function insertScope(scope: string) {
@@ -821,7 +1195,11 @@ function ExprInput({ value, onChange, placeholder, rows }: ExprInputProps) {
     const next = value.slice(0, pos) + scope + value.slice(pos)
     onChange(next)
     setShowAc(false)
-    setTimeout(() => { ref.current?.focus(); ref.current!.selectionStart = ref.current!.selectionEnd = pos + scope.length }, 0)
+    setTimeout(() => {
+      if (!ref.current) return
+      ref.current.focus()
+      ref.current.selectionStart = ref.current.selectionEnd = pos + scope.length
+    }, 0)
   }
 
   useEffect(() => {
@@ -840,16 +1218,20 @@ function ExprInput({ value, onChange, placeholder, rows }: ExprInputProps) {
         rows={rows ?? 2}
         value={value}
         onChange={e => onChange(e.target.value)}
-        onKeyUp={handleKeyDown}
+        onKeyUp={handleKeyUp}
         placeholder={placeholder}
         spellCheck={false}
       />
       {showAc && (
         <div className="wfe-ac-dropdown">
           <div className="wfe-ac-group">Scopes</div>
-          {SCOPES.map(s => <div key={s} className="wfe-ac-item" onMouseDown={() => insertScope(s)}>{s}</div>)}
+          {SCOPES.map(s => (
+            <div key={s} className="wfe-ac-item" onMouseDown={() => insertScope(s)}>{s}</div>
+          ))}
           <div className="wfe-ac-group">Filters</div>
-          {FILTERS.map(f => <div key={f} className="wfe-ac-item" onMouseDown={() => insertScope(f)}>{f}</div>)}
+          {FILTERS.map(f => (
+            <div key={f} className="wfe-ac-item" onMouseDown={() => insertScope(f)}>{f}</div>
+          ))}
         </div>
       )}
     </div>

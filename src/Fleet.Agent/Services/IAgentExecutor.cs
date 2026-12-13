@@ -102,6 +102,12 @@ public interface IAgentExecutor : IAsyncDisposable
     /// </summary>
     string? SessionOrigin => null;
 
+    /// <summary>
+    /// The latest subscription rate-limit snapshot the provider reported during this executor's
+    /// turns (#726), carried on the heartbeat. Null until one arrives, and for a provider without one.
+    /// </summary>
+    ProviderQuota? Quota => null;
+
     /// <summary>Session/resume token from the last execution.</summary>
     string? LastSessionId { get; }
 

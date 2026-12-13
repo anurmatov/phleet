@@ -32,6 +32,9 @@ public sealed class AgentRegistry
     private readonly TaskHistoryStore _taskHistory;
     private readonly ILogger<AgentRegistry> _logger;
 
+    /// <summary>Each provider's latest rate-limit snapshot from the heartbeats (#726).</summary>
+    public ProviderQuotaStore Quotas { get; } = new();
+
     public AgentRegistry(TaskHistoryStore taskHistory, ILogger<AgentRegistry> logger)
     {
         _taskHistory = taskHistory;
@@ -64,6 +67,7 @@ public sealed class AgentRegistry
 
     public void UpdateAgent(AgentHeartbeat heartbeat)
     {
+        Quotas.Record(heartbeat.Quota);
         var isNew = !_agents.ContainsKey(heartbeat.AgentName);
 
         var state = _agents.AddOrUpdate(

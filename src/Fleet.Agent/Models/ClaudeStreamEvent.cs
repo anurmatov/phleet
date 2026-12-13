@@ -74,6 +74,13 @@ public sealed class ClaudeStreamEvent
     [JsonPropertyName("summary")]
     public string? TaskSummary { get; set; }
 
+    /// <summary>
+    /// The <c>rate_limit_info</c> object of a <c>rate_limit_event</c> (#726). Undocumented, so it is
+    /// kept raw and read field by field.
+    /// </summary>
+    [JsonPropertyName("rate_limit_info")]
+    public System.Text.Json.JsonElement? RateLimitInfo { get; set; }
+
     /// <summary>Raw JSON for fields we don't explicitly model.</summary>
     [JsonExtensionData]
     public Dictionary<string, object>? ExtensionData { get; set; }

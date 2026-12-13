@@ -38,6 +38,10 @@ public sealed class ClaudeExecutor : IAgentExecutor
     private readonly SemaphoreSlim _stdinWriteLock = new(1, 1);
     private string? _lastSessionId;
 
+    // #726: the latest rate_limit_event's snapshot. Claude Code sends one during turns; it is read
+    // as it arrives, never fetched.
+    private volatile ProviderQuota? _quota;
+
     // The session, all under the send lock. _session is the one this executor goes back to: set
     // when a process reports its session, dropped by /reset, /stop and a failed resume. A process
     // start resumes it, or the one the session file names, only for the same instructions.
@@ -117,6 +121,9 @@ public sealed class ClaudeExecutor : IAgentExecutor
     public bool KeepsConversation => true;
 
     public string? SessionOrigin => _sessionOrigin;
+
+    /// <inheritdoc />
+    public ProviderQuota? Quota => _quota;
 
     /// <summary>A session and the hash of the instructions it was started with.</summary>
     private sealed record HeldSession(string Id, string InstructionsHash);
@@ -1149,6 +1156,9 @@ public sealed class ClaudeExecutor : IAgentExecutor
                 if (evt.SessionId is not null)
                     _lastSessionId = evt.SessionId;
 
+                if (evt.Type == "rate_limit_event")
+                    ObserveRateLimit(evt);
+
                 // Process system events (background task lifecycle) immediately so
                 // _backgroundTasks is current even when no turn is active.
                 if (evt.Type == "system")
@@ -1177,6 +1187,19 @@ public sealed class ClaudeExecutor : IAgentExecutor
             events.TryComplete();
             _logger.LogDebug("Background stdout reader stopped");
         }
+    }
+
+    /// <summary>
+    /// #726: keeps a <c>rate_limit_event</c>'s snapshot. An event without a known status is not
+    /// one, so it neither sets nor clears a limit. A local model's endpoint is not the
+    /// subscription, so its events, if any, are not kept.
+    /// </summary>
+    private void ObserveRateLimit(ClaudeStreamEvent evt)
+    {
+        if (evt.RateLimitInfo is { } info
+            && !ClaudeLocalModel.IsEnabled(_config.Provider, _config.AnthropicBaseUrl)
+            && ProviderQuotaReader.FromClaude(info, DateTimeOffset.UtcNow) is { } quota)
+            _quota = quota;
     }
 
     // --- Process lifecycle ---

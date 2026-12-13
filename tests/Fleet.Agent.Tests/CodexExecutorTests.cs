@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
 using Fleet.Agent.Configuration;
@@ -33,7 +34,8 @@ public partial class CodexExecutorTests
         string? effort = null,
         string? codexOssBaseUrl = null,
         int? contextWindow = null,
-        string? harnessExtra = null)
+        string? harnessExtra = null,
+        bool readRateLimitsAtStart = false)
     {
         var agentOptions = Options.Create(new AgentOptions
         {
@@ -54,11 +56,12 @@ public partial class CodexExecutorTests
         });
         var promptBuilder = new PromptBuilder(agentOptions, NullLogger<PromptBuilder>.Instance);
         var resolvedLogger = logger ?? NullLogger<CodexExecutor>.Instance;
-        return processStarter is null && environmentReader is null
+        return processStarter is null && environmentReader is null && !readRateLimitsAtStart
             ? new CodexExecutor(agentOptions, telegramOptions, promptBuilder, resolvedLogger, adapterHost)
             : new CodexExecutor(
                 agentOptions, telegramOptions, promptBuilder, resolvedLogger,
-                processStarter ?? System.Diagnostics.Process.Start, environmentReader, adapterHost);
+                processStarter ?? System.Diagnostics.Process.Start, environmentReader, adapterHost,
+                readRateLimitsAtStart: readRateLimitsAtStart);
     }
 
     /// <summary>Captures log messages for assertion in tests.</summary>
@@ -1811,6 +1814,279 @@ public partial class CodexExecutorTests
     /// POSIX-only, like <see cref="StandInProcess"/>: the suite already hard-depends on
     /// <c>/bin/cat</c>, and a skipped provider test is an unmeasured provider reported as green.
     /// </remarks>
+    // ── #726: rate-limit snapshots ─────────────────────────────────────────────
+
+    private static JsonObject RateLimitsUpdated(JsonObject snapshot) =>
+        new() { ["method"] = "account/rateLimits/updated", ["params"] = new JsonObject { ["rateLimits"] = snapshot } };
+
+    private static JsonObject CodexSnapshot(int primaryUsed, string plan = "plus") => new()
+    {
+        ["limitId"] = "codex",
+        ["planType"] = plan,
+        ["primary"] = new JsonObject { ["usedPercent"] = primaryUsed, ["windowDurationMins"] = 300, ["resetsAt"] = 1_900_000_000L },
+        ["secondary"] = new JsonObject { ["usedPercent"] = 12, ["windowDurationMins"] = 10080, ["resetsAt"] = null },
+    };
+
+    /// <summary>Runs the stdout reader over these app-server lines to their end.</summary>
+    private static async Task ReadStdoutAsync(CodexExecutor executor, params JsonObject[] lines)
+    {
+        var text = string.Concat(lines.Select(l => l.ToJsonString() + "\n"));
+        using var stdout = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(text)));
+        await executor.RunStdoutReaderForTests(stdout).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task RateLimitsUpdated_BetweenTurns_IsAppliedAsStdoutReceivesIt_AndNotRestampedByTheNextTurn()
+    {
+        var executor = CreateExecutor();
+        var channel = Channel.CreateUnbounded<JsonObject>();
+        executor.SetNotificationChannelForTests(channel);
+        Assert.Null(executor.Quota);
+
+        var before = DateTimeOffset.UtcNow;
+        await ReadStdoutAsync(executor, RateLimitsUpdated(CodexSnapshot(85)));
+        var after = DateTimeOffset.UtcNow;
+
+        // No turn ran: the heartbeat has it already, and no turn reader will see it again.
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.InRange(quota.ObservedAt, before, after);
+        Assert.False(channel.Reader.TryRead(out _));
+        Assert.Equal(("codex", "warning", "plus"), (quota.Provider, quota.Status, quota.Plan));
+        Assert.Equal(["five_hour", "seven_day"], quota.Windows.Select(w => w.Kind));
+        Assert.Equal(85, quota.Windows[0].UsedPercent);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1_900_000_000L), quota.Windows[0].ResetsAt);
+        Assert.Null(quota.Windows[1].ResetsAt);
+
+        // The next turn leaves it as it was.
+        var turn = Channel.CreateUnbounded<JsonObject>();
+        executor.SetNotificationChannelForTests(turn);
+        executor.SetThreadStateForTests("thread-1", "turn-1");
+        await turn.Writer.WriteAsync(TurnStarted("turn-1"));
+        await turn.Writer.WriteAsync(TurnCompleted("turn-1", "done"));
+        turn.Writer.TryComplete();
+        await CollectAsync(executor.StreamTurnForTests("turn-1"));
+
+        Assert.Same(quota, executor.Quota);
+    }
+
+    [Fact]
+    public async Task RateLimitsUpdated_APrimaryOnlyUpdate_KeepsTheWeeklyWindowAtItsLimit_AndThePlan()
+    {
+        var executor = CreateExecutor();
+        var full = CodexSnapshot(60, plan: "pro");
+        full["secondary"]!["usedPercent"] = 100;
+
+        await ReadStdoutAsync(executor,
+            RateLimitsUpdated(full),
+            RateLimitsUpdated(new JsonObject { ["primary"] = new JsonObject { ["usedPercent"] = 5 } }));
+
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal(("limited", "pro"), (quota.Status, quota.Plan));
+        Assert.Equal([("five_hour", 5.0), ("seven_day", 100.0)], quota.Windows.Select(w => (w.Kind, w.UsedPercent!.Value)));
+    }
+
+    [Fact]
+    public async Task RateLimitsUpdated_OnAHostedModel_IsNotKept()
+    {
+        await using var adapter = await StartAdapterHostAsync();
+        var executor = CreateExecutor(model: "zai/glm-5.3", adapterHost: adapter);
+
+        await ReadStdoutAsync(executor, RateLimitsUpdated(CodexSnapshot(50)));
+
+        Assert.Null(executor.Quota);
+    }
+
+    /// <summary>
+    /// A stand-in app-server that answers on stdout, so the startup read's answer and the
+    /// notifications travel the real reader in wire order. Each start takes the next read answer.
+    /// </summary>
+    private sealed class FakeAppServer : IDisposable
+    {
+        private const string Script = """
+            import json, os, sys
+            trace = os.environ["FAKE_TRACE"]
+            read_result = json.loads(os.environ["FAKE_READ"])
+            after = os.environ.get("FAKE_NOTIFY_AFTER_READ")
+            def send(o):
+                sys.stdout.write(json.dumps(o) + "\n")
+                sys.stdout.flush()
+            for raw in sys.stdin:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                msg = json.loads(raw)
+                with open(trace, "a") as f:
+                    f.write(json.dumps(msg) + "\n")
+                if "id" not in msg:
+                    continue
+                method, i = msg.get("method"), msg["id"]
+                if method == "account/rateLimits/read":
+                    send({"jsonrpc": "2.0", "id": i, "result": read_result})
+                    if after:
+                        send({"jsonrpc": "2.0", "method": "account/rateLimits/updated",
+                              "params": {"rateLimits": json.loads(after)}})
+                elif method in ("thread/start", "thread/resume"):
+                    send({"jsonrpc": "2.0", "id": i, "result": {"thread": {
+                        "id": "thread-1", "ephemeral": False, "path": "/tmp/rollout-thread-1.jsonl"}}})
+                else:
+                    send({"jsonrpc": "2.0", "id": i, "result": {}})
+            """;
+
+        private readonly string _dir = Path.Combine(Path.GetTempPath(), $"codex-fake-{Guid.NewGuid():N}");
+        private readonly Queue<JsonObject> _reads;
+        private readonly JsonObject? _notifyAfterRead;
+        private readonly List<System.Diagnostics.Process> _processes = [];
+
+        public FakeAppServer(JsonObject? notifyAfterRead, params JsonObject[] reads)
+        {
+            Directory.CreateDirectory(_dir);
+            File.WriteAllText(Path.Combine(_dir, "fake_app_server.py"), Script);
+            _reads = new Queue<JsonObject>(reads);
+            _notifyAfterRead = notifyAfterRead;
+        }
+
+        public System.Diagnostics.Process Start(System.Diagnostics.ProcessStartInfo _)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "python3",
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-u");
+            psi.ArgumentList.Add(Path.Combine(_dir, "fake_app_server.py"));
+            psi.Environment["FAKE_TRACE"] = Path.Combine(_dir, "trace.jsonl");
+            psi.Environment["FAKE_READ"] = _reads.Dequeue().ToJsonString();
+            psi.Environment["FAKE_NOTIFY_AFTER_READ"] = _notifyAfterRead?.ToJsonString() ?? "";
+            var process = System.Diagnostics.Process.Start(psi)!;
+            _processes.Add(process);
+            return process;
+        }
+
+        public List<JsonObject> Trace() =>
+            [.. File.ReadAllLines(Path.Combine(_dir, "trace.jsonl")).Select(l => (JsonObject)JsonNode.Parse(l)!)];
+
+        public void Dispose()
+        {
+            foreach (var p in _processes)
+                try { p.Kill(entireProcessTree: true); } catch { }
+            try { Directory.Delete(_dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Startup_ReadsRateLimitsOnce_AndANotificationAfterItsAnswerWins()
+    {
+        using var workspace = new TempWorkspace();
+        var limited = new JsonObject
+        {
+            ["limitId"] = "codex",
+            ["primary"] = new JsonObject { ["usedPercent"] = 30 },
+            ["rateLimitReachedType"] = "rate_limit_reached",
+        };
+        using var server = new FakeAppServer(limited, new JsonObject
+        {
+            ["rateLimits"] = CodexSnapshot(10, plan: "plus"),
+            ["rateLimitsByLimitId"] = new JsonObject { ["codex"] = CodexSnapshot(20, plan: "pro") },
+        });
+        var executor = CreateExecutor(
+            workDir: workspace.Path, environmentReader: _ => null, processStarter: server.Start, readRateLimitsAtStart: true);
+        await using var _ = executor;
+
+        await executor.EnsureProcessReadyForTestsAsync(new CancellationTokenSource(TimeSpan.FromSeconds(30)).Token);
+
+        var trace = server.Trace();
+        Assert.Equal(["initialize", "initialized", "account/rateLimits/read", "thread/start"],
+            trace.Select(m => (string?)m["method"]));
+        Assert.True((bool?)trace[2]["params"]!["excludeResetCreditDetails"]);
+        // The read's codex bucket (plan pro), then the limited notification after it on stdout:
+        // the notification wins, whenever the read's continuation runs.
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal(("limited", "pro"), (quota.Status, quota.Plan));
+        Assert.Equal(30, quota.Windows.Single(w => w.Kind == "five_hour").UsedPercent);
+    }
+
+    [Fact]
+    public async Task Startup_ARestartsFullRead_ReplacesTheKeptSnapshot()
+    {
+        using var workspace = new TempWorkspace();
+        var weeklyAtLimit = CodexSnapshot(10);
+        weeklyAtLimit["secondary"]!["usedPercent"] = 100;
+        var primaryOnly = new JsonObject
+        {
+            ["limitId"] = "codex",
+            ["primary"] = new JsonObject { ["usedPercent"] = 15, ["windowDurationMins"] = 300 },
+        };
+        using var server = new FakeAppServer(null,
+            new JsonObject { ["rateLimits"] = weeklyAtLimit }, new JsonObject { ["rateLimits"] = primaryOnly });
+        var executor = CreateExecutor(
+            workDir: workspace.Path, environmentReader: _ => null, processStarter: server.Start, readRateLimitsAtStart: true);
+        await using var _ = executor;
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+        Assert.Equal("limited", executor.Quota!.Status);
+
+        executor.RequestRestart();
+        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+
+        var quota = Assert.IsType<ProviderQuota>(executor.Quota);
+        Assert.Equal("ok", quota.Status);
+        Assert.Equal("five_hour", Assert.Single(quota.Windows).Kind);
+    }
+
+    [Fact]
+    public async Task Startup_ARateLimitReadThatFails_LeavesNoQuota_AndTheThreadStarts()
+    {
+        using var capture = new ThreadStartCapture();
+        using var workspace = new TempWorkspace();
+        var executor = CreateExecutor(
+            workDir: workspace.Path, environmentReader: _ => null, processStarter: capture.Start, readRateLimitsAtStart: true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var responder = Task.Run(async () =>
+        {
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject(), cts.Token);
+            await executor.WaitAndFailNextPendingRequestForTests(
+                new JsonObject { ["code"] = -32600L, ["message"] = "usage is not available for API key auth" }, cts.Token);
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject { ["thread"] = SavedThread("thread-1") }, cts.Token);
+        }, cts.Token);
+
+        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+        await responder;
+
+        Assert.Null(executor.Quota);
+        Assert.Equal("thread-1", executor.LastSessionId);
+        Assert.False(executor.RestartRequestedForTests);
+    }
+
+    [Fact]
+    public async Task Startup_OnAHostedModel_DoesNotReadRateLimits()
+    {
+        using var capture = new ThreadStartCapture();
+        using var workspace = new TempWorkspace();
+        await using var adapter = await StartAdapterHostAsync();
+        var executor = CreateExecutor(
+            model: "zai/glm-5.3", workDir: workspace.Path, environmentReader: _ => null,
+            processStarter: capture.Start, adapterHost: adapter, readRateLimitsAtStart: true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var responder = Task.Run(async () =>
+        {
+            await executor.WaitAndCompleteNextPendingRequestForTests(new JsonObject(), cts.Token);
+            await executor.WaitAndCompleteNextPendingRequestForTests(
+                new JsonObject { ["thread"] = SavedThread("thread-1"), ["modelProvider"] = "phleet_zai" }, cts.Token);
+        }, cts.Token);
+
+        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+        await responder;
+
+        Assert.DoesNotContain(capture.ReadFrames(), f => f.Method == "account/rateLimits/read");
+    }
+
     private sealed class ThreadStartCapture : IDisposable
     {
         private const string ShellPath = "/bin/sh"; // hygiene-ok: OS stand-in binary, not provider data

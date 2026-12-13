@@ -108,6 +108,17 @@ public sealed class CodexExecutor : IAgentExecutor
     private volatile bool _turnHasFinalAnswerPhase;
     private readonly Func<ProcessStartInfo, Process?> _processStarter;
 
+    // #726: the latest rate-limit snapshot codex reported, and whether a new app-server is asked
+    // for one once at start. Only on codex's own (ChatGPT) provider: a hosted or local model has none.
+    private volatile ProviderQuota? _quota;
+    private JsonObject? _codexRateLimits; // the merged snapshot _quota was read from; under _quotaLock
+    private long _rateLimitsReadId;       // the latest startup read's request id; its answer is applied on stdout
+    private readonly object _quotaLock = new();
+    private readonly bool _readRateLimitsAtStart;
+    private static readonly TimeSpan RateLimitReadTimeout = TimeSpan.FromSeconds(3);
+    internal const string RateLimitsReadMethod = "account/rateLimits/read";
+    internal const string RateLimitsUpdatedMethod = "account/rateLimits/updated";
+
     private const string CodexBin = "codex";
     internal const string OssBaseUrlEnvVar = "CODEX_OSS_BASE_URL";
     private const string InitializedMethod = "initialized";
@@ -127,6 +138,11 @@ public sealed class CodexExecutor : IAgentExecutor
     public bool KeepsConversation => true;
 
     public string? SessionOrigin => _sessionOrigin;
+
+    /// <inheritdoc />
+    public ProviderQuota? Quota => _quota;
+
+    private bool OnCodexOwnProvider => _hostedProvider is null && _localModelProvider is null;
 
     /// <summary>
     /// Always returns empty for codex-provider agents. The codex app-server v2 protocol's
@@ -148,7 +164,8 @@ public sealed class CodexExecutor : IAgentExecutor
         HostedProviderAdapterHost? adapterHost = null,
         AgentHarness? harness = null,
         UsageReporter? usage = null)
-        : this(config, telegramConfig, promptBuilder, logger, Process.Start, adapterHost: adapterHost, harness: harness, usage: usage)
+        : this(config, telegramConfig, promptBuilder, logger, Process.Start, adapterHost: adapterHost, harness: harness, usage: usage,
+            readRateLimitsAtStart: true)
     {
     }
 
@@ -161,9 +178,11 @@ public sealed class CodexExecutor : IAgentExecutor
         Func<string, string?>? environmentReader = null,
         HostedProviderAdapterHost? adapterHost = null,
         AgentHarness? harness = null,
-        UsageReporter? usage = null)
+        UsageReporter? usage = null,
+        bool readRateLimitsAtStart = false)
     {
         _config = config.Value;
+        _readRateLimitsAtStart = readRateLimitsAtStart;
         _promptBuilder = promptBuilder;
         _logger = logger;
         _usage = usage;
@@ -986,6 +1005,9 @@ public sealed class CodexExecutor : IAgentExecutor
 
         await SendNotificationAsync(InitializedMethod, null, ct);
 
+        if (_readRateLimitsAtStart && OnCodexOwnProvider)
+            await ReadRateLimitsAsync(ct);
+
         var systemPromptPath = _promptBuilder.WriteSystemPromptFile();
         var baseInstructions = await File.ReadAllTextAsync(systemPromptPath, ct);
         var instructionsHash = ProviderSessionFile.HashInstructions(baseInstructions);
@@ -1229,6 +1251,11 @@ public sealed class CodexExecutor : IAgentExecutor
 
                 if (TryGetRequestId(obj, out var requestId))
                 {
+                    // #726: the startup read's answer is applied here, in stdout order with the
+                    // rate-limit notifications around it, and replaces what was kept.
+                    if (requestId == Volatile.Read(ref _rateLimitsReadId) && obj["result"] is JsonObject rateLimits)
+                        ApplyRateLimits(ProviderQuotaReader.CodexReadBucket(rateLimits), replace: true);
+
                     // Each process generation has exactly one reader and its own pending map.
                     // SendRequestAsync captures that map once: generation swaps happen under
                     // _sendLock (EnsureProcessReadyAsync, StopProcessAsync, TryStopProcessAsync)
@@ -1236,6 +1263,14 @@ public sealed class CodexExecutor : IAgentExecutor
                     // Review any future caller outside that lock against this assumption.
                     if (pending.TryRemove(requestId, out var tcs))
                         tcs.TrySetResult(new RpcOutcome(obj["result"] as JsonObject, obj["error"] as JsonObject));
+                    return;
+                }
+
+                // #726: applied here, not when a turn drains the channel: it names no turn, and an
+                // idle agent may not run one for hours.
+                if (StringOf(obj["method"]) == RateLimitsUpdatedMethod)
+                {
+                    ApplyRateLimits((obj["params"] as JsonObject)?["rateLimits"] as JsonObject);
                     return;
                 }
 
@@ -1257,14 +1292,14 @@ public sealed class CodexExecutor : IAgentExecutor
         }
     }
 
-    private async Task<JsonObject> SendRequestAsync(string method, JsonObject? @params, CancellationToken ct)
+    private async Task<JsonObject> SendRequestAsync(string method, JsonObject? @params, CancellationToken ct, long? requestId = null)
     {
         var stdin = Volatile.Read(ref _stdin);
         if (stdin is null)
             throw new InvalidOperationException("CodexExecutor stdin is not available.");
         var pending = Volatile.Read(ref _pendingRequests);
 
-        var id = Interlocked.Increment(ref _nextRequestId);
+        var id = requestId ?? Interlocked.Increment(ref _nextRequestId);
         var tcs = new TaskCompletionSource<RpcOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
         pending[id] = tcs;
 
@@ -1488,6 +1523,53 @@ public sealed class CodexExecutor : IAgentExecutor
 
         if (Math.Max(_compactedNotices, _compactionItems) > seen)
             _logger.LogInformation("CodexExecutor: codex compacted the thread context");
+    }
+
+    /// <summary>
+    /// #726: keeps a Codex rate-limit snapshot, stamped now. Called only by the stdout reader, as it
+    /// receives an <c>account/rateLimits/updated</c> notification (sparse: folded into the last
+    /// snapshot) or the startup read's answer (full: <paramref name="replace"/>s it, so a window a
+    /// new app-server no longer reports is gone). In stdout order, and never stamped later.
+    /// </summary>
+    private void ApplyRateLimits(JsonObject? snapshot, bool replace = false)
+    {
+        if (!OnCodexOwnProvider || snapshot is null || !ProviderQuotaReader.IsCodexBucket(snapshot))
+            return;
+        lock (_quotaLock)
+        {
+            _codexRateLimits = replace
+                ? (JsonObject)snapshot.DeepClone()
+                : ProviderQuotaReader.MergeCodex(_codexRateLimits, snapshot);
+            _quota = ProviderQuotaReader.FromCodex(_codexRateLimits, DateTimeOffset.UtcNow);
+        }
+    }
+
+    /// <summary>
+    /// #726: one <c>account/rateLimits/read</c> when a new app-server starts, so an idle agent has a
+    /// snapshot before its first turn. A usage read, not a model turn. Best effort and bounded: a
+    /// failure leaves the snapshot as it was and the start goes on; a late answer still counts.
+    /// </summary>
+    private async Task ReadRateLimitsAsync(CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(RateLimitReadTimeout);
+        try
+        {
+            // The answer is applied by the stdout reader, not here: a notification after it on stdout
+            // must win even when this continuation runs later.
+            var id = Interlocked.Increment(ref _nextRequestId);
+            Volatile.Write(ref _rateLimitsReadId, id);
+            await SendRequestAsync(
+                RateLimitsReadMethod, new JsonObject { ["excludeResetCreditDetails"] = true }, timeout.Token, id);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogDebug("CodexExecutor: {Method} did not answer within {Timeout}", RateLimitsReadMethod, RateLimitReadTimeout);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug("CodexExecutor: {Method} failed: {Error}", RateLimitsReadMethod, ex.Message);
+        }
     }
 
     private AgentProgress? MapNotification(string method, JsonObject @params, string turnId)

@@ -720,6 +720,7 @@ input[type='file']::file-selector-button {
 .cred-masked-label { color: var(--text-3); }
 .cred-masked-value { font-family: var(--mono); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .cred-last-validated { margin-top: 4px; color: var(--text-3); font-size: var(--fs-xs); }
+.cred-quota-window meter { width: 72px; height: 8px; vertical-align: middle; }
 .cred-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
 .cred-test-result { font-size: var(--fs-s); overflow-wrap: anywhere; }
 .cred-test-result.ok { color: var(--accent); }

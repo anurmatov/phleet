@@ -244,6 +244,9 @@ public sealed class TaskManager
     public IReadOnlyCollection<Models.BackgroundTaskInfo> GetActiveBackgroundTasks() =>
         _executor.GetActiveBackgroundTasks();
 
+    /// <summary>The provider's latest rate-limit snapshot (#726), for the heartbeat.</summary>
+    public ProviderQuota? ProviderQuota => _executor.Quota;
+
     /// <summary>
     /// Request cancellation of a specific background subagent task by ID.
     /// Returns false if the task ID is not found in the active set.

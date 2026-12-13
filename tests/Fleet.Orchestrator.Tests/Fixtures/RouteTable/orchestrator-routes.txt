@@ -49,6 +49,7 @@ Get /api/schedules
 Get /api/schedules/{ns}/{**id}
 Get /api/search-attributes
 Get /api/secret-bindings
+Get /api/setup/providers/quota
 Get /api/setup/providers/refresh
 Get /api/setup/status
 Get /api/signals

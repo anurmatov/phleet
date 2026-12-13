@@ -123,12 +123,12 @@
   <g>
     <rect x="512" y="448" width="204" height="68" rx="10" fill="#ffffff" stroke="#b8c2d1" stroke-width="1.5" stroke-dasharray="5,4"/>
     <text x="614" y="472" text-anchor="middle" font-size="14" font-weight="700" fill="#151a21">fleet-telegram / bridge</text>
-    <text x="614" y="489" text-anchor="middle" font-size="11" fill="#4b5666">optional bot · relay</text>
-    <text x="614" y="504" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#4b5666">loopback host port</text>
+    <text x="614" y="489" text-anchor="middle" font-size="11" fill="#4b5666">telegram: no host port</text>
+    <text x="614" y="504" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#4b5666">bridge 127.0.0.1:3300</text>
   </g>
 
   <!-- Inside fleet-net: Row D (Dual-homed Gateways along bottom) -->
-  <text x="64" y="542" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#6f7b8c">AUTHENTICATED GATEWAYS (VERIFY fa1 BEARER BEFORE CROSSING NETWORKS)</text>
+  <text x="64" y="542" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#6f7b8c">DUAL-HOMED GATEWAYS · memory &amp; temporal-bridge verify fa1 · fleet-secrets checks grants</text>
   <g>
     <rect x="64" y="552" width="204" height="88" rx="10" fill="#f2edfd" stroke="#7446d8" stroke-width="1.5"/>
     <rect x="65" y="560" width="4" height="72" rx="2" fill="#7446d8"/>
@@ -149,9 +149,9 @@
     <rect x="512" y="552" width="204" height="88" rx="10" fill="#fdeceb" stroke="#c7382c" stroke-width="1.5" stroke-dasharray="5,4"/>
     <rect x="513" y="560" width="4" height="72" rx="2" fill="#c7382c"/>
     <text x="614" y="576" text-anchor="middle" font-size="14" font-weight="700" fill="#151a21">fleet-secrets</text>
-    <text x="614" y="593" text-anchor="middle" font-size="11" fill="#4b5666">swaps placeholders</text>
-    <text x="614" y="607" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#4b5666">fleet-net +</text>
-    <text x="614" y="621" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#4b5666">fleet-secrets-net</text>
+    <text x="614" y="593" text-anchor="middle" font-size="11" fill="#4b5666">placeholder grant · source IP</text>
+    <text x="614" y="607" text-anchor="middle" font-size="11" fill="#4b5666">destination host · header</text>
+    <text x="614" y="621" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#4b5666">+ fleet-secrets-net</text>
   </g>
 
   <!-- Right Column: 3 Isolated Networks (No Agent Joins) -->
@@ -225,6 +225,7 @@
   <!-- Bottom loopback / host binding summary bar -->
   <g>
     <rect x="40" y="712" width="1120" height="44" rx="9" fill="#eef1f6" stroke="#d6dde7" stroke-width="1.2"/>
-    <text x="600" y="739" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#4b5666">Host ports bound to 127.0.0.1 by default: RabbitMQ (5672) · MySQL (3306) · Temporal (7233/8080) · fleet-memory (3100) · fleet-bridge (3300) · fleet-share (9000)</text>
+    <text x="600" y="730" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#4b5666">Bound to 127.0.0.1 by default: RabbitMQ (5672) · MySQL (3306) · Temporal (7233/8080) · fleet-memory (3100) · fleet-bridge (3300) · fleet-share (9000)</text>
+    <text x="600" y="746" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#4b5666">All interfaces by default: fleet-orchestrator (3600) · fleet-dashboard (3700, FLEET_DASHBOARD_PORT) · fleet-telegram publishes none</text>
   </g>
 </svg>

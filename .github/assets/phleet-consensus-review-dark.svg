@@ -39,7 +39,7 @@
     </g>
     <text x="40" y="12" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="1.2" fill="#3ecf8e">PHLEET · CONSENSUS REVIEW</text>
     <text x="40" y="34" font-size="21" font-weight="700" letter-spacing="-0.4" fill="#e8ebf0">Multi-model consensus loop</text>
-    <text x="40" y="53" font-size="12.5" fill="#a4adba">Independent reviewer agents evaluate in parallel. Findings synthesize into a verdict and loop until convergence.</text>
+    <text x="40" y="53" font-size="12.5" fill="#a4adba">Independent reviewers evaluate in parallel. Unanimous approval or any needs_human_review skips synthesis; mixed verdicts are synthesized and loop.</text>
   </g>
 
   <!-- Subject -->
@@ -84,37 +84,26 @@
     <text x="870" y="286" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">independent pass</text>
   </g>
 
-  <!-- Orthogonal merge: 3 Reviewers -> Synthesizer -->
+  <!-- Orthogonal merge: 3 Reviewers -> verdict check (before any synthesis) -->
   <path d="M 330 300 V 332 H 870 V 300" fill="none" stroke="#596577" stroke-width="1.6"/>
-  <path d="M 600 300 V 364" fill="none" stroke="#596577" stroke-width="1.6" marker-end="url(#arr)"/>
+  <path d="M 600 300 V 360" fill="none" stroke="#596577" stroke-width="1.6" marker-end="url(#arr)"/>
   <g>
     <rect x="512" y="321" width="176" height="22" rx="11" fill="#1a1e25" stroke="#3a4454" stroke-width="1"/>
     <text x="600" y="335.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#a4adba">verdicts + findings</text>
   </g>
 
-  <!-- Synthesizer -->
+  <!-- Verdict check -->
   <g>
-    <rect x="460" y="368" width="280" height="66" rx="10" fill="#1e1733" stroke="#b193ff" stroke-width="1.6"/>
-    <rect x="461" y="376" width="4" height="50" rx="2" fill="#b193ff"/>
-    <text x="600" y="397" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Synthesizer</text>
-    <text x="600" y="414" text-anchor="middle" font-size="11" fill="#a4adba">aggregates verdicts · deduplicates findings</text>
+    <polygon points="495,398 520,364 680,364 705,398 680,432 520,432" fill="#1a1e25" stroke="#3a4454" stroke-width="1.8"/>
+    <text x="600" y="394" text-anchor="middle" font-size="13.5" font-weight="700" fill="#e8ebf0">Reviewer verdicts</text>
+    <text x="600" y="411" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">agree?</text>
   </g>
 
-  <!-- Synthesizer -> Verdict gate -->
-  <line x1="600" y1="434" x2="600" y2="472" stroke="#b193ff" stroke-width="1.6" marker-end="url(#arr-purple)"/>
-
-  <!-- Verdict decision hexagon/pill -->
+  <!-- Unanimous approval (down): no synthesis -->
+  <line x1="600" y1="432" x2="600" y2="622" stroke="#3ecf8e" stroke-width="2" marker-end="url(#arr-mint)"/>
   <g>
-    <polygon points="495,512 520,476 680,476 705,512 680,548 520,548" fill="#1a1e25" stroke="#3a4454" stroke-width="1.8"/>
-    <text x="600" y="508" text-anchor="middle" font-size="13.5" font-weight="700" fill="#e8ebf0">Consensus</text>
-    <text x="600" y="525" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">verdict?</text>
-  </g>
-
-  <!-- Approved path (down) -->
-  <line x1="600" y1="548" x2="600" y2="622" stroke="#3ecf8e" stroke-width="2" marker-end="url(#arr-mint)"/>
-  <g>
-    <rect x="550" y="572" width="100" height="22" rx="11" fill="#10261e" stroke="#235e45" stroke-width="1"/>
-    <text x="600" y="586.675" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#3ecf8e">approved</text>
+    <rect x="495" y="516" width="210" height="22" rx="11" fill="#10261e" stroke="#235e45" stroke-width="1"/>
+    <text x="600" y="530.675" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#3ecf8e">all approved · no synthesis</text>
   </g>
   <g>
     <rect x="420" y="626" width="360" height="74" rx="10" fill="#10261e" stroke="#3ecf8e" stroke-width="1.8"/>
@@ -124,28 +113,44 @@
     <text x="600" y="684" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">auto-proceeds when Autonomous: true + CI green</text>
   </g>
 
-  <!-- Rejected path (right) -->
-  <path d="M 705 512 H 894" fill="none" stroke="#f47067" stroke-width="1.7" stroke-dasharray="6,4" marker-end="url(#arr-coral)"/>
+  <!-- Any needs_human_review (right): no synthesis -->
+  <path d="M 705 398 H 894" fill="none" stroke="#f47067" stroke-width="1.7" stroke-dasharray="6,4" marker-end="url(#arr-coral)"/>
   <g>
-    <rect x="752" y="501" width="94" height="22" rx="11" fill="#2c1515" stroke="#662d2a" stroke-width="1"/>
-    <text x="799" y="515.675" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#f47067">rejected</text>
+    <rect x="718" y="387" width="162" height="22" rx="11" fill="#2c1515" stroke="#662d2a" stroke-width="1"/>
+    <text x="799" y="401.675" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="600" fill="#f47067">needs_human_review</text>
   </g>
+  <text x="799" y="426" text-anchor="middle" font-size="10" fill="#748091">from any reviewer · no synthesis</text>
   <g>
-    <rect x="898" y="474" width="246" height="76" rx="10" fill="#2c1515" stroke="#662d2a" stroke-width="1.5" stroke-dasharray="5,4"/>
-    <rect x="899" y="482" width="4" height="60" rx="2" fill="#f47067"/>
-    <text x="1021" y="500" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Escalate to human</text>
-    <text x="1021" y="517" text-anchor="middle" font-size="11" fill="#a4adba">stops loop · notifies operator</text>
-    <text x="1021" y="532" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">dashboard · Web Chat · push</text>
+    <rect x="898" y="360" width="246" height="76" rx="10" fill="#2c1515" stroke="#662d2a" stroke-width="1.5" stroke-dasharray="5,4"/>
+    <rect x="899" y="368" width="4" height="60" rx="2" fill="#f47067"/>
+    <text x="1021" y="386" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Escalate to human</text>
+    <text x="1021" y="403" text-anchor="middle" font-size="11" fill="#a4adba">stops loop · notifies operator</text>
+    <text x="1021" y="418" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">dashboard · Web Chat · push</text>
   </g>
 
-  <!-- Changes requested loop (left, cleanly routed outside Reviewer A with opaque pill label) -->
-  <path d="M 495 512 H 118 V 140 H 456" fill="none" stroke="#f2b544" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-amber)"/>
+  <!-- Mixed verdicts (left) -> Synthesizer -->
+  <path d="M 495 398 H 404" fill="none" stroke="#b193ff" stroke-width="1.6" marker-end="url(#arr-purple)"/>
   <g>
-    <rect x="38" y="302" width="160" height="48" rx="10" fill="#2a2010" stroke="#61471c" stroke-width="1.3"/>
-    <text x="118" y="322" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#f2b544">changes_requested</text>
-    <text x="118" y="339" text-anchor="middle" font-size="10.5" fill="#a4adba">author revises · re-review</text>
+    <rect x="418" y="387" width="62" height="22" rx="11" fill="#1e1733" stroke="#433375" stroke-width="1"/>
+    <text x="449" y="401.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="600" fill="#b193ff">mixed</text>
+  </g>
+  <g>
+    <rect x="150" y="364" width="250" height="68" rx="10" fill="#1e1733" stroke="#b193ff" stroke-width="1.6"/>
+    <rect x="151" y="372" width="4" height="52" rx="2" fill="#b193ff"/>
+    <text x="275" y="390" text-anchor="middle" font-size="14" font-weight="700" fill="#e8ebf0">Synthesizer</text>
+    <text x="275" y="407" text-anchor="middle" font-size="11" fill="#a4adba">mixed verdicts only</text>
+    <text x="275" y="422" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" fill="#a4adba">one consolidated verdict</text>
+  </g>
+
+  <!-- Changes requested loop (from the synthesizer, routed outside Reviewer A with opaque pill label) -->
+  <path d="M 150 398 H 118 V 140 H 456" fill="none" stroke="#f2b544" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-amber)"/>
+  <g>
+    <rect x="38" y="250" width="160" height="48" rx="10" fill="#2a2010" stroke="#61471c" stroke-width="1.3"/>
+    <text x="118" y="270" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" fill="#f2b544">changes_requested</text>
+    <text x="118" y="287" text-anchor="middle" font-size="10.5" fill="#a4adba">author revises · re-review</text>
   </g>
 
   <!-- Footer -->
-  <text x="600" y="734" text-anchor="middle" font-size="11" fill="#748091">Solid = forward convergence · dashed = revision or escalation · used in UweDesignWorkflow, UwePrImplementationWorkflow, and MemoryStoreRequestWorkflow</text>
+  <text x="600" y="726" text-anchor="middle" font-size="11" fill="#748091">The synthesizer's verdict on mixed reviews follows the same three paths · dashed = revision or escalation</text>
+  <text x="600" y="743" text-anchor="middle" font-size="11" fill="#748091">Used in UweDesignWorkflow, UwePrImplementationWorkflow, and MemoryStoreRequestWorkflow</text>
 </svg>

@@ -238,19 +238,18 @@ ${header(t, 'PHLEET · ARCHITECTURE', 'System overview', 'Self-hosted multi-agen
   ${card(584, 456, 244, 82, 'Reviewer agent', ['independent consensus passes', 'mono:cross-model verification'], { fill: t.surface, stroke: t.borderStrong }, t)}
   ${card(856, 456, 244, 82, 'Specialist agent', ['ops · docs · research · schedules', 'mono:versioned live instructions'], { fill: t.surface, stroke: t.borderStrong }, t)}
 
-  <!-- Agents -> MCP Bus -->
+  <!-- Agents -> services. Signed fa1 MCP reaches fleet-memory and fleet-temporal-bridge only:
+       fleet-share speaks S3 with the MINIO_* keys, and upstream Playwright checks no Phleet identity. -->
   <line x1="162" y1="538" x2="162" y2="574" stroke="${t.purple}" stroke-width="1.4"/>
   <line x1="434" y1="538" x2="434" y2="574" stroke="${t.purple}" stroke-width="1.4"/>
-  <line x1="706" y1="538" x2="706" y2="574" stroke="${t.purple}" stroke-width="1.4"/>
-  <line x1="978" y1="538" x2="978" y2="574" stroke="${t.purple}" stroke-width="1.4"/>
-  <line x1="162" y1="574" x2="978" y2="574" stroke="${t.purple}" stroke-width="1.6"/>
-  ${pill(460, 563, 220, 22, 'MCP · signed fa1 agent identity', t.purpleBg, t.purpleBorder, t.purple, true, 10)}
-
-  <!-- MCP Bus -> Tool Servers -->
+  <line x1="162" y1="574" x2="434" y2="574" stroke="${t.purple}" stroke-width="1.6"/>
+  ${pill(200, 563, 196, 22, 'MCP · signed fa1 identity', t.purpleBg, t.purpleBorder, t.purple, true, 10)}
   <line x1="162" y1="574" x2="162" y2="606" stroke="${t.purple}" stroke-width="1.4" marker-end="url(#arr-purple)"/>
   <line x1="434" y1="574" x2="434" y2="606" stroke="${t.purple}" stroke-width="1.4" marker-end="url(#arr-purple)"/>
-  <line x1="706" y1="574" x2="706" y2="606" stroke="${t.purple}" stroke-width="1.4" marker-end="url(#arr-purple)"/>
-  <line x1="978" y1="574" x2="978" y2="606" stroke="${t.purple}" stroke-width="1.4" marker-end="url(#arr-purple)"/>
+  <line x1="706" y1="538" x2="706" y2="606" stroke="${t.line}" stroke-width="1.4" marker-end="url(#arr)"/>
+  ${pill(716, 561, 122, 22, 'S3 · MINIO_* keys', t.surface2, t.borderStrong, t.text2, true, 9.5)}
+  <line x1="978" y1="538" x2="978" y2="606" stroke="${t.amber}" stroke-width="1.4" stroke-dasharray="5,3" marker-end="url(#arr-amber)"/>
+  ${pill(988, 561, 112, 22, 'MCP · no fa1 check', t.amberBg, t.amberBorder, t.amber, true, 9.5)}
 
   <!-- Layer 5: MCP Services & Shared Stores -->
   ${card(40, 610, 244, 72, 'fleet-memory', ['semantic search · local ONNX', 'mono:verifies fa1 + memory ACL'], { stroke: t.purpleBorder, fill: t.surface, accentRail: t.purple, titleY: 636 }, t)}
@@ -394,7 +393,7 @@ function renderConsensusReview(t) {
   const W = 1200
   const H = 760
   const body = `
-${header(t, 'PHLEET · CONSENSUS REVIEW', 'Multi-model consensus loop', 'Independent reviewer agents evaluate in parallel. Findings synthesize into a verdict and loop until convergence.')}
+${header(t, 'PHLEET · CONSENSUS REVIEW', 'Multi-model consensus loop', 'Independent reviewers evaluate in parallel. Unanimous approval or any needs_human_review skips synthesis; mixed verdicts are synthesized and loop.')}
 
   <!-- Subject -->
   ${card(460, 108, 280, 64, 'Subject under review', ['PR diff · design spec · memory entry'], { stroke: t.blue, fill: t.blueBg, strokeWidth: 1.8, accentRail: t.blue }, t)}
@@ -412,44 +411,45 @@ ${header(t, 'PHLEET · CONSENSUS REVIEW', 'Multi-model consensus loop', 'Indepen
   ${card(490, 228, 220, 72, 'Reviewer B', ['e.g. OpenAI Codex', 'mono:independent pass'], { stroke: t.borderStrong, fill: t.surface, accentRail: t.blue }, t)}
   ${card(760, 228, 220, 72, 'Reviewer C', ['e.g. Gemini / Local', 'mono:independent pass'], { stroke: t.borderStrong, fill: t.surface, accentRail: t.purple }, t)}
 
-  <!-- Orthogonal merge: 3 Reviewers -> Synthesizer -->
+  <!-- Orthogonal merge: 3 Reviewers -> verdict check (before any synthesis) -->
   <path d="M 330 300 V 332 H 870 V 300" fill="none" stroke="${t.line}" stroke-width="1.6"/>
-  <path d="M 600 300 V 364" fill="none" stroke="${t.line}" stroke-width="1.6" marker-end="url(#arr)"/>
+  <path d="M 600 300 V 360" fill="none" stroke="${t.line}" stroke-width="1.6" marker-end="url(#arr)"/>
   ${pill(512, 321, 176, 22, 'verdicts + findings', t.surface2, t.borderStrong, t.text2, true, 10)}
 
-  <!-- Synthesizer -->
-  ${card(460, 368, 280, 66, 'Synthesizer', ['aggregates verdicts · deduplicates findings'], { fill: t.purpleBg, stroke: t.purple, strokeWidth: 1.6, accentRail: t.purple }, t)}
-
-  <!-- Synthesizer -> Verdict gate -->
-  <line x1="600" y1="434" x2="600" y2="472" stroke="${t.purple}" stroke-width="1.6" marker-end="url(#arr-purple)"/>
-
-  <!-- Verdict decision hexagon/pill -->
+  <!-- Verdict check -->
   <g>
-    <polygon points="495,512 520,476 680,476 705,512 680,548 520,548" fill="${t.surface2}" stroke="${t.borderStrong}" stroke-width="1.8"/>
-    <text x="600" y="508" text-anchor="middle" font-size="13.5" font-weight="700" fill="${t.text}">Consensus</text>
-    <text x="600" y="525" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" fill="${t.text2}">verdict?</text>
+    <polygon points="495,398 520,364 680,364 705,398 680,432 520,432" fill="${t.surface2}" stroke="${t.borderStrong}" stroke-width="1.8"/>
+    <text x="600" y="394" text-anchor="middle" font-size="13.5" font-weight="700" fill="${t.text}">Reviewer verdicts</text>
+    <text x="600" y="411" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" fill="${t.text2}">agree?</text>
   </g>
 
-  <!-- Approved path (down) -->
-  <line x1="600" y1="548" x2="600" y2="622" stroke="${t.mint}" stroke-width="2" marker-end="url(#arr-mint)"/>
-  ${pill(550, 572, 100, 22, 'approved', t.mintBg, t.mintBorder, t.mint, true, 10.5)}
+  <!-- Unanimous approval (down): no synthesis -->
+  <line x1="600" y1="432" x2="600" y2="622" stroke="${t.mint}" stroke-width="2" marker-end="url(#arr-mint)"/>
+  ${pill(495, 516, 210, 22, 'all approved · no synthesis', t.mintBg, t.mintBorder, t.mint, true, 10.5)}
   ${card(420, 626, 360, 74, 'Passes consensus', ['Proceeds to human approval gate (design / merge)', 'mono:auto-proceeds when Autonomous: true + CI green'], { fill: t.mintBg, stroke: t.mint, strokeWidth: 1.8, accentRail: t.mint }, t)}
 
-  <!-- Rejected path (right) -->
-  <path d="M 705 512 H 894" fill="none" stroke="${t.coral}" stroke-width="1.7" stroke-dasharray="6,4" marker-end="url(#arr-coral)"/>
-  ${pill(752, 501, 94, 22, 'rejected', t.coralBg, t.coralBorder, t.coral, true, 10.5)}
-  ${card(898, 474, 246, 76, 'Escalate to human', ['stops loop · notifies operator', 'mono:dashboard · Web Chat · push'], { fill: t.coralBg, stroke: t.coralBorder, dashed: true, accentRail: t.coral }, t)}
+  <!-- Any needs_human_review (right): no synthesis -->
+  <path d="M 705 398 H 894" fill="none" stroke="${t.coral}" stroke-width="1.7" stroke-dasharray="6,4" marker-end="url(#arr-coral)"/>
+  ${pill(718, 387, 162, 22, 'needs_human_review', t.coralBg, t.coralBorder, t.coral, true, 10.5)}
+  <text x="799" y="426" text-anchor="middle" font-size="10" fill="${t.text3}">from any reviewer · no synthesis</text>
+  ${card(898, 360, 246, 76, 'Escalate to human', ['stops loop · notifies operator', 'mono:dashboard · Web Chat · push'], { fill: t.coralBg, stroke: t.coralBorder, dashed: true, accentRail: t.coral }, t)}
 
-  <!-- Changes requested loop (left, cleanly routed outside Reviewer A with opaque pill label) -->
-  <path d="M 495 512 H 118 V 140 H 456" fill="none" stroke="${t.amber}" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-amber)"/>
+  <!-- Mixed verdicts (left) -> Synthesizer -->
+  <path d="M 495 398 H 404" fill="none" stroke="${t.purple}" stroke-width="1.6" marker-end="url(#arr-purple)"/>
+  ${pill(418, 387, 62, 22, 'mixed', t.purpleBg, t.purpleBorder, t.purple, true, 10)}
+  ${card(150, 364, 250, 68, 'Synthesizer', ['mixed verdicts only', 'mono:one consolidated verdict'], { fill: t.purpleBg, stroke: t.purple, strokeWidth: 1.6, accentRail: t.purple }, t)}
+
+  <!-- Changes requested loop (from the synthesizer, routed outside Reviewer A with opaque pill label) -->
+  <path d="M 150 398 H 118 V 140 H 456" fill="none" stroke="${t.amber}" stroke-width="1.8" stroke-dasharray="6,4" marker-end="url(#arr-amber)"/>
   <g>
-    <rect x="38" y="302" width="160" height="48" rx="10" fill="${t.amberBg}" stroke="${t.amberBorder}" stroke-width="1.3"/>
-    <text x="118" y="322" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" fill="${t.amber}">changes_requested</text>
-    <text x="118" y="339" text-anchor="middle" font-size="10.5" fill="${t.text2}">author revises · re-review</text>
+    <rect x="38" y="250" width="160" height="48" rx="10" fill="${t.amberBg}" stroke="${t.amberBorder}" stroke-width="1.3"/>
+    <text x="118" y="270" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" font-weight="700" fill="${t.amber}">changes_requested</text>
+    <text x="118" y="287" text-anchor="middle" font-size="10.5" fill="${t.text2}">author revises · re-review</text>
   </g>
 
   <!-- Footer -->
-  <text x="600" y="734" text-anchor="middle" font-size="11" fill="${t.text3}">Solid = forward convergence · dashed = revision or escalation · used in UweDesignWorkflow, UwePrImplementationWorkflow, and MemoryStoreRequestWorkflow</text>`
+  <text x="600" y="726" text-anchor="middle" font-size="11" fill="${t.text3}">The synthesizer's verdict on mixed reviews follows the same three paths · dashed = revision or escalation</text>
+  <text x="600" y="743" text-anchor="middle" font-size="11" fill="${t.text3}">Used in UweDesignWorkflow, UwePrImplementationWorkflow, and MemoryStoreRequestWorkflow</text>`
 
   return svgShell(W, H, 'Phleet Consensus Review Flow', t, body)
 }
@@ -498,13 +498,13 @@ ${header(t, 'PHLEET · NETWORK & SECURITY', 'Network & identity boundaries', 'Ag
   <!-- Inside fleet-net: Row C (Broker & Shared) -->
   ${card(64, 448, 206, 68, 'RabbitMQ', ['inter-agent task queues', 'mono:loopback host port'], { stroke: t.borderStrong, fill: t.surface, titleY: 472 }, t)}
   ${card(288, 448, 206, 68, 'fleet-share', ['SeaweedFS S3 buckets', 'mono:loopback host port'], { stroke: t.borderStrong, fill: t.surface, titleY: 472 }, t)}
-  ${card(512, 448, 204, 68, 'fleet-telegram / bridge', ['optional bot · relay', 'mono:loopback host port'], { stroke: t.borderStrong, fill: t.surface, dashed: true, titleY: 472 }, t)}
+  ${card(512, 448, 204, 68, 'fleet-telegram / bridge', ['telegram: no host port', 'mono:bridge 127.0.0.1:3300'], { stroke: t.borderStrong, fill: t.surface, dashed: true, titleY: 472 }, t)}
 
   <!-- Inside fleet-net: Row D (Dual-homed Gateways along bottom) -->
-  <text x="64" y="542" font-family="${FONT_MONO}" font-size="10" font-weight="700" fill="${t.text3}">AUTHENTICATED GATEWAYS (VERIFY fa1 BEARER BEFORE CROSSING NETWORKS)</text>
+  <text x="64" y="542" font-family="${FONT_MONO}" font-size="10" font-weight="700" fill="${t.text3}">DUAL-HOMED GATEWAYS · memory &amp; temporal-bridge verify fa1 · fleet-secrets checks grants</text>
   ${card(64, 552, 204, 88, 'fleet-memory', ['verifies fa1 + ACL', 'mono:fleet-net +', 'mono:fleet-memory-net'], { stroke: t.purple, fill: t.purpleBg, accentRail: t.purple, titleY: 576, lineGap: 14 }, t)}
   ${card(288, 552, 206, 88, 'fleet-temporal-bridge', ['verifies fa1 + gates', 'mono:fleet-net +', 'mono:fleet-temporal-net'], { stroke: t.blue, fill: t.blueBg, accentRail: t.blue, titleY: 576, lineGap: 14 }, t)}
-  ${card(512, 552, 204, 88, 'fleet-secrets', ['swaps placeholders', 'mono:fleet-net +', 'mono:fleet-secrets-net'], { stroke: t.coral, fill: t.coralBg, dashed: true, accentRail: t.coral, titleY: 576, lineGap: 14 }, t)}
+  ${card(512, 552, 204, 88, 'fleet-secrets', ['placeholder grant · source IP', 'destination host · header', 'mono:+ fleet-secrets-net'], { stroke: t.coral, fill: t.coralBg, dashed: true, accentRail: t.coral, titleY: 576, lineGap: 14 }, t)}
 
   <!-- Right Column: 3 Isolated Networks (No Agent Joins) -->
 
@@ -543,7 +543,8 @@ ${header(t, 'PHLEET · NETWORK & SECURITY', 'Network & identity boundaries', 'Ag
   <!-- Bottom loopback / host binding summary bar -->
   <g>
     <rect x="40" y="712" width="1120" height="44" rx="9" fill="${t.surface2}" stroke="${t.border}" stroke-width="1.2"/>
-    <text x="600" y="739" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" fill="${t.text2}">Host ports bound to 127.0.0.1 by default: RabbitMQ (5672) · MySQL (3306) · Temporal (7233/8080) · fleet-memory (3100) · fleet-bridge (3300) · fleet-share (9000)</text>
+    <text x="600" y="730" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" fill="${t.text2}">Bound to 127.0.0.1 by default: RabbitMQ (5672) · MySQL (3306) · Temporal (7233/8080) · fleet-memory (3100) · fleet-bridge (3300) · fleet-share (9000)</text>
+    <text x="600" y="746" text-anchor="middle" font-family="${FONT_MONO}" font-size="10.5" fill="${t.text2}">All interfaces by default: fleet-orchestrator (3600) · fleet-dashboard (3700, FLEET_DASHBOARD_PORT) · fleet-telegram publishes none</text>
   </g>`
 
   return svgShell(W, H, 'Phleet Network and Security Isolation', t, body)

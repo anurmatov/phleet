@@ -31,9 +31,21 @@ test('the agents-page banner shows only while a configured token is expired or f
   assert.match(html, /<a class="setup-prereq-link" href="#credentials">Re-authenticate<\/a>/)
 })
 
-test('each provider card shows its state, a failed refresh, the sign-in command and Sync for a connected one', async () => {
+test('the status strip links to Credentials and shows all three states once loaded', async () => {
+  const { ProviderStatusStrip: Strip } = await server.ssrLoadModule('/src/components/ProviderHealthBanner.tsx')
+  assert.equal(renderToStaticMarkup(createElement(Strip, { status: null, refresh: revoked })), '')
+  const html = renderToStaticMarkup(createElement(Strip, { status: status(), refresh: revoked }))
+  assert.match(html, /href="#credentials"/)
+  assert.match(html, /class="pill pill-ok" title="Claude: Healthy"/)
+  assert.match(html, /class="pill pill-danger" title="Codex: Needs attention"/)
+  assert.match(html, /class="pill" title="Gemini: Not connected"/)
+})
+
+test('each provider card shows its state, a failed refresh, the sign-in command and Check & sync for a connected one', async () => {
   const { default: Section } = await server.ssrLoadModule('/src/components/AiProvidersSection.tsx')
-  const html = renderToStaticMarkup(createElement(Section, { status: status(), refresh: revoked, onChanged: () => {} }))
+  const at = '2026-01-02T03:10:00Z'
+  const refresh = [...revoked, { provider: 'claude', failed: false, error: null, at, workflowId: 'wf-2' }]
+  const html = renderToStaticMarkup(createElement(Section, { status: status(), refresh, onChanged: () => {} }))
   const cards = html.split('<div class="cred-card">').slice(1)
   assert.equal(cards.length, 3)
   const [claude, codex, gemini] = cards
@@ -45,7 +57,9 @@ test('each provider card shows its state, a failed refresh, the sign-in command 
   assert.match(gemini, /pill-warn cred-status-badge">Not connected</)
   for (const [card, provider] of [[claude, 'claude'], [codex, 'codex'], [gemini, 'gemini']])
     assert.match(card, new RegExp(`<code>phleet auth ${provider}</code>`))
-  assert.match(claude, />Sync to agents</)
-  assert.match(codex, />Sync to agents</)
-  assert.equal(gemini.includes('Sync to agents'), false)
+  assert.ok(claude.includes(`Last verified: <time dateTime="${at}">${new Date(at).toLocaleString()}</time>`))
+  assert.doesNotMatch(codex + gemini, /Last verified/)
+  assert.match(claude, />Check &amp; sync</)
+  assert.match(codex, />Check &amp; sync</)
+  assert.doesNotMatch(gemini, /Check &amp; sync/)
 })

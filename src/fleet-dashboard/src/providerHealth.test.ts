@@ -32,7 +32,7 @@ test('an expired token or a failed refresh of a configured provider needs attent
   assert.equal(health[2].authCommand, 'phleet auth gemini')
 })
 
-test('Sync to agents force-refreshes one provider through AuthTokenRefreshWorkflow', () => {
+test('Check & sync force-refreshes one provider through AuthTokenRefreshWorkflow', () => {
   assert.deepEqual(syncToAgentsRequest('gemini'), {
     workflowType: 'AuthTokenRefreshWorkflow', namespace: 'fleet', taskQueue: 'fleet',
     input: { Providers: ['gemini'], ForceRefresh: true },
@@ -40,8 +40,19 @@ test('Sync to agents force-refreshes one provider through AuthTokenRefreshWorkfl
 })
 
 test('a failure category becomes an actionable reason, and anything else the general one', () => {
-  assert.equal(refreshReason('broadcast_failed'), 'The token was refreshed but not delivered to the agents. Use Sync to agents.')
+  assert.equal(refreshReason('broadcast_failed'), 'The token was refreshed but not delivered to the agents. Use Check & sync.')
   assert.equal(refreshReason('unavailable'), 'The provider could not be reached; the next scheduled refresh tries again.')
   for (const other of ['refresh_failed', 'something new', null])
     assert.equal(refreshReason(other), 'The refresh failed. If it keeps failing, sign in again with the command below.')
+})
+
+test('last verified reports only a timestamp from the latest successful refresh', () => {
+  const at = '2026-01-02T03:04:05Z'
+  const health = providerHealth(status({ claude: ok, codex: ok, gemini: ok }), [
+    { provider: 'claude', failed: false, error: null, at, workflowId: 'wf-ok' },
+    failed('codex'),
+    { provider: 'gemini', failed: false, error: null, at: null, workflowId: 'wf-no-time' },
+  ])
+  assert.deepEqual(health.map(p => p.lastVerifiedAt), [at, null, null])
+  assert.equal(providerHealth(status({ claude: ok, codex: none, gemini: none }), [])[0].lastVerifiedAt, null)
 })

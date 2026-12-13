@@ -33,7 +33,7 @@ Open **Credentials → AI Providers** in the dashboard to inspect:
 
 - Connected / expired status and access-token expiry timestamp for Claude, Codex, and Gemini.
 - Latest scheduled refresh outcome. The dashboard and API report a diagnostic category rather than the raw OAuth response. This does not cover worker logs.
-- **Sync to agents** button to run `AuthTokenRefreshWorkflow` with `ForceRefresh: true` on demand.
+- **Check & sync** button to run `AuthTokenRefreshWorkflow` with `ForceRefresh: true` on demand.
 
 While any configured provider's token is expired or its latest refresh failed, the **Agents** page displays a compact warning linking straight to **Credentials → AI Providers**.
 

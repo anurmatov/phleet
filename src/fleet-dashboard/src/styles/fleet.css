@@ -190,24 +190,30 @@
 
 /* The journal's vital signs, at the foot of the page. */
 .journal-panel {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 14px;
   margin-top: 28px;
-  padding: 6px 6px 6px 16px;
+  padding: 12px;
   border: 1px solid var(--border);
   border-radius: var(--r-l);
+  background: var(--surface-1);
   color: var(--text-2);
   font-size: var(--fs-s);
 }
-.journal-panel-header { display: contents; }
-.journal-panel-title { color: var(--text); font-weight: 600; }
-.journal-panel-header .icon-btn { order: 9; margin-left: auto; }
-.journal-panel-stats { display: flex; flex-wrap: wrap; gap: 4px 14px; font-variant-numeric: tabular-nums; }
+.journal-panel-header { display: flex; align-items: center; gap: 8px; }
+.journal-panel-title { margin: 0; color: var(--text); font-size: var(--fs-s); font-weight: 600; }
+.journal-panel-header .icon-btn { margin-left: auto; }
+.journal-panel-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 10px 0; }
+.journal-panel-metrics > div { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-s); background: var(--surface-2); }
+.journal-panel-metrics dt, .journal-panel-detail { color: var(--text-3); font-size: var(--fs-xs); }
+.journal-panel-metrics dd { margin: 0; font-variant-numeric: tabular-nums; }
+.journal-panel-metrics dd:not(.journal-panel-detail) { color: var(--text); font-size: var(--fs-l); font-weight: 600; }
+.journal-panel-metrics dd.journal-panel-muted { color: var(--text-3); }
+.journal-panel-diagnostics { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .journal-panel-muted { color: var(--text-3); }
 .journal-panel-unavailable { color: var(--danger); }
-.journal-panel-warn { color: var(--warn); }
+.journal-panel-warn { color: var(--warn); font-weight: 600; }
+@media (max-width: 599px) {
+  .journal-panel-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 @media (max-width: 899px) {
   .agent-row-main { padding-right: 4px; }

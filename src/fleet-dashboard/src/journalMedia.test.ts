@@ -102,3 +102,9 @@ test('never throws for nested wrong types', () => {
     assert.doesNotThrow(() => mediaStatItems({ deletedSinceStart: { orphans: v }, upload: { samples: v, p95Ms: v } }))
   }
 })
+
+test('a non-zero sweep failure count is a warning even when media stays enabled', () => {
+  const items = mediaStatItems({ ...full, sweepFailures: 1234 })
+  assert.equal(items[0].tone, undefined)
+  assert.deepEqual(items[3], { key: 'sweepFailures', text: `sweep failures ${(1234).toLocaleString()}`, tone: 'warn' })
+})

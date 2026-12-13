@@ -2708,3 +2708,56 @@ test('provider health: a scheduled failure appears and a successful sync clears 
   await expect(page.locator('.sidenav-item-label', { hasText: 'Agents' })).toBeVisible()
   await expect(warning).toHaveCount(0)
 })
+
+test('Comms journal separates primary stats from warnings and preserves disabled and unavailable states', async ({ page }) => {
+  const key = 'GET /api/comms/journal/status'
+  const base = {
+    status: 'available', schemaVersion: 7, observers: [{ observer: 'observer-a', messages: 27293 }],
+    rejectedSinceStart: {}, gc: { failedSinceStart: 0 }, ingest: { p95Ms: 33.6 },
+    media: {
+      state: 'enabled', bytesStored: 443 * 1024 ** 2,
+      deletedSinceStart: { orphans: 0 }, sweepFailures: 0, upload: { samples: 4, p95Ms: 80.2 },
+    },
+  }
+  const fleet = await open(page, 'agents', f => { f.refuse[key] = { status: 200, json: base } })
+  const journal = page.getByRole('region', { name: 'Comms journal' })
+  const refresh = journal.getByRole('button', { name: 'Refresh comms journal' })
+  const metrics = journal.locator('.journal-panel-metrics')
+  const diagnostics = journal.locator('.journal-panel-diagnostics')
+  await expect(journal.getByText('Healthy', { exact: true })).toBeVisible()
+  await expect(metrics).toContainText('Messages27,293')
+  await expect(metrics).toContainText('Media stored443.0 MiB')
+  await expect(metrics.getByText('443.0 MiB')).toHaveAttribute('title', '464,519,168 bytes')
+  await expect(metrics).toContainText('Observers1')
+  await expect(metrics).toContainText('Ingest p9534 ms')
+  await expect(metrics).toContainText('upload p95 80 ms')
+  await expect(diagnostics).toContainText('schema 7')
+  await expect(diagnostics.locator('.journal-panel-warn')).toHaveCount(0)
+  await page.setViewportSize({ width: 360, height: 800 })
+  await expect.poll(() => metrics.evaluate(grid => getComputedStyle(grid).gridTemplateColumns.split(' ').length)).toBe(2)
+
+  fleet.refuse[key] = { status: 200, json: { ...base, media: { ...base.media, sweepFailures: 1 } } }
+  await refresh.click()
+  await expect(journal.getByText('Attention', { exact: true })).toBeVisible()
+  await expect(diagnostics.locator('.journal-panel-warn')).toHaveText(['sweep failures 1'])
+
+  fleet.refuse[key] = { status: 200, json: {
+    ...base, media: null, rejectedSinceStart: { invalid: 1234 }, gc: { failedSinceStart: 2 }, ingest: { p95Ms: null },
+  } }
+  await refresh.click()
+  await expect(diagnostics.locator('.journal-panel-warn')).toHaveText(['1,234 rejected', 'gc failures 2'])
+  await expect(metrics).toContainText('Media storedOff')
+  await expect(metrics).toContainText('Ingest p95n/a')
+
+  fleet.refuse[key] = { status: 200, json: { status: 'disabled' } }
+  await refresh.click()
+  await expect(journal.getByText('Disabled', { exact: true })).toBeVisible()
+  await expect(metrics).toHaveCount(0)
+  await expect(journal).toContainText('Comms journal not enabled')
+
+  fleet.refuse[key] = { status: 503, json: {} }
+  await refresh.click()
+  await expect(journal.getByText('Unavailable', { exact: true })).toBeVisible()
+  await expect(metrics).toHaveCount(0)
+  await expect(journal).toContainText('unavailable: Http503')
+})

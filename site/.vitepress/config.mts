@@ -164,7 +164,7 @@ export default defineConfig({
 
     // Shown on pages without a sidebar (Privacy, Support); the home page has its own footer.
     footer: {
-      message: '<a href="/support.html">Support</a> · <a href="/privacy.html">Privacy</a>',
+      message: '<a href="/support.html">Support</a> · <a href="/privacy.html">Privacy</a> · Built by <a class="ph-built-by-link" href="https://anvarlab.com" target="_blank" rel="noopener noreferrer"><img class="ph-built-by-icon" src="/media/anvarlab-mark.svg" width="14" height="14" alt=""> anvarlab.com</a>',
     },
 
     editLink: {

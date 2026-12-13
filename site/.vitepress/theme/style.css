@@ -128,3 +128,18 @@ html.dark .ph-logo-light,
 html.dark .ph-theme-light {
   display: none;
 }
+
+/* Attribution links share the badge treatment in both footers. */
+.ph-built-by-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  vertical-align: middle;
+}
+
+.ph-built-by-icon {
+  flex: none;
+  border-radius: 22%;
+  outline: 1px solid var(--vp-c-divider);
+  outline-offset: -1px;
+}

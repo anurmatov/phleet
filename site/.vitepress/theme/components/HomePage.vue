@@ -301,6 +301,13 @@ phleet up</code></pre>
             height="24"
           />
           <p class="ph-footer-copy">Open-source multi-agent AI platform. Docs built directly from <code>anurmatov/phleet</code>.</p>
+          <p class="ph-footer-attribution">
+            Built by
+            <a class="ph-built-by-link" href="https://anvarlab.com" target="_blank" rel="noopener noreferrer">
+              <img class="ph-built-by-icon" :src="withBase('/media/anvarlab-mark.svg')" width="16" height="16" alt="" />
+              anvarlab.com
+            </a>
+          </p>
         </div>
 
         <nav class="ph-footer-links" aria-label="Footer navigation">
@@ -871,7 +878,7 @@ phleet up</code></pre>
   gap: 24px;
 }
 
-.ph-footer-brand img {
+.ph-footer-brand > img {
   height: 24px;
   width: auto;
   margin-bottom: 10px;
@@ -880,6 +887,12 @@ phleet up</code></pre>
 .ph-footer-copy {
   margin: 0;
   font-size: 13px;
+  color: var(--ph-text-3);
+}
+
+.ph-footer-attribution {
+  margin: 6px 0 0;
+  font-size: 12px;
   color: var(--ph-text-3);
 }
 

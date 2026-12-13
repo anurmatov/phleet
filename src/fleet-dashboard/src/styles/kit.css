@@ -1191,3 +1191,14 @@ input[type='file']::file-selector-button {
 .provider-health-banner { margin: 0 0 12px; }
 .cred-provider-command { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .cred-provider-command code { padding: 2px 6px; border-radius: var(--r-xs); background: var(--surface-3); font-size: var(--fs-xs); }
+
+.model-usage-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.model-usage-strip .pill { display: inline-block; line-height: 22px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

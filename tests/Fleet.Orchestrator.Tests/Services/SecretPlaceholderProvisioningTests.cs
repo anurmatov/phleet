@@ -281,7 +281,7 @@ public class SecretPlaceholderProvisioningTests
         Assert.Empty(harness.CreateBodies);
     }
 
-    // The same spellings scripts/lib/comms-profiles.sh (fleet_secrets_enabled) accepts and refuses:
+    // The same spellings the Phleet CLI profile resolver accepts and refuses:
     // setup and upgrade start the forwarder for exactly the values the orchestrator enables it for.
     [Theory]
     [InlineData("true")]

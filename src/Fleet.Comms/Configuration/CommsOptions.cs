@@ -425,9 +425,8 @@ public sealed class JournalOptions
     /// <see cref="MaxExcludedChatIds"/> distinct ids.
     /// </summary>
     /// <remarks>
-    /// <c>0</c> names no chat — the classifier refuses chat id 0 on its own (rule 1) — and it is what
-    /// <c>setup.sh</c> writes for <c>FLEET_GROUP_CHAT_ID</c> when no group is configured. Refusing it
-    /// would stop every Comms listener on a default install that turned the journal on.
+    /// <c>0</c> names no chat (the classifier refuses it) and is the legacy “no group” value
+    /// for <c>FLEET_GROUP_CHAT_ID</c>. Older installs can still have it in their saved configuration.
     /// </remarks>
     /// <exception cref="FormatException">The message names the element's position.</exception>
     public static IReadOnlySet<long> ParseExcludedChatIds(string? value)

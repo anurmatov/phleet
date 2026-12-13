@@ -46,7 +46,7 @@ public sealed class ConversationOperatorCommandTests(MySqlFixture fixture) : IDi
     /// <remarks>
     /// The exit code is half the assertion. A re-run that reported "already up to date" and exited
     /// non-zero would fail every idempotent deploy script that runs migrations before starting the
-    /// service — which is the shape <c>upgrade.sh</c> has.
+    /// service, including <c>phleet upgrade</c>.
     /// </remarks>
     [Fact]
     public async Task Migrate_is_idempotent_and_reports_the_version()

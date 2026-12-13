@@ -158,7 +158,7 @@ services:
       - fleet-temporal-net
 
   # ── Share store (agent file sharing, send_message files) ────────────────────
-  # One of two, recorded once in FLEET_SHARE_STORE by setup.sh/upgrade.sh (#399): `minio` where the
+  # One of two, recorded once by Phleet in FLEET_SHARE_STORE (#399): `minio` where the
   # MinIO volume already holds data, `seaweedfs` on a fresh install. Both answer at fleet-minio:9000
   # with the MINIO_* keys, so agents and fleet-telegram do not see which one runs.
 
@@ -398,17 +398,12 @@ services:
     image: ghcr.io/anurmatov/phleet-temporal-bridge:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-temporal-bridge
     volumes:
-      # Claude credentials — copied by setup.sh from ~/.claude/.credentials.json
-      # (or from the macOS keychain "Claude Code-credentials" entry).
+      # `phleet auth claude` writes Claude credentials (use --from-host to import existing login).
+      # The CLI creates placeholder files at initialization for providers not in use.
       - ${FLEET_BASE_DIR}/.claude-credentials.json:/root/.claude/.credentials.json
-      # Codex credentials — copied by setup.sh from ~/.codex/auth.json.
-      # If you're not using codex, create an empty placeholder file:
-      #   touch ${FLEET_BASE_DIR}/.codex-credentials.json
+      # `phleet auth codex` writes Codex credentials.
       - ${FLEET_BASE_DIR}/.codex-credentials.json:/root/.codex/auth.json
-      # Gemini (Antigravity CLI) subscription OAuth token — copied by setup.sh from
-      # ~/.gemini/antigravity-cli/antigravity-oauth-token. If you're not using gemini, create an
-      # empty placeholder file:
-      #   touch ${FLEET_BASE_DIR}/.gemini-credentials.json
+      # `phleet auth gemini` writes Antigravity subscription credentials.
       - ${FLEET_BASE_DIR}/.gemini-credentials.json:/root/.gemini-host/antigravity-oauth-token
       # The bridge's state directory: #488's record of workflow failures not yet delivered (notifier
       # on) and the delegations waiting for their agent (durable delegation on).
@@ -555,7 +550,7 @@ services:
       - fleet-net
       - fleet-temporal-net
 
-  # Secret placeholders, only with `--profile secrets` (setup.sh and upgrade.sh add the profile when
+  # Secret placeholders, only with `--profile secrets` (the CLI adds the profile when
   # FLEET_SECRETS_ENABLED=true). An agent that holds a bound secret reaches this service at its fixed
   # address on the internal fleet-secrets-net; the service reaches the bound hosts through fleet-net.
   # No host port, ever.
@@ -586,15 +581,11 @@ services:
       fleet-secrets-net:
         ipv4_address: ${FLEET_SECRETS_ADDRESS:-10.213.96.2}
 
-  # ── Fleet.Comms — first-party client API (OPT-IN) ──────────────────────────
+  # ── Fleet.Comms — Web Chat and the first-party client API ─────────────────
   #
-  # Auth and session only: device enrollment, token mint, self-revocation and session discovery.
-  # There is no chat, no WebSocket, no conversation history and no push. An enrolled device holds
-  # a valid token and has nothing to talk to yet.
-  #
-  # Behind a `comms` profile, so it does not start unless you ask for it. Most phleet installs run
-  # Telegram agents and want no public client API; shipping an auth boundary to them by default is
-  # the wrong direction for a security decision.
+  # The `comms` profile is on by default on fresh `phleet init` installs. Change
+  # it with `phleet enable comms` or `phleet disable comms`, then `phleet up`.
+  # The orchestrator owns sign-in; Comms serves the conversation API and stream.
   #
   # The published port defaults to LOOPBACK, unlike temporal-ui or fleet-memory. Those are
   # developer surfaces; this one takes credentials. A host reverse proxy terminates TLS and reaches

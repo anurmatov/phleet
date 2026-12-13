@@ -74,13 +74,9 @@ internal sealed class ProvisioningPolicy(IConfiguration config, JournalTokenServ
             //
             //    The gate is the ENDPOINT ALONE, which is the same key the compose file uses to
             //    enable media (`Comms__Media__Endpoint=${FLEET_COMMS_MEDIA_ENDPOINT:-}`) and the
-            //    same key `upgrade.sh` uses to decide whether to start the `comms-media` profile.
-            //    There is therefore exactly one switch, and no second condition that can be unset
-            //    while the bucket is running. An earlier version of this also required
-            //    `FLEET_COMMS_MEDIA_BUCKET`, which `setup.sh` never writes — compose defaults it to
-            //    `comms-journal` — so a fresh install that said yes to media provisioned every
-            //    agent with the flag OFF. That is the bug this line exists to avoid, not a
-            //    theoretical one.
+            //    key the Phleet CLI uses to resolve the media profile when Comms is enabled.
+            //    Don't also require `FLEET_COMMS_MEDIA_BUCKET`: Compose supplies a default when
+            //    older deployments record only the endpoint.
             //
             //    The bucket name and the scoped credential pair are deliberately NOT part of the
             //    gate: an agent must not read a secret to decide a boolean, and a half-provisioned
@@ -100,9 +96,8 @@ internal sealed class ProvisioningPolicy(IConfiguration config, JournalTokenServ
     /// Read from the provisioning env file the same way <c>DescribeCodexServerUrlFault</c> reads the
     /// Codex URL — these values are deployment-scoped, and the orchestrator's own process environment
     /// is not where the Comms media settings live. <c>EnvFile.Read</c> keeps <c>KEY=</c> as an empty
-    /// value and skips a commented <c>#KEY=…</c>, so both "declined media" (<c>setup.sh</c> writes a
-    /// blank endpoint) and "never asked" (the line is commented out in <c>.env.example</c>) read as
-    /// off.
+    /// value and skips a commented <c>#KEY=…</c>. Both a blank endpoint (written by
+    /// <c>phleet disable comms-media</c>) and an unset endpoint read as off.
     /// </para>
     /// <para>
     /// The endpoint alone, with no <c>FLEET_COMMS_MEDIA_BUCKET</c> condition: see the caller for why

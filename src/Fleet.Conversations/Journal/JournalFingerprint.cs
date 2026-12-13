@@ -88,7 +88,7 @@ public static class JournalFingerprint
             //    The fingerprint identifies the MESSAGE. Two observers of one Telegram message saw
             //    the same message, so they must fingerprint it identically — but whether any one of
             //    them ARCHIVED the photo is a per-agent fact, and it differs for ordinary reasons:
-            //    `upgrade.sh` reprovisions agents one at a time so two of them run different media
+            //    agents can be reprovisioned one at a time and run different media
             //    policies for a while, one download failed, one size cap is lower, one saw the file
             //    id after it expired.
             //

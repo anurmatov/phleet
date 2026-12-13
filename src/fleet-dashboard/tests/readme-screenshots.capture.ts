@@ -26,7 +26,7 @@ const agents = [
   agent({ agentName: 'cto', role: 'co-cto', effectiveStatus: 'busy', reportedStatus: 'busy', containerName: 'fleet-cto',
     currentTask: `Reviewing the design for ${REPO}#42: rate limits for the public API`, currentTaskId: 't-1',
     queuedCount: 1, queuedMessages: [{ preview: 'Workflow callback: consensus review finished', source: 'temporal', queuedAt: minutesAgo(1) }] }),
-  agent({ agentName: 'builder', role: 'developer', model: 'gpt-5.5-codex', effectiveStatus: 'busy', reportedStatus: 'busy',
+  agent({ agentName: 'builder', role: 'developer', model: 'gpt-5.5', effectiveStatus: 'busy', reportedStatus: 'busy',
     containerName: 'fleet-builder', currentTask: `Implementing PR #57 in ${REPO}: paginate the orders endpoint`, currentTaskId: 't-2' }),
   agent({ agentName: 'reviewer', role: 'reviewer', model: 'claude-sonnet-5-5', containerName: 'fleet-reviewer' }),
   agent({ agentName: 'ops', role: 'ops', model: 'claude-haiku-5-5', containerName: 'fleet-ops' }),
@@ -67,7 +67,7 @@ function usage(metric: string) {
     group('cto', 'claude', 'claude-opus-5-5', 2_400_000, 86_000, 18),
     group('reviewer', 'claude', 'claude-sonnet-5-5', 1_100_000, 41_000, 9),
     group('ops', 'claude', 'claude-haiku-5-5', 310_000, 12_000, 6),
-    group('builder', 'codex', 'gpt-5.5-codex', 3_200_000, 120_000, 14),
+    group('builder', 'codex', 'gpt-5.5', 3_200_000, 120_000, 14),
   ]
   return { from: minutesAgo(1440), to: minutesAgo(0), metric, bucket_seconds: 3600,
     matched_groups: groups.length, groups_shown: groups.length, truncated: false, groups }

@@ -13,7 +13,8 @@ export default defineConfig({
   outputDir: './test-results/readme-capture',
   use: { baseURL: 'http://127.0.0.1:5183', browserName: 'chromium', colorScheme: 'dark', deviceScaleFactor: 2 },
   webServer: [
-    { command: 'npm run dev -- --host 127.0.0.1 --port 5183 --strictPort', url: 'http://127.0.0.1:5183',
-      env: { VITE_TEMPORAL_UI_URL: '' }, reuseExistingServer: false },
+    // The production build, as visitors see it, not the dev server.
+    { command: 'npm run build && npm run preview -- --host 127.0.0.1 --port 5183 --strictPort', url: 'http://127.0.0.1:5183',
+      env: { VITE_TEMPORAL_UI_URL: '' }, reuseExistingServer: false, timeout: 180_000 },
   ],
 })

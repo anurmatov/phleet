@@ -80,7 +80,11 @@ The full walk-through, including optional profiles, Telegram setup, and upgrades
 ## How it works
 
 <p align="center">
-  <img src=".github/assets/phleet-architecture.svg" alt="Phleet architecture: agents in containers connected by RabbitMQ, calling tools through MCP, with workflows running in Temporal" width="900">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/phleet-architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/phleet-architecture-light.svg">
+    <img src=".github/assets/phleet-architecture-light.svg" alt="Phleet architecture: clients, edge control plane, RabbitMQ message bus, multi-provider agent containers, signed MCP tools, and isolated Temporal, Qdrant, and secret-proxy networks" width="960">
+  </picture>
 </p>
 
 1. The orchestrator seeds default roles and workflow definitions into MySQL on first start, and the 3-step Setup Wizard launches your first Co-CTO agent.

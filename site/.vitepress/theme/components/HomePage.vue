@@ -208,8 +208,15 @@ const flowSteps = [
 
         <div class="ph-diagram-frame">
           <img
-            :src="withBase('/media/phleet-architecture.svg')"
-            alt="Phleet architecture diagram: agents in Docker containers connected via RabbitMQ, calling tools through MCP, with workflows running in Temporal"
+            class="ph-theme-dark"
+            :src="withBase('/media/phleet-architecture-dark.svg')"
+            alt="Phleet architecture diagram: clients, edge control plane, RabbitMQ message bus, multi-provider agent containers, signed MCP tools, and isolated Temporal, Qdrant, and secret-proxy networks"
+            loading="lazy"
+          />
+          <img
+            class="ph-theme-light"
+            :src="withBase('/media/phleet-architecture-light.svg')"
+            alt="Phleet architecture diagram: clients, edge control plane, RabbitMQ message bus, multi-provider agent containers, signed MCP tools, and isolated Temporal, Qdrant, and secret-proxy networks"
             loading="lazy"
           />
         </div>
@@ -740,15 +747,12 @@ phleet up</code></pre>
 }
 
 .ph-diagram-frame {
-  padding: 20px;
   border-radius: 14px;
-  border: 1px solid var(--ph-border-strong);
-  background: #ffffff;
+  overflow: hidden;
   box-shadow: var(--ph-shadow-2);
 }
 
 .ph-diagram-frame img {
-  display: block;
   width: 100%;
   height: auto;
 }

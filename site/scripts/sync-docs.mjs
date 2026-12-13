@@ -137,7 +137,7 @@ export function transformMarkdown(content, sourceRelPath, publishedRepoPaths, re
         let s = seg.replace(/(\]\()([^)\s]+)([^)]*\))/g, (_, prefix, target, suffix) => {
           return `${prefix}${rewriteLinkTarget(target, sourceRelPath, publishedRepoPaths, repoRoot)}${suffix}`
         })
-        s = s.replace(/(<(?:img|a|source)\b[^>]*?\b(?:src|href)=["'])([^"']+)(["'])/gi, (_, prefix, target, suffix) => {
+        s = s.replace(/(<(?:img|a|source)\b[^>]*?\b(?:src|href|srcset)=["'])([^"']+)(["'])/gi, (_, prefix, target, suffix) => {
           return `${prefix}${rewriteLinkTarget(target, sourceRelPath, publishedRepoPaths, repoRoot)}${suffix}`
         })
         return s
@@ -147,7 +147,34 @@ export function transformMarkdown(content, sourceRelPath, publishedRepoPaths, re
     out.push(escapeVueHazardsInLine(rewritten))
   }
 
-  return out.join('\n')
+  return rewriteThemePicturesOutsideFences(out.join('\n'))
+}
+
+/**
+ * Converts GitHub theme-aware `<picture>` blocks (dark + light `prefers-color-scheme` sources)
+ * into dual `<img>` elements controlled by VitePress's `.dark` class so the navbar theme toggle
+ * switches architectural diagrams immediately on phleet.org.
+ */
+function rewriteThemePicturesOutsideFences(markdown) {
+  const parts = markdown.split(/(^[ \t]*(?:`{3,}|~{3,})[\s\S]*?^[ \t]*(?:`{3,}|~{3,})[ \t]*$)/gm)
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part
+      return part.replace(/<picture>\s*([\s\S]*?)\s*<\/picture>/gi, (full, inner) => {
+        const darkMatch = /<source\b[^>]*prefers-color-scheme:\s*dark[^>]*\bsrcset=["']([^"']+)["'][^>]*>/i.exec(inner)
+        const lightMatch = /<source\b[^>]*prefers-color-scheme:\s*light[^>]*\bsrcset=["']([^"']+)["'][^>]*>/i.exec(inner)
+        const imgMatch = /<img\b([^>]*)>/i.exec(inner)
+        if (!darkMatch || !lightMatch || !imgMatch) return full
+        const altMatch = /\balt=(["'][^"']*["'])/i.exec(imgMatch[1])
+        const widthMatch = /\bwidth=(["'][^"']*["'])/i.exec(imgMatch[1])
+        const attrs = [altMatch ? `alt=${altMatch[1]}` : '', widthMatch ? `width=${widthMatch[1]}` : '']
+          .filter(Boolean)
+          .join(' ')
+        const extra = attrs ? ` ${attrs}` : ''
+        return `<img class="ph-theme-dark" src="${darkMatch[1]}"${extra}>\n  <img class="ph-theme-light" src="${lightMatch[1]}"${extra}>`
+      })
+    })
+    .join('')
 }
 
 export function collectPublishedDocs(repoRoot = REPO_ROOT) {

@@ -44,4 +44,4 @@ Project contexts (`Project Contexts` view) give agents shared background for a r
 
 ## Agent-managed schedules
 
-Agents granted `temporal_create_schedule` can schedule recurring `FireAndForgetTaskWorkflow` or `TaskDelegationWorkflow` runs targeting themselves under the scoped `agent:<agent>:<schedule_id>` namespace. Operators can inspect, pause, trigger, or delete all schedules in the dashboard's **Schedules** view (and grant cross-agent schedule management via `manageAllSchedules` in [Configuration](configuration.md#agent-managed-schedules-670)).
+Agents granted `temporal_create_schedule` can schedule recurring `FireAndForgetTaskWorkflow` or `TaskDelegationWorkflow` runs targeting themselves under the scoped `agent:<agent>:<schedule_id>` namespace. Agents granted `temporal_schedule_once` can start one such run once after a delay (1 s to 365 days), under the same rules and id space, with no schedule to delete afterwards. Operators can inspect, pause, trigger, or delete all schedules in the dashboard's **Schedules** view (and grant cross-agent schedule management via `manageAllSchedules` in [Configuration](configuration.md#agent-managed-schedules-670)).

@@ -23,6 +23,7 @@ public sealed class TelegramPollerTests
     internal sealed class ScriptedBot : ITelegramBotClient
     {
         public Func<object, Task<object?>> Answer { get; set; } = _ => Task.FromResult<object?>(Array.Empty<Update>());
+        public Func<CancellationToken, Task> Download { get; set; } = _ => Task.CompletedTask;
         public List<int> PolledOffsets { get; } = [];
         public List<object> Requests { get; } = [];
 
@@ -45,8 +46,8 @@ public sealed class TelegramPollerTests
         public Task<TResponse> MakeRequest<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default) => SendRequest(request, cancellationToken);
         public Task<TResponse> MakeRequestAsync<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default) => SendRequest(request, cancellationToken);
         public Task<bool> TestApi(CancellationToken cancellationToken = default) => Task.FromResult(true);
-        public Task DownloadFile(string filePath, Stream destination, CancellationToken cancellationToken = default) => Task.CompletedTask;
-        public Task DownloadFile(TGFile file, Stream destination, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task DownloadFile(string filePath, Stream destination, CancellationToken cancellationToken = default) => Download(cancellationToken);
+        public Task DownloadFile(TGFile file, Stream destination, CancellationToken cancellationToken = default) => Download(cancellationToken);
     }
 
     private sealed class ManualTime : TimeProvider
@@ -92,7 +93,7 @@ public sealed class TelegramPollerTests
         };
         Task<object?> Stop() { stop.Cancel(); throw new OperationCanceledException(stop.Token); }
 
-        var poller = new TelegramPoller(() => { clients++; return bot; }, u => { handled.Add(u.Id); return Task.CompletedTask; }, NullLogger.Instance)
+        var poller = new TelegramPoller(() => { clients++; return bot; }, (u, _) => { handled.Add(u.Id); return Task.CompletedTask; }, NullLogger.Instance)
         {
             Delay = (d, _) => { delays.Add(d); return Task.CompletedTask; },
         };
@@ -121,7 +122,7 @@ public sealed class TelegramPollerTests
             return Task.FromResult<object?>(Array.Empty<Update>());
         };
 
-        var poller = new TelegramPoller(() => bot, _ => Task.CompletedTask, NullLogger.Instance)
+        var poller = new TelegramPoller(() => bot, (_, _) => Task.CompletedTask, NullLogger.Instance)
         {
             Delay = (d, _) => { delays.Add((int)d.TotalSeconds); return Task.CompletedTask; },
             Time = time,
@@ -152,7 +153,7 @@ public sealed class TelegramPollerTests
         };
         Task<object?> Cancel() { stop.Cancel(); throw new OperationCanceledException(stop.Token); }
 
-        var poller = new TelegramPoller(() => bot, u =>
+        var poller = new TelegramPoller(() => bot, (u, _) =>
         {
             handled.Add(u.Id);
             return u.Id == 5 ? throw new InvalidOperationException("synthetic") : Task.CompletedTask;
@@ -171,7 +172,7 @@ public sealed class TelegramPollerTests
         {
             var bot = new ScriptedBot();
             bot.Answer = async _ => { await Task.Delay(Timeout.Infinite, stop.Token); return null; };
-            var run = new TelegramPoller(() => bot, _ => Task.CompletedTask, NullLogger.Instance).RunAsync(stop.Token);
+            var run = new TelegramPoller(() => bot, (_, _) => Task.CompletedTask, NullLogger.Instance).RunAsync(stop.Token);
             stop.CancelAfter(50);
             await run.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Single(bot.PolledOffsets);
@@ -180,7 +181,7 @@ public sealed class TelegramPollerTests
         using (var stop = new CancellationTokenSource())
         {
             var bot = new ScriptedBot { Answer = _ => throw TimedOut() };
-            var run = new TelegramPoller(() => bot, _ => Task.CompletedTask, NullLogger.Instance)
+            var run = new TelegramPoller(() => bot, (_, _) => Task.CompletedTask, NullLogger.Instance)
             {
                 Delay = (_, ct) => Task.Delay(Timeout.Infinite, ct),
             }.RunAsync(stop.Token);
@@ -190,11 +191,10 @@ public sealed class TelegramPollerTests
         }
     }
 
-    [Fact]
-    public async Task AFailedCommandMenu_DoesNotStopPolling()
+    private static AgentTransport Transport()
     {
         var agentOpts = Options.Create(new AgentOptions { Name = "fleet-agent1", Role = "generic-role", WorkDir = "/tmp/fleet-test", ShortName = "agent1" });
-        var telegramOpts = Options.Create(new TelegramOptions { AllowedUserIds = [7] });
+        var telegramOpts = Options.Create(new TelegramOptions { AllowedUserIds = [7], PersistAttachments = false });
         var rabbitOpts = Options.Create(new RabbitMqOptions());
         var executor = Substitute.For<IAgentExecutor>();
         var httpFact = Substitute.For<IHttpClientFactory>();
@@ -205,23 +205,51 @@ public sealed class TelegramPollerTests
         var groupBhvr = new GroupBehavior(agentOpts, telegramOpts, allowlist, executor, relay, taskMgr, cmdDisp,
             new PromptAssembler(executor), NullLogger<GroupBehavior>.Instance);
         var router = new MessageRouter(agentOpts, telegramOpts, allowlist, taskMgr, groupBhvr, relay, cmdDisp, NullLogger<MessageRouter>.Instance);
-        var transport = new AgentTransport(agentOpts, telegramOpts, allowlist, relay, taskMgr, groupBhvr, router, cmdDisp,
+        return new AgentTransport(agentOpts, telegramOpts, allowlist, relay, taskMgr, groupBhvr, router, cmdDisp,
             new VoiceTranscriptionService(httpFact, Options.Create(new WhisperOptions()), NullLogger<VoiceTranscriptionService>.Instance),
             new TtsService(httpFact, Options.Create(new TtsOptions()), NullLogger<TtsService>.Instance),
             Substitute.For<IFleetConnectionState>(), NullLogger<AgentTransport>.Instance, new MessageSinkHolder());
+    }
 
-        var polled = new TaskCompletionSource();
-        var bot = new ScriptedBot
+    /// <summary>Telegram as the transport meets it: startup calls, then <paramref name="poll"/> for each getUpdates.</summary>
+    private static ScriptedBot TelegramWith(Func<int, Update[]> poll, Func<SetMyCommandsRequest, Task<object?>>? setCommands = null)
+    {
+        var polls = 0;
+        var bot = new ScriptedBot();
+        bot.Answer = async request => request switch
         {
-            Answer = request => request switch
-            {
-                GetMeRequest => Task.FromResult<object?>(new User { Id = 1, IsBot = true, FirstName = "agent1", Username = "agent1_bot" }),
-                SetMyCommandsRequest => throw TimedOut(),
-                GetUpdatesRequest => Polled(),
-                _ => Task.FromResult<object?>(null),
-            },
+            GetMeRequest => new User { Id = 1, IsBot = true, FirstName = "agent1", Username = "agent1_bot" },
+            SetMyCommandsRequest commands => setCommands is null ? true : await setCommands(commands),
+            GetUpdatesRequest => await Polled(Interlocked.Increment(ref polls)),
+            GetFileRequest file => new TGFile { FileId = file.FileId, FileUniqueId = "u", FilePath = "photos/p.jpg" },
+            SendMessageRequest send => new Message { Id = 99, Chat = new Chat { Id = send.ChatId.Identifier ?? 0 } },
+            _ => true,
         };
-        Task<object?> Polled() { polled.TrySetResult(); return Task.FromResult<object?>(Array.Empty<Update>()); }
+        async Task<object?> Polled(int n)
+        {
+            var updates = poll(n);
+            if (updates.Length == 0) await Task.Delay(20); // as a long poll with nothing to say would
+            return updates;
+        }
+        return bot;
+    }
+
+    private static Message FromOwner(int id, string? text = null, bool photo = false) => new()
+    {
+        Id = id,
+        Date = DateTime.UtcNow,
+        Chat = new Chat { Id = 7, Type = ChatType.Private },
+        From = new User { Id = 7, FirstName = "owner", Username = "owner" },
+        Text = text,
+        Photo = photo ? [new PhotoSize { FileId = "p", FileUniqueId = "pu", FileSize = 10, Width = 1, Height = 1 }] : null,
+    };
+
+    [Fact]
+    public async Task AFailedCommandMenu_DoesNotStopPolling()
+    {
+        var transport = Transport();
+        var polled = new TaskCompletionSource();
+        var bot = TelegramWith(_ => { polled.TrySetResult(); return []; }, _ => throw TimedOut());
         transport.BotForTesting = bot;
         transport.PollingDelayForTesting = (_, _) => Task.CompletedTask;
 
@@ -230,5 +258,67 @@ public sealed class TelegramPollerTests
         await transport.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Contains(bot.Requests, r => r is SetMyCommandsRequest);
+    }
+
+    [Fact]
+    public async Task APhotoWhoseBodyStalls_TimesOut_AndPollingGoesOnToTheNextUpdate()
+    {
+        var transport = Transport();
+        transport.DownloadTimeoutForTesting = TimeSpan.FromMilliseconds(200);
+        var routed = new List<IncomingMessage>();
+        var after = new TaskCompletionSource();
+        transport.RouterHookForTesting = message =>
+        {
+            lock (routed) routed.Add(message);
+            if (message.Text == "after") after.TrySetResult();
+            return Task.CompletedTask;
+        };
+        var bot = TelegramWith(n => n switch
+        {
+            1 => [new Update { Id = 1, Message = FromOwner(1, photo: true) }],
+            2 => [new Update { Id = 2, Message = FromOwner(2, "after") }],
+            _ => [],
+        });
+        // Headers came; the body never does, and only the token ends the read.
+        bot.Download = ct => Task.Delay(Timeout.Infinite, ct);
+        transport.BotForTesting = bot;
+
+        await transport.StartAsync(CancellationToken.None);
+        await after.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await transport.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, routed.Count);
+        Assert.False(routed[0].HasImage, "the stalled photo is skipped, and its message still arrives");
+        Assert.Contains(bot.Requests, r => r is SendMessageRequest { Text: "(Image #1 download failed, skipped.)" });
+    }
+
+    [Fact]
+    public async Task Shutdown_CancelsADownloadInProgress_AtOnce()
+    {
+        var transport = Transport();
+        transport.DownloadTimeoutForTesting = TimeSpan.FromMinutes(10);
+        var routed = 0;
+        transport.RouterHookForTesting = _ => { Interlocked.Increment(ref routed); return Task.CompletedTask; };
+        var started = new TaskCompletionSource();
+        var cancelled = new TaskCompletionSource();
+        var bot = TelegramWith(n => n == 1 ? [new Update { Id = 1, Message = FromOwner(1, photo: true) }] : []);
+        bot.Download = async ct =>
+        {
+            started.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            catch (OperationCanceledException) { cancelled.TrySetResult(); throw; }
+        };
+        transport.BotForTesting = bot;
+
+        await transport.StartAsync(CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        await transport.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(cancelled.Task.IsCompleted);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(3), $"shutdown took {clock.Elapsed}");
+        // Stopping is not a failed download: no retry, no "skipped" message, nothing routed.
+        Assert.DoesNotContain(bot.Requests, r => r is SendMessageRequest);
+        Assert.Equal(0, routed);
     }
 }

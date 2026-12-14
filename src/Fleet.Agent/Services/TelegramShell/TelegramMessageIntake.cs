@@ -40,7 +40,23 @@ internal sealed class TelegramMessageIntake(
     private ITelegramBotClient? Bot => shell.Bot;
     private string BotUsername => shell.BotUsername;
 
-    internal async Task OnMessage(Message message, UpdateType type)
+    /// <summary>
+    /// The longest one Telegram file download may take (#767). Telegram.Bot reads the body after the
+    /// headers with only the caller's token, outside the HTTP timeout, so without this a stalled body
+    /// would hold the poller, which handles one update at a time, and shutdown with it.
+    /// </summary>
+    internal TimeSpan DownloadTimeout { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>A token for one download: <see cref="DownloadTimeout"/>, or <paramref name="ct"/> first.</summary>
+    private CancellationTokenSource DownloadDeadline(CancellationToken ct)
+    {
+        var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(DownloadTimeout);
+        return deadline;
+    }
+
+    /// <param name="ct">The poller's stopping token: a download in progress ends when it is cancelled.</param>
+    internal async Task OnMessage(Message message, UpdateType type, CancellationToken ct = default)
     {
         if (type != UpdateType.Message) return;
 
@@ -124,7 +140,7 @@ internal sealed class TelegramMessageIntake(
         if (isAuthorized && isPhoto)
         {
             var largest = message.Photo!.OrderByDescending(p => p.FileSize ?? 0).First();
-            downloadedImage = await DownloadPhotoAsync(largest, chatId, message.MessageId, photoIndex: 1);
+            downloadedImage = await DownloadPhotoAsync(largest, chatId, message.MessageId, photoIndex: 1, ct);
         }
 
         // Download any file-backed media through the shared attachment pipeline. A null
@@ -132,7 +148,11 @@ internal sealed class TelegramMessageIntake(
         // message still reaches the agent with its caption or placeholder below.
         MediaDownloadResult? downloadedMedia = null;
         if (isAuthorized && media is not null)
-            downloadedMedia = await shell.DownloadHelper.DownloadMediaAsync(media, chatId, message.MessageId, index: 1);
+        {
+            using var deadline = DownloadDeadline(ct);
+            downloadedMedia = await shell.DownloadHelper.DownloadMediaAsync(media, chatId, message.MessageId, index: 1, deadline.Token);
+            ct.ThrowIfCancellationRequested();
+        }
 
         var downloadedDocument = downloadedMedia?.Document;
 
@@ -157,7 +177,8 @@ internal sealed class TelegramMessageIntake(
                 if (audioBytes is null && !_telegramConfig.PersistAttachments)
                 {
                     using var ms = new System.IO.MemoryStream();
-                    await Bot!.GetInfoAndDownloadFile(media!.FileId, ms);
+                    using var deadline = DownloadDeadline(ct);
+                    await Bot!.GetInfoAndDownloadFile(media!.FileId, ms, deadline.Token);
                     audioBytes = ms.ToArray();
                 }
 
@@ -195,6 +216,11 @@ internal sealed class TelegramMessageIntake(
                     _logger.LogWarning("Transcription returned no text for {Kind} message from {Sender}",
                         media!.Kind, message.From?.Username);
                 }
+            }
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                // Stopping: not a failed transcription.
+                throw new OperationCanceledException(ct);
             }
             catch (Exception ex)
             {
@@ -322,7 +348,8 @@ internal sealed class TelegramMessageIntake(
     /// <c>{AttachmentDir}/{chatId}-{messageId}-{photoIndex}.jpg</c> and the path is stored
     /// on <see cref="MessageImage.FilePath"/> so agent tools can reach the bytes later.
     /// </summary>
-    private async Task<MessageImage?> DownloadPhotoAsync(Telegram.Bot.Types.PhotoSize photo, long chatId, long messageId, int photoIndex)
+    private async Task<MessageImage?> DownloadPhotoAsync(
+        Telegram.Bot.Types.PhotoSize photo, long chatId, long messageId, int photoIndex, CancellationToken ct = default)
     {
         var sizeBytes = (long)(photo.FileSize ?? 0);
         if (sizeBytes > 0 && sizeBytes > _telegramConfig.MaxImageBytes)
@@ -337,9 +364,10 @@ internal sealed class TelegramMessageIntake(
         {
             try
             {
-                if (attempt > 0) await Task.Delay(500);
+                if (attempt > 0) await Task.Delay(500, ct);
                 using var ms = new System.IO.MemoryStream();
-                await Bot!.GetInfoAndDownloadFile(photo.FileId, ms);
+                using (var deadline = DownloadDeadline(ct))
+                    await Bot!.GetInfoAndDownloadFile(photo.FileId, ms, deadline.Token);
                 var bytes = ms.ToArray();
 
                 string? filePath = null;
@@ -366,6 +394,12 @@ internal sealed class TelegramMessageIntake(
                 }
 
                 return new MessageImage(bytes, "image/jpeg") { FilePath = filePath };
+            }
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                // Stopping, not a failed download: no retry and no "skipped" message.
+                // (Telegram.Bot wraps a cancelled body read in a RequestException.)
+                throw new OperationCanceledException(ct);
             }
             catch (Exception ex) when (attempt == 0)
             {

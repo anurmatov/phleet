@@ -1008,7 +1008,10 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     public long GetLastSentMessageId(long chatId) =>
         _lastSentMessageIds.TryGetValue(chatId, out var id) ? id : 0L;
 
-    internal Task OnMessage(Message message, UpdateType type) => _intake.OnMessage(message, type);
+    internal Task OnMessage(Message message, UpdateType type, CancellationToken ct = default) => _intake.OnMessage(message, type, ct);
+
+    /// <summary>Tests shorten the limit on one Telegram file download (#767).</summary>
+    internal TimeSpan DownloadTimeoutForTesting { set => _intake.DownloadTimeout = value; }
 
     // ── conversation journal (#377) ──────────────────────────────────────────
 
@@ -1050,10 +1053,10 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     /// Dispatch wrapper used by <see cref="TelegramBotClientExtensions.StartReceiving"/> to route
     /// each incoming <see cref="Update"/> to the appropriate handler.
     /// </summary>
-    private Task HandleTelegramUpdateAsync(Update update)
+    private Task HandleTelegramUpdateAsync(Update update, CancellationToken ct)
     {
         if (update.Type == UpdateType.Message && update.Message is { } msg)
-            return OnMessage(msg, UpdateType.Message);
+            return OnMessage(msg, UpdateType.Message, ct);
         return OnUpdate(update);
     }
 

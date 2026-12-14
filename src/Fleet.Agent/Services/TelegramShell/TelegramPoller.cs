@@ -28,7 +28,7 @@ namespace Fleet.Agent.Services.TelegramShell;
 /// </para>
 /// </remarks>
 internal sealed class TelegramPoller(
-    Func<ITelegramBotClient> createClient, Func<Update, Task> handleUpdate, ILogger logger)
+    Func<ITelegramBotClient> createClient, Func<Update, CancellationToken, Task> handleUpdate, ILogger logger)
 {
     public const int LongPollSeconds = 30;
     public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(50);
@@ -100,7 +100,7 @@ internal sealed class TelegramPoller(
                 request.Offset = update.Id + 1;
                 try
                 {
-                    await handleUpdate(update);
+                    await handleUpdate(update, stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {

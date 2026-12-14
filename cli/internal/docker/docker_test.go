@@ -194,11 +194,11 @@ func TestPublishedLoopbackPort(t *testing.T) {
 	}
 }
 
-func TestDiscoverAgentContainersScopedToInstallation(t *testing.T) {
+func TestDiscoverUninstallTargetsScopedToInstallation(t *testing.T) {
 	t.Run("no containers skips inspect", func(t *testing.T) {
 		r := &fakeRunner{outputs: map[string]string{"ps -a -q": ""}}
 		c := &Client{Runner: r}
-		agents, err := c.DiscoverAgentContainers("/home/user/.phleet", "")
+		agents, err := c.DiscoverUninstallTargets("fleet", "/home/user/.phleet", "")
 		if err != nil || len(agents) != 0 {
 			t.Fatalf("got (%v, %v), want empty", agents, err)
 		}
@@ -220,7 +220,11 @@ func TestDiscoverAgentContainersScopedToInstallation(t *testing.T) {
 			},
 			{
 				"Name": "/fleet-orchestrator",
-				"Config": {"Labels": {"com.docker.compose.project": "fleet"}},
+				"Config": {"Labels": {
+					"com.docker.compose.project": "fleet",
+					"com.docker.compose.project.working_dir": "/home/user/.phleet",
+					"com.docker.compose.project.config_files": "/home/user/.phleet/docker-compose.yml"
+				}},
 				"Mounts": [
 					{"Type": "bind", "Source": "/home/user/.phleet/workspaces/fleet-orchestrator", "Destination": "/workspace"},
 					{"Type": "bind", "Source": "/home/user/.phleet/workspaces/fleet-orchestrator/.generated/appsettings.json", "Destination": "/app/appsettings.json"}
@@ -269,7 +273,7 @@ func TestDiscoverAgentContainersScopedToInstallation(t *testing.T) {
 			},
 		}
 		c := &Client{Runner: r}
-		agents, err := c.DiscoverAgentContainers("/home/user/.phleet", `C:\Users\dev\.phleet`)
+		agents, err := c.DiscoverUninstallTargets("fleet", "/home/user/.phleet", `C:\Users\dev\.phleet`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,39 +287,108 @@ func TestDiscoverAgentContainersScopedToInstallation(t *testing.T) {
 			t.Fatalf("unexpected second agent: %+v", agents[1])
 		}
 	})
+
+	t.Run("rejects compose project collision from another working directory including foreign orphan", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			inspectJSON string
+			wantErr     string
+		}{
+			{
+				name: "foreign orphan in another working_dir",
+				inspectJSON: `[{
+					"Name": "/books-orphan",
+					"Config": {"Labels": {
+						"com.docker.compose.project": "fleet",
+						"com.docker.compose.project.working_dir": "/srv/books",
+						"com.docker.compose.project.config_files": "/srv/books/docker-compose.yml"
+					}},
+					"Mounts": [],
+					"NetworkSettings": {"Networks": {}}
+				}]`,
+				wantErr: `also used by container "books-orphan" from "/srv/books"`,
+			},
+			{
+				name: "same project with missing working_dir label",
+				inspectJSON: `[{
+					"Name": "/mystery-svc",
+					"Config": {"Labels": {"com.docker.compose.project": "fleet"}},
+					"Mounts": [],
+					"NetworkSettings": {"Networks": {}}
+				}]`,
+				wantErr: `no working_dir label`,
+			},
+			{
+				name: "same working_dir but foreign config_files",
+				inspectJSON: `[{
+					"Name": "/foreign-cfg",
+					"Config": {"Labels": {
+						"com.docker.compose.project": "fleet",
+						"com.docker.compose.project.working_dir": "/home/user/.phleet",
+						"com.docker.compose.project.config_files": "/srv/books/docker-compose.yml"
+					}},
+					"Mounts": [],
+					"NetworkSettings": {"Networks": {}}
+				}]`,
+				wantErr: `config file "/srv/books/docker-compose.yml"`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := &fakeRunner{
+					outputs: map[string]string{
+						"ps -a -q":   "c1\n",
+						"inspect c1": tc.inspectJSON,
+					},
+				}
+				c := &Client{Runner: r}
+				_, err := c.DiscoverUninstallTargets("fleet", "/home/user/.phleet", "/home/user/.phleet")
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+				}
+			})
+		}
+	})
 }
 
 func TestRemoveUnusedAgentNetworksSafetyBoundaries(t *testing.T) {
 	r := &fakeRunner{
 		outputs: map[string]string{
-			"network ls --format {{.Name}}": "bridge\nuser-db-net\nfleet-extra\nfleet-busy\nfleet-foreign\nfleet-unrelated\n",
-			"network inspect fleet-extra":   `[{"Name":"fleet-extra","Labels":{},"Containers":{}}]`,
-			"network inspect fleet-busy":    `[{"Name":"fleet-busy","Labels":{},"Containers":{"abc":{"Name":"other-app"}}}]`,
-			"network inspect fleet-foreign": `[{"Name":"fleet-foreign","Labels":{"com.docker.compose.project":"other"},"Containers":{}}]`,
+			"network ls --format {{.Name}}":       "bridge\nuser-db-net\nfleet-owned-compose\nfleet-owned-install\nfleet-unlabeled\nfleet-busy\nfleet-foreign\nfleet-other-install\nfleet-unrelated\n",
+			"network inspect fleet-owned-compose": `[{"Name":"fleet-owned-compose","Labels":{"com.docker.compose.project":"fleet","com.docker.compose.network":"fleet-owned-compose"},"Containers":{}}]`,
+			"network inspect fleet-owned-install": `[{"Name":"fleet-owned-install","Labels":{"phleet.state_dir":"/home/user/.phleet"},"Containers":{}}]`,
+			"network inspect fleet-unlabeled":     `[{"Name":"fleet-unlabeled","Labels":{},"Containers":{}}]`,
+			"network inspect fleet-busy":          `[{"Name":"fleet-busy","Labels":{"com.docker.compose.project":"fleet"},"Containers":{"abc":{"Name":"other-app"}}}]`,
+			"network inspect fleet-foreign":       `[{"Name":"fleet-foreign","Labels":{"com.docker.compose.project":"other"},"Containers":{}}]`,
+			"network inspect fleet-other-install": `[{"Name":"fleet-other-install","Labels":{"phleet.state_dir":"/srv/other/.phleet"},"Containers":{}}]`,
 		},
 	}
 	var out bytes.Buffer
 	c := &Client{Runner: r, Stdout: &out, Stderr: &out}
 
-	removed, err := c.RemoveUnusedAgentNetworks("fleet", []string{
-		"fleet-net",     // already removed by compose down
-		"fleet-extra",   // unused -> remove
-		"fleet-busy",    // has attached container -> keep
-		"fleet-foreign", // owned by another compose project -> keep
-		"user-db-net",   // non-fleet network -> never inspect or remove
-		"bridge",        // default network -> never inspect or remove
+	removed, err := c.RemoveUnusedAgentNetworks("fleet", "/home/user/.phleet", "/home/user/.phleet", []string{
+		"fleet-net",           // already removed by compose down
+		"fleet-owned-compose", // labeled for this compose project & unused -> remove
+		"fleet-owned-install", // labeled for this installation & unused -> remove
+		"fleet-unlabeled",     // pre-existing unlabeled fleet-* network -> preserve!
+		"fleet-busy",          // owned but still has attached container -> preserve
+		"fleet-foreign",       // owned by another compose project -> preserve
+		"fleet-other-install", // owned by another phleet installation -> preserve
+		"user-db-net",         // non-fleet network -> never inspect or remove
+		"bridge",              // default network -> never inspect or remove
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(removed, ",") != "fleet-extra" {
-		t.Fatalf("removed = %v, want [fleet-extra]", removed)
+	if strings.Join(removed, ",") != "fleet-owned-compose,fleet-owned-install" {
+		t.Fatalf("removed = %v, want [fleet-owned-compose fleet-owned-install]", removed)
 	}
 	joined := strings.Join(r.calls, "\n")
-	if !strings.Contains(joined, "network rm fleet-extra") {
-		t.Fatalf("expected fleet-extra to be removed, calls:\n%s", joined)
+	for _, wantRm := range []string{"fleet-owned-compose", "fleet-owned-install"} {
+		if !strings.Contains(joined, "network rm "+wantRm) {
+			t.Fatalf("expected %s to be removed, calls:\n%s", wantRm, joined)
+		}
 	}
-	for _, untouched := range []string{"fleet-net", "fleet-busy", "fleet-foreign", "fleet-unrelated", "user-db-net", "bridge"} {
+	for _, untouched := range []string{"fleet-net", "fleet-unlabeled", "fleet-busy", "fleet-foreign", "fleet-other-install", "fleet-unrelated", "user-db-net", "bridge"} {
 		if strings.Contains(joined, "network rm "+untouched) {
 			t.Fatalf("must not remove %s, calls:\n%s", untouched, joined)
 		}

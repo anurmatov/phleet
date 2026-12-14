@@ -92,6 +92,8 @@ To remove the Compose stack and this installation's provisioned agent containers
 phleet uninstall
 ```
 
+> Default `phleet uninstall` removes the `qdrant` container while keeping `<project>_qdrant_data`. If you later run `phleet up` instead of purging, drop the vector index (`docker volume rm <project>_qdrant_data`, rebuilt by `fleet-memory` from `memories/`) or see [Qdrant recovery](upgrading/internal-ports-loopback.md#pinned-images).
+
 To permanently delete containers, networks, Phleet Docker volumes, and the state directory (`~/.phleet`, including credentials and workspaces), pass `--purge` (back up anything you want to keep first):
 
 ```bash

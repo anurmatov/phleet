@@ -780,6 +780,82 @@ func TestUninstallFlagParsingAndTargetValidation(t *testing.T) {
 			t.Fatalf("stderr=%s", errBuf.String())
 		}
 	})
+
+	t.Run("unrelated ./fleet with generic .env and docker-compose.yml survives --purge -y", func(t *testing.T) {
+		r := &mockRunner{}
+		a, _, errBuf := newTestApp(t, r)
+		unrelatedFleet := filepath.Join(a.Cwd, "fleet")
+		if err := os.MkdirAll(unrelatedFleet, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(unrelatedFleet, ".env"), []byte("COMPOSE_PROJECT_NAME=books\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(unrelatedFleet, "docker-compose.yml"), []byte("services:\n  books:\n    image: nginx:alpine\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(unrelatedFleet, "notes.txt"), []byte("keep me\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Auto-selected via legacy ./fleet/.env resolution without --dir.
+		if code := a.Run([]string{"uninstall", "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1, got %d", code)
+		}
+		if len(r.calls) != 0 {
+			t.Fatalf("must make zero Docker calls for unrelated ./fleet, got: %v", r.calls)
+		}
+		if !strings.Contains(errBuf.String(), "FLEET_BASE_DIR") {
+			t.Fatalf("unexpected stderr: %s", errBuf.String())
+		}
+		for _, f := range []string{".env", "docker-compose.yml", "notes.txt"} {
+			if _, err := os.Stat(filepath.Join(unrelatedFleet, f)); err != nil {
+				t.Fatalf("unrelated ./fleet/%s was deleted: %v", f, err)
+			}
+		}
+	})
+
+	t.Run("rejects mismatched FLEET_BASE_DIR and non-Phleet compose file", func(t *testing.T) {
+		r := &mockRunner{}
+		a, _, errBuf := newTestApp(t, r)
+		dir := filepath.Join(a.HomeDir, "custom-dir")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Mismatched FLEET_BASE_DIR pointing elsewhere
+		envContent := "FLEET_BASE_DIR=/some/other/dir\nORCHESTRATOR_AUTH_TOKEN=tok\n"
+		composeContent := "services:\n  fleet-orchestrator:\n    environment:\n      - Provisioning__BaseDir=${FLEET_BASE_DIR}\n"
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(envContent), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(composeContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code := a.Run([]string{"uninstall", "--dir", dir, "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1 for mismatched FLEET_BASE_DIR, got %d", code)
+		}
+		if len(r.calls) != 0 || !strings.Contains(errBuf.String(), "does not match") {
+			t.Fatalf("calls=%v stderr=%s", r.calls, errBuf.String())
+		}
+
+		// Matching FLEET_BASE_DIR + token, but unrelated docker-compose.yml
+		errBuf.Reset()
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("FLEET_BASE_DIR="+dir+"\nORCHESTRATOR_AUTH_TOKEN=tok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services:\n  books:\n    image: nginx\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code := a.Run([]string{"uninstall", "--dir", dir, "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1 for non-Phleet compose file, got %d", code)
+		}
+		if len(r.calls) != 0 || !strings.Contains(errBuf.String(), "missing fleet-orchestrator") {
+			t.Fatalf("calls=%v stderr=%s", r.calls, errBuf.String())
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".env")); err != nil {
+			t.Fatalf("directory was deleted despite validation failure: %v", err)
+		}
+	})
 }
 
 func TestUninstallDefaultRemovesScopedResourcesAndKeepsVolumesAndState(t *testing.T) {
@@ -790,7 +866,7 @@ func TestUninstallDefaultRemovesScopedResourcesAndKeepsVolumesAndState(t *testin
 	}
 	stateDir := filepath.Join(a.HomeDir, ".phleet")
 	r.calls = nil
-	r.psIDs = "c1\nc2\nc3\n"
+	r.psIDs = "c1\nc2\nc3\nc4\n"
 	r.inspectJSON = fmt.Sprintf(`[
 		{
 			"Name": "/fleet-cto",
@@ -799,7 +875,17 @@ func TestUninstallDefaultRemovesScopedResourcesAndKeepsVolumesAndState(t *testin
 				{"Type": "bind", "Source": %q, "Destination": "/workspace"},
 				{"Type": "bind", "Source": %q, "Destination": "/app/appsettings.json"}
 			],
-			"NetworkSettings": {"Networks": {"fleet-net": {}, "fleet-agent-net": {}, "user-app-net": {}}}
+			"NetworkSettings": {"Networks": {"fleet-net": {}, "fleet-owned-net": {}, "fleet-preexisting": {}, "user-app-net": {}}}
+		},
+		{
+			"Name": "/fleet-orchestrator",
+			"Config": {"Labels": {
+				"com.docker.compose.project": "fleet",
+				"com.docker.compose.project.working_dir": %q,
+				"com.docker.compose.project.config_files": %q
+			}},
+			"Mounts": [],
+			"NetworkSettings": {"Networks": {"fleet-net": {}}}
 		},
 		{
 			"Name": "/fleet-unrelated",
@@ -809,14 +895,20 @@ func TestUninstallDefaultRemovesScopedResourcesAndKeepsVolumesAndState(t *testin
 		},
 		{
 			"Name": "/other-postgres",
-			"Config": {"Labels": {"com.docker.compose.project": "other"}},
+			"Config": {"Labels": {"com.docker.compose.project": "other", "com.docker.compose.project.working_dir": "/srv/other"}},
 			"Mounts": [],
 			"NetworkSettings": {"Networks": {"other_default": {}}}
 		}
-	]`, filepath.Join(stateDir, "workspaces", "fleet-cto"), filepath.Join(stateDir, "workspaces", "fleet-cto", ".generated", "appsettings.json"))
-	r.networksLS = "bridge\nuser-app-net\nfleet-agent-net\nfleet-unrelated-net\n"
+	]`,
+		filepath.Join(stateDir, "workspaces", "fleet-cto"),
+		filepath.Join(stateDir, "workspaces", "fleet-cto", ".generated", "appsettings.json"),
+		stateDir,
+		filepath.Join(stateDir, "docker-compose.yml"),
+	)
+	r.networksLS = "bridge\nuser-app-net\nfleet-owned-net\nfleet-preexisting\nfleet-unrelated-net\n"
 	r.networkInspects = map[string]string{
-		"fleet-agent-net": `[{"Name":"fleet-agent-net","Labels":{},"Containers":{}}]`,
+		"fleet-owned-net":   `[{"Name":"fleet-owned-net","Labels":{"com.docker.compose.project":"fleet","com.docker.compose.network":"fleet-owned-net"},"Containers":{}}]`,
+		"fleet-preexisting": `[{"Name":"fleet-preexisting","Labels":{},"Containers":{}}]`,
 	}
 
 	out.Reset()
@@ -829,7 +921,7 @@ func TestUninstallDefaultRemovesScopedResourcesAndKeepsVolumesAndState(t *testin
 	stopIdx := strings.Index(joined, "stop fleet-cto")
 	rmIdx := strings.Index(joined, "rm fleet-cto")
 	downIdx := strings.Index(joined, "compose -p fleet -f docker-compose.yml --env-file .env --profile * down --remove-orphans")
-	netRmIdx := strings.Index(joined, "network rm fleet-agent-net")
+	netRmIdx := strings.Index(joined, "network rm fleet-owned-net")
 	if stopIdx < 0 || rmIdx < 0 || downIdx < 0 || netRmIdx < 0 {
 		t.Fatalf("missing expected cleanup calls:\n%s", joined)
 	}
@@ -839,17 +931,82 @@ func TestUninstallDefaultRemovesScopedResourcesAndKeepsVolumesAndState(t *testin
 	if strings.Contains(joined, "--volumes") {
 		t.Fatalf("default uninstall must NOT pass --volumes:\n%s", joined)
 	}
-	for _, untouched := range []string{"fleet-unrelated", "other-postgres", "user-app-net", "fleet-unrelated-net"} {
-		if strings.Contains(joined, " "+untouched) {
-			t.Fatalf("must not touch unrelated resource %s, calls:\n%s", untouched, joined)
+	for _, untouched := range []string{"fleet-unrelated", "other-postgres", "user-app-net", "fleet-unrelated-net", "network rm fleet-preexisting"} {
+		if strings.Contains(joined, untouched) {
+			t.Fatalf("must not touch unrelated/unlabeled resource %q, calls:\n%s", untouched, joined)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(stateDir, ".env")); err != nil {
 		t.Fatalf("default uninstall must keep state dir intact: %v", err)
 	}
 	stdout := out.String()
-	if !strings.Contains(stdout, "Kept:") || !strings.Contains(stdout, stateDir) || !strings.Contains(stdout, "--purge") {
-		t.Fatalf("expected summary of kept volumes and state dir:\n%s", stdout)
+	if !strings.Contains(stdout, "Kept:") || !strings.Contains(stdout, stateDir) || !strings.Contains(stdout, "--purge") || !strings.Contains(stdout, "fleet_qdrant_data") {
+		t.Fatalf("expected summary of kept volumes, state dir, and qdrant note:\n%s", stdout)
+	}
+}
+
+func TestUninstallRejectsComposeProjectCollisionBeforeRemovingAnything(t *testing.T) {
+	r := &mockRunner{}
+	a, _, errBuf := newTestApp(t, r)
+	if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+		t.Fatalf("init failed: %s", errBuf.String())
+	}
+	stateDir := filepath.Join(a.HomeDir, ".phleet")
+	r.calls = nil
+	r.psIDs = "c1\nc2\nc3\n"
+	// Same project name "fleet", with our own agent container AND a foreign orphan from /srv/books.
+	r.inspectJSON = fmt.Sprintf(`[
+		{
+			"Name": "/fleet-cto",
+			"Config": {"Labels": {}},
+			"Mounts": [
+				{"Type": "bind", "Source": %q, "Destination": "/workspace"},
+				{"Type": "bind", "Source": %q, "Destination": "/app/appsettings.json"}
+			],
+			"NetworkSettings": {"Networks": {"fleet-net": {}}}
+		},
+		{
+			"Name": "/fleet-orchestrator",
+			"Config": {"Labels": {
+				"com.docker.compose.project": "fleet",
+				"com.docker.compose.project.working_dir": %q,
+				"com.docker.compose.project.config_files": %q
+			}},
+			"Mounts": [],
+			"NetworkSettings": {"Networks": {"fleet-net": {}}}
+		},
+		{
+			"Name": "/books-foreign-orphan",
+			"Config": {"Labels": {
+				"com.docker.compose.project": "fleet",
+				"com.docker.compose.project.working_dir": "/srv/books",
+				"com.docker.compose.project.config_files": "/srv/books/docker-compose.yml"
+			}},
+			"Mounts": [],
+			"NetworkSettings": {"Networks": {"fleet_default": {}}}
+		}
+	]`,
+		filepath.Join(stateDir, "workspaces", "fleet-cto"),
+		filepath.Join(stateDir, "workspaces", "fleet-cto", ".generated", "appsettings.json"),
+		stateDir,
+		filepath.Join(stateDir, "docker-compose.yml"),
+	)
+
+	errBuf.Reset()
+	if code := a.Run([]string{"uninstall", "--purge", "-y"}); code != 1 {
+		t.Fatalf("expected exit 1 on compose project collision, got %d", code)
+	}
+	if !strings.Contains(errBuf.String(), "books-foreign-orphan") || !strings.Contains(errBuf.String(), "/srv/books") {
+		t.Fatalf("expected collision details in stderr, got: %s", errBuf.String())
+	}
+	joined := strings.Join(r.calls, "\n")
+	for _, destructive := range []string{"stop ", "rm ", " down", "network rm"} {
+		if strings.Contains(joined, destructive) {
+			t.Fatalf("collision must abort before %q, calls:\n%s", destructive, joined)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, ".env")); err != nil {
+		t.Fatalf("state dir must remain intact after collision refusal: %v", err)
 	}
 }
 

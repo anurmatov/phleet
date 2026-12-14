@@ -371,9 +371,10 @@ func (a *App) cmdUninstall(args []string) error {
 		return err
 	}
 
-	agents, err := a.Docker.DiscoverAgentContainers(stateDir, env.Unquoted("FLEET_BASE_DIR"))
+	baseDir := env.Unquoted("FLEET_BASE_DIR")
+	agents, err := a.Docker.DiscoverUninstallTargets(project, stateDir, baseDir)
 	if err != nil {
-		return fmt.Errorf("discovering provisioned agent containers: %w", err)
+		return fmt.Errorf("checking Docker resources for uninstall: %w", err)
 	}
 
 	var agentNames []string
@@ -398,7 +399,7 @@ func (a *App) cmdUninstall(args []string) error {
 		return fmt.Errorf("removing Compose stack: %w", err)
 	}
 
-	removedNetworks, err := a.Docker.RemoveUnusedAgentNetworks(project, agentNetworks)
+	removedNetworks, err := a.Docker.RemoveUnusedAgentNetworks(project, stateDir, baseDir, agentNetworks)
 	if err != nil {
 		return fmt.Errorf("removing agent networks: %w", err)
 	}
@@ -421,7 +422,9 @@ func (a *App) cmdUninstall(args []string) error {
 	fmt.Fprintln(a.Stdout, "\nKept:")
 	fmt.Fprintf(a.Stdout, "  Docker volumes:  Compose volumes for project %q\n", project)
 	fmt.Fprintf(a.Stdout, "  State directory: %s (.env, credentials, workspaces, memories)\n", stateDir)
-	fmt.Fprintln(a.Stdout, "\nTo permanently delete volumes and state as well, run `phleet uninstall --purge`.")
+	fmt.Fprintf(a.Stdout, "\nNote: removing the qdrant container leaves %s_qdrant_data unverified for a later `phleet up`.\n", project)
+	fmt.Fprintf(a.Stdout, "Drop it with `docker volume rm %s_qdrant_data` (rebuilt from memories/) or see docs/upgrading/internal-ports-loopback.md.\n", project)
+	fmt.Fprintln(a.Stdout, "To permanently delete volumes and state as well, run `phleet uninstall --purge`.")
 	return nil
 }
 
@@ -442,14 +445,63 @@ func (a *App) loadUninstallTarget(flagDir string) (string, *envfile.File, error)
 		return "", nil, fmt.Errorf("no Phleet deployment found at %s", cleanDir)
 	}
 	composePath := filepath.Join(cleanDir, "docker-compose.yml")
-	if _, err := os.Stat(composePath); os.IsNotExist(err) {
-		return "", nil, fmt.Errorf("no docker-compose.yml found in %s; refusing to treat it as a Phleet deployment", cleanDir)
+	composeBytes, err := os.ReadFile(composePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil, fmt.Errorf("no docker-compose.yml found in %s; refusing to treat it as a Phleet deployment", cleanDir)
+		}
+		return "", nil, fmt.Errorf("reading %s: %w", composePath, err)
 	}
 	env, err := envfile.Load(envPath)
 	if err != nil {
 		return "", nil, err
 	}
+	if err := validatePhleetStateDir(cleanDir, env, string(composeBytes)); err != nil {
+		return "", nil, err
+	}
 	return cleanDir, env, nil
+}
+
+func validatePhleetStateDir(stateDir string, env *envfile.File, composeContent string) error {
+	baseDir := strings.TrimSpace(env.Unquoted("FLEET_BASE_DIR"))
+	if baseDir == "" {
+		return fmt.Errorf("%s/.env is missing FLEET_BASE_DIR; refusing to treat %s as a Phleet installation", stateDir, stateDir)
+	}
+	if !sameInstallDir(stateDir, baseDir) {
+		return fmt.Errorf("%s/.env has FLEET_BASE_DIR=%q which does not match %q; refusing to uninstall", stateDir, baseDir, stateDir)
+	}
+	if strings.TrimSpace(env.Unquoted("ORCHESTRATOR_AUTH_TOKEN")) == "" &&
+		strings.TrimSpace(env.Unquoted("FLEET_AGENT_IDENTITY_KEY")) == "" {
+		return fmt.Errorf("%s/.env is missing Phleet credentials (ORCHESTRATOR_AUTH_TOKEN / FLEET_AGENT_IDENTITY_KEY); refusing to treat it as a Phleet installation", stateDir)
+	}
+	if !isPhleetComposeFile(composeContent) {
+		return fmt.Errorf("%s/docker-compose.yml does not look like a Phleet stack (missing fleet-orchestrator service); refusing to uninstall", stateDir)
+	}
+	return nil
+}
+
+func sameInstallDir(stateDir, baseDir string) bool {
+	norm := func(p string) string {
+		p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+		return filepath.ToSlash(filepath.Clean(p))
+	}
+	if norm(stateDir) == norm(baseDir) {
+		return true
+	}
+	r1, err1 := filepath.EvalSymlinks(stateDir)
+	r2, err2 := filepath.EvalSymlinks(baseDir)
+	return err1 == nil && err2 == nil && norm(r1) == norm(r2)
+}
+
+func isPhleetComposeFile(content string) bool {
+	hasOrchestrator := false
+	for _, line := range strings.Split(content, "\n") {
+		if strings.TrimSpace(line) == "fleet-orchestrator:" {
+			hasOrchestrator = true
+			break
+		}
+	}
+	return hasOrchestrator && strings.Contains(content, "FLEET_BASE_DIR")
 }
 
 func (a *App) confirmPurge(stateDir, project string) error {

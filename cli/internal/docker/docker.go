@@ -377,10 +377,15 @@ type networkInspect struct {
 	Containers map[string]any    `json:"Containers"`
 }
 
-// DiscoverAgentContainers returns non-Compose containers whose workspace and generated
-// appsettings bind mounts belong to this installation's stateDir/baseDir.
+// DiscoverUninstallTargets inspects host containers once to:
+//  1. Reject any Compose project collision where a container labeled
+//     com.docker.compose.project=<project> originates from another working
+//     directory or config file (including foreign orphan containers).
+//  2. Return non-Compose provisioned agent containers whose workspace and
+//     generated appsettings bind mounts belong to this installation.
+//
 // Unrelated containers (even those named fleet-*) are never matched.
-func (c *Client) DiscoverAgentContainers(stateDir, baseDir string) ([]AgentContainer, error) {
+func (c *Client) DiscoverUninstallTargets(project, stateDir, baseDir string) ([]AgentContainer, error) {
 	out, err := c.Runner.Output("", "ps", "-a", "-q")
 	if err != nil {
 		return nil, err
@@ -407,9 +412,12 @@ func (c *Client) DiscoverAgentContainers(stateDir, baseDir string) ([]AgentConta
 		if name == "" {
 			continue
 		}
-		// Skip any container managed by Docker Compose (handled by `docker compose down`
-		// for our project, or untouched if owned by another project).
-		if strings.TrimSpace(ci.Config.Labels["com.docker.compose.project"]) != "" {
+		if composeProj := strings.TrimSpace(ci.Config.Labels["com.docker.compose.project"]); composeProj != "" {
+			if composeProj == project {
+				if err := verifyComposeContainerOwnership(project, name, ci.Config.Labels, stateDir, roots); err != nil {
+					return nil, err
+				}
+			}
 			continue
 		}
 		if !isInstallationAgentContainer(name, ci.Mounts, roots) {
@@ -431,6 +439,28 @@ func (c *Client) DiscoverAgentContainers(stateDir, baseDir string) ([]AgentConta
 	return found, nil
 }
 
+func verifyComposeContainerOwnership(project, containerName string, labels map[string]string, stateDir string, roots []string) error {
+	workDir := strings.TrimSpace(labels["com.docker.compose.project.working_dir"])
+	if workDir == "" {
+		return fmt.Errorf("compose project %q is used by container %q with no working_dir label; refusing to uninstall to avoid removing another project's containers", project, containerName)
+	}
+	if !matchesAnyRoot(workDir, roots) {
+		return fmt.Errorf("compose project %q is also used by container %q from %q (expected %q); refusing to uninstall to avoid removing another project's containers", project, containerName, workDir, stateDir)
+	}
+	if configFiles := strings.TrimSpace(labels["com.docker.compose.project.config_files"]); configFiles != "" {
+		for _, cf := range strings.Split(configFiles, ",") {
+			cf = strings.TrimSpace(cf)
+			if cf == "" {
+				continue
+			}
+			if !matchesAnyRoot(path.Dir(cleanDockerPath(cf)), roots) {
+				return fmt.Errorf("compose project %q is also used by container %q with config file %q (expected under %q); refusing to uninstall to avoid removing another project's containers", project, containerName, cf, stateDir)
+			}
+		}
+	}
+	return nil
+}
+
 // RemoveContainers stops and removes the named containers.
 func (c *Client) RemoveContainers(names []string) error {
 	if len(names) == 0 {
@@ -444,9 +474,11 @@ func (c *Client) RemoveContainers(names []string) error {
 	return c.Runner.Run("", c.Stdout, c.Stderr, rmArgs...)
 }
 
-// RemoveUnusedAgentNetworks removes fleet-* networks from candidates that still exist
-// after Compose teardown, have no foreign Compose project label, and have no attached containers.
-func (c *Client) RemoveUnusedAgentNetworks(project string, candidates []string) ([]string, error) {
+// RemoveUnusedAgentNetworks removes fleet-* networks from candidates only when
+// they still exist after Compose teardown, carry positive label evidence that
+// this installation created them, and have no attached containers. Pre-existing
+// unlabeled fleet-* networks are preserved.
+func (c *Client) RemoveUnusedAgentNetworks(project, stateDir, baseDir string, candidates []string) ([]string, error) {
 	seen := make(map[string]bool)
 	var unique []string
 	for _, n := range candidates {
@@ -467,6 +499,7 @@ func (c *Client) RemoveUnusedAgentNetworks(project string, candidates []string) 
 		return nil, err
 	}
 
+	roots := candidateBaseRoots(stateDir, baseDir)
 	var removed []string
 	for _, netName := range unique {
 		if !hasLine(listed, netName) {
@@ -484,7 +517,7 @@ func (c *Client) RemoveUnusedAgentNetworks(project string, candidates []string) 
 			continue
 		}
 		ni := inspected[0]
-		if owner := strings.TrimSpace(ni.Labels["com.docker.compose.project"]); owner != "" && owner != project {
+		if !isOwnedNetwork(ni.Labels, project, roots) {
 			continue
 		}
 		if len(ni.Containers) > 0 {
@@ -496,6 +529,46 @@ func (c *Client) RemoveUnusedAgentNetworks(project string, candidates []string) 
 		removed = append(removed, netName)
 	}
 	return removed, nil
+}
+
+func isOwnedNetwork(labels map[string]string, project string, roots []string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+	if owner := strings.TrimSpace(labels["com.docker.compose.project"]); owner != "" {
+		if owner != project {
+			return false
+		}
+		if wd := strings.TrimSpace(labels["com.docker.compose.project.working_dir"]); wd != "" && !matchesAnyRoot(wd, roots) {
+			return false
+		}
+		return true
+	}
+	if dir := strings.TrimSpace(labels["phleet.state_dir"]); dir != "" {
+		return matchesAnyRoot(dir, roots)
+	}
+	return false
+}
+
+func matchesAnyRoot(candidate string, roots []string) bool {
+	c := cleanDockerPath(candidate)
+	if c == "" {
+		return false
+	}
+	for _, r := range roots {
+		if c == r {
+			return true
+		}
+	}
+	if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
+		rc := cleanDockerPath(resolved)
+		for _, r := range roots {
+			if rc == r {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func cleanDockerPath(p string) string {

@@ -6,6 +6,7 @@ import { useTick } from '../hooks/useTick'
 import { temporalUiUrl, heartbeatAge } from '../utils'
 import { PHASE_LABELS } from '../constants'
 import { arrangeRuns } from '../workflowTree'
+import { isScheduledRun, scheduledRuns, untilTime } from '../scheduledRuns'
 import WorkflowHistoryPanel from './WorkflowHistoryPanel'
 import Icon from './Icon'
 import { AutonomousBadge, PhaseChip, RunElbow, RunOwner, WorkflowRefs, nestedRow, shortWorkflowId } from './WorkflowBits'
@@ -150,6 +151,10 @@ export default function WorkflowsView({
     catch { return 'all' }
   })
 
+  // Runs waiting for their start delay: out of sight until asked for.
+  const [scheduledCollapsed, setScheduledCollapsed] = useState(true)
+  const toggleScheduled = () => setScheduledCollapsed(c => !c)
+
   function setAndPersistFilter(f: CompletedStatusFilter) {
     setCompletedStatusFilter(f)
     try { localStorage.setItem(COMPLETED_FILTER_KEY, f) } catch { /* ignore */ }
@@ -196,12 +201,19 @@ export default function WorkflowsView({
     onToggleMenu(wfKey(wf) + '__close__')
   }
 
+  // A run started with a start delay is listed as running before it fires: until then it shows
+  // under Scheduled, soonest first, and nowhere else (scheduledRuns.ts).
+  const now = Date.now()
+  const activeWorkflows = workflows.filter(wf => !isScheduledRun(wf, now))
+  const activeFilteredWorkflows = filteredWorkflows.filter(wf => !isScheduledRun(wf, now))
+  const scheduledWorkflows = scheduledRuns(filteredWorkflows, now)
+
   // All signal-waiting workflows, cross-namespace — for the attention section
-  const attentionWorkflows = workflows.filter(awaitsDecision)
+  const attentionWorkflows = activeWorkflows.filter(awaitsDecision)
 
   // Main table excludes signal-waiting workflows (they show in attention section instead). A run
   // whose decision was sent from here is back in the table until the workflow takes it up.
-  const mainTableWorkflows = filteredWorkflows.filter(wf => !awaitsDecision(wf))
+  const mainTableWorkflows = activeFilteredWorkflows.filter(wf => !awaitsDecision(wf))
 
   return (
     <div className="view-page">
@@ -209,7 +221,7 @@ export default function WorkflowsView({
       <div className="view-page-header">
         <h1 className="view-page-title">
           Workflows
-          {workflows.length > 0 && <span className="section-count">{workflows.length}</span>}
+          {activeWorkflows.length > 0 && <span className="section-count">{activeWorkflows.length}</span>}
         </h1>
         <button className="icon-btn" onClick={onRefreshWorkflows} disabled={workflowsLoading} title="Refresh workflows" aria-label="Refresh workflows">
           <Icon name="refresh" />
@@ -278,7 +290,9 @@ export default function WorkflowsView({
         <div className="wf-empty">
           {workflows.length === 0
             ? 'No running workflows. Temporal poller may not be configured.'
-            : attentionWorkflows.length > 0 && filteredWorkflows.length === attentionWorkflows.filter(wf => nsFilter === 'all' || wf.namespace === nsFilter).length
+            : scheduledWorkflows.length > 0 && activeFilteredWorkflows.length === 0
+            ? 'No running workflows.'
+            : attentionWorkflows.length > 0 && activeFilteredWorkflows.length === attentionWorkflows.filter(wf => nsFilter === 'all' || wf.namespace === nsFilter).length
             ? 'All active workflows need your attention (see above).'
             : 'No workflows in this namespace.'}
         </div>
@@ -347,6 +361,71 @@ export default function WorkflowsView({
                         <div className="menu wf-more-menu">
                           <button className="menu-item" onClick={() => handleWfActionLocal(wf, 'cancel')}><Icon name="cancel" size={16} />Cancel</button>
                           <button className="menu-item" onClick={() => handleWfActionLocal(wf, 'restart')}><Icon name="restart" size={16} />Restart</button>
+                          <button className="menu-item menu-item-danger" onClick={() => handleWfActionLocal(wf, 'terminate')}><Icon name="stop" size={16} />Kill</button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {ws === 'pending' && <span className="wf-action-feedback wf-action-pending">…</span>}
+                  {ws === 'success' && <span className="wf-action-feedback wf-action-success">{wfMsg}</span>}
+                  {ws === 'error' && <span className="wf-action-feedback wf-action-error">{wfMsg}</span>}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      {/* ── Scheduled ── */}
+      {/* Runs waiting for their start delay. Only when there are any, and collapsed until opened. */}
+      {scheduledWorkflows.length > 0 && (
+        <div
+          className={`section-header completed-header${scheduledCollapsed ? '' : ' open'}`}
+          role="button" tabIndex={0} aria-expanded={!scheduledCollapsed}
+          onClick={toggleScheduled}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleScheduled() } }}
+        >
+          <Icon name="chevronRight" size={16} className="completed-toggle" />
+          <span className="section-title">Scheduled</span>
+          <span className="section-count">{scheduledWorkflows.length}</span>
+        </div>
+      )}
+      {scheduledWorkflows.length > 0 && !scheduledCollapsed && (
+        <div className="wf-table">
+          {scheduledWorkflows.map(wf => {
+            const url = temporalUiUrl(wf)
+            const shortId = shortWorkflowId(wf.workflowId)
+            const ws = wfActionState(wf)
+            const wfMsg = wfActionMsg[wfKey(wf)] ?? ''
+            const k = wfKey(wf)
+            const menuOpen = wfMenuOpen[k] ?? false
+            return (
+              <div key={`scheduled-${wf.namespace}/${wf.workflowId}`} className="wf-row wf-row-muted">
+                <div className="wf-type wf-type-clickable" onClick={() => onWfClick(wf)} title="Click to view execution history">{wf.workflowType}</div>
+                <div className="wf-meta">
+                  <span className="pill wf-ns-badge">{wf.namespace}</span>
+                  {wf.taskQueue && wf.taskQueue !== wf.namespace && <span className="pill wf-queue">{wf.taskQueue}</span>}
+                  <WorkflowRefs wf={wf} />
+                  <span className="wf-age" title={new Date(wf.executionTime!).toLocaleString()}>{untilTime(wf.executionTime!, now)}</span>
+                </div>
+                <div className="wf-id" title={wf.workflowId}>
+                  {url
+                    ? <a href={url} target="_blank" rel="noreferrer" className="wf-link">{shortId}</a>
+                    : shortId}
+                </div>
+                <div className="wf-actions">
+                  {ws === 'idle' && (
+                    <div className="wf-secondary-actions">
+                      <button
+                        className={`icon-btn wf-btn-more${menuOpen ? ' active' : ''}`}
+                        title="More actions" aria-label="More actions" aria-expanded={menuOpen}
+                        onClick={() => onToggleMenu(k)}
+                      >
+                        <Icon name={menuOpen ? 'close' : 'more'} />
+                      </button>
+                      {menuOpen && (
+                        <div className="menu wf-more-menu">
+                          <button className="menu-item" onClick={() => handleWfActionLocal(wf, 'cancel')}><Icon name="cancel" size={16} />Cancel</button>
                           <button className="menu-item menu-item-danger" onClick={() => handleWfActionLocal(wf, 'terminate')}><Icon name="stop" size={16} />Kill</button>
                         </div>
                       )}

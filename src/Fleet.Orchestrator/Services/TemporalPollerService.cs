@@ -19,6 +19,13 @@ public sealed class TemporalPollerService(
 {
     private readonly TemporalOptions _opts = opts.Value;
 
+    /// <summary>
+    /// The listed execution time of a run started with a start delay, which is after its start
+    /// time. Null for a run that fired on start, whose execution time equals its start time.
+    /// </summary>
+    internal static DateTimeOffset? DelayedExecutionTime(DateTimeOffset startTime, DateTimeOffset? executionTime) =>
+        executionTime > startTime ? executionTime : null;
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         if (!clientRegistry.IsConfigured)
@@ -107,7 +114,8 @@ public sealed class TemporalPollerService(
                                 GateRef:      gateRef,
                                 ParentWorkflowId: wf.ParentId,
                                 ParentRunId:      wf.ParentRunId,
-                                Autonomous:       autonomous));
+                                Autonomous:       autonomous,
+                                ExecutionTime:    DelayedExecutionTime(wf.StartTime, wf.ExecutionTime)));
                         }
                         covered.Add(ns);
                     }

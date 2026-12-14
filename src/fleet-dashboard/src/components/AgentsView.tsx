@@ -7,6 +7,7 @@ import AgentCard from './AgentCard'
 import Icon from './Icon'
 import { AutonomousBadge, PhaseChip, RunElbow, RunOwner, WorkflowRefs, nestedRow, shortWorkflowId } from './WorkflowBits'
 import { arrangeRuns, type PlacedRun } from '../workflowTree'
+import { isScheduledRun } from '../scheduledRuns'
 import WorkflowHistoryPanel from './WorkflowHistoryPanel'
 import CommsJournalPanel from './CommsJournalPanel'
 import DecisionSent from './DecisionSent'
@@ -76,9 +77,13 @@ export default function AgentsView({
   } = workflowActions
   // Agent uptimes, heartbeat ages and workflow ages are relative to now: redraw as the clock moves.
   useTick()
-  const activeWorkflows = workflows.filter(w =>
+  const listed = workflows.filter(w =>
     w.status !== 'Completed' && w.status !== 'Failed' && w.status !== 'Canceled' && w.status !== 'Terminated' && w.status !== 'TimedOut'
   )
+  // A run waiting for its start delay is not active yet: only counted here, listed on the Workflows page.
+  const now = Date.now()
+  const scheduledCount = listed.filter(w => isScheduledRun(w, now)).length
+  const activeWorkflows = listed.filter(w => !isScheduledRun(w, now))
   // What waits for a person goes first: it is the reason most visits to this page happen. A run
   // nests under the run it belongs with, so the whole tree it sits in goes first.
   // A run whose decision was already sent from here keeps its phase for a while, and is not waiting.
@@ -192,6 +197,7 @@ export default function AgentsView({
         <span className="section-title">Running workflows</span>
         {activeWorkflows.length > 0 && <span className="section-count">{activeWorkflows.length}</span>}
         {waiting.length > 0 && <span className="pill pill-warn">{waiting.length} waiting for you</span>}
+        {scheduledCount > 0 && <span className="pill" title="Started with a delay, not fired yet">{scheduledCount} scheduled</span>}
       </div>
 
       {activeWorkflows.length === 0 ? (

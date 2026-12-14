@@ -111,40 +111,63 @@ public sealed class SecretIntakeTests : IAsyncLifetime
         JsonDocument.Parse(Tools(agent).Status(requestId)).RootElement is var e && e.TryGetProperty("status", out var s)
             ? s.GetString()! : e.GetProperty("error").GetString()!;
 
-    /// <summary>
-    /// A real RSA key in OpenSSH's own format (PROTOCOL.key), built from a key .NET generates, so it
-    /// needs no ssh-keygen. <paramref name="cipher"/> other than none stands for an encrypted key.
-    /// </summary>
-    private static string OpenSshRsaKey(RSA rsa, string cipher = "none")
+    private static void Put(List<byte> to, byte[] value)
     {
-        static void Put(List<byte> to, byte[] value)
-        {
-            var length = new byte[4];
-            BinaryPrimitives.WriteUInt32BigEndian(length, (uint)value.Length);
-            to.AddRange(length);
-            to.AddRange(value);
-        }
-        static byte[] Mpint(byte[] value)
-        {
-            var trimmed = value.SkipWhile(b => b == 0).ToArray();
-            return trimmed.Length > 0 && trimmed[0] >= 0x80 ? [0, .. trimmed] : trimmed;
-        }
-        static byte[] Ascii(string text) => Encoding.ASCII.GetBytes(text);
+        var length = new byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(length, (uint)value.Length);
+        to.AddRange(length);
+        to.AddRange(value);
+    }
 
-        var p = rsa.ExportParameters(includePrivateParameters: true);
-        var pub = new List<byte>();
-        Put(pub, Ascii("ssh-rsa")); Put(pub, Mpint(p.Exponent!)); Put(pub, Mpint(p.Modulus!));
+    private static byte[] Ascii(string text) => Encoding.ASCII.GetBytes(text);
+
+    /// <summary>An OpenSSH-format key (PROTOCOL.key) from its public blob and its private key fields.</summary>
+    private static string OpenSshKey(List<byte> publicBlob, List<byte> privateFields, string cipher = "none")
+    {
         var section = new List<byte> { 9, 9, 9, 9, 9, 9, 9, 9 };
-        Put(section, Ascii("ssh-rsa"));
-        foreach (var part in new[] { p.Modulus!, p.Exponent!, p.D!, p.InverseQ!, p.P!, p.Q! }) Put(section, Mpint(part));
+        section.AddRange(privateFields);
         Put(section, Ascii("synthetic"));
         for (byte i = 1; section.Count % 8 != 0; i++) section.Add(i);
 
         var blob = new List<byte>(Ascii("openssh-key-v1\0"));
         Put(blob, Ascii(cipher)); Put(blob, Ascii("none")); Put(blob, []);
         blob.AddRange(new byte[] { 0, 0, 0, 1 });
-        Put(blob, [.. pub]); Put(blob, [.. section]);
+        Put(blob, [.. publicBlob]); Put(blob, [.. section]);
         return PemEncoding.WriteString("OPENSSH PRIVATE KEY", [.. blob]).Replace("\n", "\r\n") + "\r\n";
+    }
+
+    /// <summary>
+    /// A real RSA key in OpenSSH's own format, built from a key .NET generates, so it needs no
+    /// ssh-keygen. <paramref name="cipher"/> other than none stands for an encrypted key.
+    /// </summary>
+    private static string OpenSshRsaKey(RSA rsa, string cipher = "none")
+    {
+        static byte[] Mpint(byte[] value)
+        {
+            var trimmed = value.SkipWhile(b => b == 0).ToArray();
+            return trimmed.Length > 0 && trimmed[0] >= 0x80 ? [0, .. trimmed] : trimmed;
+        }
+
+        var p = rsa.ExportParameters(includePrivateParameters: true);
+        var pub = new List<byte>();
+        Put(pub, Ascii("ssh-rsa")); Put(pub, Mpint(p.Exponent!)); Put(pub, Mpint(p.Modulus!));
+        var fields = new List<byte>();
+        Put(fields, Ascii("ssh-rsa"));
+        foreach (var part in new[] { p.Modulus!, p.Exponent!, p.D!, p.InverseQ!, p.P!, p.Q! }) Put(fields, Mpint(part));
+        return OpenSshKey(pub, fields, cipher);
+    }
+
+    /// <summary>
+    /// An Ed25519 key in OpenSSH's format whose outer public key is <paramref name="outerPublic"/>.
+    /// The key material is random, not a derived pair: only its structure is under test.
+    /// </summary>
+    private static string OpenSshEd25519Key(byte[] pub, byte[] outerPublic)
+    {
+        var outer = new List<byte>();
+        Put(outer, Ascii("ssh-ed25519")); Put(outer, outerPublic);
+        var fields = new List<byte>();
+        Put(fields, Ascii("ssh-ed25519")); Put(fields, pub); Put(fields, [.. RandomNumberGenerator.GetBytes(32), .. pub]);
+        return OpenSshKey(outer, fields);
     }
 
     /// <summary>Whether OpenSSH itself loads the key; null where ssh-keygen is not installed.</summary>
@@ -331,6 +354,42 @@ public sealed class SecretIntakeTests : IAsyncLifetime
             "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----",
             openssh + openssh,
         })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(Redeem, new { token, value = refused })).StatusCode);
+            Assert.Equal("pending", Status(requestId));
+        }
+        Assert.False(EnvFile.ReadOrThrow(EnvPath).ContainsKey("FLEET_SECRET_INTAKE_SSH"));
+    }
+
+    [Fact]
+    public async Task Redeem_AnOpenSshKeyWhosePublicKeyIsNotItsOwn_Is400_AndTheLinkStaysPending()
+    {
+        var pub = RandomNumberGenerator.GetBytes(32);
+        var mutated = (byte[])pub.Clone();
+        mutated[^1] ^= 0x01;
+        // The same structure with the matching outer key passes the check: only the mismatch is refused.
+        Assert.True(SecretIntakeRules.IsUnencryptedPrivateKey(OpenSshEd25519Key(pub, pub).ReplaceLineEndings("\n").Trim()));
+
+        using var rsa = RSA.Create(2048);
+        var otherRsa = OpenSshRsaKey(rsa).ReplaceLineEndings("\n").Trim().Split('\n');
+        using var other = RSA.Create(2048);
+        var foreignPublic = OpenSshRsaKey(other).ReplaceLineEndings("\n").Trim().Split('\n');
+        var mine = Convert.FromBase64String(string.Concat(otherRsa[1..^1]));
+        var theirs = Convert.FromBase64String(string.Concat(foreignPublic[1..^1]));
+        // Swap in the other key's outer public blob: magic + 3 strings + count, then the public blob.
+        static (int Start, int End) PublicBlob(byte[] blob)
+        {
+            var at = "openssh-key-v1\0".Length;
+            for (var i = 0; i < 3; i++) at += 4 + (int)BinaryPrimitives.ReadUInt32BigEndian(blob.AsSpan(at));
+            at += 4;
+            return (at, at + 4 + (int)BinaryPrimitives.ReadUInt32BigEndian(blob.AsSpan(at)));
+        }
+        var (ms, me) = PublicBlob(mine);
+        var (ts, te) = PublicBlob(theirs);
+        var swapped = PemEncoding.WriteString("OPENSSH PRIVATE KEY", [.. mine[..ms], .. theirs[ts..te], .. mine[me..]]);
+
+        var (requestId, token) = await MintAsync("FLEET_SECRET_INTAKE_SSH", "ssh_key", ["deploy@build.example.test"], [KnownHost]);
+        foreach (var refused in new[] { OpenSshEd25519Key(pub, mutated), swapped })
         {
             Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(Redeem, new { token, value = refused })).StatusCode);
             Assert.Equal("pending", Status(requestId));

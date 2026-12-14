@@ -132,7 +132,7 @@ public static class SecretIntakeRules
             var outer = new SshReader(blob, magic.Length);
             if (outer.Text() != "none" || outer.Text() != "none" || outer.Bytes().Length != 0 || outer.UInt32() != 1)
                 return false;
-            var publicType = new SshReader(outer.Bytes(), 0).Text();
+            var publicKey = new SshReader(outer.Bytes(), 0);
             var section = outer.Bytes();
             if (!outer.AtEnd || section.Length % 8 != 0)
                 return false;
@@ -141,27 +141,41 @@ public static class SecretIntakeRules
             if (key.UInt32() != key.UInt32())
                 return false;
             var type = key.Text();
-            if (type != publicType)
+            if (type != publicKey.Text())
                 return false;
+            // The outer public key must be the private section's own: OpenSSH refuses a key whose two
+            // copies disagree.
             switch (type)
             {
                 case "ssh-ed25519":
                     var pub = key.Bytes();
                     var secret = key.Bytes();
-                    if (pub.Length != 32 || secret.Length != 64 || !secret.AsSpan(32).SequenceEqual(pub))
+                    if (pub.Length != 32 || secret.Length != 64 || !secret.AsSpan(32).SequenceEqual(pub)
+                        || !publicKey.Bytes().AsSpan().SequenceEqual(pub))
                         return false;
                     break;
                 case "ssh-rsa":
-                    for (var i = 0; i < 6; i++) // n, e, d, iqmp, p, q
+                    var n = key.Bytes();
+                    var e = key.Bytes();
+                    for (var i = 0; i < 4; i++) // d, iqmp, p, q
                         if (key.Bytes().Length == 0) return false;
+                    // The public key lists e before n.
+                    if (n.Length == 0 || e.Length == 0
+                        || !publicKey.Bytes().AsSpan().SequenceEqual(e) || !publicKey.Bytes().AsSpan().SequenceEqual(n))
+                        return false;
                     break;
                 case "ecdsa-sha2-nistp256" or "ecdsa-sha2-nistp384" or "ecdsa-sha2-nistp521":
-                    if (key.Text() != type["ecdsa-sha2-".Length..] || key.Bytes().Length == 0 || key.Bytes().Length == 0)
+                    var curve = key.Text();
+                    var q = key.Bytes();
+                    if (curve != type["ecdsa-sha2-".Length..] || q.Length == 0 || key.Bytes().Length == 0
+                        || publicKey.Text() != curve || !publicKey.Bytes().AsSpan().SequenceEqual(q))
                         return false;
                     break;
                 default:
                     return false;
             }
+            if (!publicKey.AtEnd)
+                return false;
             key.Bytes(); // comment
             var padding = key.Rest();
             for (var i = 0; i < padding.Length; i++)

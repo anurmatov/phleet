@@ -12,7 +12,7 @@ class ProviderCliPinsTests(unittest.TestCase):
         fixture = (ROOT / 'tests/secret-proxy/mcp-headers.sh').read_text()
         for image_arg, fixture_var, version in (
             ('CLAUDE_CODE_VERSION', 'CLAUDE_PIN', '2.1.327'),
-            ('CODEX_CLI_VERSION', 'CODEX_PIN', '0.170.0'),
+            ('CODEX_CLI_VERSION', 'CODEX_PIN', '0.177.4'),
         ):
             self.assertRegex(docker, rf'(?m)^ARG {image_arg}={re.escape(version)}$')
             self.assertRegex(fixture, rf'(?m)^{fixture_var}={re.escape(version)}$')

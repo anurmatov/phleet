@@ -1,6 +1,13 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "definitions": {
+    "AccountUpdateReason": {
+      "enum": [
+        "workspaceRoutingReady",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "AuthMode": {
       "description": "Authentication mode for OpenAI-backed providers.",
       "oneOf": [
@@ -75,6 +82,9 @@
         "self_serve_business_usage_based",
         "business",
         "ent26",
+        "hc_consumption",
+        "law",
+        "finserv",
         "enterprise_cbp_automation",
         "enterprise_cbp_usage_based",
         "enterprise",
@@ -108,6 +118,17 @@
           "type": "null"
         }
       ]
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/AccountUpdateReason"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Set when initial routing discovery completes for the same authenticated owner."
     }
   },
   "title": "AccountUpdatedNotification",

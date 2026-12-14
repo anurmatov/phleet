@@ -44,7 +44,7 @@ Each agent runs in a .NET 10 container that loads DB-generated config from `Flee
 
 Pinned in `Dockerfile` (and `Dockerfile.temporal` for `agy`):
 - `@anthropic-ai/claude-code@2.1.327`
-- `@openai/codex@0.170.0` (must stay in lockstep with `protocols/codex-app-server-v2/` and CI schema check)
+- `@openai/codex@0.177.4` (must stay in lockstep with `protocols/codex-app-server-v2/` and CI schema check)
 - `agy` `1.5.28` (per-arch SHA-256 verified release binary; `useAiCredits: false`, `useG1Credits: false`; strips `GEMINI_API_KEY`/`GOOGLE_API_KEY`)
 
 When bumping a provider CLI: update every active install pin in the same commit, regenerate `protocols/codex-app-server-v2/` for Codex bumps, and check alias resolution (`opus`/`sonnet`/`haiku`) for Claude bumps.

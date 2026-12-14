@@ -15,11 +15,15 @@ const intakeToken = takeIntakeToken(window.location, window.history)
 // Before the first paint, so a chosen theme never flashes the other one.
 applyTheme(readTheme(window.localStorage), document.documentElement, window.localStorage)
 
+// Only the intake page offers anything signed out: its Telegram code form (#758). Everything else
+// stays behind sign-in.
+const onIntake = window.location.pathname === INTAKE_PATH
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <SignInGate>
+    <SignInGate signedOut={onIntake ? <SecretIntakePage token={intakeToken} byCode /> : undefined}>
       <ErrorBoundary>
-        {window.location.pathname === INTAKE_PATH ? <SecretIntakePage token={intakeToken} /> : <App />}
+        {onIntake ? <SecretIntakePage token={intakeToken} /> : <App />}
       </ErrorBoundary>
     </SignInGate>
   </StrictMode>,

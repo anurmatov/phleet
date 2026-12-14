@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using Fleet.Orchestrator.Configuration;
@@ -239,6 +240,10 @@ public sealed class SecretIntakeStore(TimeProvider time)
         public required long ExpiresAt { get; init; }
         public required DateTimeOffset ExpiresAtUtc { get; init; }
         public IntakeState State { get; set; }
+        public byte[]? CodeDigest { get; set; }
+        public long CodeExpiresAt { get; set; }
+        public bool CodeSendReserved { get; set; }
+        public int FailedCodes { get; set; }
     }
 
     private readonly Lock _gate = new();
@@ -309,6 +314,79 @@ public sealed class SecretIntakeStore(TimeProvider time)
         }
     }
 
+    // ── Telegram confirmation codes (#758) ───────────────────────────────────
+
+    public static readonly TimeSpan CodeLifetime = TimeSpan.FromMinutes(3);
+    public static readonly TimeSpan SendWindow = TimeSpan.FromMinutes(10);
+    public const int MaxSendsPerWindow = 5;
+    public const int MaxFailedCodes = 5;
+
+    // Keys the code digests; never leaves this process, and a restart forgets every code with it.
+    private readonly byte[] _codeKey = RandomNumberGenerator.GetBytes(32);
+    private readonly List<long> _sends = [];
+
+    /// <summary>
+    /// Reserves the one send a link gets, charged against <see cref="MaxSendsPerWindow"/> before any
+    /// I/O, failed sends included. 404 for an unknown, used or expired link; 429 when this link already
+    /// had its send or the window is full; 0 with the record otherwise.
+    /// </summary>
+    public (Record? Record, int Refusal) ReserveSend(string? token)
+    {
+        lock (_gate)
+        {
+            if (Find(token) is not { } record)
+                return (null, StatusCodes.Status404NotFound);
+            var now = time.GetTimestamp();
+            _sends.RemoveAll(at => now - at >= Ticks(SendWindow));
+            if (record.CodeSendReserved || _sends.Count >= MaxSendsPerWindow)
+                return (null, StatusCodes.Status429TooManyRequests);
+            record.CodeSendReserved = true;
+            _sends.Add(now);
+            return (record, 0);
+        }
+    }
+
+    /// <summary>Makes <paramref name="code"/> the link's code, after Telegram confirmed it was sent.</summary>
+    public void ActivateCode(Record record, string code)
+    {
+        lock (_gate)
+        {
+            record.CodeDigest = CodeDigest(record, code);
+            record.CodeExpiresAt = Math.Min(time.GetTimestamp() + Ticks(CodeLifetime), record.ExpiresAt);
+        }
+    }
+
+    /// <summary>
+    /// The pending record a token names when <paramref name="code"/> is its active code, and with
+    /// <paramref name="claim"/> takes it out of pending in the same step. 404 for an unknown, used or
+    /// expired link; 403 for a missing, wrong, expired or locked code. A wrong code counts toward
+    /// <see cref="MaxFailedCodes"/>, shared by every route; the last locks the code, not the link.
+    /// </summary>
+    public (Record? Record, int Refusal) CheckCode(string? token, string? code, bool claim)
+    {
+        lock (_gate)
+        {
+            if (Find(token) is not { } record)
+                return (null, StatusCodes.Status404NotFound);
+            if (record.CodeDigest is null || record.FailedCodes >= MaxFailedCodes
+                || time.GetTimestamp() >= record.CodeExpiresAt || string.IsNullOrEmpty(code))
+                return (null, StatusCodes.Status403Forbidden);
+            if (!CryptographicOperations.FixedTimeEquals(record.CodeDigest, CodeDigest(record, code)))
+            {
+                record.FailedCodes++;
+                return (null, StatusCodes.Status403Forbidden);
+            }
+            if (claim)
+                record.State = IntakeState.Claimed;
+            return (record, 0);
+        }
+    }
+
+    private byte[] CodeDigest(Record record, string code) =>
+        HMACSHA256.HashData(_codeKey, Encoding.UTF8.GetBytes($"{record.RequestId}:{code}"));
+
+    private long Ticks(TimeSpan span) => (long)(span.TotalSeconds * time.TimestampFrequency);
+
     private Record? Find(string? token)
     {
         if (token is not { Length: 43 })
@@ -348,7 +426,7 @@ public sealed record SecretIntakeRedemption(int Status, string? Error = null, st
 /// </summary>
 public sealed class SecretIntakeService(
     SecretIntakeStore store, IServiceScopeFactory scopes, IConfiguration config,
-    SecretProxyStateWriter state, ILogger<SecretIntakeService> logger)
+    SecretProxyStateWriter state, ISecretIntakeCodeSender sender, ILogger<SecretIntakeService> logger)
 {
     /// <summary>Called at <c>before-binding-insert</c> and <c>after-binding-commit</c>. Tests pause there.</summary>
     internal Func<string, Task>? PauseForTests { get; set; }
@@ -382,8 +460,15 @@ public sealed class SecretIntakeService(
     /// value the binding cannot take; 409 for a key that exists in any letter case; 503 when it could
     /// not be checked or a write failed after the link was claimed.
     /// </summary>
-    public async Task<SecretIntakeRedemption> RedeemAsync(string? token, string? value, CancellationToken ct)
+    /// <param name="byCode">
+    /// Redeemed with the link's Telegram code instead of the owner's session (#758): the code is
+    /// checked first, and again in the same step that claims the link.
+    /// </param>
+    public async Task<SecretIntakeRedemption> RedeemAsync(
+        string? token, string? value, CancellationToken ct, bool byCode = false, string? code = null)
     {
+        if (byCode && store.CheckCode(token, code, claim: false).Refusal is var refusal and not 0)
+            return new(refusal, refusal == StatusCodes.Status404NotFound ? "secret_intake_not_found" : "secret_intake_code_invalid");
         if (store.FindPending(token) is not { } pending)
             return new(StatusCodes.Status404NotFound, "secret_intake_not_found");
         var proposal = pending.Proposal;
@@ -408,8 +493,9 @@ public sealed class SecretIntakeService(
                 return new(StatusCodes.Status503ServiceUnavailable, "secret_intake_check_failed");
             }
 
-            if (store.TryClaim(token) is not { } claimed)
-                return new(StatusCodes.Status404NotFound, "secret_intake_not_found");
+            var (claimed, claimRefusal) = byCode ? store.CheckCode(token, code, claim: true) : (store.TryClaim(token), StatusCodes.Status404NotFound);
+            if (claimed is null)
+                return new(claimRefusal, claimRefusal == StatusCodes.Status404NotFound ? "secret_intake_not_found" : "secret_intake_code_invalid");
 
             // Claimed: from here a failure is terminal, and the request's own cancellation no longer applies.
             var bindingSaved = false;
@@ -459,6 +545,54 @@ public sealed class SecretIntakeService(
         }
     }
 
+    /// <summary>
+    /// Sends the link's six-digit code to the owner's Telegram (#758): once per link, within the send
+    /// cap, and active only once Telegram confirms. 204, or 403 disabled, 404 unknown link, 429 cap,
+    /// 503 for unusable settings or a failed send.
+    /// </summary>
+    public async Task<int> RequestCodeAsync(string? token, bool authRequired, CancellationToken ct)
+    {
+        var (enabled, telegram) = SecretIntakeTelegram.Read(config, authRequired);
+        if (!enabled) return StatusCodes.Status403Forbidden;
+        if (telegram is null) return StatusCodes.Status503ServiceUnavailable;
+
+        var (record, refusal) = store.ReserveSend(token);
+        if (record is null) return refusal;
+
+        var code = RandomNumberGenerator.GetInt32(1_000_000).ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
+        bool sent;
+        try { sent = await sender.SendAsync(telegram, CodeMessage(record, code), ct); }
+        catch (Exception ex)
+        {
+            logger.LogWarning("Secret intake code for {Key} was not sent ({Error})", record.Proposal.EnvKeyName, ex.GetType().Name);
+            sent = false;
+        }
+        if (!sent) return StatusCodes.Status503ServiceUnavailable;
+        store.ActivateCode(record, code);
+        return StatusCodes.Status204NoContent;
+    }
+
+    /// <summary>Plain text, no link: the code, the exact key and every destination.</summary>
+    internal static string CodeMessage(SecretIntakeStore.Record record, string code)
+    {
+        var p = record.Proposal;
+        var lines = new List<string>
+        {
+            $"Secret intake code: {code}",
+            "",
+            $"Key: {p.EnvKeyName}",
+            $"Kind: {p.Kind}",
+            $"{(p.Kind == SecretBindingRules.KindSshKey ? "SSH logins" : "Sent only to")}: {string.Join(", ", p.Hosts)}",
+        };
+        if (p.Kind != SecretBindingRules.KindSshKey) lines.Add($"Header: {p.HeaderName}");
+        lines.Add($"Agents may attach it: {(p.AgentAttachable ? "yes" : "no")}");
+        lines.Add($"Requested by: {record.Issuer}");
+        lines.Add("");
+        lines.Add("Check every destination yourself. Enter this code only on your own dashboard's secret intake page, never in chat. "
+            + "It expires in 3 minutes.");
+        return string.Join('\n', lines);
+    }
+
     private Task Pause(string stage) => PauseForTests?.Invoke(stage) ?? Task.CompletedTask;
 
     /// <summary>
@@ -479,5 +613,101 @@ public sealed class SecretIntakeService(
         if (referenced.Any(k => k.Equals(key, StringComparison.OrdinalIgnoreCase)))
             return "secret_intake_key_exists: an agent already references this key in some letter case";
         return null;
+    }
+}
+
+/// <summary>
+/// The Telegram confirmation settings (#758), read only from one orchestrator-only file,
+/// <c>secret-intake/telegram.env</c> under the fleet base directory, and never from configuration:
+/// Compose hands the shared <c>.env</c> (which agents can reach through the config tools) to the
+/// orchestrator as environment, so no environment variable or setting can enable, re-key or redirect it.
+/// </summary>
+public sealed record SecretIntakeTelegram(string BotToken, long UserId)
+{
+    public const string Directory = "secret-intake";
+    public const string FileName = "telegram.env";
+
+    /// <summary>The settings file, or null without a fleet base directory.</summary>
+    public static string? PathFrom(IConfiguration config) =>
+        ProvisioningOptions.From(config).BaseDir is { Length: > 0 } baseDir ? Path.Combine(baseDir, Directory, FileName) : null;
+
+    /// <summary>
+    /// Whether confirmation is switched on (the file says <c>ENABLED=true</c>), and its settings when
+    /// they are usable. Enabled with null settings means it cannot work: dashboard auth or the public
+    /// origin is missing, <c>BOT_TOKEN</c> or <c>USER_ID</c> is missing or invalid, or the file is a link,
+    /// is readable by anyone but its owner, or cannot be read.
+    /// </summary>
+    public static (bool Enabled, SecretIntakeTelegram? Settings) Read(IConfiguration config, bool authRequired)
+    {
+        if (PathFrom(config) is not { } path || !File.Exists(path))
+            return (false, null);
+
+        Dictionary<string, string> values;
+        try
+        {
+            const UnixFileMode Others = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+                | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+            var trusted = new FileInfo(path).LinkTarget is null
+                && (OperatingSystem.IsWindows() || (File.GetUnixFileMode(path) & Others) == 0);
+            values = EnvFile.ReadOrThrow(path);
+            if (!string.Equals(values.GetValueOrDefault("ENABLED")?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+                return (false, null);
+            if (!trusted)
+                return (true, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (true, null); }
+
+        var token = values.GetValueOrDefault("BOT_TOKEN")?.Trim();
+        long user = 0;
+        var usable = authRequired && SecretIntakeRules.PublicOrigin(config) is not null && !string.IsNullOrEmpty(token)
+            && long.TryParse(values.GetValueOrDefault("USER_ID")?.Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out user)
+            && user > 0;
+        return (true, usable ? new SecretIntakeTelegram(token!, user) : null);
+    }
+
+    public override string ToString() => "SecretIntakeTelegram";
+}
+
+/// <summary>Sends one confirmation message to the owner's Telegram. Tests substitute it.</summary>
+public interface ISecretIntakeCodeSender
+{
+    /// <summary>True only when Telegram answered that the message was sent.</summary>
+    Task<bool> SendAsync(SecretIntakeTelegram to, string text, CancellationToken ct);
+}
+
+/// <summary>
+/// Telegram's <c>sendMessage</c>, called directly: a short timeout, no redirect, no retry and no HTTP
+/// logging, because the URL carries the bot token. Nothing about the call is logged but its outcome.
+/// </summary>
+public sealed class TelegramIntakeCodeSender(IHttpClientFactory clients) : ISecretIntakeCodeSender
+{
+    public const string ClientName = "secret-intake-telegram";
+
+    /// <summary>
+    /// The client every send uses. No logging handler, no redirect, and no diagnostics: without an
+    /// <c>ActivityHeadersPropagator</c> the handler starts no <c>System.Net.Http</c> request activity, so
+    /// the URL, which carries the bot token, never reaches a trace.
+    /// </summary>
+    public static IServiceCollection AddTo(IServiceCollection services)
+    {
+        services.AddHttpClient(ClientName, c => c.Timeout = TimeSpan.FromSeconds(10))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false, UseCookies = false, ActivityHeadersPropagator = null,
+            })
+            .RemoveAllLoggers();
+        return services.AddSingleton<ISecretIntakeCodeSender, TelegramIntakeCodeSender>();
+    }
+
+    public async Task<bool> SendAsync(SecretIntakeTelegram to, string text, CancellationToken ct)
+    {
+        using var response = await clients.CreateClient(ClientName).PostAsJsonAsync(
+            $"https://api.telegram.org/bot{to.BotToken}/sendMessage",
+            new { chat_id = to.UserId, text, link_preview_options = new { is_disabled = true } }, ct);
+        if (!response.IsSuccessStatusCode)
+            return false;
+        using var body = await System.Text.Json.JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        return body.RootElement.TryGetProperty("ok", out var ok) && ok.ValueKind == System.Text.Json.JsonValueKind.True;
     }
 }

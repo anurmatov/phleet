@@ -48,3 +48,18 @@ export function intakeProblem(status: number, error?: string | null): string {
     : 'The request was not accepted.'
   return 'The secret could not be saved. Check the orchestrator before trying again.'
 }
+
+/** Why a Telegram code (#758) could not be sent. */
+export function requestCodeProblem(status: number): string {
+  if (status === 404) return intakeProblem(404)
+  if (status === 403) return 'Code confirmation is not turned on for this dashboard. Sign in instead.'
+  if (status === 429) return 'A code was already sent for this link, or too many codes were sent recently. Use the code you received, or sign in.'
+  return 'The code could not be sent. Sign in instead.'
+}
+
+/** Why a Telegram code (#758) was not accepted. */
+export function codeProblem(status: number): string {
+  if (status === 403) return 'That code is wrong or has expired, or too many wrong codes were tried. Sign in instead.'
+  if (status === 503) return 'Code confirmation is not available right now. Sign in instead.'
+  return 'The code could not be checked. Sign in instead.'
+}

@@ -37,3 +37,13 @@ test('every refusal reads as what it means, and none echoes a value', () => {
   assert.equal(intakeProblem(400, 'secret_intake_request_invalid'), 'The request was not accepted.')
   assert.match(intakeProblem(503), /could not be saved/)
 })
+
+test('a code that cannot be sent or is not accepted reads as what to do next', async () => {
+  const { codeProblem, requestCodeProblem } = await import('./secretIntake.ts')
+  assert.match(requestCodeProblem(403), /not turned on/)
+  assert.match(requestCodeProblem(429), /already sent/)
+  assert.match(requestCodeProblem(503), /could not be sent/)
+  assert.match(requestCodeProblem(404), /not valid/)
+  assert.match(codeProblem(403), /wrong or has expired/)
+  assert.match(codeProblem(503), /not available/)
+})

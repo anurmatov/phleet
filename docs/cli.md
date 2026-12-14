@@ -32,6 +32,7 @@ Tracked repositories stay clean — `.env`, `docker-compose.yml`, `seed.json`, c
 | `phleet auth <provider\|status>` | Authenticate Claude, Codex, or Gemini inside the pinned agent image and sync tokens to running agents |
 | `phleet up` | Start active services and apply Compose profile changes |
 | `phleet down` | Stop containers without deleting volumes or Qdrant version evidence |
+| `phleet uninstall` | Remove the Compose stack and provisioned agent containers (pass `--purge` to also remove volumes and state) |
 | `phleet status` | Show state directory, dashboard URL, active profiles, provider token status, and running containers |
 | `phleet doctor` | Verify Docker/Compose v2, `.env`, profile config, Qdrant upgrade compatibility, and provider credentials |
 | `phleet enable <profile>` | Enable an optional Compose profile in `.env` |
@@ -105,9 +106,16 @@ phleet down [--dir PATH]
 
 Stops all containers with `docker compose --profile * stop` without deleting containers or volumes, preserving Qdrant's image-version label so the next `phleet up` or `phleet upgrade` can verify storage compatibility.
 
-### Uninstall
+### `phleet uninstall`
 
-There is no uninstall subcommand. `phleet down` keeps containers and volumes; use the [uninstall steps](setup.md#uninstall) to remove the installation and its data permanently.
+```bash
+phleet uninstall [--dir PATH] [--purge] [--yes|-y]
+```
+
+- **Default (`phleet uninstall`)**: stops and removes provisioned agent containers created by this installation (matched by their workspace and generated `appsettings.json` bind mounts under the state directory), stops and removes the Compose stack and its networks across all profiles, and removes any remaining unused `fleet-*` networks attached to those agents. Docker volumes and the state directory (`~/.phleet`) are kept intact, and the command prints what was kept.
+- **`--purge`**: additionally removes this project's Compose Docker volumes and deletes the verified state directory after an explicit interactive confirmation prompt. Pass `--yes` (or `-y`) to skip the prompt in scripts. If Docker teardown fails, the state directory is kept so you can retry.
+- **Safety boundaries**: never removes unrelated containers, volumes, or networks on the host (including containers or networks belonging to other Compose projects or other Phleet installations).
+- See the [uninstall steps](setup.md#uninstall) for removing the `phleet` binary itself or performing manual cleanup when the CLI is unavailable.
 
 ### `phleet upgrade`
 

@@ -193,3 +193,131 @@ func TestPublishedLoopbackPort(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoverAgentContainersScopedToInstallation(t *testing.T) {
+	t.Run("no containers skips inspect", func(t *testing.T) {
+		r := &fakeRunner{outputs: map[string]string{"ps -a -q": ""}}
+		c := &Client{Runner: r}
+		agents, err := c.DiscoverAgentContainers("/home/user/.phleet", "")
+		if err != nil || len(agents) != 0 {
+			t.Fatalf("got (%v, %v), want empty", agents, err)
+		}
+		if strings.Join(r.calls, "\n") != "ps -a -q" {
+			t.Fatalf("unexpected calls: %v", r.calls)
+		}
+	})
+
+	t.Run("matches only this installation agent containers and fleet-* networks", func(t *testing.T) {
+		inspectJSON := `[
+			{
+				"Name": "/fleet-cto",
+				"Config": {"Labels": {}},
+				"Mounts": [
+					{"Type": "bind", "Source": "/home/user/.phleet/workspaces/fleet-cto", "Destination": "/workspace"},
+					{"Type": "bind", "Source": "/home/user/.phleet/workspaces/fleet-cto/.generated/appsettings.json", "Destination": "/app/appsettings.json"}
+				],
+				"NetworkSettings": {"Networks": {"fleet-net": {}, "fleet-extra": {}, "user-db-net": {}, "bridge": {}}}
+			},
+			{
+				"Name": "/fleet-orchestrator",
+				"Config": {"Labels": {"com.docker.compose.project": "fleet"}},
+				"Mounts": [
+					{"Type": "bind", "Source": "/home/user/.phleet/workspaces/fleet-orchestrator", "Destination": "/workspace"},
+					{"Type": "bind", "Source": "/home/user/.phleet/workspaces/fleet-orchestrator/.generated/appsettings.json", "Destination": "/app/appsettings.json"}
+				],
+				"NetworkSettings": {"Networks": {"fleet-net": {}}}
+			},
+			{
+				"Name": "/fleet-unrelated",
+				"Config": {"Labels": {}},
+				"Mounts": [
+					{"Type": "bind", "Source": "/opt/other-app", "Destination": "/workspace"}
+				],
+				"NetworkSettings": {"Networks": {"fleet-unrelated-net": {}}}
+			},
+			{
+				"Name": "/fleet-other-install",
+				"Config": {"Labels": {}},
+				"Mounts": [
+					{"Type": "bind", "Source": "/srv/other-phleet/workspaces/fleet-other-install", "Destination": "/workspace"},
+					{"Type": "bind", "Source": "/srv/other-phleet/workspaces/fleet-other-install/.generated/appsettings.json", "Destination": "/app/appsettings.json"}
+				],
+				"NetworkSettings": {"Networks": {"fleet-net": {}}}
+			},
+			{
+				"Name": "/fleet-partial-mount",
+				"Config": {"Labels": {}},
+				"Mounts": [
+					{"Type": "bind", "Source": "/home/user/.phleet/workspaces/fleet-partial-mount", "Destination": "/workspace"}
+				],
+				"NetworkSettings": {"Networks": {"fleet-net": {}}}
+			},
+			{
+				"Name": "/fleet-win",
+				"Config": {"Labels": {}},
+				"Mounts": [
+					{"Type": "bind", "Source": "/host_mnt/c/Users/dev/.phleet/workspaces/fleet-win", "Destination": "/workspace"},
+					{"Type": "bind", "Source": "/host_mnt/c/Users/dev/.phleet/workspaces/fleet-win/.generated/appsettings.json", "Destination": "/app/appsettings.json"}
+				],
+				"NetworkSettings": {"Networks": {"fleet-net": {}}}
+			}
+		]`
+		r := &fakeRunner{
+			outputs: map[string]string{
+				"ps -a -q":                  "c1\nc2\nc3\nc4\nc5\nc6\n",
+				"inspect c1 c2 c3 c4 c5 c6": inspectJSON,
+			},
+		}
+		c := &Client{Runner: r}
+		agents, err := c.DiscoverAgentContainers("/home/user/.phleet", `C:\Users\dev\.phleet`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(agents) != 2 {
+			t.Fatalf("expected 2 agents, got %+v", agents)
+		}
+		if agents[0].Name != "fleet-cto" || strings.Join(agents[0].Networks, ",") != "fleet-extra,fleet-net" {
+			t.Fatalf("unexpected first agent: %+v", agents[0])
+		}
+		if agents[1].Name != "fleet-win" || strings.Join(agents[1].Networks, ",") != "fleet-net" {
+			t.Fatalf("unexpected second agent: %+v", agents[1])
+		}
+	})
+}
+
+func TestRemoveUnusedAgentNetworksSafetyBoundaries(t *testing.T) {
+	r := &fakeRunner{
+		outputs: map[string]string{
+			"network ls --format {{.Name}}": "bridge\nuser-db-net\nfleet-extra\nfleet-busy\nfleet-foreign\nfleet-unrelated\n",
+			"network inspect fleet-extra":   `[{"Name":"fleet-extra","Labels":{},"Containers":{}}]`,
+			"network inspect fleet-busy":    `[{"Name":"fleet-busy","Labels":{},"Containers":{"abc":{"Name":"other-app"}}}]`,
+			"network inspect fleet-foreign": `[{"Name":"fleet-foreign","Labels":{"com.docker.compose.project":"other"},"Containers":{}}]`,
+		},
+	}
+	var out bytes.Buffer
+	c := &Client{Runner: r, Stdout: &out, Stderr: &out}
+
+	removed, err := c.RemoveUnusedAgentNetworks("fleet", []string{
+		"fleet-net",     // already removed by compose down
+		"fleet-extra",   // unused -> remove
+		"fleet-busy",    // has attached container -> keep
+		"fleet-foreign", // owned by another compose project -> keep
+		"user-db-net",   // non-fleet network -> never inspect or remove
+		"bridge",        // default network -> never inspect or remove
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(removed, ",") != "fleet-extra" {
+		t.Fatalf("removed = %v, want [fleet-extra]", removed)
+	}
+	joined := strings.Join(r.calls, "\n")
+	if !strings.Contains(joined, "network rm fleet-extra") {
+		t.Fatalf("expected fleet-extra to be removed, calls:\n%s", joined)
+	}
+	for _, untouched := range []string{"fleet-net", "fleet-busy", "fleet-foreign", "fleet-unrelated", "user-db-net", "bridge"} {
+		if strings.Contains(joined, "network rm "+untouched) {
+			t.Fatalf("must not remove %s, calls:\n%s", untouched, joined)
+		}
+	}
+}

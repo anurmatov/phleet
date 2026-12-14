@@ -2,11 +2,15 @@ package docker
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -344,4 +348,237 @@ func (c *Client) WaitHealthy(container string, timeout time.Duration) error {
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// AgentContainer describes a provisioned agent container owned by a Phleet installation.
+type AgentContainer struct {
+	Name     string
+	Networks []string
+}
+
+type containerInspect struct {
+	Name   string `json:"Name"`
+	Config struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+	Mounts []struct {
+		Type        string `json:"Type"`
+		Source      string `json:"Source"`
+		Destination string `json:"Destination"`
+	} `json:"Mounts"`
+	NetworkSettings struct {
+		Networks map[string]any `json:"Networks"`
+	} `json:"NetworkSettings"`
+}
+
+type networkInspect struct {
+	Name       string            `json:"Name"`
+	Labels     map[string]string `json:"Labels"`
+	Containers map[string]any    `json:"Containers"`
+}
+
+// DiscoverAgentContainers returns non-Compose containers whose workspace and generated
+// appsettings bind mounts belong to this installation's stateDir/baseDir.
+// Unrelated containers (even those named fleet-*) are never matched.
+func (c *Client) DiscoverAgentContainers(stateDir, baseDir string) ([]AgentContainer, error) {
+	out, err := c.Runner.Output("", "ps", "-a", "-q")
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(out)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	inspectArgs := append([]string{"inspect"}, ids...)
+	raw, err := c.Runner.Output("", inspectArgs...)
+	if err != nil {
+		return nil, err
+	}
+	var inspected []containerInspect
+	if err := json.Unmarshal([]byte(raw), &inspected); err != nil {
+		return nil, fmt.Errorf("parsing docker inspect output: %w", err)
+	}
+
+	roots := candidateBaseRoots(stateDir, baseDir)
+	var found []AgentContainer
+	for _, ci := range inspected {
+		name := strings.TrimPrefix(strings.TrimSpace(ci.Name), "/")
+		if name == "" {
+			continue
+		}
+		// Skip any container managed by Docker Compose (handled by `docker compose down`
+		// for our project, or untouched if owned by another project).
+		if strings.TrimSpace(ci.Config.Labels["com.docker.compose.project"]) != "" {
+			continue
+		}
+		if !isInstallationAgentContainer(name, ci.Mounts, roots) {
+			continue
+		}
+		var nets []string
+		for netName := range ci.NetworkSettings.Networks {
+			if strings.HasPrefix(netName, "fleet-") {
+				nets = append(nets, netName)
+			}
+		}
+		sort.Strings(nets)
+		found = append(found, AgentContainer{
+			Name:     name,
+			Networks: nets,
+		})
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].Name < found[j].Name })
+	return found, nil
+}
+
+// RemoveContainers stops and removes the named containers.
+func (c *Client) RemoveContainers(names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	stopArgs := append([]string{"stop"}, names...)
+	if err := c.Runner.Run("", c.Stdout, c.Stderr, stopArgs...); err != nil {
+		return err
+	}
+	rmArgs := append([]string{"rm"}, names...)
+	return c.Runner.Run("", c.Stdout, c.Stderr, rmArgs...)
+}
+
+// RemoveUnusedAgentNetworks removes fleet-* networks from candidates that still exist
+// after Compose teardown, have no foreign Compose project label, and have no attached containers.
+func (c *Client) RemoveUnusedAgentNetworks(project string, candidates []string) ([]string, error) {
+	seen := make(map[string]bool)
+	var unique []string
+	for _, n := range candidates {
+		n = strings.TrimSpace(n)
+		if !strings.HasPrefix(n, "fleet-") || seen[n] {
+			continue
+		}
+		seen[n] = true
+		unique = append(unique, n)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	sort.Strings(unique)
+
+	listed, err := c.Runner.Output("", "network", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		return nil, err
+	}
+
+	var removed []string
+	for _, netName := range unique {
+		if !hasLine(listed, netName) {
+			continue
+		}
+		raw, err := c.Runner.Output("", "network", "inspect", netName)
+		if err != nil {
+			return removed, err
+		}
+		var inspected []networkInspect
+		if err := json.Unmarshal([]byte(raw), &inspected); err != nil {
+			return removed, fmt.Errorf("parsing docker network inspect for %s: %w", netName, err)
+		}
+		if len(inspected) == 0 {
+			continue
+		}
+		ni := inspected[0]
+		if owner := strings.TrimSpace(ni.Labels["com.docker.compose.project"]); owner != "" && owner != project {
+			continue
+		}
+		if len(ni.Containers) > 0 {
+			continue
+		}
+		if err := c.Runner.Run("", c.Stdout, c.Stderr, "network", "rm", netName); err != nil {
+			return removed, err
+		}
+		removed = append(removed, netName)
+	}
+	return removed, nil
+}
+
+func cleanDockerPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	p = strings.ReplaceAll(p, "\\", "/")
+	return path.Clean(p)
+}
+
+func candidateBaseRoots(stateDir, baseDir string) []string {
+	seen := make(map[string]bool)
+	var roots []string
+	add := func(raw string) {
+		c := cleanDockerPath(raw)
+		if c == "" || c == "/" || c == "." {
+			return
+		}
+		// Reject bare Windows drive root like "C:/" or "C:".
+		if len(c) <= 3 && len(c) >= 2 && c[1] == ':' {
+			return
+		}
+		if !seen[c] {
+			seen[c] = true
+			roots = append(roots, c)
+		}
+		// Docker Desktop on Windows may report host bind paths under /host_mnt/<drive>/...
+		// or /run/desktop/mnt/host/<drive>/...
+		if len(c) > 3 && c[1] == ':' && c[2] == '/' {
+			drive := strings.ToLower(c[:1])
+			rest := c[3:]
+			for _, prefix := range []string{"/host_mnt/" + drive + "/", "/run/desktop/mnt/host/" + drive + "/"} {
+				alt := prefix + rest
+				if !seen[alt] {
+					seen[alt] = true
+					roots = append(roots, alt)
+				}
+			}
+		}
+	}
+	addWithSymlink := func(p string) {
+		if strings.TrimSpace(p) == "" {
+			return
+		}
+		add(p)
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			add(resolved)
+		}
+	}
+	addWithSymlink(stateDir)
+	addWithSymlink(baseDir)
+	return roots
+}
+
+func isInstallationAgentContainer(name string, mounts []struct {
+	Type        string `json:"Type"`
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
+}, roots []string) bool {
+	for _, root := range roots {
+		wantWorkspace := root + "/workspaces/" + name
+		wantAppSettings := wantWorkspace + "/.generated/appsettings.json"
+		var hasWorkspace, hasAppSettings bool
+		for _, m := range mounts {
+			if m.Type != "bind" {
+				continue
+			}
+			src := cleanDockerPath(m.Source)
+			switch m.Destination {
+			case "/workspace":
+				if src == wantWorkspace {
+					hasWorkspace = true
+				}
+			case "/app/appsettings.json":
+				if src == wantAppSettings {
+					hasAppSettings = true
+				}
+			}
+		}
+		if hasWorkspace && hasAppSettings {
+			return true
+		}
+	}
+	return false
 }

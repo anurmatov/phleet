@@ -220,7 +220,10 @@ export default function AgentsView({
             return (
               <div key={`${wf.namespace}/${wf.workflowId}`} className={`wf-row ${wfClass}${nest.className}`} data-depth={nest['data-depth']} style={nest.style}>
                 <RunElbow placed={{ depth, link }} />
-                <div className="wf-type wf-type-clickable" onClick={() => onWfClick(wf)} title="Click to view execution history">{wf.workflowType}</div>
+                <div className="wf-type wf-type-clickable" onClick={() => onWfClick(wf)} title="Click to view execution history">
+                  {wf.workflowType}
+                  {wf.title && <span className="wf-initiative" title={wf.title}>{wf.title}</span>}
+                </div>
                 <div className="wf-meta">
                   <RunOwner elsewhere={elsewhere} />
                   <PhaseChip phase={wf.phase} />

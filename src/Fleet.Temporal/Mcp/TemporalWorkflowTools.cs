@@ -73,7 +73,8 @@ public sealed class TemporalWorkflowTools(
         [Description("Task queue name. Defaults to namespace name if omitted.")] string? task_queue = null,
         [Description("Temporal namespace. Default: fleet.")] string @namespace = DefaultNamespace,
         [Description("Workflow ID reuse: allow_duplicate (default) or reject_duplicate.")] string id_reuse_policy = "allow_duplicate",
-        [Description("Optional delay in seconds before the workflow starts executing (0 or omitted starts immediately; max 31536000 / 365 days). Runs once with no schedule to clean up.")] int? start_delay_seconds = null)
+        [Description("Optional delay in seconds before the workflow starts executing (0 or omitted starts immediately; max 31536000 / 365 days). Runs once with no schedule to clean up.")] int? start_delay_seconds = null,
+        [Description("Optional dashboard title (up to 120 characters). Do not include secrets.")] string? title = null)
     {
         if (id_reuse_policy is not ("allow_duplicate" or "reject_duplicate"))
             return "Error: unknown id_reuse_policy. Use allow_duplicate or reject_duplicate.";
@@ -119,6 +120,9 @@ public sealed class TemporalWorkflowTools(
         {
             var client = await clientFactory.GetClientAsync(@namespace);
             var humanInputRequest = HumanInputRequestContract.IsWorkflowType(workflow_type);
+            var displayTitle = title is null && inputObj is JsonElement inputElement
+                ? WorkflowTitle.FromInput(inputElement) : WorkflowTitle.Normalize(title);
+            Dictionary<string, object>? memo = displayTitle is null ? null : new() { [WorkflowTitle.MemoKey] = displayTitle };
             string? requester = null;
             if (humanInputRequest)
             {
@@ -126,6 +130,7 @@ public sealed class TemporalWorkflowTools(
                 requester = AgentCallerHttp.AgentNameOf(httpContextAccessor);
                 inputObj = HumanInputRequestContract.Enrich(inputObj is JsonElement element ? element : default,
                     requester, workflow_id, @namespace, task_queue, client.Options.DataConverter.PayloadConverter);
+                (memo ??= new())[HumanInputRequestContract.OriginMemo] = ((JsonElement)inputObj).GetProperty("Origin");
                 id_reuse_policy = "reject_duplicate";
             }
             var handle = await client.StartWorkflowAsync(
@@ -135,7 +140,7 @@ public sealed class TemporalWorkflowTools(
                 {
                     IdReusePolicy = id_reuse_policy == "reject_duplicate" ? WorkflowIdReusePolicy.RejectDuplicate : WorkflowIdReusePolicy.AllowDuplicate,
                     StartDelay = startDelay,
-                    Memo = humanInputRequest ? new Dictionary<string, object> { [HumanInputRequestContract.OriginMemo] = ((JsonElement)inputObj!).GetProperty("Origin") } : null
+                    Memo = memo
                 });
 
             var response = new Dictionary<string, object?>

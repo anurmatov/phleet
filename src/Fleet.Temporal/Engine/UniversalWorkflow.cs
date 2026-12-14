@@ -1377,6 +1377,7 @@ public class UniversalWorkflow
         var args = ResolveArgs(step.Args);
         var ns = step.Namespace ?? Workflow.Info.Namespace;
         var tq = step.TaskQueue ?? Workflow.Info.TaskQueue;
+        var memo = ChildTitleMemo(args);
 
         if (HumanInputRequestContract.IsWorkflowType(workflowType))
         {
@@ -1387,6 +1388,7 @@ public class UniversalWorkflow
             try { enriched = HumanInputRequestContract.EnrichParent(JsonSerializer.SerializeToElement(args), childId,
                 ns, tq, Workflow.Info.WorkflowId, Workflow.Info.RunId, Workflow.PayloadConverter); }
             catch (ArgumentException ex) { throw new ApplicationFailureException(ex.Message, errorType: "HumanInputAdmission", nonRetryable: true); }
+            (memo ??= new())[HumanInputRequestContract.OriginMemo] = enriched.GetProperty("Origin");
             var childResult = await Workflow.ExecuteChildWorkflowAsync<object?>(HumanInputRequestContract.WorkflowType, [enriched],
                 new ChildWorkflowOptions
                 {
@@ -1394,7 +1396,7 @@ public class UniversalWorkflow
                     RetryPolicy = new() { MaximumAttempts = 1 },
                     ParentClosePolicy = ParentClosePolicy.Terminate,
                     CancellationType = ChildWorkflowCancellationType.WaitCancellationCompleted,
-                    Memo = new Dictionary<string, object> { [HumanInputRequestContract.OriginMemo] = enriched.GetProperty("Origin") },
+                    Memo = memo,
                     ExecutionTimeout = step.ExecutionTimeoutMinutes is { } timeout ? TimeSpan.FromMinutes(timeout) : null
                 });
             if (step.OutputVar != null) SetVar(step.OutputVar, childResult);
@@ -1414,6 +1416,7 @@ public class UniversalWorkflow
             new ChildWorkflowOptions
             {
                 TaskQueue = tq,
+                Memo = memo,
                 ExecutionTimeout = step.ExecutionTimeoutMinutes is { } minutes
                     ? TimeSpan.FromMinutes(minutes) : null,
             });
@@ -1455,12 +1458,28 @@ public class UniversalWorkflow
             new ChildWorkflowOptions
             {
                 TaskQueue = tq,
-                ParentClosePolicy = ParentClosePolicy.Abandon
+                ParentClosePolicy = ParentClosePolicy.Abandon,
+                Memo = ChildTitleMemo(args),
             });
 
         // Don't await the result — fire and forget
         if (step.OutputVar != null) SetVar(step.OutputVar, handle.Id);
         return handle.Id;
+    }
+
+    private static Dictionary<string, object>? ChildTitleMemo(Dictionary<string, object?>? args)
+    {
+        string? title = args is not null && args.TryGetValue(WorkflowTitle.MemoKey, out var value)
+            ? WorkflowTitle.FromValue(value) : null;
+        if (title is null && Workflow.Memo.TryGetValue(WorkflowTitle.MemoKey, out var raw))
+        {
+            try { title = WorkflowTitle.FromValue(Workflow.PayloadConverter.ToValue<JsonElement>(raw)); }
+            catch (Exception) { /* An unreadable display memo does not block a child. */ }
+        }
+
+        // Preserve child start commands on replay of histories recorded before title propagation.
+        return title is not null && Workflow.Patched("child-workflow-title-memo")
+            ? new() { [WorkflowTitle.MemoKey] = title } : null;
     }
 
     private static bool ShouldPropagateAutonomous(string workflowType) =>

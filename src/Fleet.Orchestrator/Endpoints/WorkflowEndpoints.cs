@@ -217,7 +217,10 @@ public static class WorkflowEndpoints
         });
 
         // REST: start a new Temporal workflow
-        app.MapPost("/api/workflows/start", async (HttpRequest request, TemporalClientRegistry temporal, IServiceScopeFactory scopeFactory) =>
+        app.MapPost("/api/workflows/start", StartWorkflowAsync);
+        app.MapPost("/api/workflows/{ns}/start", StartWorkflowAsync);
+
+        static async Task<IResult> StartWorkflowAsync(HttpRequest request, TemporalClientRegistry temporal)
         {
             if (!temporal.IsConfigured)
                 return Results.Json(new { error = "Temporal is not configured on this orchestrator" }, statusCode: 503);
@@ -228,7 +231,9 @@ public static class WorkflowEndpoints
             if (!root.TryGetProperty("workflowType", out var wfTypeEl) || wfTypeEl.GetString() is not string workflowType || string.IsNullOrWhiteSpace(workflowType))
                 return Results.BadRequest(new { error = "workflowType is required" });
 
-            if (!root.TryGetProperty("namespace", out var nsEl) || nsEl.GetString() is not string @namespace || string.IsNullOrWhiteSpace(@namespace))
+            var @namespace = request.RouteValues["ns"] as string
+                ?? (root.TryGetProperty("namespace", out var nsEl) && nsEl.ValueKind == System.Text.Json.JsonValueKind.String ? nsEl.GetString() : null);
+            if (string.IsNullOrWhiteSpace(@namespace))
                 return Results.BadRequest(new { error = "namespace is required" });
 
             var taskQueue = root.TryGetProperty("taskQueue", out var tqEl) ? tqEl.GetString() : null;
@@ -249,14 +254,16 @@ public static class WorkflowEndpoints
 
             try
             {
-                var newId = await temporal.StartWorkflowAsync(workflowType, workflowId, @namespace, taskQueue, inputJson);
+                var title = root.TryGetProperty("title", out var titleEl) && titleEl.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? titleEl.GetString() : null;
+                var newId = await temporal.StartWorkflowAsync(workflowType, workflowId, @namespace, taskQueue, inputJson, title: title);
                 return Results.Ok(new { workflowId = newId, workflowNamespace = @namespace });
             }
             catch (Exception ex)
             {
                 return Results.Json(new { error = $"Failed to start workflow: {ex.Message}" }, statusCode: 500);
             }
-        });
+        }
 
         // REST: signal registry — static mapping of workflow type → available signals
         app.MapGet("/api/signals", () => Results.Ok(SignalRegistry.All));

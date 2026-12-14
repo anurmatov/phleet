@@ -128,3 +128,37 @@ test('the Agents page leaves delayed runs out of Running workflows and counts th
 
   assert.equal(pills(mount(View)(agentsProps([running]))).some(p => p.endsWith('scheduled')), false)
 })
+
+test('workflow rows show an optional title without replacing the type', async () => {
+  const { default: View } = await server.ssrLoadModule('/src/components/WorkflowsView.tsx')
+  const { default: Agents } = await server.ssrLoadModule('/src/components/AgentsView.tsx')
+  const titles = (tree: ReactElement) => hostElements(tree)
+    .filter(e => e.props.className === 'wf-initiative').map(e => text(e.props.children))
+  const titled = { ...running, title: 'Export orders' }
+  const waiting = wf('WaitingWorkflow', { title: 'Check permissions' })
+  const scheduled = { ...soon, title: 'Import catalogue' }
+  const completed = wf('CompletedWorkflow', { title: 'Update pricing', status: 'Completed' })
+  const base = viewProps([titled, waiting, scheduled])
+  const props = {
+    ...base,
+    actions: { ...base.actions, awaitsDecision: (run: WorkflowSummary) => run === waiting },
+    lists: { ...base.lists, filteredCompletedWorkflows: [completed], completedCollapsed: false },
+  }
+  const render = mount(View)
+  const first = render(props)
+  assert.ok(text(first).includes('RunningWorkflowExport orders'))
+  assert.deepEqual(titles(first), ['Check permissions', 'Export orders', 'Update pricing'])
+  hostElements(first).find(e => e.props.role === 'button' && text(e.props.children).startsWith('Scheduled'))!.props.onClick!()
+  assert.ok(titles(render(props)).includes('Import catalogue'))
+  assert.deepEqual(titles(mount(Agents)(agentsProps([titled]))), ['Export orders'])
+  assert.deepEqual(titles(render(viewProps([running]))), [])
+})
+
+test('start modal payload sends a nonblank title separately from workflow input', async () => {
+  const { startWorkflowBody } = await server.ssrLoadModule('/src/components/StartWorkflowModal.tsx')
+  const type = { name: 'Example', namespace: 'fleet', taskQueue: 'fleet' }
+  const input = { Title: 'Existing input field' }
+  assert.deepEqual(startWorkflowBody(type, ' ', ' Export orders ', input),
+    { workflowType: 'Example', namespace: 'fleet', taskQueue: 'fleet', title: 'Export orders', input })
+  assert.equal('title' in startWorkflowBody(type, '', ' \t ', input), false)
+})

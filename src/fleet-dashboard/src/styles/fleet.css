@@ -290,6 +290,8 @@
 .wf-type-clickable, .attention-wf-type { cursor: pointer; }
 .wf-type-clickable:hover, .attention-wf-type:hover { color: var(--accent); }
 .wf-row-muted .wf-type { font-weight: 500; }
+.wf-initiative { display: block; max-width: min(36ch, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-s); }
+.attention-wf-type { min-width: 0; max-width: 100%; }
 
 .wf-id {
   grid-area: id;

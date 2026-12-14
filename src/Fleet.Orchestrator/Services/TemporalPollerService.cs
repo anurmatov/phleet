@@ -115,7 +115,8 @@ public sealed class TemporalPollerService(
                                 ParentWorkflowId: wf.ParentId,
                                 ParentRunId:      wf.ParentRunId,
                                 Autonomous:       autonomous,
-                                ExecutionTime:    DelayedExecutionTime(wf.StartTime, wf.ExecutionTime)));
+                                ExecutionTime:    DelayedExecutionTime(wf.StartTime, wf.ExecutionTime),
+                                Title:            await TemporalClientRegistry.ReadTitleAsync(wf)));
                         }
                         covered.Add(ns);
                     }

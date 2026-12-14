@@ -88,13 +88,14 @@ export default function AppHeader({
       .filter(w =>
         w.workflowType.toLowerCase().includes(q) ||
         w.workflowId.toLowerCase().includes(q) ||
+        w.title?.toLowerCase().includes(q) ||
         (w.issueNumber != null && (`#${w.issueNumber}`.includes(q) || `${w.issueNumber}`.includes(q))) ||
         (w.prNumber != null && (`#${w.prNumber}`.includes(q) || `${w.prNumber}`.includes(q))))
       .slice(0, 10)
       .map(w => ({
         type: 'workflow',
         id: w.workflowId,
-        label: w.workflowType,
+        label: w.title || w.workflowType,
         sub: w.issueNumber ? `#${w.issueNumber}` : w.workflowId.slice(0, 30),
       }))
 

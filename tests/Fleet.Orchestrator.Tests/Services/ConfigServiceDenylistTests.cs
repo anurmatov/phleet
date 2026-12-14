@@ -314,6 +314,33 @@ public sealed class ConfigServiceDenylistTests : IDisposable
         Assert.Equal(before, await File.ReadAllBytesAsync(_envFile));
     }
 
+    /// <summary>
+    /// #751: <c>.env</c> trims a name when it reads it, so a name written with whitespace or a line
+    /// break around it would pass the denylist and then replace the denied key itself.
+    /// </summary>
+    [Theory]
+    [InlineData(" FLEET_SECRET_INTAKE_EXAMPLE")]
+    [InlineData("FLEET_SECRET_INTAKE_EXAMPLE ")]
+    [InlineData("\tFLEET_SECRET_INTAKE_EXAMPLE")]
+    [InlineData("FLEET_SECRET_INTAKE_EXAMPLE\n")]
+    [InlineData("FLEET_SECRET_INTAKE_EXAMPLE\r\n")]
+    [InlineData("A=B")]
+    [InlineData("")]
+    public async Task A_malformed_key_name_is_refused_before_anything_is_written(string key)
+    {
+        var service = await ServiceWithJournalKeysAsync();
+        await File.AppendAllTextAsync(_envFile, "FLEET_SECRET_INTAKE_EXAMPLE=bound-value\n");
+        var before = await File.ReadAllTextAsync(_envFile);
+
+        await Assert.ThrowsAsync<InvalidConfigKeyException>(() => service.PutValuesAsync(
+            new Dictionary<string, string> { [key] = "replaced" }));
+        await Assert.ThrowsAsync<DenylistedException>(() => service.PutValuesAsync(
+            new Dictionary<string, string> { ["fleet_secret_intake_example"] = "replaced" }));
+
+        Assert.Equal(before, await File.ReadAllTextAsync(_envFile));
+        Assert.Equal("bound-value", EnvFile.ReadOrThrow(_envFile)["FLEET_SECRET_INTAKE_EXAMPLE"]);
+    }
+
     private async Task<ConfigService> ServiceWithJournalKeysAsync()
     {
         await File.WriteAllTextAsync(_envFile,

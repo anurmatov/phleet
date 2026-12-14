@@ -293,9 +293,9 @@ never passes through chat, MCP, Temporal or a log, and the agent never decides w
 
 | | |
 |---|---|
-| Keys | New uppercase `FLEET_SECRET_INTAKE_*` names only. The config API never lists, resolves or writes them. |
+| Keys | New uppercase `FLEET_SECRET_INTAKE_*` names only. The config API never lists, resolves or writes them, and refuses a key name that is not one plain name (no surrounding space or line break) before it checks anything else. |
 | Kinds | `static` (one header on HTTPS hosts) and `ssh_key`. No GitHub App, `exposeAs`, rotation or credential files. |
-| Values | At most 16 KiB. `static`: one line of printable ASCII with no spaces, quotes, `$`, `#`, backslash or backtick, written unquoted. `ssh_key`: an unencrypted OpenSSH or PEM private key, pasted or read from a file in the browser, written as base64. |
+| Values | At most 16 KiB. `static`: one line of printable ASCII with no spaces, quotes, `$`, `#`, backslash or backtick, written unquoted. `ssh_key`: one unencrypted private key that OpenSSH loads (OpenSSH format with Ed25519, RSA or ECDSA, or PEM RSA or EC P-256/384/521), pasted or read from a file in the browser, written as base64. A key that does not parse is refused (400) before the link is used. |
 | Link | 32 random bytes; the orchestrator keeps only its SHA-256, compared in fixed time. It redeems once, within 10 minutes on the monotonic clock. At most 32 are open; a restart clears them. |
 | Who | `POST /api/secret-intake/preview {token}` and `POST /api/secret-intake/redeem {token, value}` need the owner's browser session (checked afresh), configured sign-in, `X-Fleet-Request` and an `Origin` equal to `SecretIntake:PublicOrigin`. A link holder without that session, an app token and the service bearer are refused (403). |
 | Answers | Redeem: `201 {envKeyName}`; `404` for an unknown, used or expired link; `400` for a value the kind does not take; `409` for a key that exists in any letter case; `503` when it could not be checked or a write failed. A preview never uses the link up, and no GET reads or uses one. |
@@ -308,9 +308,11 @@ request. Without it, `create_secret_intake` refuses. Responses carry `Cache-Cont
 **Create only, in order.** Under the `.env` write lock (which binding PUT and DELETE also take) the
 key is checked against `.env` (even a blank line), bindings and Env Refs, in any letter case; a file or
 database that cannot be read is not empty. Then the link is claimed, once, and the binding is
-inserted (never upserted). After it commits, the value is appended to `.env` by an atomic rewrite whose
-new file is created owner-only (0600), and the forwarder state is published by the usual fail-closed
-writer. Everything that delivers secrets reads `.env` before the bindings, so it never sees the new
+inserted (never upserted). After it commits, the value is appended to `.env` by an atomic rewrite that
+also takes group and other access away, and the forwarder state is published by the usual fail-closed
+writer. Every orchestrator rewrite of `.env` keeps the file's owner and mode (its temporary file is
+owner-only while written), so a host user's owner-only file stays theirs and owner-only through later
+edits; when the owner cannot be kept, nothing is replaced. Everything that delivers secrets reads `.env` before the bindings, so it never sees the new
 value without its binding. There is no transaction across the database and the file: a failure after
 the claim is final, answers `503` with `bindingSaved`, `valueSaved` and `enforced: false`, and leaves
 what was written for the operator to repair. The orchestrator is the only writer; do not edit `.env`

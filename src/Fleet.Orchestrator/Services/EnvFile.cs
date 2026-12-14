@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Fleet.Orchestrator.Configuration;
 namespace Fleet.Orchestrator.Services;
 
@@ -115,13 +116,18 @@ public static class EnvFile
     }
 
     /// <summary><see cref="EditAsync"/> for a caller that already holds <see cref="LockAsync"/>.</summary>
-    /// <param name="createMode">
-    /// The mode the replacement file is created with, before any byte is written (Unix only). Null
-    /// keeps the process default.
+    /// <param name="ownerOnly">
+    /// Also take group and other access away (a secret intake write). Without it the file keeps the
+    /// mode it had.
     /// </param>
+    /// <remarks>
+    /// On Unix the replacement keeps the file's owner and mode: the temporary file is created
+    /// owner-only, written, given the original owner and mode, and only then renamed over the file.
+    /// When the owner cannot be kept, nothing is replaced.
+    /// </remarks>
     public static async Task EditWhileLockedAsync(
         string path, Func<string[], string[]> edit, CancellationToken ct = default,
-        bool backup = false, Action<Exception>? backupFailed = null, UnixFileMode? createMode = null)
+        bool backup = false, Action<Exception>? backupFailed = null, bool ownerOnly = false)
     {
         var lines = File.Exists(path) ? await File.ReadAllLinesAsync(path, ct) : [];
         var updated = edit(lines);
@@ -135,17 +141,30 @@ public static class EnvFile
         var tmp = path + ".tmp";
         try
         {
-            if (createMode is { } mode && !OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows())
             {
-                File.Delete(tmp);
-                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = mode };
-                await using (var writer = new StreamWriter(tmp, new System.Text.UTF8Encoding(false), options))
-                    foreach (var line in updated)
-                        await writer.WriteLineAsync(line.AsMemory(), ct);
+                await File.WriteAllLinesAsync(tmp, updated, ct);
             }
             else
             {
-                await File.WriteAllLinesAsync(tmp, updated, ct);
+                const UnixFileMode OwnerBits = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                var exists = File.Exists(path);
+                var mode = exists ? File.GetUnixFileMode(path) : UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                if (ownerOnly) mode &= OwnerBits;
+                (uint Uid, uint Gid)? owner = exists && OperatingSystem.IsLinux() ? UnixOwner.Of(path) : null;
+
+                File.Delete(tmp);
+                var options = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew, Access = FileAccess.Write,
+                    UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+                };
+                await using (var writer = new StreamWriter(tmp, new System.Text.UTF8Encoding(false), options))
+                    foreach (var line in updated)
+                        await writer.WriteLineAsync(line.AsMemory(), ct);
+                if (owner is { } original && UnixOwner.Of(tmp) != original)
+                    UnixOwner.Set(tmp, original);
+                File.SetUnixFileMode(tmp, mode);
             }
             File.Move(tmp, path, overwrite: true);
         }
@@ -269,5 +288,35 @@ public static class CtoAgentSetting
         return configuration[Key] is { } fromConfiguration && !string.IsNullOrWhiteSpace(fromConfiguration)
             ? fromConfiguration.Trim()
             : null;
+    }
+}
+
+/// <summary>A file's Unix owner, read and set through libc (Linux): .NET has no API for either.</summary>
+internal static class UnixOwner
+{
+    private const int AtFdCwd = -100;
+    private const uint StatxUid = 0x8, StatxGid = 0x10;
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int statx(int dirfd, string pathname, int flags, uint mask, byte[] buffer);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int chown(string pathname, uint owner, uint group);
+
+    /// <exception cref="IOException">The owner could not be read.</exception>
+    public static (uint Uid, uint Gid) Of(string path)
+    {
+        // struct statx: stx_uid at byte 20, stx_gid at byte 24, the same on every architecture.
+        var buffer = new byte[256];
+        if (statx(AtFdCwd, path, 0, StatxUid | StatxGid, buffer) != 0)
+            throw new IOException($"The owner of {Path.GetFileName(path)} could not be read (errno {Marshal.GetLastPInvokeError()}).");
+        return (BitConverter.ToUInt32(buffer, 20), BitConverter.ToUInt32(buffer, 24));
+    }
+
+    /// <exception cref="IOException">The owner could not be set.</exception>
+    public static void Set(string path, (uint Uid, uint Gid) owner)
+    {
+        if (chown(path, owner.Uid, owner.Gid) != 0)
+            throw new IOException($"The owner of {Path.GetFileName(path)} could not be kept (errno {Marshal.GetLastPInvokeError()}).");
     }
 }

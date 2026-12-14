@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Fleet.Orchestrator.Data;
@@ -110,16 +111,57 @@ public sealed class SecretIntakeTests : IAsyncLifetime
         JsonDocument.Parse(Tools(agent).Status(requestId)).RootElement is var e && e.TryGetProperty("status", out var s)
             ? s.GetString()! : e.GetProperty("error").GetString()!;
 
-    /// <summary>An unencrypted OpenSSH key as far as its armour and cipher name go; nothing loads it.</summary>
-    private static string OpenSshKey(string cipher = "none")
+    /// <summary>
+    /// A real RSA key in OpenSSH's own format (PROTOCOL.key), built from a key .NET generates, so it
+    /// needs no ssh-keygen. <paramref name="cipher"/> other than none stands for an encrypted key.
+    /// </summary>
+    private static string OpenSshRsaKey(RSA rsa, string cipher = "none")
     {
-        var blob = new List<byte>(Encoding.ASCII.GetBytes("openssh-key-v1\0"));
-        var length = new byte[4];
-        BinaryPrimitives.WriteUInt32BigEndian(length, (uint)cipher.Length);
-        blob.AddRange(length);
-        blob.AddRange(Encoding.ASCII.GetBytes(cipher));
-        blob.AddRange(Encoding.ASCII.GetBytes("synthetic-key-material"));
-        return $"-----BEGIN OPENSSH PRIVATE KEY-----\r\n{Convert.ToBase64String([.. blob])}\r\n-----END OPENSSH PRIVATE KEY-----\r\n";
+        static void Put(List<byte> to, byte[] value)
+        {
+            var length = new byte[4];
+            BinaryPrimitives.WriteUInt32BigEndian(length, (uint)value.Length);
+            to.AddRange(length);
+            to.AddRange(value);
+        }
+        static byte[] Mpint(byte[] value)
+        {
+            var trimmed = value.SkipWhile(b => b == 0).ToArray();
+            return trimmed.Length > 0 && trimmed[0] >= 0x80 ? [0, .. trimmed] : trimmed;
+        }
+        static byte[] Ascii(string text) => Encoding.ASCII.GetBytes(text);
+
+        var p = rsa.ExportParameters(includePrivateParameters: true);
+        var pub = new List<byte>();
+        Put(pub, Ascii("ssh-rsa")); Put(pub, Mpint(p.Exponent!)); Put(pub, Mpint(p.Modulus!));
+        var section = new List<byte> { 9, 9, 9, 9, 9, 9, 9, 9 };
+        Put(section, Ascii("ssh-rsa"));
+        foreach (var part in new[] { p.Modulus!, p.Exponent!, p.D!, p.InverseQ!, p.P!, p.Q! }) Put(section, Mpint(part));
+        Put(section, Ascii("synthetic"));
+        for (byte i = 1; section.Count % 8 != 0; i++) section.Add(i);
+
+        var blob = new List<byte>(Ascii("openssh-key-v1\0"));
+        Put(blob, Ascii(cipher)); Put(blob, Ascii("none")); Put(blob, []);
+        blob.AddRange(new byte[] { 0, 0, 0, 1 });
+        Put(blob, [.. pub]); Put(blob, [.. section]);
+        return PemEncoding.WriteString("OPENSSH PRIVATE KEY", [.. blob]).Replace("\n", "\r\n") + "\r\n";
+    }
+
+    /// <summary>Whether OpenSSH itself loads the key; null where ssh-keygen is not installed.</summary>
+    private static bool? SshKeygenLoads(string keyText)
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"intake-key-{Guid.NewGuid():N}");
+        try
+        {
+            File.WriteAllText(file, keyText);
+            File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ssh-keygen", ["-y", "-P", "", "-f", file])
+            { RedirectStandardOutput = true, RedirectStandardError = true });
+            process!.WaitForExit(10_000);
+            return process.ExitCode == 0;
+        }
+        catch (System.ComponentModel.Win32Exception) { return null; }
+        finally { File.Delete(file); }
     }
 
     // ── mint ─────────────────────────────────────────────────────────────────
@@ -235,7 +277,7 @@ public sealed class SecretIntakeTests : IAsyncLifetime
             Assert.False(body.GetProperty("agentAttachable").GetBoolean());
             Assert.Equal("agent1", body.GetProperty("requestedBy").GetString());
         }
-        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync(Preview, new { token = token[..^1] + "A" })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await PostAsync(Preview, new { token = token[..^1] + (token[^1] == 'A' ? "B" : "A") })).StatusCode);
         Assert.Equal(HttpStatusCode.Created, (await PostAsync(Redeem, redeem)).StatusCode);
     }
 
@@ -271,25 +313,55 @@ public sealed class SecretIntakeTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Redeem_SshKey_IsStoredAsBase64_AndTheForwarderGetsTheKeyText()
+    public async Task Redeem_SshKey_RefusesAKeyThatCannotLoad_WithoutUsingTheLink()
+    {
+        var (requestId, token) = await MintAsync("FLEET_SECRET_INTAKE_SSH", "ssh_key", ["deploy@build.example.test"], [KnownHost]);
+        using var rsa = RSA.Create(2048);
+        var openssh = OpenSshRsaKey(rsa);
+        var lines = openssh.ReplaceLineEndings("\n").Trim().Split('\n');
+        var body = Convert.FromBase64String(string.Concat(lines[1..^1]));
+        var truncated = PemEncoding.WriteString("OPENSSH PRIVATE KEY", body[..^24]);
+
+        foreach (var refused in new[]
+        {
+            OpenSshRsaKey(rsa, cipher: "aes256-ctr"),
+            truncated,
+            "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD90vcNLYLInFEX6Ppy1tPf9Cnzj4p4WGeKLs1Pt8Qu\n-----END RSA PRIVATE KEY-----",
+            "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END RSA PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----",
+            openssh + openssh,
+        })
+        {
+            Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(Redeem, new { token, value = refused })).StatusCode);
+            Assert.Equal("pending", Status(requestId));
+        }
+        Assert.False(EnvFile.ReadOrThrow(EnvPath).ContainsKey("FLEET_SECRET_INTAKE_SSH"));
+    }
+
+    public static TheoryData<string> GeneratedKeys()
+    {
+        using var rsa = RSA.Create(2048);
+        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return new TheoryData<string> { OpenSshRsaKey(rsa), rsa.ExportRSAPrivateKeyPem(), ec.ExportPkcs8PrivateKeyPem() };
+    }
+
+    [Theory]
+    [MemberData(nameof(GeneratedKeys))]
+    public async Task Redeem_AGeneratedSshKey_ReachesTheForwarderAsAKeyOpenSshLoads(string key)
     {
         var (_, token) = await MintAsync("FLEET_SECRET_INTAKE_SSH", "ssh_key", ["deploy@build.example.test"], [KnownHost]);
-        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(Redeem, new { token, value = OpenSshKey("aes256-ctr") })).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(Redeem, new
-        {
-            token, value = "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\nAAAA\n-----END RSA PRIVATE KEY-----",
-        })).StatusCode);
-
-        var key = OpenSshKey();
         Assert.Equal(HttpStatusCode.Created, (await PostAsync(Redeem, new { token, value = key })).StatusCode);
 
         var stored = EnvFile.ReadOrThrow(EnvPath)["FLEET_SECRET_INTAKE_SSH"];
-        var expected = key.ReplaceLineEndings("\n").Trim() + "\n";
-        Assert.Equal(expected, Encoding.UTF8.GetString(Convert.FromBase64String(stored)));
         var state = SecretProxyState.TryParse(File.ReadAllText(StatePath), out _)!;
         var bound = state.Bindings.Single(b => b.Key == "FLEET_SECRET_INTAKE_SSH");
         Assert.Equal((SecretBindingRules.KindSshKey, stored), (bound.Kind, bound.Value));
         Assert.Equal(new[] { KnownHost }, bound.KnownHosts);
+
+        // What the forwarder decodes from the bound value is the key text, which OpenSSH loads.
+        var delivered = Encoding.UTF8.GetString(Convert.FromBase64String(bound.Value!));
+        Assert.Equal(key.ReplaceLineEndings("\n").Trim() + "\n", delivered);
+        Assert.NotEqual(false, SshKeygenLoads(delivered));
     }
 
     [Fact]

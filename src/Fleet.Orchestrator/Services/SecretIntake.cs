@@ -89,32 +89,118 @@ public static class SecretIntakeRules
             : (null, "secret_intake_value_invalid: paste an unencrypted OpenSSH or PEM private key");
     }
 
-    /// <summary>An OpenSSH key whose cipher is <c>none</c>, or a PEM private key without encryption headers.</summary>
+    /// <summary>
+    /// A private key <c>ssh-add</c> can load without a passphrase: an OpenSSH key with no cipher and
+    /// no KDF, read field by field, or a PEM RSA or EC (P-256, P-384, P-521) key that .NET imports.
+    /// Exactly one key and nothing else.
+    /// </summary>
     internal static bool IsUnencryptedPrivateKey(string text)
     {
-        var lines = text.Split('\n');
-        if (lines.Length < 3)
+        if (!PemEncoding.TryFind(text, out var fields) || fields.Location.Start.Value != 0 || fields.Location.End.Value != text.Length)
             return false;
-        string[] labels = ["OPENSSH PRIVATE KEY", "PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"];
-        var label = labels.FirstOrDefault(l => lines[0].Trim() == $"-----BEGIN {l}-----");
-        if (label is null || lines[^1].Trim() != $"-----END {label}-----")
+        var label = text[fields.Label];
+        if (label == "OPENSSH PRIVATE KEY")
+            return IsOpenSshKey(Convert.FromBase64String(text[fields.Base64Data]));
+        if (label is not ("PRIVATE KEY" or "RSA PRIVATE KEY" or "EC PRIVATE KEY"))
             return false;
-        var body = lines[1..^1];
-        // PEM encryption is announced in headers ("Proc-Type: 4,ENCRYPTED"); a plain key has none.
-        if (body.Any(l => l.Contains(':')))
-            return false;
-        byte[] der;
-        try { der = Convert.FromBase64String(string.Concat(body.Select(l => l.Trim()))); }
-        catch (FormatException) { return false; }
-        if (label != "OPENSSH PRIVATE KEY")
-            return der.Length > 0;
 
-        // "openssh-key-v1\0", then the cipher name as a length-prefixed string: "none" when unencrypted.
-        var magic = "openssh-key-v1\0"u8;
-        return der.Length >= magic.Length + 8
-            && der.AsSpan(0, magic.Length).SequenceEqual(magic)
-            && BinaryPrimitives.ReadUInt32BigEndian(der.AsSpan(magic.Length, 4)) == 4
-            && der.AsSpan(magic.Length + 4, 4).SequenceEqual("none"u8);
+        try
+        {
+            using var rsa = RSA.Create();
+            rsa.ImportFromPem(text);
+            return rsa.KeySize >= 1024;
+        }
+        catch (Exception ex) when (ex is ArgumentException or CryptographicException) { }
+        try
+        {
+            using var ec = ECDsa.Create();
+            ec.ImportFromPem(text);
+            return ec.ExportParameters(false).Curve.Oid.Value is "1.2.840.10045.3.1.7" or "1.3.132.0.34" or "1.3.132.0.35";
+        }
+        catch (Exception ex) when (ex is ArgumentException or CryptographicException) { return false; }
+    }
+
+    // PROTOCOL.key in OpenSSH: magic, cipher, KDF, KDF options, key count, public key, then the
+    // private section (two equal check words, the key, a comment, padding 1, 2, 3… to 8 bytes).
+    private static bool IsOpenSshKey(byte[] blob)
+    {
+        try
+        {
+            var magic = "openssh-key-v1\0"u8;
+            if (blob.Length < magic.Length || !blob.AsSpan(0, magic.Length).SequenceEqual(magic))
+                return false;
+            var outer = new SshReader(blob, magic.Length);
+            if (outer.Text() != "none" || outer.Text() != "none" || outer.Bytes().Length != 0 || outer.UInt32() != 1)
+                return false;
+            var publicType = new SshReader(outer.Bytes(), 0).Text();
+            var section = outer.Bytes();
+            if (!outer.AtEnd || section.Length % 8 != 0)
+                return false;
+
+            var key = new SshReader(section, 0);
+            if (key.UInt32() != key.UInt32())
+                return false;
+            var type = key.Text();
+            if (type != publicType)
+                return false;
+            switch (type)
+            {
+                case "ssh-ed25519":
+                    var pub = key.Bytes();
+                    var secret = key.Bytes();
+                    if (pub.Length != 32 || secret.Length != 64 || !secret.AsSpan(32).SequenceEqual(pub))
+                        return false;
+                    break;
+                case "ssh-rsa":
+                    for (var i = 0; i < 6; i++) // n, e, d, iqmp, p, q
+                        if (key.Bytes().Length == 0) return false;
+                    break;
+                case "ecdsa-sha2-nistp256" or "ecdsa-sha2-nistp384" or "ecdsa-sha2-nistp521":
+                    if (key.Text() != type["ecdsa-sha2-".Length..] || key.Bytes().Length == 0 || key.Bytes().Length == 0)
+                        return false;
+                    break;
+                default:
+                    return false;
+            }
+            key.Bytes(); // comment
+            var padding = key.Rest();
+            for (var i = 0; i < padding.Length; i++)
+                if (padding[i] != i + 1) return false;
+            return padding.Length < 8;
+        }
+        catch (FormatException) { return false; }
+    }
+
+    private sealed class SshReader(byte[] data, int start)
+    {
+        private int _at = start;
+        public bool AtEnd => _at == data.Length;
+
+        public uint UInt32()
+        {
+            if (data.Length - _at < 4) throw new FormatException();
+            var value = BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(_at));
+            _at += 4;
+            return value;
+        }
+
+        public byte[] Bytes()
+        {
+            var length = UInt32();
+            if (length > data.Length - _at) throw new FormatException();
+            var value = data.AsSpan(_at, (int)length).ToArray();
+            _at += (int)length;
+            return value;
+        }
+
+        public string Text() => Encoding.ASCII.GetString(Bytes());
+
+        public byte[] Rest()
+        {
+            var value = data.AsSpan(_at).ToArray();
+            _at = data.Length;
+            return value;
+        }
     }
 }
 
@@ -338,7 +424,7 @@ public sealed class SecretIntakeService(
 
                 await EnvFile.EditWhileLockedAsync(EnvPath,
                     lines => EnvFile.Upsert(lines, new Dictionary<string, string> { [proposal.EnvKeyName] = stored }),
-                    CancellationToken.None, createMode: UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    CancellationToken.None, ownerOnly: true);
                 valueSaved = true;
 
                 if (await state.WriteAsync(CancellationToken.None) is { } fault)

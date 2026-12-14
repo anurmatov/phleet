@@ -312,6 +312,10 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
     {
         foreach (var key in kvs.Keys)
         {
+            // Checked as written: .env trims names when it reads them, so " KEY" or "KEY\n" would
+            // pass the denylist below and then replace KEY itself.
+            if (!Fleet.Shared.SecretBindingRules.IsEnvKey(key))
+                throw new InvalidConfigKeyException("A config key is letters, digits and underscores, starting with a letter or underscore.");
             if (IsDenylisted(key))
                 throw new DenylistedException($"Key '{key}' is not writable via the config API.");
         }
@@ -500,6 +504,9 @@ public sealed record ConfigValuesResult(
     Dictionary<string, Dictionary<string, string>> AgentDerived);
 
 public sealed class DenylistedException(string message) : Exception(message);
+
+/// <summary>A key name that is not one plain environment variable name. Nothing was written.</summary>
+public sealed class InvalidConfigKeyException(string message) : Exception(message);
 
 // ── Abstraction for testability ───────────────────────────────────────────────
 

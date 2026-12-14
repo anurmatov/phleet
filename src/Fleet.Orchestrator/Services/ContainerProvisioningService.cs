@@ -175,6 +175,10 @@ public sealed class ContainerProvisioningService(
         if (_policy.DescribeJournalProvisioningFault(agent) is { } journalFault)
             return Refuse(journalFault);
 
+        // .env before the bindings, so a value a secret intake has just written is never read
+        // without the binding it committed first.
+        var envValues = LoadEnvFile(Options.EnvFilePath);
+
         // Bound secrets: decided before Docker is called or any file is generated. A fault here means
         // the agent would otherwise start without a way to use a secret it is meant to hold.
         var secretBindings = await db.SecretBindings.AsNoTracking().ToListAsync(ct);
@@ -205,7 +209,6 @@ public sealed class ContainerProvisioningService(
 
         var options   = Options;
         var baseDir   = options.RequireBaseDir();
-        var envValues = LoadEnvFile(options.EnvFilePath);
         var ctoAgentName = CtoAgentSetting.Resolve(envValues, config);
 
         if (ProvisioningFaults.DescribeCodexServerUrlFault(agent, envValues) is { } serverUrlFault)

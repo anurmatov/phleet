@@ -157,12 +157,14 @@ public sealed class SecretProxyStateWriter(
         if (scope.ServiceProvider.GetService<OrchestratorDbContext>() is not { } db)
             return "secret_proxy_state_database_missing";
 
+        // .env before the bindings: a secret intake commits its binding before it writes the value,
+        // so a value read here always has its binding in the read below.
+        var env = EnvFile.Read(ProvisioningOptions.From(config).EnvFilePath);
         var bindings = await db.SecretBindings.AsNoTracking().OrderBy(b => b.EnvKeyName).ToListAsync(ct);
         var held = await db.AgentEnvRefs.AsNoTracking()
             .Where(r => r.PlaceholderSha256 != null)
             .Select(r => new HeldGrant(r.Agent.Id, r.Agent.Name, r.EnvKeyName, r.PlaceholderSha256!))
             .ToListAsync(ct);
-        var env = EnvFile.Read(ProvisioningOptions.From(config).EnvFilePath);
 
         Replace(path, Build(bindings, held, env, settings, logger), "current");
         return null;

@@ -115,9 +115,13 @@ public static class EnvFile
     }
 
     /// <summary><see cref="EditAsync"/> for a caller that already holds <see cref="LockAsync"/>.</summary>
+    /// <param name="createMode">
+    /// The mode the replacement file is created with, before any byte is written (Unix only). Null
+    /// keeps the process default.
+    /// </param>
     public static async Task EditWhileLockedAsync(
         string path, Func<string[], string[]> edit, CancellationToken ct = default,
-        bool backup = false, Action<Exception>? backupFailed = null)
+        bool backup = false, Action<Exception>? backupFailed = null, UnixFileMode? createMode = null)
     {
         var lines = File.Exists(path) ? await File.ReadAllLinesAsync(path, ct) : [];
         var updated = edit(lines);
@@ -131,7 +135,18 @@ public static class EnvFile
         var tmp = path + ".tmp";
         try
         {
-            await File.WriteAllLinesAsync(tmp, updated, ct);
+            if (createMode is { } mode && !OperatingSystem.IsWindows())
+            {
+                File.Delete(tmp);
+                var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, UnixCreateMode = mode };
+                await using (var writer = new StreamWriter(tmp, new System.Text.UTF8Encoding(false), options))
+                    foreach (var line in updated)
+                        await writer.WriteLineAsync(line.AsMemory(), ct);
+            }
+            else
+            {
+                await File.WriteAllLinesAsync(tmp, updated, ct);
+            }
             File.Move(tmp, path, overwrite: true);
         }
         catch

@@ -39,11 +39,14 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
     ///
     /// <c>FLEET_SHARE_</c> holds the share store's SeaweedFS signing key (#399); its access keys are
     /// the <c>MINIO_</c> ones.
+    ///
+    /// <c>FLEET_SECRET_INTAKE_</c> keys are written only by a secret intake redemption (#751) and read
+    /// only as bound secrets: never listed, resolved or written here.
     /// </summary>
     private static readonly string[] DenylistPrefixes =
         ["MYSQL_", "DB_", "FLEET_MYSQL_", "MINIO_", "CLAUDE_CREDENTIALS_", "CODEX_CREDENTIALS_",
          "FLEET_COMMS_JOURNAL_", "FLEET_COMMS_MEDIA_", "FLEET_COMMS_MINIO_", "FLEET_COMMS_SEAWEEDFS_",
-         "FLEET_SHARE_"];
+         "FLEET_SHARE_", SecretIntakeRules.Prefix];
 
     private static readonly HashSet<string> DenylistExact =
         new([

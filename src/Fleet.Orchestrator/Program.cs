@@ -46,6 +46,9 @@ builder.Services.AddSingleton(sp => SecretProxySettings.FromConfiguration(sp.Get
 builder.Services.AddSingleton<SecretProxyStateWriter>();
 builder.Services.AddSingleton<SecretStateSaveInterceptor>();
 builder.Services.AddHostedService<SecretProxyStateService>();
+// Secret intake (#751): one-time links an agent mints and the signed-in owner redeems.
+builder.Services.AddSingleton<SecretIntakeStore>();
+builder.Services.AddSingleton<SecretIntakeService>();
 
 // Core services
 builder.Services.AddHttpClient();
@@ -273,6 +276,7 @@ app.MapUsageEndpoints();
 
 // Secret bindings: which .env keys agents hold only as placeholders, and the hosts each may reach.
 app.MapSecretBindingEndpoints();
+app.MapSecretIntakeEndpoints();
 
 // REST: the /api/instructions surface — list, detail, new version, rollback, create and
 // toggle-active. Mapped from Endpoints/InstructionEndpoints.cs for the same reason (#346).

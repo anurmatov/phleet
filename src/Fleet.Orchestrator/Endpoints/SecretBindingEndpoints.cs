@@ -102,19 +102,15 @@ public static class SecretBindingEndpoints
             var exposeAs = (body.ExposeAs ?? []).Select(n => (n ?? "").Trim()).Where(n => n.Length > 0).ToArray();
             var appIdKey = string.IsNullOrWhiteSpace(body.AppIdEnvKey) ? null : body.AppIdEnvKey.Trim();
 
-            // Host key lines as ssh-keyscan prints them: blank lines and comment lines are dropped,
-            // runs of blanks become one. Anything else that is not a plain line is refused below.
-            var knownHosts = (body.KnownHosts ?? [])
-                .SelectMany(text => (text ?? "").Split('\n'))
-                .Select(line => string.Join(' ', line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)))
-                .Where(line => line.Length > 0 && !line.StartsWith('#'))
-                .ToArray();
+            var knownHosts = NormalizeKnownHosts(body.KnownHosts);
             if (kind == SecretBindingRules.KindSshKey)
                 header = SecretBindingRules.DefaultHeader;
 
             if (SecretGrantPlanner.DescribeBindingFault(key, kind, hosts, header, exposeAs, appIdKey, knownHosts) is { } fault)
                 return Results.BadRequest(new { error = fault });
 
+            // The lock a secret intake redemption holds from its collision check to its last write.
+            using var held = await EnvFile.LockAsync(ct);
             var all = await db.SecretBindings.ToListAsync(ct);
             var existing = all.FirstOrDefault(b => string.Equals(b.EnvKeyName, key, StringComparison.Ordinal));
             if (existing is null && all.Any(b => string.Equals(b.EnvKeyName, key, StringComparison.OrdinalIgnoreCase)))
@@ -159,16 +155,27 @@ public static class SecretBindingEndpoints
         // the operator saying exactly that is intended (the way back to plain delivery): the grants
         // die at once, and each listed agent gets the value itself on its next provision.
         app.MapDelete("/api/secret-bindings/{key}", async (
-            string key, bool? allowPlainDelivery, IServiceScopeFactory scopeFactory, CancellationToken ct) =>
+            string key, bool? allowPlainDelivery, IServiceScopeFactory scopeFactory, IConfiguration config, CancellationToken ct) =>
         {
             using var scope = scopeFactory.CreateScope();
             var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
             if (db is null)
                 return Results.Problem("Database is not configured on this orchestrator");
 
+            using var held = await EnvFile.LockAsync(ct);
             var binding = await db.SecretBindings.FirstOrDefaultAsync(b => b.EnvKeyName == key, ct);
             if (binding is null || !string.Equals(binding.EnvKeyName, key, StringComparison.Ordinal))
                 return Results.NotFound(new { error = $"No secret binding for '{key}'" });
+
+            // An intake key's value was only ever meant to be held behind its binding: with the value
+            // still in .env, deleting the binding would deliver it plainly. An unreadable file counts as
+            // holding it.
+            if (SecretIntakeRules.IsIntakeKey(key) && IntakeValueMayExist(ProvisioningOptions.From(config).EnvFilePath, key))
+                return Results.Conflict(new
+                {
+                    error = "secret_intake_binding_in_use: remove this key's value from .env first; "
+                        + "an intake binding is not deleted while its value exists, even with allowPlainDelivery",
+                });
 
             var agents = await db.AgentEnvRefs.AsNoTracking()
                 .Where(r => r.EnvKeyName == key)
@@ -225,6 +232,23 @@ public static class SecretBindingEndpoints
             // and may still hold the value itself.
             PendingReprovision = list.Where(a => !a.PlaceholderHeld).Select(a => a.Agent),
         };
+    }
+
+    /// <summary>
+    /// Host key lines as ssh-keyscan prints them: blank lines and comment lines are dropped, runs of
+    /// blanks become one. Anything else that is not a plain line is refused by the binding rules.
+    /// </summary>
+    public static string[] NormalizeKnownHosts(IEnumerable<string?>? knownHosts) =>
+        (knownHosts ?? [])
+            .SelectMany(text => (text ?? "").Split('\n'))
+            .Select(line => string.Join(' ', line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)))
+            .Where(line => line.Length > 0 && !line.StartsWith('#'))
+            .ToArray();
+
+    private static bool IntakeValueMayExist(string envPath, string key)
+    {
+        try { return EnvFile.ReadOrThrow(envPath).Keys.Any(k => k.Equals(key, StringComparison.OrdinalIgnoreCase)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return true; }
     }
 
     private static bool Present(IReadOnlyDictionary<string, string> env, string key) =>

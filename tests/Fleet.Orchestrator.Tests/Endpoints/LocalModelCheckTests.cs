@@ -113,6 +113,39 @@ public sealed class LocalModelCheckTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task OnlyOllamasOwnList_ReadsATagWithoutAVersionAsLatest()
+    {
+        Serve(new() { ["/v1/models"] = """{"data":[{"id":"demo"},{"id":"other:latest"}]}""" });
+        Assert.Equal("model_missing", (await CheckAsync("codex", "lmstudio/demo:latest")).GetProperty("status").GetString());
+        Assert.Equal("model_missing", (await CheckAsync("codex", "lmstudio/other")).GetProperty("status").GetString());
+        Assert.Equal("ok", (await CheckAsync("codex", "lmstudio/demo")).GetProperty("status").GetString());
+
+        Serve(new() { ["/api/tags"] = """{"models":[{"name":"demo"}]}""" });
+        Assert.Equal("ok", (await CheckAsync("codex", "ollama/demo:latest")).GetProperty("status").GetString());
+    }
+
+    /// <summary>A 200 whose body breaks off part way.</summary>
+    private sealed class BrokenContent : HttpContent
+    {
+        protected override async Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context)
+        {
+            await stream.WriteAsync(Encoding.UTF8.GetBytes("""{"models":[{"name":"qwe"""));
+            throw new HttpIOException(HttpRequestError.ResponseEnded, "synthetic: the response ended early");
+        }
+
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+    }
+
+    [Fact]
+    public async Task AnAnswerThatBreaksOff_IsACheckFailure_NotAnError()
+    {
+        _server.Answer = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new BrokenContent() });
+        var answer = await CheckAsync("codex", "ollama/qwen3.8:27b");
+        Assert.Equal("invalid_response", answer.GetProperty("status").GetString());
+        Assert.Contains("broke off", answer.GetProperty("message").GetString());
+    }
+
+    [Fact]
     public async Task AnAuthRefusal_AnUnreachableHost_ASlowServer_AndANonList_AreEachSaidPlainly()
     {
         _server.Answer = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));

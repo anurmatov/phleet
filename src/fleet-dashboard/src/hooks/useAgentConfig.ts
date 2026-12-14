@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { AgentConfig, ConfigEdits, ConfigSaveState } from '../types'
 import type { KeyedTimers } from '../reconnect'
 import { apiGet, apiSend, errorMessage, firstFailure } from '../utils'
@@ -98,8 +98,18 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
   const [reprovisionConfirm, setReprovisionConfirm] = useState(false)
   const [projectAccess, setProjectAccess] = useState<string[] | null>(null)
   const [projectAccessLoading, setProjectAccessLoading] = useState(false)
-  // What the save that stopped at the local model check asked for, for Save anyway.
-  const [pendingReprovision, setPendingReprovision] = useState(false)
+  // #755: a local model check, and the Save anyway it offers, belong to one agent and to the settings
+  // checked. Opening, closing or switching the dialog, or editing provider, URL, server or model, moves
+  // the generation on: a check answering for an older one is ignored, and its Save anyway does nothing.
+  const checkGeneration = useRef(0)
+  const checking = useRef(false)
+  const [pendingSave, setPendingSave] = useState<{ agent: string; generation: number; andReprovision: boolean } | null>(null)
+
+  function invalidateCheck() {
+    checkGeneration.current++
+    checking.current = false
+    setPendingSave(null)
+  }
 
   /** Shows a result on the dialog's status line; it clears itself after `ms`. */
   function report(state: 'success' | 'error', message: string, ms: number) {
@@ -108,6 +118,7 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
   }
 
   function open(agentName: string) {
+    invalidateCheck()
     if (agent === agentName) {
       setAgent(null); setData(null); setEdits(null); setReprovisionConfirm(false)
       return
@@ -130,6 +141,7 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
   }
 
   function close() {
+    invalidateCheck()
     setAgent(null); setData(null); setEdits(null)
     setReprovisionConfirm(false); setSaveState('idle')
     setProjectAccess(null)
@@ -169,11 +181,17 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
     timers.cancel('config-save')
     setSaveState('saving')
     const agentUrl = `/api/agents/${encodeURIComponent(agent)}`
+    const generation = checkGeneration.current
+    const savedAgent = agent
     void (async () => {
       if (check) {
+        checking.current = true
         const problem = await localModelProblem(check)
+        // Another agent, a closed dialog or changed settings since: this answer is about none of them.
+        if (checkGeneration.current !== generation) return
+        checking.current = false
         if (problem) {
-          setPendingReprovision(andReprovision)
+          setPendingSave({ agent: savedAgent, generation, andReprovision })
           setSaveMsg(problem)
           setSaveState('unverified')
           return
@@ -214,9 +232,19 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
   return {
     agent, data, edits, saveState, saveMsg, loading, reprovisionConfirm, projectAccess, projectAccessLoading,
     open, close,
-    change: patch => setEdits(prev => prev ? { ...prev, ...patch } : prev),
+    change: patch => {
+      if (['provider', 'model', 'localBaseUrl', 'localServer', 'localMode'].some(k => k in patch)) {
+        // The check in flight, or its warning, is about settings that are no longer these.
+        if (checking.current || saveState === 'unverified') setSaveState('idle')
+        invalidateCheck()
+      }
+      setEdits(prev => prev ? { ...prev, ...patch } : prev)
+    },
     save,
-    saveAnyway: () => save(pendingReprovision, true),
+    saveAnyway: () => {
+      if (pendingSave && pendingSave.agent === agent && pendingSave.generation === checkGeneration.current)
+        save(pendingSave.andReprovision, true)
+    },
     toggleReprovisionConfirm: () => setReprovisionConfirm(c => !c),
     addProjectAccess, removeProjectAccess,
     toggleProjectAccessWildcard: enable => enable ? addProjectAccess('*') : removeProjectAccess('*'),

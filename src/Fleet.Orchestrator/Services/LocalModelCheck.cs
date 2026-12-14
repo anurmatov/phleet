@@ -66,10 +66,16 @@ public sealed class LocalModelCheck(IHttpClientFactory clients)
                     return new("http_error", $"The server answered HTTP {code} at {path}.{why}", path);
                 }
 
-                var models = await ReadModelsAsync(response, budget.Token);
+                List<string>? models;
+                try { models = await ReadModelsAsync(response, budget.Token); }
+                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                {
+                    // The headers came, the body broke off (HttpIOException, or wrapped by a buffering content).
+                    return new("invalid_response", $"The server's answer at {path} broke off before it was complete.", path);
+                }
                 if (models is null)
                     return new("invalid_response", $"The server's answer at {path} is not a model list.", path);
-                if (Has(models, tag))
+                if (Has(models, tag, ollama: path == "/api/tags"))
                     return new("ok", $"The server has '{tag}'.", path);
                 return new("model_missing", models.Count == 0
                         ? $"The server has no models; '{tag}' is not among them."
@@ -123,11 +129,12 @@ public sealed class LocalModelCheck(IHttpClientFactory clients)
             .Where(e => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(property, out var v) && v.ValueKind == JsonValueKind.String)
             .Select(e => e.GetProperty(property).GetString()!)];
 
-    // Ollama reads a tag without a version as ":latest".
-    private static bool Has(List<string> models, string tag) =>
+    // Exact, except that Ollama's own list reads a tag without a version as ":latest". An
+    // OpenAI-compatible server (LM Studio) is asked for exactly the id it lists.
+    private static bool Has(List<string> models, string tag, bool ollama) =>
         models.Contains(tag, StringComparer.Ordinal)
-        || (!tag.Contains(':') && models.Contains(tag + ":latest", StringComparer.Ordinal))
-        || (tag.EndsWith(":latest", StringComparison.Ordinal) && models.Contains(tag[..^":latest".Length], StringComparer.Ordinal));
+        || (ollama && !tag.Contains(':') && models.Contains(tag + ":latest", StringComparer.Ordinal))
+        || (ollama && tag.EndsWith(":latest", StringComparison.Ordinal) && models.Contains(tag[..^":latest".Length], StringComparer.Ordinal));
 
     // The same family first (the part before ':' or the last '/'), then the rest; at most MaxListed.
     private static List<string> Closest(List<string> models, string tag)

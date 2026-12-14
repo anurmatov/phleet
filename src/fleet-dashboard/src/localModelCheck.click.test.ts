@@ -22,6 +22,11 @@ function mount<P, R>(component: (props: P) => R) {
         return [slots[i], (next: unknown) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
       },
       useEffect: () => { cursor++ },
+      useRef: (value: unknown) => {
+        const i = cursor++
+        if (!(i in slots)) slots[i] = { current: value }
+        return slots[i]
+      },
     }
     try { return component(props) } finally { internals.current = previous }
   }
@@ -38,7 +43,7 @@ const text = (node: unknown): string =>
 const settle = () => new Promise<void>(resolve => setTimeout(resolve, 10))
 
 type Call = { method: string; url: string; body: unknown }
-function fakeServer(answers: Record<string, () => Response>) {
+function fakeServer(answers: Record<string, () => Response | Promise<Response>>) {
   const calls: Call[] = []
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
@@ -135,4 +140,62 @@ test('Save stops at a failed check, Save anyway saves without it, and an unchang
     assert.equal(puts().length, before + 1)
     assert.notEqual(state.saveState, 'unverified')
   }
+})
+
+test('a late check answer never saves, reprovisions or warns for another agent, or for edited settings', async () => {
+  const configFor = (name: string) => ({
+    model: 'ollama/qwen3.8:27b', provider: 'codex', localBaseUrl: 'http://192.0.2.10:11434', anthropicBaseUrl: 'http://192.0.2.10:11434',
+    memoryLimitMb: 1024, isEnabled: true, image: '', permissionMode: 'acceptEdits', maxTurns: 50, workDir: '/workspace',
+    proactiveIntervalMinutes: 0, groupListenMode: 'mention', groupDebounceSeconds: 15, warmupTimeoutSeconds: null,
+    shortName: name, showStats: false, prefixMessages: false, formattingMode: 'html', telegramSendOnly: false,
+    autoMemoryEnabled: false, tools: [], projects: [], mcpEndpoints: [], networks: ['fleet-net'], envRefs: [],
+    telegramUsers: [], telegramGroups: [], instructions: [], contextWindow: 131072,
+  }) as unknown as AgentConfig
+  // Each check answers only when the test lets it, and fails.
+  const pending: (() => void)[] = []
+  const calls = fakeServer({
+    'GET /api/agents/agent1/config': json(configFor('agent1')),
+    'GET /api/agents/agent2/config': json(configFor('agent2')),
+    [CHECK]: () => new Promise<Response>(resolve => pending.push(() =>
+      resolve(json({ status: 'unreachable', message: 'The server could not be reached.' })()))),
+  })
+  const { useAgentConfig } = await load('/src/hooks/useAgentConfig.ts')
+  const hook = mount(() => useAgentConfig({ after: () => {}, cancel: () => {} }, () => {}))
+  const writes = () => calls.filter(c => c.method !== 'GET' && `${c.method} ${c.url}` !== CHECK)
+  let state = hook({})
+  state.open('agent1'); await settle(); state = hook({})
+
+  // Agent 1 asks to save and reprovision; its check is still out when the dialog moves to agent 2.
+  state.change({ localBaseUrl: 'http://192.0.2.20:11434' }); state = hook({})
+  state.save(true); await settle(); state = hook({})
+  state.open('agent2'); await settle(); state = hook({})
+  pending.shift()!(); await settle(); state = hook({})
+  assert.equal(state.agent, 'agent2')
+  assert.notEqual(state.saveState, 'unverified')
+  state.saveAnyway(); await settle(); state = hook({})
+  assert.deepEqual(writes(), [], 'nothing was saved or reprovisioned for either agent')
+
+  // A check that is out when the settings change says nothing about the new ones.
+  state.change({ localBaseUrl: 'http://192.0.2.21:11434' }); state = hook({})
+  state.save(false); await settle(); state = hook({})
+  state.change({ model: 'ollama/qwen3.8:14b' }); state = hook({})
+  pending.shift()!(); await settle(); state = hook({})
+  assert.equal(state.saveState, 'idle')
+  state.saveAnyway(); await settle()
+  assert.deepEqual(writes(), [])
+
+  // A warning that stands is withdrawn by an edit, and its Save anyway with it.
+  state = hook({})
+  state.save(false); await settle(); pending.shift()!(); await settle(); state = hook({})
+  assert.equal(state.saveState, 'unverified')
+  state.change({ provider: 'claude', model: 'qwen3.8:14b' }); state = hook({})
+  assert.equal(state.saveState, 'idle')
+  state.saveAnyway(); await settle()
+  assert.deepEqual(writes(), [])
+
+  // And the same agent's own Save anyway still saves exactly once, for that agent.
+  state = hook({})
+  state.save(false); await settle(); pending.shift()!(); await settle(); state = hook({})
+  state.saveAnyway(); await settle()
+  assert.deepEqual(writes().map(c => `${c.method} ${c.url}`), ['PUT /api/agents/agent2/config'])
 })

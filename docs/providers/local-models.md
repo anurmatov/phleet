@@ -87,12 +87,15 @@ The check is `POST /api/local-models/check {provider, model, localBaseUrl}`:
   never asked.
 - It asks `GET /api/tags` (Ollama) or `GET /v1/models` (LM Studio and other OpenAI-compatible
   servers); Claude local, whose server Fleet does not know, asks `/v1/models` and then `/api/tags`.
-  A tag without a version matches Ollama's `:latest`.
+  The tag must be listed exactly, except that on Ollama's own list (`/api/tags`) a tag without a
+  version matches `:latest`. A body that breaks off is reported, not trusted.
 - One 4-second budget for the whole check. The orchestrator follows no redirect, sends no
   credential, keeps no cookie, reads at most 1 MiB and logs nothing.
 - The answer is `{status, message, endpoint, models}`, with `status` one of `ok`,
   `model_missing`, `unreachable`, `http_error` or `invalid_response`. The dashboard also saves when
-  the check itself cannot run (an older orchestrator).
+  the check itself cannot run (an older orchestrator). A check answers for the agent and settings it
+  was asked about: closing or switching the dialog, or editing the provider, URL, server or tag, drops
+  it and its **Save anyway**.
 
 **Which address.** Use the server's LAN address or a host name the container can resolve.
 `localhost` and other loopback addresses are rejected: inside the container they point at the

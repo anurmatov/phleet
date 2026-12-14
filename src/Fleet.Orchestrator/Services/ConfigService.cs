@@ -39,11 +39,14 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
     ///
     /// <c>FLEET_SHARE_</c> holds the share store's SeaweedFS signing key (#399); its access keys are
     /// the <c>MINIO_</c> ones.
+    ///
+    /// <c>FLEET_SECRET_INTAKE_</c> keys are written only by a secret intake redemption (#751) and read
+    /// only as bound secrets: never listed, resolved or written here.
     /// </summary>
     private static readonly string[] DenylistPrefixes =
         ["MYSQL_", "DB_", "FLEET_MYSQL_", "MINIO_", "CLAUDE_CREDENTIALS_", "CODEX_CREDENTIALS_",
          "FLEET_COMMS_JOURNAL_", "FLEET_COMMS_MEDIA_", "FLEET_COMMS_MINIO_", "FLEET_COMMS_SEAWEEDFS_",
-         "FLEET_SHARE_"];
+         "FLEET_SHARE_", SecretIntakeRules.Prefix];
 
     private static readonly HashSet<string> DenylistExact =
         new([
@@ -309,6 +312,10 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
     {
         foreach (var key in kvs.Keys)
         {
+            // Checked as written: .env trims names when it reads them, so " KEY" or "KEY\n" would
+            // pass the denylist below and then replace KEY itself.
+            if (!Fleet.Shared.SecretBindingRules.IsEnvKey(key))
+                throw new InvalidConfigKeyException("A config key is letters, digits and underscores, starting with a letter or underscore.");
             if (IsDenylisted(key))
                 throw new DenylistedException($"Key '{key}' is not writable via the config API.");
         }
@@ -497,6 +504,9 @@ public sealed record ConfigValuesResult(
     Dictionary<string, Dictionary<string, string>> AgentDerived);
 
 public sealed class DenylistedException(string message) : Exception(message);
+
+/// <summary>A key name that is not one plain environment variable name. Nothing was written.</summary>
+public sealed class InvalidConfigKeyException(string message) : Exception(message);
 
 // ── Abstraction for testability ───────────────────────────────────────────────
 

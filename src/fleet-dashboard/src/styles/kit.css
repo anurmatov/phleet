@@ -1229,3 +1229,9 @@ input[type='file']::file-selector-button {
 .quota-ring--ok .quota-ring-arc { stroke: var(--accent); }
 .quota-ring--warn .quota-ring-arc { stroke: var(--warn); }
 .quota-ring--danger .quota-ring-arc { stroke: var(--danger); }
+
+/* Secret intake (#751): the proposal the owner approves. */
+.intake-proposal { display: grid; grid-template-columns: max-content 1fr; gap: 6px 12px; margin: 0 0 12px; }
+.intake-proposal dt { color: var(--text-3); }
+.intake-proposal dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.intake-host-key { font-size: var(--fs-xs); }

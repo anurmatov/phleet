@@ -57,6 +57,10 @@ public static class ConfigEndpoints
                 var changed = await configService.PutValuesAsync(kvs, ct);
                 return Results.Ok(new { changedKeys = changed, message = $"{changed.Count} key(s) changed, peers notified" });
             }
+            catch (InvalidConfigKeyException ex)
+            {
+                return Results.BadRequest(new { error = "invalid_key", detail = ex.Message });
+            }
             catch (DenylistedException ex)
             {
                 return Results.Json(new { error = "denylisted", detail = ex.Message }, statusCode: 403);

@@ -127,7 +127,8 @@ internal sealed class SignInHost : IAsyncDisposable
     public static async Task<SignInHost> StartAsync(
         string? serviceToken = ServiceToken, string? configToken = ConfigToken, bool durable = false,
         string? tokenKey = "default", IWorkflowSignalClient? signalClient = null, bool push = false, bool sockets = false,
-        ProviderRelogin? relogin = null)
+        ProviderRelogin? relogin = null,
+        Action<WebApplicationBuilder>? configure = null, Action<WebApplication>? map = null)
     {
         if (tokenKey == "default") tokenKey = TokenKey;
 
@@ -154,7 +155,12 @@ internal sealed class SignInHost : IAsyncDisposable
         {
             connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
-            builder.Services.AddDbContext<OrchestratorDbContext>(o => o.UseSqlite(connection));
+            builder.Services.AddDbContext<OrchestratorDbContext>((sp, o) =>
+            {
+                o.UseSqlite(connection);
+                // A test that registers the forwarder state writer gets its save interceptor too.
+                if (sp.GetService<SecretStateSaveInterceptor>() is { } interceptor) o.AddInterceptors(interceptor);
+            });
         }
         else
         {
@@ -192,6 +198,7 @@ internal sealed class SignInHost : IAsyncDisposable
             builder.Services.AddSingleton<PushReadiness>();
             builder.Services.AddSingleton<ChatReplyPushes>();
         }
+        configure?.Invoke(builder);
         var app = builder.Build();
         if (durable)
         {
@@ -208,6 +215,7 @@ internal sealed class SignInHost : IAsyncDisposable
         if (relogin is not null) app.MapSetupEndpoints();
         if (signalClient is not null) app.MapWorkflowSignalEndpoints();
         if (push) app.MapPushEndpoints();
+        map?.Invoke(app);
         app.MapGet("/api/agents", () => Results.Ok(new { read = true }));
         app.MapPost("/api/agents/example/restart", () => Results.Ok(new { wrote = true }));
         app.MapGet("/api/config/values", () => Results.Ok(new { config = true }));

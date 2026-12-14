@@ -23,6 +23,7 @@ public sealed class McpToolDiscovery(
     {
         Agent? agent;
         List<SecretBinding> bindings;
+        IReadOnlyDictionary<string, string> envValues;
         using (var scope = scopes.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -33,14 +34,14 @@ public sealed class McpToolDiscovery(
                 .FirstOrDefaultAsync(a => a.Name == agentName, ct);
             if (agent is null)
                 return null;
+
+            // The env file is read only when a header needs a value from it, and before the bindings:
+            // a secret intake commits its binding before it writes the value.
+            envValues = agent.McpEndpoints.Any(e => e.HeaderEnvRefsJson is not null)
+                ? EnvFile.Read(ProvisioningOptions.From(config).EnvFilePath)
+                : new Dictionary<string, string>();
             bindings = await db.SecretBindings.AsNoTracking().ToListAsync(ct);
         }
-
-        // The env file is read only when a header needs a value from it.
-        var needsEnv = agent.McpEndpoints.Any(e => e.HeaderEnvRefsJson is not null);
-        IReadOnlyDictionary<string, string> envValues = needsEnv
-            ? EnvFile.Read(ProvisioningOptions.From(config).EnvFilePath)
-            : new Dictionary<string, string>();
 
         var plan = McpToolPlan.Build(
             agent, envValues, bindings,

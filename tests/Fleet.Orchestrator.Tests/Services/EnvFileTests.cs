@@ -72,6 +72,40 @@ public class EnvFileTests : IDisposable
         Assert.Equal("second", Assert.Single(env).Value);
     }
 
+    /// <summary>
+    /// #751: a rewrite replaces the file, so the replacement must carry the file's owner and mode:
+    /// a host user's file stays theirs, and a secret written owner-only stays owner-only through
+    /// later, unrelated edits. Run as root the file is first given to another user, as a host-owned
+    /// file is; otherwise it stays this user's.
+    /// </summary>
+    [Fact]
+    public async Task ARewrite_KeepsTheOwnerAndMode_AndAnIntakeWriteMakesItOwnerOnly()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var path = Write("A=1\n");
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        var owner = UnixOwner.Of(path);
+        try { UnixOwner.Set(path, (4242, 4243)); owner = (4242, 4243); }
+        catch (IOException) { /* not root */ }
+
+        // An unrelated edit keeps the mode as it was.
+        await EnvFile.EditAsync(path, lines => EnvFile.Upsert(lines, new() { ["B"] = "2" }));
+        Assert.Equal(owner, UnixOwner.Of(path));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead, File.GetUnixFileMode(path));
+
+        using (await EnvFile.LockAsync())
+            await EnvFile.EditWhileLockedAsync(path,
+                lines => EnvFile.Upsert(lines, new() { ["FLEET_SECRET_INTAKE_EXAMPLE"] = "synthetic" }), ownerOnly: true);
+        Assert.Equal(owner, UnixOwner.Of(path));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+
+        await EnvFile.EditAsync(path, lines => EnvFile.Upsert(lines, new() { ["C"] = "3" }), backup: true);
+        Assert.Equal(owner, UnixOwner.Of(path));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        Assert.Equal("synthetic", EnvFile.ReadOrThrow(path)["FLEET_SECRET_INTAKE_EXAMPLE"]);
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
     [Fact]
     public void AMissingFile_IsEmpty_ForBothReads()
     {

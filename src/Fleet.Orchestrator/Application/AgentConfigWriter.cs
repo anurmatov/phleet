@@ -725,10 +725,14 @@ public sealed class AgentConfigWriter(
 
         var binding = (await db.SecretBindings.AsNoTracking().ToListAsync(ct))
             .FirstOrDefault(b => b.EnvKeyName.Equals(envKeyName, StringComparison.OrdinalIgnoreCase));
-        if (binding is null || (binding.AgentAttachable && binding.EnvKeyName == envKeyName)) return null;
+        if (binding is not null && binding.AgentAttachable && binding.EnvKeyName == envKeyName) return null;
+
+        // A secret intake key (#751) may be mid-redemption: its value can reach .env before an agent's
+        // check could see a binding. So a missing binding is not permission for this prefix.
+        if (binding is null && !SecretIntakeRules.IsIntakeKey(envKeyName)) return null;
 
         return WriteFaults.Invalid("bound_secret_operator_only",
-            $"Env ref '{envKeyName}' is a bound secret that only the operator can attach "
+            $"Env ref '{envKeyName}' is a bound secret (or a secret intake key) that only the operator can attach "
             + "(dashboard, or PUT /api/agents/{name}/config). Nothing was changed.");
     }
 

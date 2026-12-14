@@ -101,9 +101,11 @@ In `Authorization` the placeholder may be a Bearer or `token` credential or a Ba
 scheme and user name are kept. In any other header the placeholder is replaced where it stands.
 
 A binding is the trust decision, so only the operator can write one: REST behind
-`ORCHESTRATOR_AUTH_TOKEN`, or the dashboard. No MCP tool creates, changes or deletes a binding, and
-`manage_agent_env_refs` refuses to attach a bound key unless its binding says `agentAttachable`.
-Removing an Env Ref is always allowed, by anyone who could remove it before.
+`ORCHESTRATOR_AUTH_TOKEN`, or the dashboard. No MCP tool creates, changes or deletes a binding (an
+agent can only *propose* a new one, which the owner approves in the browser: see
+[Secret intake](#secret-intake)), and `manage_agent_env_refs` refuses to attach a bound key unless its
+binding says `agentAttachable`. Removing an Env Ref is always allowed, by anyone who could remove it
+before.
 
 Not bindable: a `TELEGRAM_*_BOT_TOKEN` (the agent process uses it in a URL path), a hosted-model
 key (already kept out of the agent by its own forwarder), and any name the agent process reads as
@@ -268,6 +270,60 @@ rule it sends under is the forwarder's and provisioning's own (host, port, schem
 from the same binding. It is sent when someone signed in opens the section or presses Refresh, and
 not otherwise. An agent's own requests are unchanged: they carry the placeholder, and only the
 forwarder swaps it.
+
+## Secret intake
+
+For an operator who works from chat: an agent proposes a new bound secret and sends a one-time link.
+The owner opens it in the dashboard, checks the destinations and pastes the value there. The value
+never passes through chat, MCP, Temporal or a log, and the agent never decides where it may go.
+
+1. **Propose.** `create_secret_intake(env_key_name, kind, hosts, header_name?, known_hosts?,
+   agent_attachable=false)` returns `{requestId, url, expiresAt}`. It needs a verified agent identity
+   and the tool grant; there is no value or free-text argument. The proposal is normalized and
+   checked by the binding rules above, then frozen. `get_secret_intake_status(request_id)` returns
+   `pending`, `completed`, `failed` or `expired` to the agent that created it; any other id, unknown or
+   another agent's, is the same `secret_intake_not_found`.
+2. **Approve.** The link is `https://<dashboard>/secret-intake#intake=<token>`. The page removes the
+   fragment from the address bar before it requests anything and keeps the token in memory only. A
+   signed-out browser signs in first, on the dashboard, with the operator credential. The page shows
+   the key, every destination, the header or host keys, whether agents may attach the key, and which
+   agent asked. **Check each destination yourself**: an agent that was misled can propose any host,
+   but only you can approve it. Nothing is saved until you press Save, and nothing is attached to
+   an agent or reprovisioned.
+
+| | |
+|---|---|
+| Keys | New uppercase `FLEET_SECRET_INTAKE_*` names only. The config API never lists, resolves or writes them, and refuses a key name that is not one plain name (no surrounding space or line break) before it checks anything else. |
+| Kinds | `static` (one header on HTTPS hosts) and `ssh_key`. No GitHub App, `exposeAs`, rotation or credential files. |
+| Values | At most 16 KiB. `static`: one line of printable ASCII with no spaces, quotes, `$`, `#`, backslash or backtick, written unquoted. `ssh_key`: one unencrypted private key that OpenSSH loads (OpenSSH format with Ed25519, RSA or ECDSA, or PEM RSA or EC P-256/384/521), pasted or read from a file in the browser, written as base64. A key that does not parse is refused (400) before the link is used. |
+| Link | 32 random bytes; the orchestrator keeps only its SHA-256, compared in fixed time. It redeems once, within 10 minutes on the monotonic clock. At most 32 are open; a restart clears them. |
+| Who | `POST /api/secret-intake/preview {token}` and `POST /api/secret-intake/redeem {token, value}` need the owner's browser session (checked afresh), configured sign-in, `X-Fleet-Request` and an `Origin` equal to `SecretIntake:PublicOrigin`. A link holder without that session, an app token and the service bearer are refused (403). |
+| Answers | Redeem: `201 {envKeyName}`; `404` for an unknown, used or expired link; `400` for a value the kind does not take; `409` for a key that exists in any letter case; `503` when it could not be checked or a write failed. A preview never uses the link up, and no GET reads or uses one. |
+
+`SecretIntake:PublicOrigin` (set `SecretIntake__PublicOrigin=https://dashboard.example.test` in
+`.env`) is the HTTPS origin links point at and the only `Origin` accepted. It is never inferred from a
+request. Without it, `create_secret_intake` refuses. Responses carry `Cache-Control: no-store` and
+`Referrer-Policy: no-referrer`; the page loads nothing from another origin.
+
+**Create only, in order.** Under the `.env` write lock (which binding PUT and DELETE also take) the
+key is checked against `.env` (even a blank line), bindings and Env Refs, in any letter case; a file or
+database that cannot be read is not empty. Then the link is claimed, once, and the binding is
+inserted (never upserted). After it commits, the value is appended to `.env` by an atomic rewrite that
+also takes group and other access away, and the forwarder state is published by the usual fail-closed
+writer. Every orchestrator rewrite of `.env` keeps the file's owner and mode (its temporary file is
+owner-only while written), so a host user's owner-only file stays theirs and owner-only through later
+edits; when the owner cannot be kept, nothing is replaced. Everything that delivers secrets reads `.env` before the bindings, so it never sees the new
+value without its binding. There is no transaction across the database and the file: a failure after
+the claim is final, answers `503` with `bindingSaved`, `valueSaved` and `enforced: false`, and leaves
+what was written for the operator to repair. The orchestrator is the only writer; do not edit `.env`
+on the host while an intake is open.
+
+**Attaching.** Nothing is attached by an intake. `manage_agent_env_refs` refuses every
+`FLEET_SECRET_INTAKE_*` key, in any letter case, unless a binding with exactly that name already
+exists and says `agentAttachable`; a missing binding is not permission, so an agent cannot attach the
+key while a redemption is between its checks and its writes. The operator attaches as for any other
+binding. An intake binding cannot be deleted while its value is in `.env` (409), even with
+`allowPlainDelivery`: remove the value first.
 
 ## Revocation and rotation
 
@@ -453,6 +509,9 @@ end-to-end harness. The cause was not established.
 - `tests/Fleet.Orchestrator.Tests/Services/SecretPlaceholderProvisioningTests.cs` and
   `Endpoints/SecretBindingEndpointsTests.cs`: what a container is created with, what is written to
   disk, and that a save revokes at once.
+- `tests/Fleet.Orchestrator.Tests/Endpoints/SecretIntakeTests.cs`: secret intake, from the link to
+  the bound delivery, who may redeem, collisions, concurrent redemption, MCP attachment during a
+  redemption, and write faults.
 - `tests/Fleet.Orchestrator.Tests/Services/McpHeaderEnvTests.cs` and
   `Endpoints/AgentConfigMcpHeadersTests.cs`: MCP endpoint header mappings, from the save to the
   rendered files and every refusal.

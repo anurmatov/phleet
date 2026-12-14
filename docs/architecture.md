@@ -45,6 +45,12 @@
   </picture>
 </p>
 
+### Host access (Docker socket)
+
+`fleet-orchestrator` mounts `/var/run/docker.sock` to provision and manage `fleet-*` containers. The credential-reload route can restart only `fleet-telegram`, `fleet-bridge`, and `fleet-temporal-bridge`. That route limit is not a Docker permission boundary: the orchestrator's socket grants control of the host Docker daemon.
+
+Agent containers do not mount the socket by default. **Mount Docker socket** is a per-agent opt-in that grants the agent the same host Docker access. Leave it off unless the agent must manage containers. By default, agents join `fleet-net`, not the separate Qdrant and Temporal networks. Secret-bound agents also join the internal secret proxy network; tool access is controlled by signed agent identity and grants. These controls do not sandbox a container with Docker socket access.
+
 ## How a task flows
 
 <p align="center">

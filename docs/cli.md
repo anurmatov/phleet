@@ -105,6 +105,10 @@ phleet down [--dir PATH]
 
 Stops all containers with `docker compose --profile * stop` without deleting containers or volumes, preserving Qdrant's image-version label so the next `phleet up` or `phleet upgrade` can verify storage compatibility.
 
+### Uninstall
+
+There is no uninstall subcommand. `phleet down` keeps containers and volumes; use the [uninstall steps](setup.md#uninstall) to remove the installation and its data permanently.
+
 ### `phleet upgrade`
 
 ```bash

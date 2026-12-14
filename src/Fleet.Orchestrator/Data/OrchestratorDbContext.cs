@@ -50,6 +50,8 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
     // Named output styles (per-agent tone/register, rendered per provider)
     public DbSet<OutputStyle> OutputStyles => Set<OutputStyle>();
 
+    public DbSet<WidgetCardEntity> WidgetCards => Set<WidgetCardEntity>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<Agent>(e =>
@@ -406,6 +408,20 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Property(x => x.Source).HasMaxLength(20).IsRequired()
                 .HasDefaultValue(AgentProjectAccessSource.Manual);
             e.HasIndex(x => x.AgentName);
+        });
+
+        modelBuilder.Entity<WidgetCardEntity>(e =>
+        {
+            e.ToTable("widget_cards");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasMaxLength(64);
+            e.Property(x => x.Title).HasMaxLength(60);
+            e.Property(x => x.Subtitle).HasMaxLength(80);
+            e.Property(x => x.Accent).HasMaxLength(7);
+            e.Property(x => x.Icon).HasMaxLength(40);
+            e.Property(x => x.Layout).HasMaxLength(8);
+            e.Property(x => x.CreatedByAgent).HasMaxLength(100);
+            e.Property(x => x.PayloadJson).HasColumnType("text");
         });
 
         modelBuilder.Entity<OutputStyle>(e =>

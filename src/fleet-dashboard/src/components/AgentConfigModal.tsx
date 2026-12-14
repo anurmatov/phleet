@@ -38,6 +38,8 @@ interface AgentConfigModalProps {
   projectAccessLoading: boolean
   onEditsChange: (patch: Partial<ConfigEdits>) => void
   onSave: (andReprovision: boolean) => void
+  /** Saves what the last Save asked for, without the local model server check (#755). */
+  onSaveAnyway?: () => void
   onReprovisionConfirmToggle: () => void
   onProjectAccessAdd: (project: string) => void
   onProjectAccessRemove: (project: string) => void
@@ -108,6 +110,7 @@ export default function AgentConfigModal({
   projectAccessLoading,
   onEditsChange,
   onSave,
+  onSaveAnyway,
   onReprovisionConfirmToggle,
   onProjectAccessAdd,
   onProjectAccessRemove,
@@ -550,6 +553,16 @@ export default function AgentConfigModal({
                   </button>
                   {(configSaveState === 'success' || configSaveState === 'error') && (
                     <span className={`config-feedback config-feedback-${configSaveState}`}>{configSaveMsg}</span>
+                  )}
+                  {configSaveState === 'unverified' && (
+                    <>
+                      <span className="config-feedback config-feedback-error" role="alert">Not saved: {configSaveMsg}</span>
+                      {onSaveAnyway && (
+                        <button className="config-save-btn" title="The server may be asleep or set up later" onClick={onSaveAnyway}>
+                          Save anyway
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
             </div>

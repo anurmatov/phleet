@@ -139,6 +139,9 @@ builder.Services.AddSingleton<UsageRelay>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<UsageRelay>());
 builder.Services.AddSingleton<UsageReader>();
 
+// #755: the local model server check behind POST /api/local-models/check.
+LocalModelCheck.AddTo(builder.Services);
+
 // The writers REST routes and MCP tools both call (Application/): one implementation per write.
 builder.Services.AddAgentWrites();
 
@@ -260,6 +263,7 @@ app.MapAgentHarnessEndpoints();
 app.MapAgentIdentityEndpoints();
 // REST: POST /api/agents/{name}/mcp-tools — the tools each saved MCP endpoint offers, asked now.
 app.MapAgentMcpToolsEndpoints();
+app.MapLocalModelCheckEndpoints();
 app.MapJournalCrossChatAuthorization();
 // POST /internal/telegram-tool-access — fleet-telegram's uncached send_message grant and allowlist check.
 app.MapTelegramToolAccess();

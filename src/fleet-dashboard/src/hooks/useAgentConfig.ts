@@ -4,7 +4,8 @@ import type { KeyedTimers } from '../reconnect'
 import { apiGet, apiSend, errorMessage, firstFailure } from '../utils'
 import { warmupTimeoutEditValue } from '../warmupTimeout'
 import { contextWindowEditValue } from '../contextWindow'
-import { localModelEditValues } from '../localModel'
+import { localModelCheckOnSave, localModelEditValues } from '../localModel'
+import { localModelProblem } from '../localModelCheck'
 import { configSaveBody } from '../agentConfigSave'
 
 /** The agent config dialog: the stored config, the edits over it, the save, and memory project access. */
@@ -24,6 +25,8 @@ export interface AgentConfigState {
   close: () => void
   change: (patch: Partial<ConfigEdits>) => void
   save: (andReprovision: boolean) => void
+  /** After a local model server check did not pass (#755): the same save, without the check. */
+  saveAnyway: () => void
   toggleReprovisionConfirm: () => void
   addProjectAccess: (project: string) => Promise<void>
   removeProjectAccess: (project: string) => Promise<void>
@@ -95,6 +98,8 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
   const [reprovisionConfirm, setReprovisionConfirm] = useState(false)
   const [projectAccess, setProjectAccess] = useState<string[] | null>(null)
   const [projectAccessLoading, setProjectAccessLoading] = useState(false)
+  // What the save that stopped at the local model check asked for, for Save anyway.
+  const [pendingReprovision, setPendingReprovision] = useState(false)
 
   /** Shows a result on the dialog's status line; it clears itself after `ms`. */
   function report(state: 'success' | 'error', message: string, ms: number) {
@@ -149,11 +154,13 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
   const addProjectAccess = (project: string) => changeProjectAccess(url => apiSend(url, 'POST', { project }))
   const removeProjectAccess = (project: string) => changeProjectAccess(url => apiSend(`${url}/${encodeURIComponent(project)}`, 'DELETE'))
 
-  function save(andReprovision: boolean) {
+  function save(andReprovision: boolean, checked = false) {
     if (!agent || !edits) return
     // The body is built in agentConfigSave.ts (#460 AC-D2: the same body the unsectioned dialog sent).
     const body = configSaveBody(edits, data?.harnessExtra, data?.chatEnabled, data?.manageAllSchedules)
     if (!body.ok) { setSaveMsg(body.error); setSaveState('error'); return }
+    // #755: a changed local server URL or model is checked against the server before it is saved.
+    const check = checked ? null : localModelCheckOnSave({ ...edits, provider: (edits.provider ?? 'claude').trim() }, data)
     const projects = body.body.projects as string[]
     const users = idList(edits.telegramUsers)
     const groups = idList(edits.telegramGroups)
@@ -163,6 +170,15 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
     setSaveState('saving')
     const agentUrl = `/api/agents/${encodeURIComponent(agent)}`
     void (async () => {
+      if (check) {
+        const problem = await localModelProblem(check)
+        if (problem) {
+          setPendingReprovision(andReprovision)
+          setSaveMsg(problem)
+          setSaveState('unverified')
+          return
+        }
+      }
       try {
         await apiSend(`${agentUrl}/config`, 'PUT', body.body)
       } catch (e) { report('error', errorMessage(e), 5000); return }
@@ -170,6 +186,9 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
       // reported as "Saved" nor as a save that did not happen.
       setData(prev => prev ? {
         ...prev, projects, harnessExtra: edits.harnessExtra === '' ? null : edits.harnessExtra,
+        // What is now stored, so the next Save checks the local server only if these change again (#755).
+        provider: String(body.body.provider ?? prev.provider), model: String(body.body.model),
+        localBaseUrl: String(body.body.localBaseUrl), anthropicBaseUrl: String(body.body.localBaseUrl),
         chatEnabled: edits.chatEnabled, manageAllSchedules: edits.manageAllSchedules,
       } : prev)
       // Telegram users and groups go through their own endpoints (live, no reprovision needed).
@@ -197,6 +216,7 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
     open, close,
     change: patch => setEdits(prev => prev ? { ...prev, ...patch } : prev),
     save,
+    saveAnyway: () => save(pendingReprovision, true),
     toggleReprovisionConfirm: () => setReprovisionConfirm(c => !c),
     addProjectAccess, removeProjectAccess,
     toggleProjectAccessWildcard: enable => enable ? addProjectAccess('*') : removeProjectAccess('*'),

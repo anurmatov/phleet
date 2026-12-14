@@ -248,6 +248,7 @@ export default function WorkflowsView({
                   <div className="attention-card-meta">
                     <span className="attention-wf-type" onClick={() => onWfClick(wf)} title="Click to view execution history">
                       {wf.workflowType}
+                      {wf.title && <span className="wf-initiative" title={wf.title}>{wf.title}</span>}
                     </span>
                     <PhaseChip phase={wf.phase} />
                     <AutonomousBadge autonomous={wf.autonomous} />
@@ -316,7 +317,10 @@ export default function WorkflowsView({
                 className={`wf-row ${wfClass}${nest.className}`} data-depth={nest['data-depth']} style={nest.style}
               >
                 <RunElbow placed={{ depth, link }} />
-                <div className="wf-type wf-type-clickable" onClick={() => onWfClick(wf)} title="Click to view execution history">{wf.workflowType}</div>
+                <div className="wf-type wf-type-clickable" onClick={() => onWfClick(wf)} title="Click to view execution history">
+                  {wf.workflowType}
+                  {wf.title && <span className="wf-initiative" title={wf.title}>{wf.title}</span>}
+                </div>
                 <div className="wf-meta">
                   <RunOwner elsewhere={elsewhere} />
                   <PhaseChip phase={wf.phase} />
@@ -401,7 +405,10 @@ export default function WorkflowsView({
             const menuOpen = wfMenuOpen[k] ?? false
             return (
               <div key={`scheduled-${wf.namespace}/${wf.workflowId}`} className="wf-row wf-row-muted">
-                <div className="wf-type wf-type-clickable" onClick={() => onWfClick(wf)} title="Click to view execution history">{wf.workflowType}</div>
+                <div className="wf-type wf-type-clickable" onClick={() => onWfClick(wf)} title="Click to view execution history">
+                  {wf.workflowType}
+                  {wf.title && <span className="wf-initiative" title={wf.title}>{wf.title}</span>}
+                </div>
                 <div className="wf-meta">
                   <span className="pill wf-ns-badge">{wf.namespace}</span>
                   {wf.taskQueue && wf.taskQueue !== wf.namespace && <span className="pill wf-queue">{wf.taskQueue}</span>}
@@ -489,7 +496,10 @@ export default function WorkflowsView({
                   title="Click to view execution history"
                   style={{ cursor: 'pointer' }}
                 >
-                  <div className="wf-type">{wf.workflowType}</div>
+                  <div className="wf-type">
+                    {wf.workflowType}
+                    {wf.title && <span className="wf-initiative" title={wf.title}>{wf.title}</span>}
+                  </div>
                   <div className="wf-meta">
                     <span className={`pill wf-status-badge wf-status-${statusCls}`}>{statusCls}</span>
                     <AutonomousBadge autonomous={wf.autonomous} />

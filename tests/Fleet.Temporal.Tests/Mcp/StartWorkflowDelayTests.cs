@@ -100,6 +100,24 @@ public sealed class StartWorkflowDelayTests
         Assert.Contains("End this initiating turn", doc.RootElement.GetProperty("instruction").GetString());
     }
 
+    [Theory]
+    [InlineData(" Explicit\n title ", "Explicit title")]
+    [InlineData(null, "Input title")]
+    [InlineData(" ", null)]
+    public async Task Start_WritesOptionalTitleMemo(string? title, string? expected)
+    {
+        var (tool, _, client) = Create();
+        WorkflowOptions? captured = null;
+        client.StartWorkflowAsync(Arg.Any<string>(), Arg.Any<IReadOnlyCollection<object?>>(), Arg.Do<WorkflowOptions>(o => captured = o))
+            .Returns(new WorkflowHandle(client, "wf-1", null, "run-1", null));
+
+        await tool.StartWorkflowAsync("TaskDelegationWorkflow", "wf-1", """{"Title":" Input title "}""", title: title);
+
+        Assert.NotNull(captured);
+        if (expected is null) Assert.Null(captured.Memo);
+        else Assert.Equal(expected, captured.Memo!["Title"]);
+    }
+
     private static (TemporalWorkflowTools Tool, ITemporalClientFactory Factory, ITemporalClient Client) Create(string? caller = null)
     {
         var client = Substitute.For<ITemporalClient>();

@@ -15,6 +15,17 @@ interface StartWorkflowModalProps {
   onClose: () => void
 }
 
+export function startWorkflowBody(type: WorkflowTypeInfo, workflowId: string, title: string, input: unknown) {
+  return {
+    workflowType: type.name,
+    namespace: type.namespace,
+    taskQueue: type.taskQueue,
+    ...(workflowId.trim() ? { workflowId: workflowId.trim() } : {}),
+    ...(title.trim() ? { title: title.trim() } : {}),
+    input,
+  }
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function StartWorkflowModal({ workflowTypes, agents, onClose }: StartWorkflowModalProps) {
@@ -25,6 +36,7 @@ export default function StartWorkflowModal({ workflowTypes, agents, onClose }: S
   const [isRawMode, setIsRawMode] = useState(false)
   const [rawError, setRawError] = useState<string | null>(null)
   const [customWorkflowId, setCustomWorkflowId] = useState('')
+  const [title, setTitle] = useState('')
   const [confirmed, setConfirmed] = useState(false)
   const [submitState, setSubmitState] = useState<'idle' | 'pending' | 'success' | 'error'>('idle')
   const [submitMsg, setSubmitMsg] = useState('')
@@ -60,6 +72,7 @@ export default function StartWorkflowModal({ workflowTypes, agents, onClose }: S
     setSubmitState('idle')
     setSubmitMsg('')
     setCustomWorkflowId('')
+    setTitle('')
   }
 
   function handleToggleRaw() {
@@ -103,18 +116,12 @@ export default function StartWorkflowModal({ workflowTypes, agents, onClose }: S
     if (!selectedType) return
     setSubmitState('pending')
     try {
-      const body: Record<string, unknown> = {
-        workflowType: selectedType.name,
-        namespace: selectedType.namespace,
-        taskQueue: selectedType.taskQueue,
-      }
-      if (customWorkflowId.trim()) body.workflowId = customWorkflowId.trim()
+      let input: unknown = {}
       if (effectiveInputJson) {
-        try { body.input = JSON.parse(effectiveInputJson) }
+        try { input = JSON.parse(effectiveInputJson) }
         catch { setSubmitState('error'); setSubmitMsg('Invalid JSON in input'); return }
-      } else {
-        body.input = {}
       }
+      const body = startWorkflowBody(selectedType, customWorkflowId, title, input)
 
       const res = await apiFetch('/api/workflows/start', {
         method: 'POST',
@@ -231,6 +238,11 @@ export default function StartWorkflowModal({ workflowTypes, agents, onClose }: S
                 </>
               )}
 
+              <label htmlFor="swf-run-title" className="swf-section-label swf-section-label-sm">Title (optional)</label>
+              <input id="swf-run-title" className="swf-input" value={title} maxLength={120}
+                onChange={e => setTitle(e.target.value)} />
+              <FieldHint>Shown on workflow rows. Do not include secrets.</FieldHint>
+
               {/* Optional workflow ID */}
               <div className="swf-section-label swf-section-label-sm">Workflow ID (optional)</div>
               <FieldHint>If blank, auto-generated as <code>{'{type}-{timestamp}'}</code>. Set a custom ID when you need to reference this run later or ensure idempotency.</FieldHint>
@@ -247,6 +259,7 @@ export default function StartWorkflowModal({ workflowTypes, agents, onClose }: S
                   <div className="swf-confirm-summary">
                     <div><strong>Type:</strong> {selectedType.name}</div>
                     <div><strong>Namespace:</strong> {selectedType.namespace} / {selectedType.taskQueue}</div>
+                    {title.trim() && <div><strong>Title:</strong> {title.trim()}</div>}
                     {customWorkflowId && <div><strong>ID:</strong> {customWorkflowId}</div>}
                     {effectiveInputJson && (
                       <div>

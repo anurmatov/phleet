@@ -121,6 +121,7 @@ Post /api/workflows/start
 Post /api/workflows/{ns}/cancel/{**id}
 Post /api/workflows/{ns}/restart/{**id}
 Post /api/workflows/{ns}/signal/{**id}
+Post /api/workflows/{ns}/start
 Post /api/workflows/{ns}/terminate/{**id}
 Put /api/agents/{name}/config
 Put /api/agents/{name}/project-access

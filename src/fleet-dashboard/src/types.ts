@@ -82,6 +82,7 @@ export interface WorkflowSummary {
   autonomous?: boolean
   /** When a run started with a start delay fires (scheduledRuns.ts). Null or absent for any other run. */
   executionTime?: string | null
+  title?: string | null
 }
 
 export interface WorkflowEvent {

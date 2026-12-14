@@ -8,6 +8,8 @@ using Temporalio.Api.History.V1;
 using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using System.Text;
+using System.Text.Json;
+using Fleet.Shared;
 
 namespace Fleet.Orchestrator.Services;
 
@@ -179,7 +181,8 @@ public sealed class TemporalClientRegistry(
                         Status:       wf.Status.ToString(),
                         StartTime:    wf.StartTime,
                         ParentWorkflowId: wf.ParentId,
-                        ParentRunId:      wf.ParentRunId));
+                        ParentRunId:      wf.ParentRunId,
+                        Title:            await ReadTitleAsync(wf)));
                 }
                 covered.Add(ns);
             }
@@ -330,7 +333,8 @@ public sealed class TemporalClientRegistry(
                         GateRef:      gateRef,
                         ParentWorkflowId: wf.ParentId,
                         ParentRunId:      wf.ParentRunId,
-                        Autonomous:       autonomous));
+                        Autonomous:       autonomous,
+                        Title:            await ReadTitleAsync(wf)));
                 }
             }
             catch (Exception ex)
@@ -890,25 +894,44 @@ public sealed class TemporalClientRegistry(
     /// </summary>
     public async Task<string> StartWorkflowAsync(
         string workflowType, string workflowId, string @namespace, string taskQueue,
-        string? inputJson, CancellationToken ct = default)
+        string? inputJson, CancellationToken ct = default, string? title = null)
     {
         var client = await GetClientAsync(@namespace, ct);
         if (client is null)
             throw new InvalidOperationException($"No Temporal client for namespace '{@namespace}'");
 
+        JsonElement input = default;
         object?[] args = [];
         if (!string.IsNullOrWhiteSpace(inputJson))
         {
-            var element = System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(inputJson);
-            args = [element];
+            input = JsonSerializer.Deserialize<JsonElement>(inputJson);
+            args = [input];
         }
 
+        var displayTitle = title is null ? WorkflowTitle.FromInput(input) : WorkflowTitle.Normalize(title);
         var handle = await client.StartWorkflowAsync(
             workflowType, args,
-            new WorkflowOptions(id: workflowId, taskQueue: taskQueue));
+            new WorkflowOptions(id: workflowId, taskQueue: taskQueue)
+            {
+                Memo = displayTitle is null ? null : new Dictionary<string, object> { [WorkflowTitle.MemoKey] = displayTitle },
+            });
 
         logger.LogInformation("Started workflow {Type} as {Id} in namespace {Namespace}", workflowType, workflowId, @namespace);
         return handle.Id;
+    }
+
+    internal static async Task<string?> ReadTitleAsync(Temporalio.Client.WorkflowExecution workflow)
+    {
+        try
+        {
+            return workflow.Memo.TryGetValue(WorkflowTitle.MemoKey, out var raw)
+                ? WorkflowTitle.FromValue(await raw.ToValueAsync<JsonElement>()) : null;
+        }
+        catch (Exception)
+        {
+            // Optional display metadata must not interrupt visibility polling.
+            return null;
+        }
     }
 
     public async Task<WorkflowSignalGate> DescribeSignalGateAsync(string ns,string id,string runId,CancellationToken ct)

@@ -31,4 +31,5 @@ public sealed record WorkflowSummary(
     bool Autonomous = false,
     // When a run started with a start delay fires (#750). Temporal lists such a run as Running from
     // the moment it is started; null for a run that fired on start.
-    DateTimeOffset? ExecutionTime = null);
+    DateTimeOffset? ExecutionTime = null,
+    string? Title = null);

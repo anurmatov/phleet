@@ -144,6 +144,12 @@ Always on, nothing to configure. Each executor keeps the latest subscription rat
 
 Each `WorkflowSummary` (`/api/workflows`, dashboard socket, iOS app) includes `parentWorkflowId`/`parentRunId` (from Temporal list) and `waiterWorkflowId` (from the run's first history event via `WorkflowWaiterIndex`, cached once per run with a 3 s budget per snapshot and 1-minute backoff after empty/failed reads; single in-flight history read, unknown links omitted rather than blocking). **MUST NOT** log or retain any other part of workflow input. The dashboard renders the tree in `workflowTree.ts`.
 
+Use the optional `title` on `temporal_start_workflow`, the dashboard's **Start Workflow** form,
+or `POST /api/workflows/{ns}/start` (also accepted on `POST /api/workflows/start`). When omitted,
+a top-level string `input.Title` supplies the title. This display-only Temporal memo is normalized
+to one line, limited to 120 characters, and inherited by engine children unless their input supplies
+a title. It appears on dashboard workflow rows and in global search. Do not include secrets.
+
 ## Turn stall timeout
 
 `Agent:TurnStallTimeoutMinutes` (agent, default `180`, `0` = off, `1..10080`; out of range exits 1 at startup) limits how long a running turn may go without an executor event on any provider. It bounds silence, not total duration (`TurnRun` resets it on every event). Set `Agent__TurnStallTimeoutMinutes` via an Env Ref until the orchestrator exposes a field. Do not lower the default without rechecking silent cases listed in `TurnStallTimeout`.

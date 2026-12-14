@@ -191,10 +191,10 @@ public sealed class TelegramPollerTests
         }
     }
 
-    private static AgentTransport Transport()
+    private static AgentTransport Transport(TelegramOptions? telegram = null)
     {
         var agentOpts = Options.Create(new AgentOptions { Name = "fleet-agent1", Role = "generic-role", WorkDir = "/tmp/fleet-test", ShortName = "agent1" });
-        var telegramOpts = Options.Create(new TelegramOptions { AllowedUserIds = [7], PersistAttachments = false });
+        var telegramOpts = Options.Create(telegram ?? new TelegramOptions { AllowedUserIds = [7], PersistAttachments = false });
         var rabbitOpts = Options.Create(new RabbitMqOptions());
         var executor = Substitute.For<IAgentExecutor>();
         var httpFact = Substitute.For<IHttpClientFactory>();
@@ -243,6 +243,95 @@ public sealed class TelegramPollerTests
         Text = text,
         Photo = photo ? [new PhotoSize { FileId = "p", FileUniqueId = "pu", FileSize = 10, Width = 1, Height = 1 }] : null,
     };
+
+    /// <summary>An attachment download whose body never arrives: only its token ends it.</summary>
+    private sealed class StalledDownloader : IDocumentDownloader
+    {
+        public TaskCompletionSource Started { get; } = new();
+        public TaskCompletionSource Cancelled { get; } = new();
+
+        public async Task<byte[]> DownloadAsync(string fileId, CancellationToken ct)
+        {
+            Started.TrySetResult();
+            try { await Task.Delay(Timeout.Infinite, ct); }
+            catch (OperationCanceledException) { Cancelled.TrySetResult(); throw; }
+            return [];
+        }
+    }
+
+    /// <summary>PersistAttachments on, with the attachment pipeline downloading through <paramref name="downloader"/>.</summary>
+    private static (AgentTransport Transport, string Dir) PersistingTransport(StalledDownloader downloader)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"fleet-poller-{Guid.NewGuid():N}");
+        var telegram = new TelegramOptions
+        {
+            AllowedUserIds = [7], PersistAttachments = true, AttachmentDir = dir,
+            MaxDocumentBytes = 1024 * 1024, MaxImageBytes = 1024 * 1024, AttachmentRetentionHours = 48,
+        };
+        var transport = Transport(telegram);
+        transport.DownloadHelper = new DocumentDownloadHelper(downloader, telegram,
+            (chatId, text, ct) => transport.SendTextAsync(chatId, text, ct), NullLogger.Instance);
+        return (transport, dir);
+    }
+
+    [Fact]
+    public async Task WithAttachmentsPersisted_ShutdownDuringAStalledDownload_IsPromptAndSendsNothing()
+    {
+        var downloader = new StalledDownloader();
+        var (transport, dir) = PersistingTransport(downloader);
+        transport.DownloadTimeoutForTesting = TimeSpan.FromMinutes(10);
+        var routed = 0;
+        transport.RouterHookForTesting = _ => { Interlocked.Increment(ref routed); return Task.CompletedTask; };
+        var message = FromOwner(1);
+        message.Document = new Document { FileId = "d", FileUniqueId = "du", FileName = "notes.txt", FileSize = 10, MimeType = "text/plain" };
+        var bot = TelegramWith(n => n == 1 ? [new Update { Id = 1, Message = message }] : []);
+        transport.BotForTesting = bot;
+
+        try
+        {
+            await transport.StartAsync(CancellationToken.None);
+            await downloader.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            await transport.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.True(downloader.Cancelled.Task.IsCompleted);
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(3), $"shutdown took {clock.Elapsed}");
+            Assert.DoesNotContain(bot.Requests, r => r is SendMessageRequest);
+            Assert.Equal(0, routed);
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
+    }
+
+    [Fact]
+    public async Task WithAttachmentsPersisted_AStalledDownloadThatTimesOut_IsReported_AndThePollerGoesOn()
+    {
+        var downloader = new StalledDownloader();
+        var (transport, dir) = PersistingTransport(downloader);
+        transport.DownloadTimeoutForTesting = TimeSpan.FromMilliseconds(200);
+        var after = new TaskCompletionSource();
+        var routed = new List<IncomingMessage>();
+        transport.RouterHookForTesting = m => { lock (routed) routed.Add(m); if (m.Text == "after") after.TrySetResult(); return Task.CompletedTask; };
+        var message = FromOwner(1);
+        message.Document = new Document { FileId = "d", FileUniqueId = "du", FileName = "notes.txt", FileSize = 10, MimeType = "text/plain" };
+        var bot = TelegramWith(n => n switch
+        {
+            1 => [new Update { Id = 1, Message = message }],
+            2 => [new Update { Id = 2, Message = FromOwner(2, "after") }],
+            _ => [],
+        });
+        transport.BotForTesting = bot;
+
+        try
+        {
+            await transport.StartAsync(CancellationToken.None);
+            await after.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await transport.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Contains(bot.Requests, r => r is SendMessageRequest { Text: "(File download failed — please try again.)" });
+            Assert.Equal(2, routed.Count);
+        }
+        finally { try { Directory.Delete(dir, recursive: true); } catch (IOException) { } }
+    }
 
     [Fact]
     public async Task AFailedCommandMenu_DoesNotStopPolling()

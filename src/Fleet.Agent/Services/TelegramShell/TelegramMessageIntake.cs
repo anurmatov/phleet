@@ -150,8 +150,7 @@ internal sealed class TelegramMessageIntake(
         if (isAuthorized && media is not null)
         {
             using var deadline = DownloadDeadline(ct);
-            downloadedMedia = await shell.DownloadHelper.DownloadMediaAsync(media, chatId, message.MessageId, index: 1, deadline.Token);
-            ct.ThrowIfCancellationRequested();
+            downloadedMedia = await shell.DownloadHelper.DownloadMediaAsync(media, chatId, message.MessageId, index: 1, deadline.Token, ct);
         }
 
         var downloadedDocument = downloadedMedia?.Document;

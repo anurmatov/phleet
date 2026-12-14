@@ -200,7 +200,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         DownloadHelper = new DocumentDownloadHelper(
             botDownloader,
             _telegramConfig,
-            (chatId, text) => SendTextAsync(chatId, text),
+            (chatId, text, ct) => SendTextAsync(chatId, text, ct),
             logger);
     }
 

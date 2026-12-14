@@ -52,13 +52,6 @@ const providers = [
   { name: 'Hosted plans', detail: 'Z.ai GLM Coding Plan through Codex' },
 ]
 
-const deliverySteps = [
-  { n: '01', title: 'Ask in chat', body: '“Add a CSV export to the orders page.”' },
-  { n: '02', title: 'Approve the design', body: 'Review the proposed fields, scope, and tests before an agent starts coding.' },
-  { n: '03', title: 'Get an independent review', body: 'A developer agent opens a PR. Separate reviewers return a verdict or ask for changes.' },
-  { n: '04', title: 'Approve and merge', body: 'Approve the reviewed PR at the merge gate. The workflow reports the merged change.' },
-]
-
 const flowSteps = [
   { n: '01', title: 'Talk to your Co-CTO', body: 'Message one lead agent in built-in Web Chat, Telegram, or the iOS app in plain English.' },
   { n: '02', title: 'Temporal orchestrates', body: 'Versioned workflows coordinate design, implementation, reviews, retries, and approval gates.' },
@@ -101,23 +94,6 @@ const flowSteps = [
             GitHub →
           </a>
         </div>
-      </div>
-    </section>
-
-    <section class="ph-section ph-delivery" aria-labelledby="delivery-heading">
-      <div class="ph-container">
-        <div class="ph-section-head">
-          <span class="ph-eyebrow">Example delivery</span>
-          <h2 id="delivery-heading" class="ph-h2">Ask for a feature, get a reviewed PR.</h2>
-          <p class="ph-section-sub">An example using a connected GitHub repo and the design-to-PR workflows.</p>
-        </div>
-        <ol class="ph-grid-4 ph-delivery-steps" role="list">
-          <li v-for="step in deliverySteps" :key="step.n" class="ph-card">
-            <span class="ph-card-tag" aria-hidden="true">{{ step.n }}</span>
-            <h3 class="ph-card-title">{{ step.title }}</h3>
-            <p class="ph-card-body">{{ step.body }}</p>
-          </li>
-        </ol>
 
         <!-- Copyable quickstart terminal -->
         <div class="ph-terminal" role="region" aria-label="Install quickstart">
@@ -575,25 +551,6 @@ phleet up</code></pre>
   padding: 64px 0;
 }
 
-.ph-delivery {
-  padding-top: 0;
-}
-
-.ph-delivery-steps {
-  list-style: none;
-  padding: 0;
-  margin: 0 0 32px;
-}
-
-.ph-delivery .ph-terminal,
-.ph-delivery .ph-hero-note {
-  margin-inline: auto;
-}
-
-.ph-delivery .ph-hero-note {
-  text-align: center;
-}
-
 .ph-preview-section {
   padding-top: 12px;
   padding-bottom: 56px;
@@ -977,9 +934,6 @@ phleet up</code></pre>
   }
   .ph-section {
     padding: 44px 0;
-  }
-  .ph-delivery {
-    padding-top: 0;
   }
   .ph-grid-4,
   .ph-provider-grid,

@@ -93,13 +93,15 @@ Check the [upgrade notes](upgrading/README.md) before upgrading an existing inst
    state_dir="$HOME/.phleet"
    project=fleet
    cd "$state_dir" || exit 1
-   docker compose -p "$project" -f docker-compose.yml --env-file .env --profile '*' ps -a
+   docker compose -p "$project" -f docker-compose.yml \
+     --env-file .env --profile '*' ps -a
    ```
 
 3. In the same shell and directory, remove the Compose stack and its data:
 
    ```bash
-   docker compose -p "$project" -f docker-compose.yml --env-file .env --profile '*' down --volumes
+   docker compose -p "$project" -f docker-compose.yml \
+     --env-file .env --profile '*' down --volumes
    ```
 
    This removes the project's Compose containers, declared volumes, and networks. It does not prune other projects, remove external volumes, or delete files mounted from outside the state directory.

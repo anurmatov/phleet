@@ -666,6 +666,7 @@ export default function App() {
           projectAccessLoading={config.projectAccessLoading}
           onEditsChange={config.change}
           onSave={config.save}
+          onSaveAnyway={config.saveAnyway}
           onReprovisionConfirmToggle={config.toggleReprovisionConfirm}
           onProjectAccessAdd={config.addProjectAccess}
           onProjectAccessRemove={config.removeProjectAccess}

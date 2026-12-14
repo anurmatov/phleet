@@ -256,3 +256,39 @@ test('effort: Claude local keeps its own vocabulary; Codex local uses the Codex 
   assert.deepEqual(effortChoices('codex', true), effortChoices('codex', false))
   assert.deepEqual(effortChoices('codex', true), ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
 })
+
+// ── #755: the server check ───────────────────────────────────────────────────
+
+test('the check asks about a local URL and tag only, in the stored model form', async () => {
+  const { localModelCheckBody } = await import('./localModel.ts')
+  const local: LocalModelEdits = { provider: 'codex', model: 'ollama/qwen3.8:27b', effort: '', localMode: true,
+    localServer: 'ollama', localBaseUrl: ' http://192.0.2.10:11434 ', contextWindow: '', envRefs: '' }
+  assert.deepEqual(localModelCheckBody(local), { provider: 'codex', model: 'ollama/qwen3.8:27b', localBaseUrl: 'http://192.0.2.10:11434' })
+  assert.equal(localModelCheckBody({ ...local, localMode: false }), null)
+  assert.equal(localModelCheckBody({ ...local, localBaseUrl: '' }), null)
+  assert.equal(localModelCheckBody({ ...local, model: 'ollama/' }), null)
+  assert.equal(localModelCheckBody({ ...local, provider: 'gemini' }), null)
+})
+
+test('a save checks only when the URL, the model or the provider changed', async () => {
+  const { localModelCheckOnSave } = await import('./localModel.ts')
+  const edits: LocalModelEdits = { provider: 'claude', model: 'qwen3.8:27b', effort: '', localMode: true,
+    localServer: 'ollama', localBaseUrl: 'http://192.0.2.10:11434', contextWindow: '', envRefs: '' }
+  const saved = { provider: 'claude', model: 'qwen3.8:27b', localBaseUrl: 'http://192.0.2.10:11434', anthropicBaseUrl: null }
+  assert.equal(localModelCheckOnSave(edits, saved), null)
+  assert.equal(localModelCheckOnSave(edits, { ...saved, localBaseUrl: null, anthropicBaseUrl: 'http://192.0.2.10:11434' }), null)
+  assert.ok(localModelCheckOnSave({ ...edits, localBaseUrl: 'http://192.0.2.11:11434' }, saved))
+  assert.ok(localModelCheckOnSave({ ...edits, model: 'qwen3.8:14b' }, saved))
+  assert.ok(localModelCheckOnSave(edits, { ...saved, provider: 'codex' }))
+  assert.ok(localModelCheckOnSave(edits, null))
+  assert.equal(localModelCheckOnSave({ ...edits, localMode: false }, saved), null)
+})
+
+test('a missing tag is said with what the server has', async () => {
+  const { describeLocalModelCheck } = await import('./localModel.ts')
+  assert.equal(describeLocalModelCheck({ status: 'unreachable', message: 'The server could not be reached.' }),
+    'The server could not be reached.')
+  const many = Array.from({ length: 10 }, (_, i) => `qwen3.8:${i}b`)
+  assert.equal(describeLocalModelCheck({ status: 'model_missing', message: "The server does not have 'qwen3.8:27b'.", models: many }),
+    `The server does not have 'qwen3.8:27b'. It has: ${many.slice(0, 8).join(', ')}, ….`)
+})

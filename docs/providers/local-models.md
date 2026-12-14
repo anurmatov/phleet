@@ -54,6 +54,7 @@ Server URL  [ http://<server-address>:11434 ]
 Server      [ Ollama v ]            ← Codex only
 Model tag   [ qwen3.8:27b ]
             [Qwen3.8 27B] [Qwen3.8 Flash Next] [gpt-oss 20B]
+            [ Test server ]
 Context window (tokens)
             [ 131072 ]
             Your server's context size (e.g. num_ctx / --ctx).
@@ -74,6 +75,27 @@ Context window (tokens)
 8. Check **Effort** (§6).
 9. Click **Save & Reprovision**. A plain restart is not enough: the values reach the container
    at provision time.
+
+**Checking the server (#755).** **Test server** asks the server, now, whether it answers and
+has the model tag. Save asks the same thing before it stores a changed Server URL, Server or model
+tag (not when you change something else). If the server cannot be reached, answers with an HTTP
+error, or does not have the tag, nothing is saved: the dialog says why, lists the tags the server
+has when the tag is missing, and offers **Save anyway** for a server that is asleep or set up later.
+The check is `POST /api/local-models/check {provider, model, localBaseUrl}`:
+
+- It first applies the rules a save applies (§5): an address a save would refuse is answered 400 and
+  never asked.
+- It asks `GET /api/tags` (Ollama) or `GET /v1/models` (LM Studio and other OpenAI-compatible
+  servers); Claude local, whose server Fleet does not know, asks `/v1/models` and then `/api/tags`.
+  The tag must be listed exactly, except that on Ollama's own list (`/api/tags`) a tag without a
+  version matches `:latest`. A body that breaks off is reported, not trusted.
+- One 4-second budget for the whole check. The orchestrator follows no redirect, sends no
+  credential, keeps no cookie, reads at most 1 MiB and logs nothing.
+- The answer is `{status, message, endpoint, models}`, with `status` one of `ok`,
+  `model_missing`, `unreachable`, `http_error` or `invalid_response`. The dashboard also saves when
+  the check itself cannot run (an older orchestrator). A check answers for the agent and settings it
+  was asked about: closing or switching the dialog, or editing the provider, URL, server or tag, drops
+  it and its **Save anyway**.
 
 **Which address.** Use the server's LAN address or a host name the container can resolve.
 `localhost` and other loopback addresses are rejected: inside the container they point at the

@@ -94,6 +94,7 @@ Post /api/instructions
 Post /api/instructions/{name}/rollback/{targetVersion:int}
 Post /api/instructions/{name}/toggle-active
 Post /api/instructions/{name}/versions
+Post /api/local-models/check
 Post /api/output-styles
 Post /api/project-contexts
 Post /api/project-contexts/{name}/rollback/{targetVersion:int}

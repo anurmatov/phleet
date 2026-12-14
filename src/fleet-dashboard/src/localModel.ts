@@ -171,3 +171,47 @@ export function localModelSaveBody(edits: LocalModelEdits): LocalModelSave {
   if (localModelTag(edits.provider, model).trim() === '') return { ok: false, error: LOCAL_TAG_REQUIRED }
   return { ok: true, body: { model, localBaseUrl, contextWindow: contextWindow.value } }
 }
+
+// ── Server check (#755) ─────────────────────────────────────────────────────
+
+export interface LocalModelCheckBody { provider: string; model: string; localBaseUrl: string }
+
+/** POST /api/local-models/check: what the server said about the model tag. */
+export interface LocalModelCheckResult {
+  status: 'ok' | 'model_missing' | 'unreachable' | 'http_error' | 'invalid_response'
+  message: string
+  endpoint?: string | null
+  models?: string[] | null
+}
+
+/** What to ask the server about, or null when these edits do not run a local model with a URL and a tag. */
+export function localModelCheckBody(edits: LocalModelEdits): LocalModelCheckBody | null {
+  if (!edits.localMode || !isLocalHarness(edits.provider)) return null
+  const localBaseUrl = edits.localBaseUrl.trim()
+  const model = edits.model.trim()
+  if (localBaseUrl === '' || localModelTag(edits.provider, model).trim() === '') return null
+  return { provider: edits.provider, model, localBaseUrl }
+}
+
+/**
+ * The check a Save runs: only when the server URL or the model differs from what is saved, so a save
+ * that leaves both alone never waits on a server that is asleep.
+ */
+export function localModelCheckOnSave(
+  edits: LocalModelEdits,
+  saved: Pick<AgentConfig, 'provider' | 'model' | 'localBaseUrl' | 'anthropicBaseUrl'> | null | undefined,
+): LocalModelCheckBody | null {
+  const body = localModelCheckBody(edits)
+  if (!body || !saved) return body
+  const savedUrl = (saved.localBaseUrl ?? saved.anthropicBaseUrl ?? '').trim()
+  const unchanged = body.localBaseUrl === savedUrl && body.model === saved.model.trim() && body.provider === (saved.provider ?? 'claude')
+  return unchanged ? null : body
+}
+
+/** One line for the operator, with the server's own models when the tag is missing. */
+export function describeLocalModelCheck(result: LocalModelCheckResult): string {
+  const models = result.status === 'model_missing' && result.models?.length
+    ? ` It has: ${result.models.slice(0, 8).join(', ')}${result.models.length > 8 ? ', …' : ''}.`
+    : ''
+  return `${result.message}${models}`
+}

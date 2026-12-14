@@ -391,7 +391,8 @@ export type ReprovisionState = 'idle' | 'confirming' | 'provisioning' | 'success
 export type StopStartState = 'idle' | 'confirming' | 'pending' | 'success' | 'error'
 export type WfActionState = 'idle' | 'confirming-cancel' | 'confirming-restart' | 'confirming-terminate' | 'pending' | 'success' | 'error'
 export type CancelState = 'idle' | 'confirming' | 'cancelling' | 'success' | 'error'
-export type ConfigSaveState = 'idle' | 'saving' | 'success' | 'error'
+/** `unverified`: the local model server check did not pass (#755), and the save waits for Save anyway. */
+export type ConfigSaveState = 'idle' | 'saving' | 'success' | 'error' | 'unverified'
 /** A page of the dashboard. Derived from the list in activeViews.ts, which is its one definition. */
 export type { ActiveView } from './activeViews.ts'
 

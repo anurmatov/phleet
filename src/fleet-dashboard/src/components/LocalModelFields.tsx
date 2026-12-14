@@ -1,7 +1,9 @@
+import { useState } from 'react'
 import type { CodexLocalServer } from '../types'
+import { checkLocalModel } from '../localModelCheck'
 import { CONTEXT_WINDOW_MAX, CONTEXT_WINDOW_MIN } from '../contextWindow'
 import {
-  LEGACY_CODEX_NOTICE, applySuggestion,
+  LEGACY_CODEX_NOTICE, applySuggestion, describeLocalModelCheck, localModelCheckBody,
   localModelSuggestions, localModelTag, setLocalServer, setLocalTag,
   showLegacyCodexNotice, suggestionNotes, switchRunsOn, v1PathHint,
 } from '../localModel'
@@ -22,6 +24,21 @@ export default function LocalModelFields({ edits, onEditsChange }: LocalModelFie
   const tag = localModelTag(edits.provider, edits.model)
   const v1Hint = v1PathHint(edits.localBaseUrl)
   const { effortNote, contextHint } = suggestionNotes(edits)
+  // #755: Test asks the server now; its answer shows only while the URL and model are what was tested.
+  const checkBody = localModelCheckBody(edits)
+  const checkKey = checkBody ? `${checkBody.provider}|${checkBody.localBaseUrl}|${checkBody.model}` : ''
+  const [testing, setTesting] = useState(false)
+  const [tested, setTested] = useState<{ key: string; ok: boolean; text: string } | null>(null)
+
+  async function onTest() {
+    if (!checkBody) return
+    setTesting(true)
+    const result = await checkLocalModel(checkBody)
+    setTesting(false)
+    setTested(result
+      ? { key: checkKey, ok: result.status === 'ok', text: describeLocalModelCheck(result) }
+      : { key: checkKey, ok: false, text: 'The check could not run (see the URL and tag rules); Save says why.' })
+  }
 
   return (
     <>
@@ -93,6 +110,15 @@ export default function LocalModelFields({ edits, onEditsChange }: LocalModelFie
               </div>
               {effortNote && <div className="model-selector-note">{effortNote}</div>}
             </div>
+          </div>
+          <div className="config-field">
+            <button type="button" className="btn btn-s" disabled={!checkBody || testing} onClick={() => void onTest()}>
+              {testing ? 'Testing…' : 'Test server'}
+            </button>
+            <FieldHint>Asks the server whether it answers and has this model. Save asks too when either changes.</FieldHint>
+            {tested && tested.key === checkKey && (
+              <div className={`config-feedback config-feedback-${tested.ok ? 'success' : 'error'}`} role="status">{tested.text}</div>
+            )}
           </div>
           <div className="config-field">
             <label className="config-label">Context window (tokens)</label>

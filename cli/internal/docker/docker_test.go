@@ -394,3 +394,94 @@ func TestRemoveUnusedAgentNetworksSafetyBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyPurgeVolumesOwnership(t *testing.T) {
+	const cfgCmd = "compose -p fleet -f docker-compose.yml --env-file .env --profile * config --volumes"
+
+	t.Run("no matching volumes skips inspect", func(t *testing.T) {
+		r := &fakeRunner{
+			outputs: map[string]string{
+				cfgCmd:         "qdrant_data\nfleet_mysql_data\n",
+				"volume ls -q": "other_app_data\n",
+			},
+		}
+		c := &Client{Runner: r}
+		if err := c.VerifyPurgeVolumesOwnership("/home/user/.phleet", "fleet"); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.Join(r.calls, "\n"), "volume inspect") {
+			t.Fatalf("should not inspect when no target volumes exist, calls: %v", r.calls)
+		}
+	})
+
+	t.Run("accepts volumes with matching compose project and volume labels", func(t *testing.T) {
+		r := &fakeRunner{
+			outputs: map[string]string{
+				cfgCmd:         "qdrant_data\nfleet_mysql_data\n",
+				"volume ls -q": "other_app_data\nfleet_qdrant_data\n",
+				"volume inspect fleet_qdrant_data": `[{
+					"Name": "fleet_qdrant_data",
+					"Labels": {
+						"com.docker.compose.project": "fleet",
+						"com.docker.compose.volume": "qdrant_data"
+					}
+				}]`,
+			},
+		}
+		c := &Client{Runner: r}
+		if err := c.VerifyPurgeVolumesOwnership("/home/user/.phleet", "fleet"); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name        string
+		inspectJSON string
+		listErr     error
+		wantErr     string
+	}{
+		{
+			name:        "rejects unlabeled volume",
+			inspectJSON: `[{"Name":"fleet_qdrant_data","Labels":{}}]`,
+			wantErr:     "without matching Compose ownership labels",
+		},
+		{
+			name:        "rejects volume missing compose volume label",
+			inspectJSON: `[{"Name":"fleet_qdrant_data","Labels":{"com.docker.compose.project":"fleet"}}]`,
+			wantErr:     "without matching Compose ownership labels",
+		},
+		{
+			name:        "rejects volume owned by another compose project",
+			inspectJSON: `[{"Name":"fleet_qdrant_data","Labels":{"com.docker.compose.project":"other","com.docker.compose.volume":"qdrant_data"}}]`,
+			wantErr:     `owned by Compose project "other"`,
+		},
+		{
+			name:        "rejects volume with mismatched compose volume key",
+			inspectJSON: `[{"Name":"fleet_qdrant_data","Labels":{"com.docker.compose.project":"fleet","com.docker.compose.volume":"something_else"}}]`,
+			wantErr:     `volume "something_else"`,
+		},
+		{
+			name:    "fails closed when volume listing fails",
+			listErr: errors.New("daemon unavailable"),
+			wantErr: "listing Docker volumes",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &fakeRunner{
+				outputs: map[string]string{
+					cfgCmd:                             "qdrant_data\n",
+					"volume ls -q":                     "fleet_qdrant_data\n",
+					"volume inspect fleet_qdrant_data": tc.inspectJSON,
+				},
+				errs: map[string]error{
+					"volume ls -q": tc.listErr,
+				},
+			}
+			c := &Client{Runner: r}
+			err := c.VerifyPurgeVolumesOwnership("/home/user/.phleet", "fleet")
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}

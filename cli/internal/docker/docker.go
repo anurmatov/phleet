@@ -377,6 +377,11 @@ type networkInspect struct {
 	Containers map[string]any    `json:"Containers"`
 }
 
+type volumeInspect struct {
+	Name   string            `json:"Name"`
+	Labels map[string]string `json:"Labels"`
+}
+
 // DiscoverUninstallTargets inspects host containers once to:
 //  1. Reject any Compose project collision where a container labeled
 //     com.docker.compose.project=<project> originates from another working
@@ -472,6 +477,78 @@ func (c *Client) RemoveContainers(names []string) error {
 	}
 	rmArgs := append([]string{"rm"}, names...)
 	return c.Runner.Run("", c.Stdout, c.Stderr, rmArgs...)
+}
+
+// VerifyPurgeVolumesOwnership checks every existing Docker volume targeted by
+// `docker compose --profile * down --volumes` and refuses purge if any existing
+// volume lacks matching Compose project and volume labels.
+func (c *Client) VerifyPurgeVolumesOwnership(stateDir, project string) error {
+	out, err := c.ComposeOutput(stateDir, project, []string{"--profile", "*"}, "config", "--volumes")
+	if err != nil {
+		return fmt.Errorf("resolving compose volumes: %w", err)
+	}
+	expectedKeys := make(map[string]string)
+	var declaredNames []string
+	for _, line := range strings.Split(out, "\n") {
+		key := strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if key == "" {
+			continue
+		}
+		volName := project + "_" + key
+		if _, exists := expectedKeys[volName]; !exists {
+			expectedKeys[volName] = key
+			declaredNames = append(declaredNames, volName)
+		}
+	}
+	if len(declaredNames) == 0 {
+		return nil
+	}
+	sort.Strings(declaredNames)
+
+	listed, err := c.Runner.Output("", "volume", "ls", "-q")
+	if err != nil {
+		return fmt.Errorf("listing Docker volumes: %w", err)
+	}
+	var existing []string
+	for _, volName := range declaredNames {
+		if hasLine(listed, volName) {
+			existing = append(existing, volName)
+		}
+	}
+	if len(existing) == 0 {
+		return nil
+	}
+
+	inspectArgs := append([]string{"volume", "inspect"}, existing...)
+	raw, err := c.Runner.Output("", inspectArgs...)
+	if err != nil {
+		return fmt.Errorf("inspecting Docker volumes: %w", err)
+	}
+	var inspected []volumeInspect
+	if err := json.Unmarshal([]byte(raw), &inspected); err != nil {
+		return fmt.Errorf("parsing docker volume inspect output: %w", err)
+	}
+	byName := make(map[string]volumeInspect, len(inspected))
+	for _, vi := range inspected {
+		byName[vi.Name] = vi
+	}
+
+	for _, volName := range existing {
+		vi, ok := byName[volName]
+		if !ok {
+			return fmt.Errorf("volume %q could not be verified by docker volume inspect; refusing to purge", volName)
+		}
+		wantKey := expectedKeys[volName]
+		gotProj := strings.TrimSpace(vi.Labels["com.docker.compose.project"])
+		gotKey := strings.TrimSpace(vi.Labels["com.docker.compose.volume"])
+		if gotProj == "" || gotKey == "" {
+			return fmt.Errorf("volume %q exists without matching Compose ownership labels (com.docker.compose.project=%q, com.docker.compose.volume=%q); refusing to purge to avoid deleting unrelated data", volName, gotProj, gotKey)
+		}
+		if gotProj != project || gotKey != wantKey {
+			return fmt.Errorf("volume %q is owned by Compose project %q (volume %q), not %q (%q); refusing to purge to avoid deleting unrelated data", volName, gotProj, gotKey, project, wantKey)
+		}
+	}
+	return nil
 }
 
 // RemoveUnusedAgentNetworks removes fleet-* networks from candidates only when

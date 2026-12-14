@@ -376,6 +376,11 @@ func (a *App) cmdUninstall(args []string) error {
 	if err != nil {
 		return fmt.Errorf("checking Docker resources for uninstall: %w", err)
 	}
+	if *purgeFlag {
+		if err := a.Docker.VerifyPurgeVolumesOwnership(stateDir, project); err != nil {
+			return err
+		}
+	}
 
 	var agentNames []string
 	var agentNetworks []string

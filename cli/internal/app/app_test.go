@@ -34,6 +34,8 @@ type mockRunner struct {
 	inspectJSON     string
 	networksLS      string
 	networkInspects map[string]string
+	composeVolumes  string
+	volumeInspect   string
 	failRunContains string
 }
 
@@ -54,6 +56,16 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 		netName := strings.TrimPrefix(cmd, "network inspect ")
 		if raw, ok := m.networkInspects[netName]; ok {
 			return raw, nil
+		}
+		return "[]", nil
+	case strings.Contains(cmd, "config --volumes"):
+		if m.composeVolumes != "" {
+			return m.composeVolumes, nil
+		}
+		return "qdrant_data\nfleet_mysql_data\n", nil
+	case strings.HasPrefix(cmd, "volume inspect "):
+		if m.volumeInspect != "" {
+			return m.volumeInspect, nil
 		}
 		return "[]", nil
 	case len(args) >= 3 && args[len(args)-3] == "port":
@@ -1115,6 +1127,67 @@ func TestUninstallPurgeConfirmationGuardAndYesFlags(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(stateDir, ".env")); err != nil {
 			t.Fatalf("state dir must remain intact when Docker teardown fails: %v", err)
+		}
+	})
+
+	t.Run("unrelated unlabeled fleet_qdrant_data survives purge with no containers after init --no-start", func(t *testing.T) {
+		r := &mockRunner{
+			volumes:       "fleet_qdrant_data\n",
+			volumeInspect: `[{"Name":"fleet_qdrant_data","Labels":{}}]`,
+		}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+			t.Fatalf("init --no-start failed: %s", errBuf.String())
+		}
+		stateDir := filepath.Join(a.HomeDir, ".phleet")
+		r.calls = nil
+		errBuf.Reset()
+
+		if code := a.Run([]string{"uninstall", "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1 when unrelated unlabeled volume exists, got %d", code)
+		}
+		if !strings.Contains(errBuf.String(), "fleet_qdrant_data") || !strings.Contains(errBuf.String(), "without matching Compose ownership labels") {
+			t.Fatalf("unexpected stderr: %s", errBuf.String())
+		}
+		joined := strings.Join(r.calls, "\n")
+		if strings.Contains(joined, "down --remove-orphans --volumes") || strings.Contains(joined, " down") {
+			t.Fatalf("must not invoke compose down when volume ownership check fails, calls:\n%s", joined)
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, ".env")); err != nil {
+			t.Fatalf("state dir must remain intact when volume ownership check fails: %v", err)
+		}
+	})
+
+	t.Run("owned compose-labeled fleet_qdrant_data passes purge check", func(t *testing.T) {
+		r := &mockRunner{
+			volumes: "fleet_qdrant_data\n",
+			volumeInspect: `[{
+				"Name": "fleet_qdrant_data",
+				"Labels": {
+					"com.docker.compose.project": "fleet",
+					"com.docker.compose.volume": "qdrant_data"
+				}
+			}]`,
+		}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+			t.Fatalf("init --no-start failed: %s", errBuf.String())
+		}
+		stateDir := filepath.Join(a.HomeDir, ".phleet")
+		r.calls = nil
+		errBuf.Reset()
+
+		if code := a.Run([]string{"uninstall", "--purge", "-y"}); code != 0 {
+			t.Fatalf("expected exit 0 for owned compose volume, got %d\nstderr:\n%s", code, errBuf.String())
+		}
+		joined := strings.Join(r.calls, "\n")
+		inspectIdx := strings.Index(joined, "volume inspect fleet_qdrant_data")
+		downIdx := strings.Index(joined, "down --remove-orphans --volumes")
+		if inspectIdx < 0 || downIdx < 0 || inspectIdx > downIdx {
+			t.Fatalf("expected volume inspect before compose down --volumes, calls:\n%s", joined)
+		}
+		if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+			t.Fatalf("expected state dir %s to be deleted, stat err=%v", stateDir, err)
 		}
 	})
 }

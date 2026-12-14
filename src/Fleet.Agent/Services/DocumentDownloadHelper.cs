@@ -20,13 +20,23 @@ internal sealed class DocumentDownloadHelper
 {
     private readonly IDocumentDownloader _downloader;
     private readonly TelegramOptions _config;
-    private readonly Func<long, string, Task> _sendText;
+    private readonly Func<long, string, CancellationToken, Task> _sendText;
     private readonly ILogger _logger;
 
     internal DocumentDownloadHelper(
         IDocumentDownloader downloader,
         TelegramOptions config,
         Func<long, string, Task> sendText,
+        ILogger logger)
+        : this(downloader, config, (chatId, text, _) => sendText(chatId, text), logger)
+    {
+    }
+
+    /// <param name="sendText">Sends a notice to the chat; the token is the host's stopping token (#767).</param>
+    internal DocumentDownloadHelper(
+        IDocumentDownloader downloader,
+        TelegramOptions config,
+        Func<long, string, CancellationToken, Task> sendText,
         ILogger logger)
     {
         _downloader = downloader;
@@ -47,7 +57,8 @@ internal sealed class DocumentDownloadHelper
         long chatId,
         long messageId,
         int index,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        CancellationToken stoppingToken = default)
     {
         if (!_config.PersistAttachments)
             return null;
@@ -60,7 +71,7 @@ internal sealed class DocumentDownloadHelper
             _logger.LogWarning(
                 "{Kind} ({FileId}) pre-download size exceeds MaxDocumentBytes ({Size} > {Limit}), rejecting",
                 media.Kind, media.FileId, fileSize, _config.MaxDocumentBytes);
-            await _sendText(chatId, FileTooLargeMessage(fileSize));
+            await _sendText(chatId, FileTooLargeMessage(fileSize), stoppingToken);
             return null;
         }
 
@@ -73,7 +84,7 @@ internal sealed class DocumentDownloadHelper
                 _logger.LogWarning(
                     "{Kind} ({FileId}) actual size exceeds MaxDocumentBytes ({Size} > {Limit}) after download, rejecting",
                     media.Kind, media.FileId, bytes.Length, _config.MaxDocumentBytes);
-                await _sendText(chatId, FileTooLargeMessage(bytes.Length));
+                await _sendText(chatId, FileTooLargeMessage(bytes.Length), stoppingToken);
                 return null;
             }
 
@@ -105,10 +116,16 @@ internal sealed class DocumentDownloadHelper
             };
             return new MediaDownloadResult(document, bytes);
         }
+        catch (Exception) when (stoppingToken.IsCancellationRequested)
+        {
+            // The host is stopping (#767): not a failed download, and no notice to send. A download
+            // that only ran out of time (ct alone) is a failure, reported below.
+            throw new OperationCanceledException(stoppingToken);
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "{Kind} ({FileId}) download failed, skipping", media.Kind, media.FileId);
-            await _sendText(chatId, "(File download failed — please try again.)");
+            await _sendText(chatId, "(File download failed — please try again.)", stoppingToken);
             return null;
         }
     }

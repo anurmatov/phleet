@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 type App struct {
 	Version        string
 	Docker         *docker.Client
+	Stdin          io.Reader
 	Stdout         io.Writer
 	Stderr         io.Writer
 	Cwd            string
@@ -48,6 +50,7 @@ func NewDefault(version string) *App {
 			Stdout: os.Stdout,
 			Stderr: os.Stderr,
 		},
+		Stdin:          os.Stdin,
 		Stdout:         os.Stdout,
 		Stderr:         os.Stderr,
 		Cwd:            cwd,
@@ -87,6 +90,8 @@ func (a *App) Run(args []string) int {
 		err = a.cmdUp(rest)
 	case "down":
 		err = a.cmdDown(rest)
+	case "uninstall":
+		err = a.cmdUninstall(rest)
 	case "status":
 		err = a.cmdStatus(rest)
 	case "doctor":
@@ -119,6 +124,7 @@ Usage:
   phleet auth <claude|codex|gemini|status> [--from-host] [--dir PATH]
   phleet up [--dir PATH]
   phleet down [--dir PATH]
+  phleet uninstall [--dir PATH] [--purge] [--yes|-y]
   phleet status [--dir PATH]
   phleet doctor [--dir PATH]
   phleet enable <profile> [--dir PATH]
@@ -332,6 +338,197 @@ func (a *App) cmdDown(args []string) error {
 	}
 	// Keep the stopped Qdrant container as evidence of the volume's last writer.
 	return a.Docker.ComposeRun(stateDir, state.ProjectName(env), []string{"--profile", "*"}, "stop")
+}
+
+func (a *App) cmdUninstall(args []string) error {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	fs.SetOutput(a.Stderr)
+	dirFlag := fs.String("dir", "", "State directory")
+	purgeFlag := fs.Bool("purge", false, "Also remove Phleet Docker volumes and the state directory")
+	var yesFlag bool
+	fs.BoolVar(&yesFlag, "yes", false, "Skip confirmation prompt (for --purge)")
+	fs.BoolVar(&yesFlag, "y", false, "Shorthand for --yes")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected arguments: %s (usage: phleet uninstall [--dir PATH] [--purge] [--yes|-y])", strings.Join(fs.Args(), " "))
+	}
+
+	stateDir, env, err := a.loadUninstallTarget(*dirFlag)
+	if err != nil {
+		return err
+	}
+	project := state.ProjectName(env)
+
+	if *purgeFlag && !yesFlag {
+		if err := a.confirmPurge(stateDir, project); err != nil {
+			return err
+		}
+	}
+
+	if err := a.Docker.CheckAvailable(); err != nil {
+		return err
+	}
+
+	baseDir := env.Unquoted("FLEET_BASE_DIR")
+	agents, err := a.Docker.DiscoverUninstallTargets(project, stateDir, baseDir)
+	if err != nil {
+		return fmt.Errorf("checking Docker resources for uninstall: %w", err)
+	}
+	if *purgeFlag {
+		if err := a.Docker.VerifyPurgeVolumesOwnership(stateDir, project); err != nil {
+			return err
+		}
+	}
+
+	var agentNames []string
+	var agentNetworks []string
+	for _, ag := range agents {
+		agentNames = append(agentNames, ag.Name)
+		agentNetworks = append(agentNetworks, ag.Networks...)
+	}
+
+	if len(agentNames) > 0 {
+		if err := a.Docker.RemoveContainers(agentNames); err != nil {
+			return fmt.Errorf("removing agent containers: %w", err)
+		}
+		fmt.Fprintf(a.Stdout, "Removed agent containers: %s\n", strings.Join(agentNames, ", "))
+	}
+
+	downArgs := []string{"down", "--remove-orphans"}
+	if *purgeFlag {
+		downArgs = append(downArgs, "--volumes")
+	}
+	if err := a.Docker.ComposeRun(stateDir, project, []string{"--profile", "*"}, downArgs...); err != nil {
+		return fmt.Errorf("removing Compose stack: %w", err)
+	}
+
+	removedNetworks, err := a.Docker.RemoveUnusedAgentNetworks(project, stateDir, baseDir, agentNetworks)
+	if err != nil {
+		return fmt.Errorf("removing agent networks: %w", err)
+	}
+	if len(removedNetworks) > 0 {
+		fmt.Fprintf(a.Stdout, "Removed agent networks: %s\n", strings.Join(removedNetworks, ", "))
+	}
+
+	if *purgeFlag {
+		if err := os.RemoveAll(stateDir); err != nil {
+			return fmt.Errorf("removing state directory %s: %w", stateDir, err)
+		}
+		fmt.Fprintf(a.Stdout, "Stopped and removed Phleet Compose stack and volumes (project: %s).\n", project)
+		fmt.Fprintf(a.Stdout, "Removed state directory: %s\n", stateDir)
+		fmt.Fprintln(a.Stdout, "\nPhleet has been uninstalled and purged.")
+		fmt.Fprintln(a.Stdout, "To remove the CLI binary itself, delete the installed `phleet` executable (`command -v phleet`).")
+		return nil
+	}
+
+	fmt.Fprintf(a.Stdout, "Stopped and removed Phleet Compose stack (project: %s).\n", project)
+	fmt.Fprintln(a.Stdout, "\nKept:")
+	fmt.Fprintf(a.Stdout, "  Docker volumes:  Compose volumes for project %q\n", project)
+	fmt.Fprintf(a.Stdout, "  State directory: %s (.env, credentials, workspaces, memories)\n", stateDir)
+	fmt.Fprintf(a.Stdout, "\nNote: removing the qdrant container leaves %s_qdrant_data unverified for a later `phleet up`.\n", project)
+	fmt.Fprintf(a.Stdout, "Drop it with `docker volume rm %s_qdrant_data` (rebuilt from memories/) or see docs/upgrading/internal-ports-loopback.md.\n", project)
+	fmt.Fprintln(a.Stdout, "To permanently delete volumes and state as well, run `phleet uninstall --purge`.")
+	return nil
+}
+
+func (a *App) loadUninstallTarget(flagDir string) (string, *envfile.File, error) {
+	stateDir, err := state.ResolveDir(flagDir, a.EnvPhleetDir, a.Cwd, a.HomeDir)
+	if err != nil {
+		return "", nil, err
+	}
+	cleanDir := filepath.Clean(stateDir)
+	if filepath.Dir(cleanDir) == cleanDir {
+		return "", nil, fmt.Errorf("refusing to uninstall root directory %s", cleanDir)
+	}
+	if a.HomeDir != "" && cleanDir == filepath.Clean(a.HomeDir) {
+		return "", nil, fmt.Errorf("refusing to uninstall home directory %s", cleanDir)
+	}
+	envPath := filepath.Join(cleanDir, ".env")
+	if _, err := os.Stat(envPath); os.IsNotExist(err) {
+		return "", nil, fmt.Errorf("no Phleet deployment found at %s", cleanDir)
+	}
+	composePath := filepath.Join(cleanDir, "docker-compose.yml")
+	composeBytes, err := os.ReadFile(composePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil, fmt.Errorf("no docker-compose.yml found in %s; refusing to treat it as a Phleet deployment", cleanDir)
+		}
+		return "", nil, fmt.Errorf("reading %s: %w", composePath, err)
+	}
+	env, err := envfile.Load(envPath)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := validatePhleetStateDir(cleanDir, env, string(composeBytes)); err != nil {
+		return "", nil, err
+	}
+	return cleanDir, env, nil
+}
+
+func validatePhleetStateDir(stateDir string, env *envfile.File, composeContent string) error {
+	baseDir := strings.TrimSpace(env.Unquoted("FLEET_BASE_DIR"))
+	if baseDir == "" {
+		return fmt.Errorf("%s/.env is missing FLEET_BASE_DIR; refusing to treat %s as a Phleet installation", stateDir, stateDir)
+	}
+	if !sameInstallDir(stateDir, baseDir) {
+		return fmt.Errorf("%s/.env has FLEET_BASE_DIR=%q which does not match %q; refusing to uninstall", stateDir, baseDir, stateDir)
+	}
+	if strings.TrimSpace(env.Unquoted("ORCHESTRATOR_AUTH_TOKEN")) == "" &&
+		strings.TrimSpace(env.Unquoted("FLEET_AGENT_IDENTITY_KEY")) == "" {
+		return fmt.Errorf("%s/.env is missing Phleet credentials (ORCHESTRATOR_AUTH_TOKEN / FLEET_AGENT_IDENTITY_KEY); refusing to treat it as a Phleet installation", stateDir)
+	}
+	if !isPhleetComposeFile(composeContent) {
+		return fmt.Errorf("%s/docker-compose.yml does not look like a Phleet stack (missing fleet-orchestrator service); refusing to uninstall", stateDir)
+	}
+	return nil
+}
+
+func sameInstallDir(stateDir, baseDir string) bool {
+	norm := func(p string) string {
+		p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
+		return filepath.ToSlash(filepath.Clean(p))
+	}
+	if norm(stateDir) == norm(baseDir) {
+		return true
+	}
+	r1, err1 := filepath.EvalSymlinks(stateDir)
+	r2, err2 := filepath.EvalSymlinks(baseDir)
+	return err1 == nil && err2 == nil && norm(r1) == norm(r2)
+}
+
+func isPhleetComposeFile(content string) bool {
+	hasOrchestrator := false
+	for _, line := range strings.Split(content, "\n") {
+		if strings.TrimSpace(line) == "fleet-orchestrator:" {
+			hasOrchestrator = true
+			break
+		}
+	}
+	return hasOrchestrator && strings.Contains(content, "FLEET_BASE_DIR")
+}
+
+func (a *App) confirmPurge(stateDir, project string) error {
+	fmt.Fprintf(a.Stdout, "This will permanently delete the Phleet installation at %s:\n", stateDir)
+	fmt.Fprintf(a.Stdout, "  - Compose stack containers and networks (project: %s)\n", project)
+	fmt.Fprintln(a.Stdout, "  - Provisioned agent containers created by this installation")
+	fmt.Fprintf(a.Stdout, "  - Phleet Docker volumes for project %q\n", project)
+	fmt.Fprintf(a.Stdout, "  - State directory %s (.env, credentials, workspaces, memories)\n", stateDir)
+	fmt.Fprint(a.Stdout, "\nContinue? [y/N]: ")
+
+	if a.Stdin == nil {
+		return fmt.Errorf("uninstall aborted: confirmation required (pass --yes or -y for non-interactive use)")
+	}
+	line, err := bufio.NewReader(a.Stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("reading confirmation: %w", err)
+	}
+	ans := strings.ToLower(strings.TrimSpace(line))
+	if ans != "y" && ans != "yes" {
+		return fmt.Errorf("uninstall aborted (pass --yes or -y to skip confirmation)")
+	}
+	return nil
 }
 
 func (a *App) cmdStatus(args []string) error {

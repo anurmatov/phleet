@@ -32,6 +32,7 @@ Tracked repositories stay clean — `.env`, `docker-compose.yml`, `seed.json`, c
 | `phleet auth <provider\|status>` | Authenticate Claude, Codex, or Gemini inside the pinned agent image and sync tokens to running agents |
 | `phleet up` | Start active services and apply Compose profile changes |
 | `phleet down` | Stop containers without deleting volumes or Qdrant version evidence |
+| `phleet uninstall` | Remove the Compose stack and provisioned agent containers (pass `--purge` to also remove volumes and state) |
 | `phleet status` | Show state directory, dashboard URL, active profiles, provider token status, and running containers |
 | `phleet doctor` | Verify Docker/Compose v2, `.env`, profile config, Qdrant upgrade compatibility, and provider credentials |
 | `phleet enable <profile>` | Enable an optional Compose profile in `.env` |
@@ -105,9 +106,17 @@ phleet down [--dir PATH]
 
 Stops all containers with `docker compose --profile * stop` without deleting containers or volumes, preserving Qdrant's image-version label so the next `phleet up` or `phleet upgrade` can verify storage compatibility.
 
-### Uninstall
+### `phleet uninstall`
 
-There is no uninstall subcommand. `phleet down` keeps containers and volumes; use the [uninstall steps](setup.md#uninstall) to remove the installation and its data permanently.
+```bash
+phleet uninstall [--dir PATH] [--purge] [--yes|-y]
+```
+
+- **Default (`phleet uninstall`)**: stops and removes provisioned agent containers created by this installation (matched by their workspace and generated `appsettings.json` bind mounts under the state directory), stops and removes the Compose stack and its networks across all profiles, and removes any remaining unused `fleet-*` networks carrying ownership labels for this installation. Docker volumes and the state directory (`~/.phleet`) are kept intact, and the command prints what was kept.
+  - Because default `phleet uninstall` removes the `qdrant` container while keeping `<project>_qdrant_data`, a later `phleet up` will refuse to start against an unverified non-empty Qdrant volume. To restart instead of purging, drop the vector index (`docker volume rm <project>_qdrant_data`, rebuilt by `fleet-memory` from `memories/`) or see [Qdrant recovery](upgrading/internal-ports-loopback.md#pinned-images).
+- **`--purge`**: additionally removes this project's Compose Docker volumes and deletes the verified state directory after an explicit interactive confirmation prompt. Pass `--yes` (or `-y`) to skip the prompt in scripts. If Docker teardown fails, the state directory is kept so you can retry.
+- **Safety boundaries**: verifies Phleet-specific state (`FLEET_BASE_DIR` matching the state directory, Phleet credentials in `.env`, and `fleet-orchestrator` in `docker-compose.yml`), rejects Compose project name collisions from other working directories before removing anything, verifies Compose ownership labels on existing target volumes before `--purge`, never removes unrelated containers or volumes, and preserves unlabeled or externally owned `fleet-*` networks.
+- See the [uninstall steps](setup.md#uninstall) for removing the `phleet` binary itself or performing manual cleanup when the CLI is unavailable.
 
 ### `phleet upgrade`
 

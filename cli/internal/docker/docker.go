@@ -2,11 +2,15 @@ package docker
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -344,4 +348,387 @@ func (c *Client) WaitHealthy(container string, timeout time.Duration) error {
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// AgentContainer describes a provisioned agent container owned by a Phleet installation.
+type AgentContainer struct {
+	Name     string
+	Networks []string
+}
+
+type containerInspect struct {
+	Name   string `json:"Name"`
+	Config struct {
+		Labels map[string]string `json:"Labels"`
+	} `json:"Config"`
+	Mounts []struct {
+		Type        string `json:"Type"`
+		Source      string `json:"Source"`
+		Destination string `json:"Destination"`
+	} `json:"Mounts"`
+	NetworkSettings struct {
+		Networks map[string]any `json:"Networks"`
+	} `json:"NetworkSettings"`
+}
+
+type networkInspect struct {
+	Name       string            `json:"Name"`
+	Labels     map[string]string `json:"Labels"`
+	Containers map[string]any    `json:"Containers"`
+}
+
+type volumeInspect struct {
+	Name   string            `json:"Name"`
+	Labels map[string]string `json:"Labels"`
+}
+
+// DiscoverUninstallTargets inspects host containers once to:
+//  1. Reject any Compose project collision where a container labeled
+//     com.docker.compose.project=<project> originates from another working
+//     directory or config file (including foreign orphan containers).
+//  2. Return non-Compose provisioned agent containers whose workspace and
+//     generated appsettings bind mounts belong to this installation.
+//
+// Unrelated containers (even those named fleet-*) are never matched.
+func (c *Client) DiscoverUninstallTargets(project, stateDir, baseDir string) ([]AgentContainer, error) {
+	out, err := c.Runner.Output("", "ps", "-a", "-q")
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(out)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+
+	inspectArgs := append([]string{"inspect"}, ids...)
+	raw, err := c.Runner.Output("", inspectArgs...)
+	if err != nil {
+		return nil, err
+	}
+	var inspected []containerInspect
+	if err := json.Unmarshal([]byte(raw), &inspected); err != nil {
+		return nil, fmt.Errorf("parsing docker inspect output: %w", err)
+	}
+
+	roots := candidateBaseRoots(stateDir, baseDir)
+	var found []AgentContainer
+	for _, ci := range inspected {
+		name := strings.TrimPrefix(strings.TrimSpace(ci.Name), "/")
+		if name == "" {
+			continue
+		}
+		if composeProj := strings.TrimSpace(ci.Config.Labels["com.docker.compose.project"]); composeProj != "" {
+			if composeProj == project {
+				if err := verifyComposeContainerOwnership(project, name, ci.Config.Labels, stateDir, roots); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		if !isInstallationAgentContainer(name, ci.Mounts, roots) {
+			continue
+		}
+		var nets []string
+		for netName := range ci.NetworkSettings.Networks {
+			if strings.HasPrefix(netName, "fleet-") {
+				nets = append(nets, netName)
+			}
+		}
+		sort.Strings(nets)
+		found = append(found, AgentContainer{
+			Name:     name,
+			Networks: nets,
+		})
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].Name < found[j].Name })
+	return found, nil
+}
+
+func verifyComposeContainerOwnership(project, containerName string, labels map[string]string, stateDir string, roots []string) error {
+	workDir := strings.TrimSpace(labels["com.docker.compose.project.working_dir"])
+	if workDir == "" {
+		return fmt.Errorf("compose project %q is used by container %q with no working_dir label; refusing to uninstall to avoid removing another project's containers", project, containerName)
+	}
+	if !matchesAnyRoot(workDir, roots) {
+		return fmt.Errorf("compose project %q is also used by container %q from %q (expected %q); refusing to uninstall to avoid removing another project's containers", project, containerName, workDir, stateDir)
+	}
+	if configFiles := strings.TrimSpace(labels["com.docker.compose.project.config_files"]); configFiles != "" {
+		for _, cf := range strings.Split(configFiles, ",") {
+			cf = strings.TrimSpace(cf)
+			if cf == "" {
+				continue
+			}
+			if !matchesAnyRoot(path.Dir(cleanDockerPath(cf)), roots) {
+				return fmt.Errorf("compose project %q is also used by container %q with config file %q (expected under %q); refusing to uninstall to avoid removing another project's containers", project, containerName, cf, stateDir)
+			}
+		}
+	}
+	return nil
+}
+
+// RemoveContainers stops and removes the named containers.
+func (c *Client) RemoveContainers(names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	stopArgs := append([]string{"stop"}, names...)
+	if err := c.Runner.Run("", c.Stdout, c.Stderr, stopArgs...); err != nil {
+		return err
+	}
+	rmArgs := append([]string{"rm"}, names...)
+	return c.Runner.Run("", c.Stdout, c.Stderr, rmArgs...)
+}
+
+// VerifyPurgeVolumesOwnership checks every existing Docker volume targeted by
+// `docker compose --profile * down --volumes` and refuses purge if any existing
+// volume lacks matching Compose project and volume labels.
+func (c *Client) VerifyPurgeVolumesOwnership(stateDir, project string) error {
+	out, err := c.ComposeOutput(stateDir, project, []string{"--profile", "*"}, "config", "--volumes")
+	if err != nil {
+		return fmt.Errorf("resolving compose volumes: %w", err)
+	}
+	expectedKeys := make(map[string]string)
+	var declaredNames []string
+	for _, line := range strings.Split(out, "\n") {
+		key := strings.TrimSpace(strings.TrimRight(line, "\r"))
+		if key == "" {
+			continue
+		}
+		volName := project + "_" + key
+		if _, exists := expectedKeys[volName]; !exists {
+			expectedKeys[volName] = key
+			declaredNames = append(declaredNames, volName)
+		}
+	}
+	if len(declaredNames) == 0 {
+		return nil
+	}
+	sort.Strings(declaredNames)
+
+	listed, err := c.Runner.Output("", "volume", "ls", "-q")
+	if err != nil {
+		return fmt.Errorf("listing Docker volumes: %w", err)
+	}
+	var existing []string
+	for _, volName := range declaredNames {
+		if hasLine(listed, volName) {
+			existing = append(existing, volName)
+		}
+	}
+	if len(existing) == 0 {
+		return nil
+	}
+
+	inspectArgs := append([]string{"volume", "inspect"}, existing...)
+	raw, err := c.Runner.Output("", inspectArgs...)
+	if err != nil {
+		return fmt.Errorf("inspecting Docker volumes: %w", err)
+	}
+	var inspected []volumeInspect
+	if err := json.Unmarshal([]byte(raw), &inspected); err != nil {
+		return fmt.Errorf("parsing docker volume inspect output: %w", err)
+	}
+	byName := make(map[string]volumeInspect, len(inspected))
+	for _, vi := range inspected {
+		byName[vi.Name] = vi
+	}
+
+	for _, volName := range existing {
+		vi, ok := byName[volName]
+		if !ok {
+			return fmt.Errorf("volume %q could not be verified by docker volume inspect; refusing to purge", volName)
+		}
+		wantKey := expectedKeys[volName]
+		gotProj := strings.TrimSpace(vi.Labels["com.docker.compose.project"])
+		gotKey := strings.TrimSpace(vi.Labels["com.docker.compose.volume"])
+		if gotProj == "" || gotKey == "" {
+			return fmt.Errorf("volume %q exists without matching Compose ownership labels (com.docker.compose.project=%q, com.docker.compose.volume=%q); refusing to purge to avoid deleting unrelated data", volName, gotProj, gotKey)
+		}
+		if gotProj != project || gotKey != wantKey {
+			return fmt.Errorf("volume %q is owned by Compose project %q (volume %q), not %q (%q); refusing to purge to avoid deleting unrelated data", volName, gotProj, gotKey, project, wantKey)
+		}
+	}
+	return nil
+}
+
+// RemoveUnusedAgentNetworks removes fleet-* networks from candidates only when
+// they still exist after Compose teardown, carry positive label evidence that
+// this installation created them, and have no attached containers. Pre-existing
+// unlabeled fleet-* networks are preserved.
+func (c *Client) RemoveUnusedAgentNetworks(project, stateDir, baseDir string, candidates []string) ([]string, error) {
+	seen := make(map[string]bool)
+	var unique []string
+	for _, n := range candidates {
+		n = strings.TrimSpace(n)
+		if !strings.HasPrefix(n, "fleet-") || seen[n] {
+			continue
+		}
+		seen[n] = true
+		unique = append(unique, n)
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	sort.Strings(unique)
+
+	listed, err := c.Runner.Output("", "network", "ls", "--format", "{{.Name}}")
+	if err != nil {
+		return nil, err
+	}
+
+	roots := candidateBaseRoots(stateDir, baseDir)
+	var removed []string
+	for _, netName := range unique {
+		if !hasLine(listed, netName) {
+			continue
+		}
+		raw, err := c.Runner.Output("", "network", "inspect", netName)
+		if err != nil {
+			return removed, err
+		}
+		var inspected []networkInspect
+		if err := json.Unmarshal([]byte(raw), &inspected); err != nil {
+			return removed, fmt.Errorf("parsing docker network inspect for %s: %w", netName, err)
+		}
+		if len(inspected) == 0 {
+			continue
+		}
+		ni := inspected[0]
+		if !isOwnedNetwork(ni.Labels, project, roots) {
+			continue
+		}
+		if len(ni.Containers) > 0 {
+			continue
+		}
+		if err := c.Runner.Run("", c.Stdout, c.Stderr, "network", "rm", netName); err != nil {
+			return removed, err
+		}
+		removed = append(removed, netName)
+	}
+	return removed, nil
+}
+
+func isOwnedNetwork(labels map[string]string, project string, roots []string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+	if owner := strings.TrimSpace(labels["com.docker.compose.project"]); owner != "" {
+		if owner != project {
+			return false
+		}
+		if wd := strings.TrimSpace(labels["com.docker.compose.project.working_dir"]); wd != "" && !matchesAnyRoot(wd, roots) {
+			return false
+		}
+		return true
+	}
+	if dir := strings.TrimSpace(labels["phleet.state_dir"]); dir != "" {
+		return matchesAnyRoot(dir, roots)
+	}
+	return false
+}
+
+func matchesAnyRoot(candidate string, roots []string) bool {
+	c := cleanDockerPath(candidate)
+	if c == "" {
+		return false
+	}
+	for _, r := range roots {
+		if c == r {
+			return true
+		}
+	}
+	if resolved, err := filepath.EvalSymlinks(candidate); err == nil {
+		rc := cleanDockerPath(resolved)
+		for _, r := range roots {
+			if rc == r {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func cleanDockerPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	p = strings.ReplaceAll(p, "\\", "/")
+	return path.Clean(p)
+}
+
+func candidateBaseRoots(stateDir, baseDir string) []string {
+	seen := make(map[string]bool)
+	var roots []string
+	add := func(raw string) {
+		c := cleanDockerPath(raw)
+		if c == "" || c == "/" || c == "." {
+			return
+		}
+		// Reject bare Windows drive root like "C:/" or "C:".
+		if len(c) <= 3 && len(c) >= 2 && c[1] == ':' {
+			return
+		}
+		if !seen[c] {
+			seen[c] = true
+			roots = append(roots, c)
+		}
+		// Docker Desktop on Windows may report host bind paths under /host_mnt/<drive>/...
+		// or /run/desktop/mnt/host/<drive>/...
+		if len(c) > 3 && c[1] == ':' && c[2] == '/' {
+			drive := strings.ToLower(c[:1])
+			rest := c[3:]
+			for _, prefix := range []string{"/host_mnt/" + drive + "/", "/run/desktop/mnt/host/" + drive + "/"} {
+				alt := prefix + rest
+				if !seen[alt] {
+					seen[alt] = true
+					roots = append(roots, alt)
+				}
+			}
+		}
+	}
+	addWithSymlink := func(p string) {
+		if strings.TrimSpace(p) == "" {
+			return
+		}
+		add(p)
+		if resolved, err := filepath.EvalSymlinks(p); err == nil {
+			add(resolved)
+		}
+	}
+	addWithSymlink(stateDir)
+	addWithSymlink(baseDir)
+	return roots
+}
+
+func isInstallationAgentContainer(name string, mounts []struct {
+	Type        string `json:"Type"`
+	Source      string `json:"Source"`
+	Destination string `json:"Destination"`
+}, roots []string) bool {
+	for _, root := range roots {
+		wantWorkspace := root + "/workspaces/" + name
+		wantAppSettings := wantWorkspace + "/.generated/appsettings.json"
+		var hasWorkspace, hasAppSettings bool
+		for _, m := range mounts {
+			if m.Type != "bind" {
+				continue
+			}
+			src := cleanDockerPath(m.Source)
+			switch m.Destination {
+			case "/workspace":
+				if src == wantWorkspace {
+					hasWorkspace = true
+				}
+			case "/app/appsettings.json":
+				if src == wantAppSettings {
+					hasAppSettings = true
+				}
+			}
+		}
+		if hasWorkspace && hasAppSettings {
+			return true
+		}
+	}
+	return false
 }

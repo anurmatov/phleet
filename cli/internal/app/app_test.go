@@ -29,13 +29,45 @@ type mockRunner struct {
 	volErr            error
 	hasMinio          bool
 	// ports answers `docker compose port <service> <port>`; a service missing here is not running.
-	ports map[string]string
+	ports           map[string]string
+	psIDs           string
+	inspectJSON     string
+	networksLS      string
+	networkInspects map[string]string
+	composeVolumes  string
+	volumeInspect   string
+	failRunContains string
 }
 
 func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 	cmd := strings.Join(args, " ")
 	m.calls = append(m.calls, cmd)
 	switch {
+	case cmd == "ps -a -q":
+		return m.psIDs, nil
+	case strings.HasPrefix(cmd, "inspect ") && !strings.HasPrefix(cmd, "inspect --format"):
+		if m.inspectJSON != "" {
+			return m.inspectJSON, nil
+		}
+		return "[]", nil
+	case cmd == "network ls --format {{.Name}}":
+		return m.networksLS, nil
+	case strings.HasPrefix(cmd, "network inspect "):
+		netName := strings.TrimPrefix(cmd, "network inspect ")
+		if raw, ok := m.networkInspects[netName]; ok {
+			return raw, nil
+		}
+		return "[]", nil
+	case strings.Contains(cmd, "config --volumes"):
+		if m.composeVolumes != "" {
+			return m.composeVolumes, nil
+		}
+		return "qdrant_data\nfleet_mysql_data\n", nil
+	case strings.HasPrefix(cmd, "volume inspect "):
+		if m.volumeInspect != "" {
+			return m.volumeInspect, nil
+		}
+		return "[]", nil
 	case len(args) >= 3 && args[len(args)-3] == "port":
 		if p, ok := m.ports[args[len(args)-2]]; ok {
 			return p + "\n", nil
@@ -90,6 +122,9 @@ func (m *mockRunner) Run(dir string, _, _ io.Writer, args ...string) error {
 	}
 	if strings.Contains(cmd, "-t fleet:memory") && m.checkMemoryAssets != nil {
 		return m.checkMemoryAssets(dir)
+	}
+	if m.failRunContains != "" && strings.Contains(cmd, m.failRunContains) {
+		return errors.New("simulated docker failure")
 	}
 	if len(args) >= 2 && args[0] == "pull" && args[1] == m.failPull {
 		return errors.New("simulated registry outage")
@@ -690,4 +725,469 @@ func TestAuthSendsFreshCredentialsToRunningAgents(t *testing.T) {
 	if !strings.Contains(out.String(), "Phleet is not running") {
 		t.Fatalf("stdout:\n%s", out.String())
 	}
+}
+
+func TestUninstallFlagParsingAndTargetValidation(t *testing.T) {
+	t.Run("rejects unknown flag", func(t *testing.T) {
+		r := &mockRunner{}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"uninstall", "--unknown"}); code != 1 {
+			t.Fatalf("expected exit 1, got %d", code)
+		}
+		if len(r.calls) != 0 || !strings.Contains(errBuf.String(), "flag provided but not defined") {
+			t.Fatalf("calls=%v stderr=%s", r.calls, errBuf.String())
+		}
+	})
+
+	t.Run("rejects unexpected positional argument", func(t *testing.T) {
+		r := &mockRunner{}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"uninstall", "purge"}); code != 1 {
+			t.Fatalf("expected exit 1, got %d", code)
+		}
+		if len(r.calls) != 0 || !strings.Contains(errBuf.String(), "unexpected arguments") {
+			t.Fatalf("calls=%v stderr=%s", r.calls, errBuf.String())
+		}
+	})
+
+	t.Run("rejects uninitialized state directory", func(t *testing.T) {
+		r := &mockRunner{}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"uninstall"}); code != 1 {
+			t.Fatalf("expected exit 1, got %d", code)
+		}
+		if len(r.calls) != 0 || !strings.Contains(errBuf.String(), "no Phleet deployment found") {
+			t.Fatalf("calls=%v stderr=%s", r.calls, errBuf.String())
+		}
+	})
+
+	t.Run("rejects directory with .env but no docker-compose.yml", func(t *testing.T) {
+		r := &mockRunner{}
+		a, _, errBuf := newTestApp(t, r)
+		otherDir := filepath.Join(a.HomeDir, "random-app")
+		if err := os.MkdirAll(otherDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(otherDir, ".env"), []byte("APP=1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code := a.Run([]string{"uninstall", "--dir", otherDir, "--purge", "--yes"}); code != 1 {
+			t.Fatalf("expected exit 1, got %d", code)
+		}
+		if !strings.Contains(errBuf.String(), "no docker-compose.yml") {
+			t.Fatalf("stderr=%s", errBuf.String())
+		}
+		if _, err := os.Stat(otherDir); err != nil {
+			t.Fatalf("non-Phleet directory was deleted: %v", err)
+		}
+	})
+
+	t.Run("refuses home directory", func(t *testing.T) {
+		r := &mockRunner{}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"uninstall", "--dir", a.HomeDir, "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1, got %d", code)
+		}
+		if !strings.Contains(errBuf.String(), "refusing to uninstall home directory") {
+			t.Fatalf("stderr=%s", errBuf.String())
+		}
+	})
+
+	t.Run("unrelated ./fleet with generic .env and docker-compose.yml survives --purge -y", func(t *testing.T) {
+		r := &mockRunner{}
+		a, _, errBuf := newTestApp(t, r)
+		unrelatedFleet := filepath.Join(a.Cwd, "fleet")
+		if err := os.MkdirAll(unrelatedFleet, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(unrelatedFleet, ".env"), []byte("COMPOSE_PROJECT_NAME=books\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(unrelatedFleet, "docker-compose.yml"), []byte("services:\n  books:\n    image: nginx:alpine\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(unrelatedFleet, "notes.txt"), []byte("keep me\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Auto-selected via legacy ./fleet/.env resolution without --dir.
+		if code := a.Run([]string{"uninstall", "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1, got %d", code)
+		}
+		if len(r.calls) != 0 {
+			t.Fatalf("must make zero Docker calls for unrelated ./fleet, got: %v", r.calls)
+		}
+		if !strings.Contains(errBuf.String(), "FLEET_BASE_DIR") {
+			t.Fatalf("unexpected stderr: %s", errBuf.String())
+		}
+		for _, f := range []string{".env", "docker-compose.yml", "notes.txt"} {
+			if _, err := os.Stat(filepath.Join(unrelatedFleet, f)); err != nil {
+				t.Fatalf("unrelated ./fleet/%s was deleted: %v", f, err)
+			}
+		}
+	})
+
+	t.Run("rejects mismatched FLEET_BASE_DIR and non-Phleet compose file", func(t *testing.T) {
+		r := &mockRunner{}
+		a, _, errBuf := newTestApp(t, r)
+		dir := filepath.Join(a.HomeDir, "custom-dir")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Mismatched FLEET_BASE_DIR pointing elsewhere
+		envContent := "FLEET_BASE_DIR=/some/other/dir\nORCHESTRATOR_AUTH_TOKEN=tok\n"
+		composeContent := "services:\n  fleet-orchestrator:\n    environment:\n      - Provisioning__BaseDir=${FLEET_BASE_DIR}\n"
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(envContent), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(composeContent), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code := a.Run([]string{"uninstall", "--dir", dir, "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1 for mismatched FLEET_BASE_DIR, got %d", code)
+		}
+		if len(r.calls) != 0 || !strings.Contains(errBuf.String(), "does not match") {
+			t.Fatalf("calls=%v stderr=%s", r.calls, errBuf.String())
+		}
+
+		// Matching FLEET_BASE_DIR + token, but unrelated docker-compose.yml
+		errBuf.Reset()
+		if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("FLEET_BASE_DIR="+dir+"\nORCHESTRATOR_AUTH_TOKEN=tok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services:\n  books:\n    image: nginx\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code := a.Run([]string{"uninstall", "--dir", dir, "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1 for non-Phleet compose file, got %d", code)
+		}
+		if len(r.calls) != 0 || !strings.Contains(errBuf.String(), "missing fleet-orchestrator") {
+			t.Fatalf("calls=%v stderr=%s", r.calls, errBuf.String())
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".env")); err != nil {
+			t.Fatalf("directory was deleted despite validation failure: %v", err)
+		}
+	})
+}
+
+func TestUninstallDefaultRemovesScopedResourcesAndKeepsVolumesAndState(t *testing.T) {
+	r := &mockRunner{}
+	a, out, errBuf := newTestApp(t, r)
+	if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+		t.Fatalf("init failed: %s", errBuf.String())
+	}
+	stateDir := filepath.Join(a.HomeDir, ".phleet")
+	r.calls = nil
+	r.psIDs = "c1\nc2\nc3\nc4\n"
+	r.inspectJSON = fmt.Sprintf(`[
+		{
+			"Name": "/fleet-cto",
+			"Config": {"Labels": {}},
+			"Mounts": [
+				{"Type": "bind", "Source": %q, "Destination": "/workspace"},
+				{"Type": "bind", "Source": %q, "Destination": "/app/appsettings.json"}
+			],
+			"NetworkSettings": {"Networks": {"fleet-net": {}, "fleet-owned-net": {}, "fleet-preexisting": {}, "user-app-net": {}}}
+		},
+		{
+			"Name": "/fleet-orchestrator",
+			"Config": {"Labels": {
+				"com.docker.compose.project": "fleet",
+				"com.docker.compose.project.working_dir": %q,
+				"com.docker.compose.project.config_files": %q
+			}},
+			"Mounts": [],
+			"NetworkSettings": {"Networks": {"fleet-net": {}}}
+		},
+		{
+			"Name": "/fleet-unrelated",
+			"Config": {"Labels": {}},
+			"Mounts": [{"Type": "bind", "Source": "/srv/unrelated", "Destination": "/workspace"}],
+			"NetworkSettings": {"Networks": {"fleet-unrelated-net": {}}}
+		},
+		{
+			"Name": "/other-postgres",
+			"Config": {"Labels": {"com.docker.compose.project": "other", "com.docker.compose.project.working_dir": "/srv/other"}},
+			"Mounts": [],
+			"NetworkSettings": {"Networks": {"other_default": {}}}
+		}
+	]`,
+		filepath.Join(stateDir, "workspaces", "fleet-cto"),
+		filepath.Join(stateDir, "workspaces", "fleet-cto", ".generated", "appsettings.json"),
+		stateDir,
+		filepath.Join(stateDir, "docker-compose.yml"),
+	)
+	r.networksLS = "bridge\nuser-app-net\nfleet-owned-net\nfleet-preexisting\nfleet-unrelated-net\n"
+	r.networkInspects = map[string]string{
+		"fleet-owned-net":   `[{"Name":"fleet-owned-net","Labels":{"com.docker.compose.project":"fleet","com.docker.compose.network":"fleet-owned-net"},"Containers":{}}]`,
+		"fleet-preexisting": `[{"Name":"fleet-preexisting","Labels":{},"Containers":{}}]`,
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := a.Run([]string{"uninstall"}); code != 0 {
+		t.Fatalf("uninstall exited %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errBuf.String())
+	}
+
+	joined := strings.Join(r.calls, "\n")
+	stopIdx := strings.Index(joined, "stop fleet-cto")
+	rmIdx := strings.Index(joined, "rm fleet-cto")
+	downIdx := strings.Index(joined, "compose -p fleet -f docker-compose.yml --env-file .env --profile * down --remove-orphans")
+	netRmIdx := strings.Index(joined, "network rm fleet-owned-net")
+	if stopIdx < 0 || rmIdx < 0 || downIdx < 0 || netRmIdx < 0 {
+		t.Fatalf("missing expected cleanup calls:\n%s", joined)
+	}
+	if !(stopIdx < rmIdx && rmIdx < downIdx && downIdx < netRmIdx) {
+		t.Fatalf("expected agent stop -> agent rm -> compose down -> network rm order, calls:\n%s", joined)
+	}
+	if strings.Contains(joined, "--volumes") {
+		t.Fatalf("default uninstall must NOT pass --volumes:\n%s", joined)
+	}
+	for _, untouched := range []string{"fleet-unrelated", "other-postgres", "user-app-net", "fleet-unrelated-net", "network rm fleet-preexisting"} {
+		if strings.Contains(joined, untouched) {
+			t.Fatalf("must not touch unrelated/unlabeled resource %q, calls:\n%s", untouched, joined)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, ".env")); err != nil {
+		t.Fatalf("default uninstall must keep state dir intact: %v", err)
+	}
+	stdout := out.String()
+	if !strings.Contains(stdout, "Kept:") || !strings.Contains(stdout, stateDir) || !strings.Contains(stdout, "--purge") || !strings.Contains(stdout, "fleet_qdrant_data") {
+		t.Fatalf("expected summary of kept volumes, state dir, and qdrant note:\n%s", stdout)
+	}
+}
+
+func TestUninstallRejectsComposeProjectCollisionBeforeRemovingAnything(t *testing.T) {
+	r := &mockRunner{}
+	a, _, errBuf := newTestApp(t, r)
+	if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+		t.Fatalf("init failed: %s", errBuf.String())
+	}
+	stateDir := filepath.Join(a.HomeDir, ".phleet")
+	r.calls = nil
+	r.psIDs = "c1\nc2\nc3\n"
+	// Same project name "fleet", with our own agent container AND a foreign orphan from /srv/books.
+	r.inspectJSON = fmt.Sprintf(`[
+		{
+			"Name": "/fleet-cto",
+			"Config": {"Labels": {}},
+			"Mounts": [
+				{"Type": "bind", "Source": %q, "Destination": "/workspace"},
+				{"Type": "bind", "Source": %q, "Destination": "/app/appsettings.json"}
+			],
+			"NetworkSettings": {"Networks": {"fleet-net": {}}}
+		},
+		{
+			"Name": "/fleet-orchestrator",
+			"Config": {"Labels": {
+				"com.docker.compose.project": "fleet",
+				"com.docker.compose.project.working_dir": %q,
+				"com.docker.compose.project.config_files": %q
+			}},
+			"Mounts": [],
+			"NetworkSettings": {"Networks": {"fleet-net": {}}}
+		},
+		{
+			"Name": "/books-foreign-orphan",
+			"Config": {"Labels": {
+				"com.docker.compose.project": "fleet",
+				"com.docker.compose.project.working_dir": "/srv/books",
+				"com.docker.compose.project.config_files": "/srv/books/docker-compose.yml"
+			}},
+			"Mounts": [],
+			"NetworkSettings": {"Networks": {"fleet_default": {}}}
+		}
+	]`,
+		filepath.Join(stateDir, "workspaces", "fleet-cto"),
+		filepath.Join(stateDir, "workspaces", "fleet-cto", ".generated", "appsettings.json"),
+		stateDir,
+		filepath.Join(stateDir, "docker-compose.yml"),
+	)
+
+	errBuf.Reset()
+	if code := a.Run([]string{"uninstall", "--purge", "-y"}); code != 1 {
+		t.Fatalf("expected exit 1 on compose project collision, got %d", code)
+	}
+	if !strings.Contains(errBuf.String(), "books-foreign-orphan") || !strings.Contains(errBuf.String(), "/srv/books") {
+		t.Fatalf("expected collision details in stderr, got: %s", errBuf.String())
+	}
+	joined := strings.Join(r.calls, "\n")
+	for _, destructive := range []string{"stop ", "rm ", " down", "network rm"} {
+		if strings.Contains(joined, destructive) {
+			t.Fatalf("collision must abort before %q, calls:\n%s", destructive, joined)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, ".env")); err != nil {
+		t.Fatalf("state dir must remain intact after collision refusal: %v", err)
+	}
+}
+
+func TestUninstallPurgeConfirmationGuardAndYesFlags(t *testing.T) {
+	t.Run("declined or non-interactive input aborts before touching Docker or disk", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			stdin io.Reader
+		}{
+			{"explicit no", strings.NewReader("n\n")},
+			{"empty enter", strings.NewReader("\n")},
+			{"eof", strings.NewReader("")},
+			{"nil stdin", nil},
+			{"non-matching word", strings.NewReader("yep\n")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				r := &mockRunner{}
+				a, out, errBuf := newTestApp(t, r)
+				if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+					t.Fatalf("init failed: %s", errBuf.String())
+				}
+				stateDir := filepath.Join(a.HomeDir, ".phleet")
+				r.calls = nil
+				out.Reset()
+				errBuf.Reset()
+				a.Stdin = tc.stdin
+
+				if code := a.Run([]string{"uninstall", "--purge"}); code != 1 {
+					t.Fatalf("expected exit 1, got %d", code)
+				}
+				if len(r.calls) != 0 {
+					t.Fatalf("aborted purge must make zero Docker calls, got: %v", r.calls)
+				}
+				if _, err := os.Stat(stateDir); err != nil {
+					t.Fatalf("aborted purge must keep state dir: %v", err)
+				}
+				if !strings.Contains(out.String(), "Continue? [y/N]:") || !strings.Contains(errBuf.String(), "aborted") {
+					t.Fatalf("stdout=%q stderr=%q", out.String(), errBuf.String())
+				}
+			})
+		}
+	})
+
+	t.Run("interactive yes confirmation purges volumes and state dir", func(t *testing.T) {
+		for _, answer := range []string{"y\n", "YES"} {
+			r := &mockRunner{}
+			a, out, errBuf := newTestApp(t, r)
+			if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+				t.Fatalf("init failed: %s", errBuf.String())
+			}
+			stateDir := filepath.Join(a.HomeDir, ".phleet")
+			r.calls = nil
+			out.Reset()
+			errBuf.Reset()
+			a.Stdin = strings.NewReader(answer)
+
+			if code := a.Run([]string{"uninstall", "--purge"}); code != 0 {
+				t.Fatalf("uninstall --purge (%q) exited %d\nstderr:\n%s", answer, code, errBuf.String())
+			}
+			joined := strings.Join(r.calls, "\n")
+			if !strings.Contains(joined, "compose -p fleet -f docker-compose.yml --env-file .env --profile * down --remove-orphans --volumes") {
+				t.Fatalf("expected compose down --volumes, calls:\n%s", joined)
+			}
+			if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+				t.Fatalf("expected state dir %s to be deleted, stat err=%v", stateDir, err)
+			}
+		}
+	})
+
+	t.Run("--yes and -y skip interactive prompt", func(t *testing.T) {
+		for _, flagName := range []string{"--yes", "-y"} {
+			r := &mockRunner{}
+			a, out, errBuf := newTestApp(t, r)
+			if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+				t.Fatalf("init failed: %s", errBuf.String())
+			}
+			stateDir := filepath.Join(a.HomeDir, ".phleet")
+			r.calls = nil
+			out.Reset()
+			errBuf.Reset()
+			a.Stdin = nil // proves prompt was skipped
+
+			if code := a.Run([]string{"uninstall", "--purge", flagName}); code != 0 {
+				t.Fatalf("uninstall --purge %s exited %d\nstderr:\n%s", flagName, code, errBuf.String())
+			}
+			if strings.Contains(out.String(), "Continue? [y/N]:") {
+				t.Fatalf("%s must skip confirmation prompt, stdout:\n%s", flagName, out.String())
+			}
+			if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+				t.Fatalf("expected state dir %s to be deleted, stat err=%v", stateDir, err)
+			}
+		}
+	})
+
+	t.Run("failed Docker teardown preserves state dir", func(t *testing.T) {
+		r := &mockRunner{failRunContains: "down --remove-orphans --volumes"}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+			t.Fatalf("init failed: %s", errBuf.String())
+		}
+		stateDir := filepath.Join(a.HomeDir, ".phleet")
+		errBuf.Reset()
+
+		if code := a.Run([]string{"uninstall", "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1 on failed compose down, got %d", code)
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, ".env")); err != nil {
+			t.Fatalf("state dir must remain intact when Docker teardown fails: %v", err)
+		}
+	})
+
+	t.Run("unrelated unlabeled fleet_qdrant_data survives purge with no containers after init --no-start", func(t *testing.T) {
+		r := &mockRunner{
+			volumes:       "fleet_qdrant_data\n",
+			volumeInspect: `[{"Name":"fleet_qdrant_data","Labels":{}}]`,
+		}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+			t.Fatalf("init --no-start failed: %s", errBuf.String())
+		}
+		stateDir := filepath.Join(a.HomeDir, ".phleet")
+		r.calls = nil
+		errBuf.Reset()
+
+		if code := a.Run([]string{"uninstall", "--purge", "-y"}); code != 1 {
+			t.Fatalf("expected exit 1 when unrelated unlabeled volume exists, got %d", code)
+		}
+		if !strings.Contains(errBuf.String(), "fleet_qdrant_data") || !strings.Contains(errBuf.String(), "without matching Compose ownership labels") {
+			t.Fatalf("unexpected stderr: %s", errBuf.String())
+		}
+		joined := strings.Join(r.calls, "\n")
+		if strings.Contains(joined, "down --remove-orphans --volumes") || strings.Contains(joined, " down") {
+			t.Fatalf("must not invoke compose down when volume ownership check fails, calls:\n%s", joined)
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, ".env")); err != nil {
+			t.Fatalf("state dir must remain intact when volume ownership check fails: %v", err)
+		}
+	})
+
+	t.Run("owned compose-labeled fleet_qdrant_data passes purge check", func(t *testing.T) {
+		r := &mockRunner{
+			volumes: "fleet_qdrant_data\n",
+			volumeInspect: `[{
+				"Name": "fleet_qdrant_data",
+				"Labels": {
+					"com.docker.compose.project": "fleet",
+					"com.docker.compose.volume": "qdrant_data"
+				}
+			}]`,
+		}
+		a, _, errBuf := newTestApp(t, r)
+		if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+			t.Fatalf("init --no-start failed: %s", errBuf.String())
+		}
+		stateDir := filepath.Join(a.HomeDir, ".phleet")
+		r.calls = nil
+		errBuf.Reset()
+
+		if code := a.Run([]string{"uninstall", "--purge", "-y"}); code != 0 {
+			t.Fatalf("expected exit 0 for owned compose volume, got %d\nstderr:\n%s", code, errBuf.String())
+		}
+		joined := strings.Join(r.calls, "\n")
+		inspectIdx := strings.Index(joined, "volume inspect fleet_qdrant_data")
+		downIdx := strings.Index(joined, "down --remove-orphans --volumes")
+		if inspectIdx < 0 || downIdx < 0 || inspectIdx > downIdx {
+			t.Fatalf("expected volume inspect before compose down --volumes, calls:\n%s", joined)
+		}
+		if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+			t.Fatalf("expected state dir %s to be deleted, stat err=%v", stateDir, err)
+		}
+	})
 }

@@ -11,7 +11,6 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Telegram.Bot;
-using Telegram.Bot.Polling;
 using Telegram.Bot.Types;
 using Telegram.Bot.Types.Enums;
 
@@ -34,8 +33,15 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     internal const string PhotoUnconfirmedNotice = "Photo delivery could not be confirmed.";
     private ITelegramBotClient? _bot;
 
-    /// <summary>Allows tests to inject a fake bot without a real token.</summary>
-    internal ITelegramBotClient? BotForTesting { set => _bot = value; }
+    /// <summary>Allows tests to inject a fake bot without a real token. The poller polls it too.</summary>
+    internal ITelegramBotClient? BotForTesting { set { _bot = value; _pollingClient = value is null ? null : () => value; } }
+
+    // #767: the poller's own client (TelegramPoller), made again after repeated failed polls.
+    private Func<ITelegramBotClient>? _pollingClient;
+    private HttpClient? _pollingHttp;
+
+    /// <summary>Tests replace the waits between failed polls.</summary>
+    internal Func<TimeSpan, CancellationToken, Task>? PollingDelayForTesting { get; set; }
     private readonly AgentOptions _agentConfig;
     private readonly TelegramOptions _telegramConfig;
     private readonly GroupRelayService _relay;
@@ -139,6 +145,8 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             try
             {
                 _bot = new TelegramBotClient(telegramConfig.Value.BotToken);
+                var token = telegramConfig.Value.BotToken;
+                _pollingClient = () => CreatePollingClient(token);
                 // The same credential, separate request policy: ordinary replies retain SDK retries.
                 if (journal?.SendEnabled == true)
                     _journalSendBot = new TelegramBotClient(new TelegramBotClientOptions(telegramConfig.Value.BotToken) { RetryCount = 0 });
@@ -151,6 +159,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
                     "TELEGRAM_BOT_TOKEN is present but malformed — Telegram poller disabled. " +
                     "Relay, workflow completion and non-Telegram adapters are unaffected.");
                 _bot = null;
+                _pollingClient = null;
                 sinkCounter?.SetStartupTelegramState(SinkSuppressionCounter.TelegramMalformed);
             }
         }
@@ -899,6 +908,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         // The completion and tool-use handlers are attached in this class's constructor.
         // ExecuteAsync's early return above therefore disables ONLY the poller.
 
+        Task? pollingLoop = null;
         if (_telegramConfig.SendOnly)
         {
             // Send-only mode: no polling, no message handling, no bot commands.
@@ -917,20 +927,21 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
                 new() { Command = "tts",    Description = "Synthesize speech: reply to any message with /tts" },
             };
 
-            await _bot.SetMyCommands(commands, cancellationToken: stoppingToken);
+            // The command menu is a convenience: a network blip here must not stop messages arriving.
+            try
+            {
+                await _bot.SetMyCommands(commands, cancellationToken: stoppingToken);
+            }
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(ex, "Telegram bot commands could not be set; polling starts anyway");
+            }
 
-            _bot.StartReceiving(
-                updateHandler: (_, update, _) => HandleTelegramUpdateAsync(update),
-                errorHandler: (_, ex, source, _) => OnError(ex, source),
-                receiverOptions: new ReceiverOptions
-                {
-                    AllowedUpdates =
-                    [
-                        UpdateType.Message,
-                        UpdateType.MessageReaction,
-                    ]
-                },
-                cancellationToken: stoppingToken);
+            // Supervised long polling (#767): it runs until stoppingToken, whatever a poll throws.
+            pollingLoop = new TelegramPoller(_pollingClient!, HandleTelegramUpdateAsync, _logger)
+            {
+                Delay = PollingDelayForTesting ?? Task.Delay,
+            }.RunAsync(stoppingToken);
 
             _logger.LogInformation("Telegram bot is receiving messages (GroupListenMode={Mode})",
                 _agentConfig.GroupListenMode);
@@ -955,7 +966,26 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             _groupBehavior.CancelAllDebounce();
             if (proactiveLoop is not null)
                 await proactiveLoop.ContinueWith(_ => { });
+            if (pollingLoop is not null)
+                await pollingLoop.ContinueWith(_ => { });
         }
+    }
+
+    /// <summary>
+    /// The poller's client (#767): its HTTP timeout outlasts the long poll
+    /// (<see cref="TelegramPoller.LongPollSeconds"/>) and a connection lives at most two minutes, so a
+    /// half-open socket ends at the timeout and is not used again. Each call replaces the last one.
+    /// </summary>
+    private ITelegramBotClient CreatePollingClient(string token)
+    {
+        _pollingHttp?.Dispose();
+        _pollingHttp = new HttpClient(new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectTimeout = TimeSpan.FromSeconds(15),
+        })
+        { Timeout = TelegramPoller.RequestTimeout };
+        return new TelegramBotClient(new TelegramBotClientOptions(token), _pollingHttp);
     }
 
     /// <summary>
@@ -1056,12 +1086,6 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     internal static (HashSet<string> added, HashSet<string> removed) DiffReactions(
         IEnumerable<ReactionType>? newReaction,
         IEnumerable<ReactionType>? oldReaction) => TelegramReactionHandler.DiffReactions(newReaction, oldReaction);
-
-    private Task OnError(Exception exception, HandleErrorSource source)
-    {
-        _logger.LogError(exception, "Telegram bot error from {Source}", source);
-        return Task.CompletedTask;
-    }
 
     // Ensures a single chunk has balanced <blockquote> open/close tags.
     // Appends missing closers if opens > closes; strips dangling closers from the end if closes > opens.

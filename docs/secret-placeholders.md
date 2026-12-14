@@ -325,6 +325,45 @@ key while a redemption is between its checks and its writes. The operator attach
 binding. An intake binding cannot be deleted while its value is in `.env` (409), even with
 `allowPlainDelivery`: remove the value first.
 
+### Confirming with a Telegram code
+
+An owner who is not signed in to the dashboard (#758) can approve an intake with a six-digit code
+sent to their own Telegram. Off by default. The link alone never redeems: the agent that proposed
+the intake has the link, but not the code.
+
+| Setting | Meaning |
+|---|---|
+| `SecretIntake:TelegramConfirmEnabled` | `true` to offer it. Also needs dashboard sign-in and `SecretIntake:PublicOrigin`. |
+| `SecretIntake:TelegramBotToken` | A bot used for nothing else. Not the notifier bot: agents can use that one. |
+| `SecretIntake:TelegramUserId` | The owner's numeric Telegram id, the one Telegram setup uses. Start a chat with the bot first. |
+
+Give these to the orchestrator only, for example in a separate file listed after `.env` in the
+`fleet-orchestrator` service's `env_file`, owner-only (0600). **Never put them in the shared `.env`.**
+Agents can reach that file through the config tools, so any of the three found there (in any spelling
+the configuration reads) makes codes unavailable (503) rather than letting it switch them on, change the
+bot or change the recipient.
+
+Signed out, the intake page shows a second form beside the sign-in form:
+
+1. **Send code to Telegram** (an explicit click) calls `POST /api/secret-intake/request-code {token}`.
+   The orchestrator sends Telegram `sendMessage` itself, as plain text: the code, the exact key, every
+   destination, the header, whether agents may attach it and who asked, and a reminder to check them
+   and to enter the code only on this dashboard, never in chat.
+2. The code reveals the proposal: `preview {token, code}`. Save sends `redeem {token, value, code}`.
+   The code is checked again in the same step that claims the link; the create-only write order,
+   checks and answers are those above.
+
+| Limit | |
+|---|---|
+| Code | 6 digits from a CSPRNG. Only a keyed digest bound to the link is kept, compared in fixed time. Valid for 3 minutes or until the link expires, whichever is first. Active only after Telegram confirms the send. |
+| Sends | One per link, never a resend, and at most 5 across all links in any 10 minutes. Each is counted before the call, failed ones too. |
+| Guesses | 5 wrong codes per link, across preview and redeem, lock the code. The owner's signed-in session still works. |
+| Who | The three routes are the only ones a signed-out browser may call: exact JSON POSTs with the configured `Origin` and `X-Fleet-Request: 1`. An app token or the service bearer is refused. No session, cookie or other access is issued. |
+| Answers | `request-code`: `204`; `403` when off; `404` for an unknown, used or expired link; `429` past a send limit; `503` for unusable settings or a failed send. Preview and redeem by code: `403` for a missing, wrong, expired or locked code; `503` for unusable settings; the rest as above. |
+
+The code never passes through an agent, MCP, a journal or Temporal, and is never logged; neither is
+the bot token or the value. A restart forgets every code with the links.
+
 ## Revocation and rotation
 
 | Action | Takes effect |
@@ -509,6 +548,8 @@ end-to-end harness. The cause was not established.
 - `tests/Fleet.Orchestrator.Tests/Services/SecretPlaceholderProvisioningTests.cs` and
   `Endpoints/SecretBindingEndpointsTests.cs`: what a container is created with, what is written to
   disk, and that a save revokes at once.
+- `tests/Fleet.Orchestrator.Tests/Endpoints/SecretIntakeCodeTests.cs`: the Telegram code path, its
+  limits, refusals and where its settings may come from.
 - `tests/Fleet.Orchestrator.Tests/Endpoints/SecretIntakeTests.cs`: secret intake, from the link to
   the bound delivery, who may redeem, collisions, concurrent redemption, MCP attachment during a
   redemption, and write faults.

@@ -107,6 +107,7 @@ Post /api/schedules/{ns}/trigger/{**id}
 Post /api/schedules/{ns}/unpause/{**id}
 Post /api/secret-intake/preview
 Post /api/secret-intake/redeem
+Post /api/secret-intake/request-code
 Post /api/services/restart
 Post /api/setup/github/save
 Post /api/setup/github/validate

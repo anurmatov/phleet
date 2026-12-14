@@ -58,6 +58,8 @@ public sealed class SecretIntakeTests : IAsyncLifetime
             builder.Services.AddSingleton<SecretStateSaveInterceptor>();
             builder.Services.AddSingleton<SecretIntakeStore>();
             builder.Services.AddSingleton<SecretIntakeService>();
+            // Telegram confirmation (#758) is off here; nothing may be sent.
+            builder.Services.AddSingleton<ISecretIntakeCodeSender>(new SecretIntakeCodeTests.RecordingSender());
         }, map: app =>
         {
             app.MapSecretIntakeEndpoints();
@@ -277,7 +279,8 @@ public sealed class SecretIntakeTests : IAsyncLifetime
         foreach (var path in new[] { Preview, Redeem })
         {
             object body = path == Preview ? preview : redeem;
-            Assert.Equal(HttpStatusCode.Unauthorized, (await PostAsync(path, body, cookie: null)).StatusCode);
+            // These routes admit a signed-out browser (#758), whose answer is the handler's: no session, no code, no entry.
+            Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(path, body, cookie: null)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(path, body, cookie: null, bearer: SignInHost.ServiceToken)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(path, body, cookie: null, bearer: app.AccessToken)).StatusCode);
             Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(path, body, header: false)).StatusCode);

@@ -100,7 +100,7 @@ public static class OrchestratorAuth
     public static AccessDecision Decide(
         bool authRequired, string method, string path, bool isEdge, CallerKind caller, bool hasRequestHeader)
     {
-        if (!authRequired || IsPublicAuthRoute(method, path) || IsConfigApi(path))
+        if (!authRequired || IsPublicAuthRoute(method, path) || IsSecretIntakeRoute(method, path) || IsConfigApi(path))
             return AccessDecision.Allow;
 
         var needsCredential = isEdge
@@ -115,6 +115,15 @@ public static class OrchestratorAuth
             ? AccessDecision.RequestHeaderRequired
             : AccessDecision.Allow;
     }
+
+    /// <summary>
+    /// The three secret intake POSTs (#758). A signed-out browser may call them: each handler requires
+    /// the owner's session or the link's Telegram code, the configured origin and
+    /// <see cref="RequestHeader"/> itself, and none issues a session or a cookie.
+    /// </summary>
+    public static bool IsSecretIntakeRoute(string method, string path) =>
+        HttpMethods.IsPost(method)
+        && Fleet.Orchestrator.Endpoints.SecretIntakeEndpoints.Paths.Contains(path, StringComparer.OrdinalIgnoreCase);
 
     public static bool IsConfigApi(string path) =>
         path.StartsWith("/api/config", StringComparison.OrdinalIgnoreCase);

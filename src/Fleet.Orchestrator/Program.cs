@@ -49,6 +49,12 @@ builder.Services.AddHostedService<SecretProxyStateService>();
 // Secret intake (#751): one-time links an agent mints and the signed-in owner redeems.
 builder.Services.AddSingleton<SecretIntakeStore>();
 builder.Services.AddSingleton<SecretIntakeService>();
+// #758: the owner's Telegram confirmation code, sent straight to Telegram. The URL carries the bot
+// token, so the client follows no redirect and logs nothing.
+builder.Services.AddHttpClient(TelegramIntakeCodeSender.ClientName, c => c.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
+    .RemoveAllLoggers();
+builder.Services.AddSingleton<ISecretIntakeCodeSender, TelegramIntakeCodeSender>();
 
 // Core services
 builder.Services.AddHttpClient();

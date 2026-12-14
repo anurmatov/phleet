@@ -876,7 +876,7 @@ input[type='file']::file-selector-button {
 
 /* ── Sign-in ─────────────────────────────────────────────────────────────── */
 
-.signin-shell { display: flex; align-items: center; justify-content: center; min-height: 100dvh; padding: 24px 16px; }
+.signin-shell { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: center; min-height: 100dvh; padding: 24px 16px; }
 .signin-card {
   width: 100%;
   max-width: 400px;

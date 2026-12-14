@@ -73,7 +73,11 @@ async function resolveWithSignInCode(code: string): Promise<{ session: SessionSt
  * Stands in front of the whole page. Nothing behind it is rendered, and so nothing behind it is
  * fetched, until the orchestrator says this browser is signed in or that it gates nothing.
  */
-export default function SignInGate({ children }: { children: ReactNode }) {
+export default function SignInGate({ children, signedOut }: {
+  children: ReactNode
+  /** Shown beside the sign-in form, and only while signed out (#758: the secret intake code form). */
+  signedOut?: ReactNode
+}) {
   const [state, setState] = useState<GateState>({ status: 'checking' })
   const [signInError, setSignInError] = useState('')
 
@@ -153,6 +157,7 @@ export default function SignInGate({ children }: { children: ReactNode }) {
           />
         )}
       </div>
+      {state.status === 'signed-out' && signedOut}
     </div>
   )
 }

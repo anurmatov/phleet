@@ -617,50 +617,53 @@ public sealed class SecretIntakeService(
 }
 
 /// <summary>
-/// The Telegram confirmation settings (#758). Read only from configuration the shared <c>.env</c>
-/// does not supply: a setting that appears there (agents can reach that file through the config
-/// tools) makes the whole feature unavailable rather than letting it enable, redirect or re-key it.
+/// The Telegram confirmation settings (#758), read only from one orchestrator-only file,
+/// <c>secret-intake/telegram.env</c> under the fleet base directory, and never from configuration:
+/// Compose hands the shared <c>.env</c> (which agents can reach through the config tools) to the
+/// orchestrator as environment, so no environment variable or setting can enable, re-key or redirect it.
 /// </summary>
 public sealed record SecretIntakeTelegram(string BotToken, long UserId)
 {
-    public const string EnabledKey = "SecretIntake:TelegramConfirmEnabled";
-    public const string BotTokenKey = "SecretIntake:TelegramBotToken";
-    public const string UserIdKey = "SecretIntake:TelegramUserId";
+    public const string Directory = "secret-intake";
+    public const string FileName = "telegram.env";
+
+    /// <summary>The settings file, or null without a fleet base directory.</summary>
+    public static string? PathFrom(IConfiguration config) =>
+        ProvisioningOptions.From(config).BaseDir is { Length: > 0 } baseDir ? Path.Combine(baseDir, Directory, FileName) : null;
 
     /// <summary>
-    /// Whether confirmation is switched on, and its settings when they are usable. Enabled with null
-    /// settings means it cannot work: dashboard auth or the public origin is missing, a setting is
-    /// missing or invalid, or the shared <c>.env</c> holds one.
+    /// Whether confirmation is switched on (the file says <c>ENABLED=true</c>), and its settings when
+    /// they are usable. Enabled with null settings means it cannot work: dashboard auth or the public
+    /// origin is missing, <c>BOT_TOKEN</c> or <c>USER_ID</c> is missing or invalid, or the file is a link,
+    /// is readable by anyone but its owner, or cannot be read.
     /// </summary>
     public static (bool Enabled, SecretIntakeTelegram? Settings) Read(IConfiguration config, bool authRequired)
     {
-        bool shared;
-        try
-        {
-            shared = EnvFile.ReadOrThrow(ProvisioningOptions.From(config).EnvFilePath).Keys.Any(IsTelegramSetting);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { shared = true; }
-        if (shared)
-            return (true, null);
-        if (!string.Equals(config[EnabledKey]?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+        if (PathFrom(config) is not { } path || !File.Exists(path))
             return (false, null);
 
-        var token = config[BotTokenKey]?.Trim();
+        Dictionary<string, string> values;
+        try
+        {
+            const UnixFileMode Others = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+                | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+            var trusted = new FileInfo(path).LinkTarget is null
+                && (OperatingSystem.IsWindows() || (File.GetUnixFileMode(path) & Others) == 0);
+            values = EnvFile.ReadOrThrow(path);
+            if (!string.Equals(values.GetValueOrDefault("ENABLED")?.Trim(), "true", StringComparison.OrdinalIgnoreCase))
+                return (false, null);
+            if (!trusted)
+                return (true, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (true, null); }
+
+        var token = values.GetValueOrDefault("BOT_TOKEN")?.Trim();
         long user = 0;
         var usable = authRequired && SecretIntakeRules.PublicOrigin(config) is not null && !string.IsNullOrEmpty(token)
-            && long.TryParse(config[UserIdKey], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out user)
+            && long.TryParse(values.GetValueOrDefault("USER_ID")?.Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out user)
             && user > 0;
         return (true, usable ? new SecretIntakeTelegram(token!, user) : null);
-    }
-
-    // Any spelling the configuration would read as SecretIntake:Telegram…: "__" or ":", any case,
-    // with or without the DOTNET_/ASPNETCORE_ prefixes the host also reads.
-    private static bool IsTelegramSetting(string envKey)
-    {
-        var key = envKey.Trim();
-        foreach (var prefix in new[] { "DOTNET_", "ASPNETCORE_" })
-            if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) key = key[prefix.Length..];
-        return key.Replace("__", ":", StringComparison.Ordinal).StartsWith("SecretIntake:Telegram", StringComparison.OrdinalIgnoreCase);
     }
 
     public override string ToString() => "SecretIntakeTelegram";
@@ -680,6 +683,22 @@ public interface ISecretIntakeCodeSender
 public sealed class TelegramIntakeCodeSender(IHttpClientFactory clients) : ISecretIntakeCodeSender
 {
     public const string ClientName = "secret-intake-telegram";
+
+    /// <summary>
+    /// The client every send uses. No logging handler, no redirect, and no diagnostics: without an
+    /// <c>ActivityHeadersPropagator</c> the handler starts no <c>System.Net.Http</c> request activity, so
+    /// the URL, which carries the bot token, never reaches a trace.
+    /// </summary>
+    public static IServiceCollection AddTo(IServiceCollection services)
+    {
+        services.AddHttpClient(ClientName, c => c.Timeout = TimeSpan.FromSeconds(10))
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false, UseCookies = false, ActivityHeadersPropagator = null,
+            })
+            .RemoveAllLoggers();
+        return services.AddSingleton<ISecretIntakeCodeSender, TelegramIntakeCodeSender>();
+    }
 
     public async Task<bool> SendAsync(SecretIntakeTelegram to, string text, CancellationToken ct)
     {

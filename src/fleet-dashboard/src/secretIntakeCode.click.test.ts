@@ -63,7 +63,9 @@ test('signed out, nothing is requested until Send code to Telegram is clicked', 
     page.flush()
     await tick()
     assert.equal(calls.length, 0, 'mounting sends nothing')
-    assert.doesNotMatch(renderToStaticMarkup(tree), /Sent only to|<input/)
+    assert.doesNotMatch(renderToStaticMarkup(tree), /Sent only to/)
+    // A code already sent for this link can be entered without sending another.
+    assert.match(renderToStaticMarkup(tree), /<input id="intake-code"/)
 
     const send = elements(tree).find(e => e.type === 'button' && text(e.props.children) === 'Send code to Telegram')!
     assert.ok(send)

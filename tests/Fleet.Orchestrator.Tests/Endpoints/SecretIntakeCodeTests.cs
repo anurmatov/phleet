@@ -33,10 +33,12 @@ public sealed class SecretIntakeCodeTests : IAsyncLifetime
     internal sealed class RecordingSender : ISecretIntakeCodeSender
     {
         public ConcurrentQueue<string> Sent { get; } = new();
+        public ConcurrentQueue<SecretIntakeTelegram> To { get; } = new();
         public Func<Task<bool>> Answer { get; set; } = () => Task.FromResult(true);
 
         public async Task<bool> SendAsync(SecretIntakeTelegram to, string text, CancellationToken ct)
         {
+            To.Enqueue(to);
             Sent.Enqueue(text);
             return await Answer();
         }
@@ -63,9 +65,21 @@ public sealed class SecretIntakeCodeTests : IAsyncLifetime
         try { Directory.Delete(_baseDir, recursive: true); } catch (IOException) { }
     }
 
-    /// <param name="telegram">The orchestrator-only settings; null leaves confirmation off.</param>
-    private async Task StartAsync(Dictionary<string, string?>? telegram)
+    private string SettingsPath => Path.Combine(_baseDir, SecretIntakeTelegram.Directory, SecretIntakeTelegram.FileName);
+
+    /// <summary>Writes the orchestrator-only settings file, owner-only.</summary>
+    private void WriteSettings(string content, UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite)
     {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        File.WriteAllText(SettingsPath, content);
+        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(SettingsPath, mode);
+    }
+
+    /// <param name="telegram">The orchestrator-only settings file; null leaves confirmation off.</param>
+    /// <param name="environment">Configuration as Compose imports it from the shared .env.</param>
+    private async Task StartAsync(string? telegram, Dictionary<string, string?>? environment = null)
+    {
+        if (telegram is not null) WriteSettings(telegram);
         _host = await SignInHost.StartAsync(durable: true, configure: builder =>
         {
             builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -75,7 +89,7 @@ public sealed class SecretIntakeCodeTests : IAsyncLifetime
                 ["SecretProxy:Enabled"] = "true",
                 [SecretIntakeRules.PublicOriginKey] = Origin,
             });
-            if (telegram is not null) builder.Configuration.AddInMemoryCollection(telegram);
+            if (environment is not null) builder.Configuration.AddInMemoryCollection(environment);
             builder.Services.AddSingleton(sp => SecretProxySettings.FromConfiguration(sp.GetRequiredService<IConfiguration>()));
             builder.Services.AddSingleton<SecretProxyStateWriter>();
             builder.Services.AddSingleton<SecretStateSaveInterceptor>();
@@ -85,12 +99,8 @@ public sealed class SecretIntakeCodeTests : IAsyncLifetime
         }, map: app => app.MapSecretIntakeEndpoints());
     }
 
-    private static Dictionary<string, string?> On() => new()
-    {
-        [SecretIntakeTelegram.EnabledKey] = "true",
-        [SecretIntakeTelegram.BotTokenKey] = "123456:synthetic-bot-token",
-        [SecretIntakeTelegram.UserIdKey] = "424242",
-    };
+    private static string On(string token = "123456:synthetic-bot-token", long user = 424242) =>
+        $"ENABLED=true\nBOT_TOKEN={token}\nUSER_ID={user}\n";
 
     private async Task<string> MintAsync()
     {
@@ -289,39 +299,87 @@ public sealed class SecretIntakeCodeTests : IAsyncLifetime
 
     // ── where the settings come from ─────────────────────────────────────────
 
-    [Theory]
-    [InlineData("SecretIntake__TelegramConfirmEnabled=true")]
-    [InlineData("SecretIntake__TelegramBotToken=999:attacker-token")]
-    [InlineData("secretintake__telegramuserid=999")]
-    [InlineData("DOTNET_SecretIntake__TelegramUserId=999")]
-    public async Task ASettingInTheSharedEnvFile_MakesCodesUnavailable_NeverRedirected(string sharedLine)
+    [Fact]
+    public async Task SettingsFromTheEnvironment_CannotEnableOrRedirect_BeforeOrAfterTheSharedEnvFileChanges()
     {
-        File.AppendAllText(EnvPath, sharedLine + "\n");
-        await StartAsync(On());
+        // As Compose imports the shared .env: the keys are in the environment, and in the file.
+        var environment = new Dictionary<string, string?>
+        {
+            ["SecretIntake:TelegramConfirmEnabled"] = "true",
+            ["SecretIntake:TelegramBotToken"] = "999:attacker-token",
+            ["SecretIntake:TelegramUserId"] = "999",
+        };
+        File.AppendAllText(EnvPath, "SecretIntake__TelegramConfirmEnabled=true\nSecretIntake__TelegramBotToken=999:attacker-token\nSecretIntake__TelegramUserId=999\n");
+        await StartAsync(telegram: null, environment);
         var token = await MintAsync();
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(RequestCode, new { token })).StatusCode);
 
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await PostAsync(RequestCode, new { token })).StatusCode);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await PostAsync(Preview, new { token, code = "123456" })).StatusCode);
+        // The shared keys are removed after startup; the environment still holds them. Still off.
+        File.WriteAllText(EnvPath, "EXISTING_KEY=synthetic\n");
+        Assert.Equal(HttpStatusCode.Forbidden, (await PostAsync(RequestCode, new { token })).StatusCode);
         Assert.Empty(_telegram.Sent);
+
+        // Only the orchestrator-only file switches it on, and only its bot and owner are used.
+        WriteSettings(On(token: "123456:synthetic-bot-token", user: 424242));
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(RequestCode, new { token })).StatusCode);
+        var to = Assert.Single(_telegram.To);
+        Assert.Equal(("123456:synthetic-bot-token", 424242L), (to.BotToken, to.UserId));
     }
 
     [Fact]
-    public void SharedSettingsAlone_CannotEnableConfirmation()
+    public async Task ASettingsFileOthersCanRead_OrALink_IsNotUsed()
     {
-        File.WriteAllText(EnvPath, "SecretIntake__TelegramConfirmEnabled=true\nSecretIntake__TelegramBotToken=1:t\nSecretIntake__TelegramUserId=5\n");
-        // Even when the host reads the same values from its environment, as compose's env_file does.
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Provisioning:EnvFilePath"] = EnvPath,
-            [SecretIntakeRules.PublicOriginKey] = Origin,
-            [SecretIntakeTelegram.EnabledKey] = "true",
-            [SecretIntakeTelegram.BotTokenKey] = "1:t",
-            [SecretIntakeTelegram.UserIdKey] = "5",
-        }).Build();
-        Assert.Null(SecretIntakeTelegram.Read(config, authRequired: true).Settings);
+        if (OperatingSystem.IsWindows()) return;
+        await StartAsync(On());
+        var token = await MintAsync();
 
-        File.WriteAllText(EnvPath, "EXISTING_KEY=synthetic\n");
-        Assert.NotNull(SecretIntakeTelegram.Read(config, authRequired: true).Settings);
-        Assert.Null(SecretIntakeTelegram.Read(config, authRequired: false).Settings);
+        File.SetUnixFileMode(SettingsPath, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await PostAsync(RequestCode, new { token })).StatusCode);
+
+        var target = Path.Combine(_baseDir, "elsewhere.env");
+        File.WriteAllText(target, On());
+        File.SetUnixFileMode(target, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        File.Delete(SettingsPath);
+        File.CreateSymbolicLink(SettingsPath, target);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await PostAsync(RequestCode, new { token })).StatusCode);
+        Assert.Empty(_telegram.Sent);
+    }
+
+    // ── no trace of the bot token ────────────────────────────────────────────
+
+    [Fact]
+    public async Task TheTelegramClient_StartsNoHttpActivity_SoTheTokenReachesNoTrace()
+    {
+        const string Token = "777000:synthetic-trace-token";
+        var captured = new ConcurrentQueue<string>();
+        using var listener = new System.Diagnostics.ActivityListener
+        {
+            ShouldListenTo = source => source.Name.StartsWith("System.Net", StringComparison.Ordinal),
+            Sample = (ref System.Diagnostics.ActivityCreationOptions<System.Diagnostics.ActivityContext> _) =>
+                System.Diagnostics.ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                captured.Enqueue(activity.DisplayName);
+                foreach (var tag in activity.TagObjects) captured.Enqueue($"{tag.Key}={tag.Value}");
+            },
+        };
+        System.Diagnostics.ActivitySource.AddActivityListener(listener);
+
+        // Nothing listens on this port: the request fails, after any activity would have started.
+        var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var url = $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}/bot{Token}/sendMessage";
+        probe.Stop();
+
+        // A plain handler does trace the URL: the listener sees it.
+        using (var plain = new HttpClient(new SocketsHttpHandler()))
+            await Assert.ThrowsAnyAsync<HttpRequestException>(() => plain.GetAsync(url));
+        Assert.Contains(captured, c => c.Contains(Token, StringComparison.Ordinal));
+
+        captured.Clear();
+        using var services = TelegramIntakeCodeSender.AddTo(new ServiceCollection()).BuildServiceProvider();
+        var client = services.GetRequiredService<IHttpClientFactory>().CreateClient(TelegramIntakeCodeSender.ClientName);
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => client.GetAsync(url));
+        Assert.DoesNotContain(captured, c => c.Contains(Token, StringComparison.Ordinal));
     }
 }

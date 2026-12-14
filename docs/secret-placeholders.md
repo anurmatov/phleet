@@ -331,17 +331,27 @@ An owner who is not signed in to the dashboard (#758) can approve an intake with
 sent to their own Telegram. Off by default. The link alone never redeems: the agent that proposed
 the intake has the link, but not the code.
 
-| Setting | Meaning |
-|---|---|
-| `SecretIntake:TelegramConfirmEnabled` | `true` to offer it. Also needs dashboard sign-in and `SecretIntake:PublicOrigin`. |
-| `SecretIntake:TelegramBotToken` | A bot used for nothing else. Not the notifier bot: agents can use that one. |
-| `SecretIntake:TelegramUserId` | The owner's numeric Telegram id, the one Telegram setup uses. Start a chat with the bot first. |
+The settings live in one file only the orchestrator reads, `secret-intake/telegram.env` under the
+fleet base directory, owner-only (0600):
 
-Give these to the orchestrator only, for example in a separate file listed after `.env` in the
-`fleet-orchestrator` service's `env_file`, owner-only (0600). **Never put them in the shared `.env`.**
-Agents can reach that file through the config tools, so any of the three found there (in any spelling
-the configuration reads) makes codes unavailable (503) rather than letting it switch them on, change the
-bot or change the recipient.
+```
+ENABLED=true
+BOT_TOKEN=<a bot used for nothing else>
+USER_ID=<the owner's numeric Telegram id>
+```
+
+| Line | Meaning |
+|---|---|
+| `ENABLED` | `true` to offer codes. Also needs dashboard sign-in and `SecretIntake:PublicOrigin`. |
+| `BOT_TOKEN` | A bot used for nothing else. Not the notifier bot: agents can use that one. |
+| `USER_ID` | The owner's numeric Telegram id, the one Telegram setup uses. Start a chat with the bot first. |
+
+No configuration key or environment variable is read for these. Compose hands the shared `.env`,
+which agents can reach through the config tools, to the orchestrator as its environment, so
+nothing there can switch codes on, change the bot or change the recipient. A file that is a link, that
+anyone but its owner can read, or that cannot be read makes codes unavailable (503). A missing file,
+or `ENABLED` other than `true`, means off. The file is read on each request, so a change applies at
+once.
 
 Signed out, the intake page shows a second form beside the sign-in form:
 

@@ -157,16 +157,13 @@ export default function SecretIntakePage({ token, byCode = false }: { token: str
             <button className="config-save-btn" disabled={codeBusy || codeSent} onClick={() => void onSendCode()}>
               {codeSent ? 'Code sent' : 'Send code to Telegram'}
             </button>
-            {codeSent && (
-              <>
-                <label className="signin-label" htmlFor="intake-code">Code</label>
-                <input id="intake-code" className="config-input signin-input mono" inputMode="numeric" maxLength={6}
-                  value={code} autoComplete="one-time-code" onChange={e => setCode(e.target.value.replace(/\D/g, ''))} />
-                <button className="config-save-btn" disabled={codeBusy || code.length !== 6} onClick={() => void onVerify()}>
-                  Show the proposal
-                </button>
-              </>
-            )}
+            {/* Always offered: a code already sent for this link can be entered without another send. */}
+            <label className="signin-label" htmlFor="intake-code">Code</label>
+            <input id="intake-code" className="config-input signin-input mono" inputMode="numeric" maxLength={6}
+              value={code} autoComplete="one-time-code" onChange={e => setCode(e.target.value.replace(/\D/g, ''))} />
+            <button className="config-save-btn" disabled={codeBusy || code.length !== 6} onClick={() => void onVerify()}>
+              Show the proposal
+            </button>
             {codeMessage && <p className="signin-error" role="alert">{codeMessage}</p>}
           </>
         )}

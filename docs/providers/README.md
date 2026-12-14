@@ -47,6 +47,13 @@ Open **Credentials → AI Providers** in the dashboard to inspect:
 
 While any configured provider's token is expired or its latest refresh failed, the **Agents** page displays a compact warning linking straight to **Credentials → AI Providers**.
 
+## Quotas, usage & billing safeguards
+
+- **Know what pays for a turn.** Claude, Codex, and Gemini OAuth use your signed-in subscription and its limits. An API key uses the plan or billing on its provider account (for example, the Z.ai Coding Plan key is not a pay-per-token key). A self-hosted Ollama or LM Studio backend uses your compute, not the harness provider's cloud quota.
+- **Check limits before routing work.** Live quota cards in **Credentials → AI Providers** show reported subscription limits, reset times when available, and snapshot age. The `system_health` MCP tool includes these snapshots so a lead agent can route around a limited provider. The cards may be stale or empty when no agent has reported recently; they do not enforce a spending cap.
+- **Track use separately.** The dashboard **Usage** view shows reported tokens by provider/model when the optional [usage feed](../configuration.md#usage-feed-optional) is enabled and its receiver configured. Token counts are not a bill.
+- **Bound delegated work.** Temporal sets per-delegation time limits. Consensus review uses `AgentBudgetSeconds` or the bridge's `TemporalBridge:AgentTimeoutSeconds`, with activity timeout headroom. Time limits bound an attempt, not total spend across turns, retries, or schedules. Set provider-side limits where available.
+
 ## Sessions & harness options
 
 - **Persistent sessions:** All three providers resume their conversation across container restarts and reprovisions when provider and instructions are unchanged. See [Provider Sessions](../provider-sessions.md).

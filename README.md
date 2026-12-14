@@ -77,6 +77,10 @@ phleet upgrade [v0.1.0] [--build]  # Qdrant-safe, pull-before-down upgrade
 
 The full walk-through, including optional profiles, Telegram setup, and upgrades, is in [docs/setup.md](docs/setup.md).
 
+### Remove Phleet
+
+`phleet down` stops Compose services but preserves containers and volumes. For permanent removal, follow the [uninstall steps](docs/setup.md#uninstall) to remove agent and Compose containers, volumes, local state, and the CLI binary.
+
 ## How it works
 
 <p align="center">

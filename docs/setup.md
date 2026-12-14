@@ -81,3 +81,33 @@ Install the CLI for your target release before upgrading. This keeps the embedde
 `phleet upgrade` enforces Qdrant's one-minor-at-a-time rule and pulls/builds all required images **before** stopping the running stack, rolling back `docker-compose.yml` if any preflight or image pull fails. Existing agent containers are not recreated automatically; reprovision an agent in the dashboard to move it to the new agent image.
 
 Check the [upgrade notes](upgrading/README.md) before upgrading an existing installation. See the [release checklist](releases.md) for publication.
+
+## Uninstall
+
+`phleet down` stops Compose services but preserves containers and volumes. The steps below permanently delete this installation's data. Back up anything you want to keep first.
+
+1. While the dashboard is running, delete this installation's agents from **Agents**. The orchestrator creates these containers outside Compose. If the dashboard is unavailable or a container remains, use `docker ps -a` to identify it, then `docker stop <agent-container>` and `docker rm <agent-container>` for each confirmed agent container. Do not select containers by a broad name prefix.
+2. Find the state directory with `phleet status` (pass the same `--dir` as at setup if needed). Use the project name from that directory's `.env` (`COMPOSE_PROJECT_NAME`, default `fleet`). Run the commands below on the same Docker context as the installation. Change the two values if you used a custom or legacy setup. Confirm the listed containers belong to this installation before continuing.
+
+   ```bash
+   state_dir="$HOME/.phleet"
+   project=fleet
+   cd "$state_dir" || exit 1
+   docker compose -p "$project" -f docker-compose.yml --env-file .env --profile '*' ps -a
+   ```
+
+3. In the same shell and directory, remove the Compose stack and its data:
+
+   ```bash
+   docker compose -p "$project" -f docker-compose.yml --env-file .env --profile '*' down --volumes
+   ```
+
+   This removes the project's Compose containers, declared volumes, and networks. It does not prune other projects, remove external volumes, or delete files mounted from outside the state directory.
+
+4. Only after teardown succeeds, remove the verified state directory (including credentials and workspaces). For the default installation on macOS/Linux:
+
+   ```bash
+   cd "$HOME" && rm -r -- "$HOME/.phleet"
+   ```
+
+5. Locate the binary with `command -v phleet`. Remove only the file you installed: `rm -- "$HOME/.local/bin/phleet"` or `rm -- /usr/local/bin/phleet` (use elevated permissions only if needed). If you installed elsewhere, remove that binary instead. On Windows, use `Get-Command phleet.exe` and remove the installed executable.

@@ -168,7 +168,7 @@ test('a late check answer never saves, reprovisions or warns for another agent, 
   // Agent 1 asks to save and reprovision; its check is still out when the dialog moves to agent 2.
   state.change({ localBaseUrl: 'http://192.0.2.20:11434' }); state = hook({})
   state.save(true); await settle(); state = hook({})
-  state.open('agent2'); await settle(); state = hook({})
+  state.open('agent2'); await settle()
   pending.shift()!(); await settle(); state = hook({})
   assert.equal(state.agent, 'agent2')
   assert.notEqual(state.saveState, 'unverified')
@@ -178,7 +178,7 @@ test('a late check answer never saves, reprovisions or warns for another agent, 
   // A check that is out when the settings change says nothing about the new ones.
   state.change({ localBaseUrl: 'http://192.0.2.21:11434' }); state = hook({})
   state.save(false); await settle(); state = hook({})
-  state.change({ model: 'ollama/qwen3.8:14b' }); state = hook({})
+  state.change({ model: 'ollama/qwen3.8:14b' })
   pending.shift()!(); await settle(); state = hook({})
   assert.equal(state.saveState, 'idle')
   state.saveAnyway(); await settle()

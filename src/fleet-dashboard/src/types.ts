@@ -80,6 +80,8 @@ export interface WorkflowSummary {
   waiterWorkflowId?: string | null
   /** True when the run is in autonomous mode (started with Autonomous=true or switched via go-autonomous). */
   autonomous?: boolean
+  /** When a run started with a start delay fires (scheduledRuns.ts). Null or absent for any other run. */
+  executionTime?: string | null
 }
 
 export interface WorkflowEvent {

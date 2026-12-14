@@ -57,6 +57,7 @@ TelegramIntakeCodeSender.AddTo(builder.Services);
 builder.Services.AddHttpClient();
 builder.Services.AddSingleton<TaskHistoryStore>();
 builder.Services.AddSingleton<AgentRegistry>();
+builder.Services.AddSingleton<WidgetCards>();
 builder.Services.AddSingleton<DockerService>();
 builder.Services.AddSingleton<ContainerProvisioningService>();
 builder.Services.AddSingleton<JournalTokenService>();
@@ -280,6 +281,7 @@ app.MapOutputStyleEndpoints();
 // REST: /api/push — device registration for push notifications to the iOS app.
 app.MapPushEndpoints();
 app.MapUsageEndpoints();
+app.MapWidgetEndpoints();
 
 // Secret bindings: which .env keys agents hold only as placeholders, and the hosts each may reach.
 app.MapSecretBindingEndpoints();

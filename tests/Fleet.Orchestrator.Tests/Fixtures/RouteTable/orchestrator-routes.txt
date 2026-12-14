@@ -14,6 +14,7 @@ Delete /api/repositories/{name}
 Delete /api/schedules/{ns}/{**id}
 Delete /api/secret-bindings/{key}
 Delete /api/setup/providers/relogin/{id}
+Delete /api/widgets/{id}
 Get /api/agent-templates
 Get /api/agent-templates/{name}
 Get /api/agents
@@ -55,6 +56,8 @@ Get /api/setup/providers/refresh
 Get /api/setup/providers/relogin/{id}
 Get /api/setup/status
 Get /api/signals
+Get /api/widgets
+Get /api/widgets/{id}
 Get /api/workflow-definitions
 Get /api/workflow-definitions/{name}
 Get /api/workflow-types
@@ -132,5 +135,6 @@ Put /api/output-styles/{name}
 Put /api/push/devices/{deviceId}
 Put /api/repositories/{name}
 Put /api/secret-bindings/{key}
+Put /api/widgets/{id}
 Put /api/workflow-definitions/{name}
 Get /api/usage

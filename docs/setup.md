@@ -39,6 +39,12 @@ When no agents exist yet, the **3-step First-Run Setup Wizard** guides you throu
 
 To connect the [iOS app](https://github.com/anurmatov/phleet-ios), open **Credentials → Devices → Connect a phone** and scan the setup code; see [`docs/phone-setup-code.md`](phone-setup-code.md).
 
+### Send your first message
+
+In **Web Chat**, try a task with your lead agent. For example, ask “Host a family quiz. Ask one riddle at a time and let us guess.” Try a follow-up like “Give us a hint.” This works with one agent and no integrations.
+
+Next, [give an agent a role](agents.md#give-an-agent-a-role) so you can return to it without explaining the job each time. If you want to build software, [walk through a pull request with a developer and reviewer](first-workflow.md).
+
 ## 4. Managing the stack and optional profiles
 
 Core services (`rabbitmq`, `qdrant`, `fleet-mysql`, `temporal-postgresql`, `temporal-server`, `fleet-memory`, `fleet-bridge`, `fleet-orchestrator`, `fleet-temporal-bridge`, `fleet-dashboard`, `fleet-share` [SeaweedFS], plus `fleet-comms` + `comms-mysql` for built-in Web Chat) start by default. Heavy or optional capabilities are opt-in profiles:

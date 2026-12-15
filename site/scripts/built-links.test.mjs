@@ -15,6 +15,23 @@ test('homepage docs links resolve on a plain static host', () => {
   }
 })
 
+test('visitors can reach the example and walkthrough from the README and site', () => {
+  const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
+  const home = read('index.html')
+  const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+  assert.ok(readme.includes('https://phleet.org/#demo'))
+  assert.ok(home.includes('id="demo"'))
+  assert.ok(home.includes('href="/docs/agents.html#give-an-agent-a-role"'))
+  assert.ok(read('docs/agents.html').includes('id="give-an-agent-a-role"'))
+  assert.ok(read('docs/first-workflow.html').includes('href="/#demo"'))
+  assert.ok(home.includes('href="#quickstart"') && home.includes('id="quickstart"'))
+  assert.ok(home.includes('href="/docs/first-workflow.html"'))
+  assert.ok(readme.includes('docs/first-workflow.md'))
+  assert.ok(read('llms.txt').includes('https://phleet.org/docs/first-workflow.html'))
+  const video = readme.match(/https:\/\/youtu\.be\/[\w-]+/)?.[0]
+  assert.ok(video && home.includes(`href="${video}"`))
+})
+
 test('llms.txt URLs resolve to HTML files on a plain static host', () => {
   const dist = path.join(SITE_DIR, 'dist')
   const llms = fs.readFileSync(path.join(dist, 'llms.txt'), 'utf8')
@@ -37,15 +54,17 @@ test('site publishes the approved social card, sitemap, and robots.txt', () => {
   assert.equal(card.readUInt32BE(20), 640)
 
   const sitemap = read('sitemap.xml')
-  for (const page of ['/', '/docs/', '/docs/setup.html', '/docs/providers/', '/privacy.html', '/support.html']) {
+  for (const page of ['/', '/docs/', '/docs/setup.html', '/docs/first-workflow.html', '/docs/providers/', '/privacy.html', '/support.html']) {
     assert.ok(sitemap.includes(`<loc>https://phleet.org${page}</loc>`), `Missing ${page} in sitemap`)
   }
   assert.equal(read('robots.txt'), 'User-agent: *\nAllow: /\nSitemap: https://phleet.org/sitemap.xml\n')
 })
 
-test('homepage, setup, privacy and support have distinct canonical URLs, titles, and descriptions', () => {
+test('landing pages and guides have distinct canonical URLs, titles, and descriptions', () => {
   const tags = []
   for (const [file, pathname] of [['index.html', '/'], ['docs/setup.html', '/docs/setup.html'],
+    ['docs/index.html', '/docs/'], ['docs/first-workflow.html', '/docs/first-workflow.html'],
+    ['docs/providers/index.html', '/docs/providers/'], ['docs/workflows.html', '/docs/workflows.html'],
     ['privacy.html', '/privacy.html'], ['support.html', '/support.html']]) {
     const html = fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8').split('</head>')[0]
     const url = `https://phleet.org${pathname}`
@@ -69,6 +88,7 @@ test('homepage, setup, privacy and support have distinct canonical URLs, titles,
     assert.equal(twitter('image'), image)
     const title = og('title')
     const description = og('description')
+    assert.equal(meta('name', 'description'), description)
     assert.equal(twitter('title'), title)
     assert.equal(twitter('description'), description)
     tags.push({ title, description })

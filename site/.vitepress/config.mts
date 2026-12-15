@@ -3,9 +3,18 @@ import { defineConfig, type HeadConfig } from 'vitepress'
 const hostname = 'https://phleet.org'
 const image = `${hostname}/og-card.png`
 
+const guideDescriptions: Record<string, string> = {
+  'docs/index.md': 'Choose a model, install Phleet and create agents for everyday tasks. Find setup, CLI, architecture and troubleshooting guides.',
+  'docs/setup.md': 'Install Phleet with Docker Compose, sign in with a provider or connect a local model, and launch your first agent in Web Chat.',
+  'docs/agents.md': 'Create an AI agent with its own role, tools and model. Try a budget helper or group chat host, then customize instructions and recurring tasks.',
+  'docs/first-workflow.md': 'Follow a CSV export from Web Chat to a GitHub pull request. Set up an independent reviewer, request changes and approve the commit that passed CI.',
+  'docs/providers/index.md': 'Compare Claude, Codex, Gemini and local models in Phleet. Set up containerized OAuth, check plan limits and choose a model for each agent.',
+  'docs/workflows.md': 'Run multi-agent workflows with Temporal. Learn how independent reviewers reach consensus, where you approve changes and how to edit a workflow.',
+}
+
 export default defineConfig({
   title: 'Phleet',
-  description: 'A self-hosted team of AI agents you run by talking to one of them.',
+  description: 'Run self-hosted AI agents in Docker with Claude, Codex, Gemini or local models. Give each a role and talk to them in Web Chat or Telegram.',
   outDir: './dist',
   srcExclude: ['docs-index.md'],
   appearance: 'dark',
@@ -19,25 +28,28 @@ export default defineConfig({
     ['meta', { property: 'og:site_name', content: 'Phleet' }],
   ],
 
+  transformPageData(page) {
+    if (!page.description && page.relativePath.startsWith('docs/')) {
+      page.description = guideDescriptions[page.relativePath] || `${page.title} — Phleet documentation for running a self-hosted team of AI agents.`
+    }
+  },
+
   transformHead({ pageData, title, description }) {
-    const { relativePath, frontmatter } = pageData
+    const { relativePath } = pageData
     const pathname = relativePath.replace(/(^|\/)index\.md$/, '$1').replace(/\.md$/, '.html')
     const url = `${hostname}/${pathname}`
-    const summary = frontmatter.description || (pathname
-      ? `${pageData.title} — Phleet documentation for running a self-hosted team of AI agents.`
-      : description)
     const head: HeadConfig[] = [
       ['link', { rel: 'canonical', href: url }],
       ['meta', { property: 'og:url', content: url }],
       ['meta', { property: 'og:title', content: title }],
-      ['meta', { property: 'og:description', content: summary }],
+      ['meta', { property: 'og:description', content: description }],
       ['meta', { property: 'og:image', content: image }],
       ['meta', { property: 'og:image:width', content: '1280' }],
       ['meta', { property: 'og:image:height', content: '640' }],
       ['meta', { property: 'og:image:alt', content: 'Phleet — Self-hosted team of AI agents' }],
       ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
       ['meta', { name: 'twitter:title', content: title }],
-      ['meta', { name: 'twitter:description', content: summary }],
+      ['meta', { name: 'twitter:description', content: description }],
       ['meta', { name: 'twitter:image', content: image }],
     ]
     if (!pathname) {
@@ -46,9 +58,11 @@ export default defineConfig({
         '@type': 'SoftwareApplication',
         name: 'Phleet',
         url,
-        description: summary,
+        description,
         image,
-        operatingSystem: 'Linux, macOS, Windows',
+        operatingSystem: 'Linux, macOS',
+        applicationCategory: 'ProductivityApplication',
+        softwareHelp: hostname + '/docs/',
       }).replace(/</g, '\\u003c')])
     }
     return head
@@ -68,7 +82,6 @@ export default defineConfig({
       { text: 'CLI', link: '/docs/cli' },
       { text: 'Providers', link: '/docs/providers/' },
       { text: 'Changelog', link: '/docs/changelog' },
-      { text: 'Releases', link: 'https://github.com/anurmatov/phleet/releases' },
     ],
 
     sidebar: {
@@ -88,6 +101,7 @@ export default defineConfig({
           items: [
             { text: 'Agents, Roles & Contexts', link: '/docs/agents' },
             { text: 'Workflows & Visual Editor', link: '/docs/workflows' },
+            { text: 'Coding Walkthrough', link: '/docs/first-workflow' },
             { text: 'Memory Search', link: '/docs/memory-search' },
             { text: 'Configuration', link: '/docs/configuration' },
             { text: 'Output Styles', link: '/docs/output-styles' },

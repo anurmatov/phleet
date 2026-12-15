@@ -2,6 +2,26 @@
 
 Each agent in Phleet runs as an isolated Docker container supervised by `fleet-orchestrator`. You manage agents from the dashboard, the 3-step Setup Wizard, or by talking to your Co-CTO agent.
 
+## Give an agent a role
+
+A role tells an agent what to do and how to talk to you. For example, a budget helper might stick to the numbers while a quiz host keeps your friends guessing. These are examples of roles you can create.
+
+1. After [setup](setup.md), describe the agent you want to your Co-CTO in Web Chat. You can also create role instructions under **Instructions** and assign them under **Agents → New agent**.
+2. Choose a model and the tools the agent needs. Both examples below can work from the text you send, without repository or bank access.
+3. Launch the agent and try a short conversation. Refine its instructions under **Instructions** and reprovision it when you change its configuration.
+
+### Budget helper
+
+> Create a budget helper called agent1. Compare the spending totals I paste into chat. Show the difference for each category and the overall change. Ask about missing numbers instead of guessing.
+
+Try it with sample figures. “In May I spent $260 on groceries, $90 on dining out and $40 on transit. In June those amounts were $285, $60 and $55. What changed?” Check for a $10 increase overall, even though dining out fell by $30.
+
+### Group chat host
+
+> Create a quiz host called agent2. Be playful and brief. Ask one riddle at a time. Wait for a guess, give a hint when asked and let someone else choose the next topic.
+
+Test it in Web Chat first. To bring the agent into a group, [enable Telegram](setup.md), configure the agent’s bot, and allow the intended group and participants in its Telegram settings. Mention the bot in the group to start a round. Give a group agent only the context and tools you want it to use there.
+
 ## How an agent container works
 
 When an agent is provisioned, `fleet-orchestrator` renders its database-backed configuration into a read-only `appsettings.json`, mounts its workspace and assigned role/project files, and launches the container:

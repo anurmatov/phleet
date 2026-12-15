@@ -1,9 +1,9 @@
 ---
 layout: page
 footer: false
-title: Phleet — Self-hosted team of AI agents
+title: Phleet — Run your own team of AI agents
 titleTemplate: false
-description: A self-hosted team of AI agents you run by talking to one of them. Docker containers, Claude/Codex/Gemini/local models, Temporal workflows, and shared Qdrant memory.
+description: Self-host AI agents for personal budgets, group chats, coding and more. Give each a role, tools and a model. Talk to them in Web Chat or Telegram.
 ---
 
 <HomePage />

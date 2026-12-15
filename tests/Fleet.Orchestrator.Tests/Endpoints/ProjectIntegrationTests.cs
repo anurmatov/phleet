@@ -169,6 +169,9 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
         var result = await start.Content.ReadFromJsonAsync<JsonElement>();
         Assert.StartsWith("https://github.com/organizations/example/settings/apps/new?", result.GetProperty("url").GetString());
         Assert.Equal(Origin + "/github-return.html", result.GetProperty("manifest").GetProperty("redirect_url").GetString());
+        var hook = result.GetProperty("manifest").GetProperty("hook_attributes");
+        Assert.False(hook.GetProperty("active").GetBoolean());
+        Assert.Equal("https://phleet.org", hook.GetProperty("url").GetString());
         var input = new { code = "registration", state = result.GetProperty("state").GetString() };
         Assert.Equal(HttpStatusCode.Forbidden, (await Post(Hub + "/complete", input, await _host.SignInBrowserAsync())).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Post(Hub + "/complete", input, origin: "https://example.invalid")).StatusCode);

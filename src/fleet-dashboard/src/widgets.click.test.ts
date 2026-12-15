@@ -164,3 +164,13 @@ test('the pinned strip shows nothing until a card is pinned, then the pinned one
   assert.deepEqual(elements(tree).filter(e => e.props.card).map(e => e.props.card!.id), ['a', 'b'])
   assert.ok(elements(tree).some(e => e.type === 'a' && (e.props as { href?: string }).href === '#widgets'))
 })
+
+test('an answer that is not a widget list leaves the strip away instead of breaking the page', async () => {
+  const { default: PinnedWidgets } = await load('/src/components/PinnedWidgets.tsx')
+  for (const answer of [[], {}, { widgets: null }, 'nope']) {
+    stubFetch(() => json(answer))
+    const strip = mount(PinnedWidgets)
+    strip.render({}); strip.flush(); await settle()
+    assert.equal(strip.render({}), null, JSON.stringify(answer))
+  }
+})

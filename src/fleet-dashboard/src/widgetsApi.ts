@@ -3,7 +3,9 @@ import { refreshOutcome, type WidgetCard } from './widgets'
 
 // The orchestrator's widget routes (#770, #771), as the dashboard calls them.
 
-export const listWidgets = () => apiGet<{ widgets: WidgetCard[] }>('/api/widgets').then(r => r.widgets)
+/** The cards, or none for any answer that is not a widget list (an orchestrator from before #770, say). */
+export const listWidgets = () =>
+  apiGet<{ widgets?: unknown } | null>('/api/widgets').then(r => (Array.isArray(r?.widgets) ? r.widgets as WidgetCard[] : []))
 
 export const saveWidget = (id: string, body: Record<string, unknown>) =>
   apiSend<WidgetCard>(`/api/widgets/${encodeURIComponent(id)}`, 'PUT', body)

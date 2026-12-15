@@ -8,7 +8,7 @@ Open **Fleet → Containers** in the web dashboard to check services, follow log
 2. Search by container name or image, or select a group. The summary always covers the installation, even when the list is filtered.
 3. Open **Logs** to read the last 200 lines and follow output. Search the text, filter by level, pause or disable auto-scroll. The viewer keeps up to 2,000 recent entries. Reopen it after a restart or disconnection.
 
-The orchestrator filters recognized credentials, sensitive environment values and key material before streaming. Logs may still contain private messages or other application data. Treat them as private. Docker must support reading logs for the container.
+The orchestrator filters recognized credentials, key material and values from sensitive environment variables, including custom Env Refs and secret bindings. Routine status messages, workflow IDs and commit hashes remain searchable. Logs may still contain private messages or other application data. Treat them as private. Docker must support reading logs for the container.
 
 ## Read resource usage
 
@@ -27,6 +27,6 @@ The dashboard, orchestrator, orchestrator database and setup jobs are read only 
 
 ## Which containers appear?
 
-The orchestrator uses its [existing Docker socket](architecture.md#host-access-docker-socket). The browser has no direct Docker access. The inventory checks known Compose service names, project and working directory labels, and excludes one-off containers. For agents, it checks the stored agent record and the workspace and generated configuration mounts under the installation directory.
+The orchestrator uses its [existing Docker socket](architecture.md#host-access-docker-socket). The browser has no direct Docker access. The inventory discovers running and stopped services by Compose project label. It checks the service, working directory and configuration file labels and excludes one-off containers. The service label determines the group and which controls are available, even when Compose generates the container name. For agents, it checks the stored agent record and the workspace and generated configuration mounts under the installation directory.
 
 If a container is missing, check the installation directory, Compose project and provisioned mounts. A matching name alone is insufficient. Actions and logs recheck ownership and use the full container ID. Agent actions go through the existing agent lifecycle checks.

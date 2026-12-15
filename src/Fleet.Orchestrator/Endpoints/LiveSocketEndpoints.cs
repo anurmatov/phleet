@@ -1,4 +1,5 @@
 using Fleet.Orchestrator.Auth;
+using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Services;
 using System.Net.WebSockets;
 
@@ -68,7 +69,8 @@ public static class LiveSocketEndpoints
 
     internal static async Task SendLogsAsync(HttpContext context, ContainerInventory.Target target, DockerService docker)
     {
-        var filter = new ContainerLogFilter(target.Environment);
+        var filter = await ContainerLogFilter.CreateAsync(target.Environment,
+            context.RequestServices.GetService<OrchestratorDbContext>(), context.RequestAborted);
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
 

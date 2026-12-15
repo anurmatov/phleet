@@ -14,6 +14,18 @@ public sealed partial class DockerService
     internal sealed record HealthCheck(string Status);
     internal sealed record Mount(string Type, string Source, string Destination, bool? RW);
 
+    private sealed record ListedContainer(string Id);
+
+    internal async Task<string[]> ListComposeIdsAsync(string project, CancellationToken ct)
+    {
+        var filters = JsonSerializer.Serialize(new { label = new[] { $"com.docker.compose.project={project}" } });
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var list = await _http.GetFromJsonAsync<ListedContainer[]>(
+            $"/{DockerApiVer}/containers/json?all=true&filters={Uri.EscapeDataString(filters)}", timeout.Token);
+        return (list ?? []).Select(item => item.Id).Where(ContainerInventory.ValidId).Distinct().ToArray();
+    }
+
     internal async Task<Inspection?> ReadContainerAsync(string target, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

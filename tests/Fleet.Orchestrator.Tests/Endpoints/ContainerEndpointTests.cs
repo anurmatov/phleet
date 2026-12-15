@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
 using System.Text;
+using System.Text.Json;
 using Fleet.Contracts;
 using Fleet.Orchestrator.Application;
 using Fleet.Orchestrator.Auth;
@@ -35,12 +36,22 @@ public sealed class ContainerEndpointTests
     {
         public ConcurrentQueue<string> Calls { get; } = new();
         public bool WrongDirectory, WrongWorkspace, Replaced, NoStats, AgentRunning, ForeignConfig;
+        public bool GeneratedNames, OneOff, MissingConfig, Stopped;
+        public string ProtectedService = "fleet-orchestrator";
+        public string ServiceLabel = "fleet-memory";
+        public string? ListQuery;
         private int _samples;
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             var path = request.RequestUri!.AbsolutePath;
             Calls.Enqueue(path);
+            if (path == "/v1.41/containers/json")
+            {
+                ListQuery = request.RequestUri.Query;
+                // Even an unexpected match from the daemon must pass inspection.
+                return Json(new[] { Service, Protected, Foreign }.Select(id => new { Id = id }));
+            }
             var id = path.Split('/')[3];
             if (request.Method == HttpMethod.Post)
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
@@ -64,31 +75,32 @@ public sealed class ContainerEndpointTests
                 byte[] frame = [..Frame(1, "hidden-"), ..Frame(2, "info: ready\n"), ..Frame(1, "value\n")];
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(frame) });
             }
-            var (name, actualId) = id switch
+            var (service, actualId) = id switch
             {
                 _ when id == Service || id == "fleet-memory" => ("fleet-memory", Replaced ? Foreign : Service),
                 _ when id == Worker || id == "fleet-agent1" => ("fleet-agent1", Worker),
-                _ when id == Protected || id == "fleet-orchestrator" => ("fleet-orchestrator", Protected),
+                _ when id == Protected || id == "fleet-orchestrator" => (ProtectedService, Protected),
                 _ when id == Foreign || id == "fleet-telegram" => ("fleet-telegram", Foreign),
                 _ => ("", ""),
             };
-            if (name.Length == 0) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            if (service.Length == 0) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
             var agent = actualId == Worker;
+            var name = !agent && GeneratedNames ? $"fleet-{service}-1" : service;
             return Json(new
             {
                 Id = actualId, Name = "/" + name, RestartCount = 3,
-                State = new { Status = agent && !AgentRunning ? "exited" : "running", Health = new { Status = "healthy" }, StartedAt = "2026-01-01T00:00:00Z" },
+                State = new { Status = (agent && !AgentRunning) || (actualId == Service && Stopped) ? "exited" : "running", Health = new { Status = "healthy" }, StartedAt = "2026-01-01T00:00:00Z" },
                 Config = new
                 {
                     Image = "example:1",
-                    Env = new[] { "EXAMPLE_SECRET=hidden-value" },
+                    Env = new[] { "EXAMPLE_SECRET=hidden-value", "RabbitMq__Host=rabbitmq", "CUSTOM_REF=private-example" },
                     Labels = agent ? null : new Dictionary<string, string>
                     {
                         ["com.docker.compose.project"] = actualId == Foreign ? "other" : "fleet",
                         ["com.docker.compose.project.working_dir"] = WrongDirectory ? "/elsewhere" : "/state",
-                        ["com.docker.compose.project.config_files"] = ForeignConfig ? "/elsewhere/compose.yml" : "/state/docker-compose.yml",
-                        ["com.docker.compose.service"] = name,
-                        ["com.docker.compose.oneoff"] = "False",
+                        ["com.docker.compose.project.config_files"] = MissingConfig ? "" : ForeignConfig ? "/elsewhere/compose.yml" : "/state/docker-compose.yml",
+                        ["com.docker.compose.service"] = actualId == Service ? ServiceLabel : service,
+                        ["com.docker.compose.oneoff"] = OneOff ? "True" : "False",
                     },
                 },
                 Mounts = new[]
@@ -183,6 +195,56 @@ public sealed class ContainerEndpointTests
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await host.SendAsync(HttpMethod.Get, Path, cookie: cookie)).StatusCode);
     }
 
+    [Theory]
+    [InlineData("fleet-dashboard")]
+    [InlineData("fleet-orchestrator")]
+    [InlineData("fleet-mysql")]
+    public async Task GeneratedNamesUseServiceLabelsForDiscoveryAndProtection(string protectedService)
+    {
+        var engine = new Engine { GeneratedNames = true, ProtectedService = protectedService, Stopped = true };
+        await using var host = await Host(engine);
+        var cookie = await host.SignInBrowserAsync();
+        var response = await host.SendAsync(HttpMethod.Get, Path, cookie: cookie);
+        response.EnsureSuccessStatusCode();
+        var rows = (await response.Content.ReadFromJsonAsync<FleetContainer[]>())!;
+        Assert.Equal(2, rows.Length);
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(engine.ListQuery);
+        Assert.Equal("true", query["all"].ToString());
+        using var filters = JsonDocument.Parse(query["filters"].ToString());
+        Assert.Equal("com.docker.compose.project=fleet", filters.RootElement.GetProperty("label")[0].GetString());
+        var row = rows.Single(r => r.Name == "fleet-fleet-memory-1");
+        Assert.Equal("Core", row.Group);
+        Assert.Equal(["start"], row.Actions);
+        Assert.Empty(rows.Single(r => r.Name == $"fleet-{protectedService}-1").Actions);
+        Assert.Equal(HttpStatusCode.Conflict, (await host.SendAsync(HttpMethod.Post, $"{Path}/{Protected}/restart",
+            cookie: cookie, requestHeader: true)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await host.SendAsync(HttpMethod.Post, $"{Path}/{Service}/start",
+            cookie: cookie, requestHeader: true)).StatusCode);
+        Assert.Contains($"/v1.41/containers/{Service}/start", engine.Calls);
+        Assert.DoesNotContain(engine.Calls, c => c.Contains("/containers/fleet-"));
+    }
+
+    [Fact]
+    public async Task UnverifiedComposeLabelsNeverGrantActions()
+    {
+        var engine = new Engine { ServiceLabel = "unknown" };
+        await using var host = await Host(engine);
+        var cookie = await host.SignInBrowserAsync();
+        async Task Refused() => Assert.Equal(HttpStatusCode.NotFound,
+            (await host.SendAsync(HttpMethod.Post, $"{Path}/{Service}/restart", cookie: cookie, requestHeader: true)).StatusCode);
+        await Refused();
+        engine.ServiceLabel = "fleet-memory";
+        engine.OneOff = true;
+        await Refused();
+        engine.OneOff = false;
+        engine.MissingConfig = true;
+        await Refused();
+        engine.MissingConfig = false;
+        engine.WrongDirectory = true;
+        await Refused();
+        Assert.All(engine.Calls, c => Assert.EndsWith("/json", c));
+    }
+
     [Fact]
     public async Task ActionsAreStateCheckedAndPinnedToTheVerifiedId()
     {
@@ -251,10 +313,45 @@ public sealed class ContainerEndpointTests
     }
 
     [Fact]
+    public void RoutineDiagnosticsRemainReadable()
+    {
+        var filter = new ContainerLogFilter(["ASPNETCORE_ENVIRONMENT=Production", "RabbitMq__Host=rabbitmq",
+            "ASPNETCORE_URLS=http://+:3600", "WORKDIR=/workspace/project", "EXAMPLE_PASSWORD=1234"]);
+        foreach (var line in new[]
+        {
+            "Hosting environment: Production", "Connected to rabbitmq", "Listening on http://+:3600",
+            "Working in /workspace/project", "Token refresh completed", "Password rotation completed",
+            "Secret store ready", "Signature verification failed", "Processing index-update: 4 files",
+            "Task 12345678-1234-4321-a123-0123456789ab finished", "Commit " + new string('a', 40),
+            "Container " + new string('b', 64), "Started ReallyLongDescriptiveWorkflowNameForReview",
+        })
+            Assert.Equal(line, filter.Filter(line));
+    }
+
+    [Fact]
+    public async Task CustomRefsAndBindingsAreSensitiveEvenWithoutStandardKeyNames()
+    {
+        await using var host = await Host(new Engine());
+        await host.SeedAgentAsync("agent1", false);
+        using var scope = host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        db.AgentEnvRefs.Add(new AgentEnvRef { Agent = await db.Agents.SingleAsync(), EnvKeyName = "CUSTOM_REF" });
+        db.SecretBindings.Add(new SecretBinding { EnvKeyName = "BOUND_REF", Hosts = "example.invalid" });
+        await db.SaveChangesAsync();
+        var filter = await ContainerLogFilter.CreateAsync(["CUSTOM_REF=private-example", "BOUND_REF=short", "MODE=Production"],
+            db, CancellationToken.None);
+        Assert.Equal("[sensitive log entry hidden]", filter.Filter("found private-example"));
+        Assert.Equal("[sensitive log entry hidden]", filter.Filter("found short"));
+        Assert.Equal("Production", filter.Filter("Production"));
+    }
+
+    [Fact]
     public void LogFilterSuppressesSensitiveValuesAndMultilineKeys()
     {
-        var filter = new ContainerLogFilter(["EXAMPLE_SECRET=hidden-value"]);
+        var filter = new ContainerLogFilter(["EXAMPLE_SECRET=hidden-value", "EXAMPLE_PASSWORD=1234"]);
         foreach (var text in new[] { "some hidden-value", "Authorization: Bearer example", "X-Example: value",
+            "found 1234", "Bearer example", "api_key=example", "AuthToken: example", "https://user:pass@example.invalid",
+            "fa1.example", "cj1.example", "https://example.invalid/bot12345:example-value/get",
             "fleet_placeholder_example", "password=example", "-----BEGIN PRIVATE KEY-----", "key data", "-----END PRIVATE KEY-----" })
             Assert.Equal("[sensitive log entry hidden]", filter.Filter(text));
         Assert.Equal("info: ready", filter.Filter("info: ready"));

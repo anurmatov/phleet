@@ -28,7 +28,10 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
     internal sealed record Target(FleetContainer Row, string? Agent, [property: JsonIgnore] string[] Environment);
     private readonly ProvisioningOptions _options = ProvisioningOptions.From(configuration);
 
-    internal static bool ValidId(string id) => id.Length == 64 && !id.AsSpan().ContainsAnyExcept("0123456789abcdef");
+    private string Project => string.IsNullOrWhiteSpace(configuration["COMPOSE_PROJECT_NAME"])
+        ? _options.ComposeProject : configuration["COMPOSE_PROJECT_NAME"]!;
+
+    internal static bool ValidId(string? id) => id is { Length: 64 } && !id.AsSpan().ContainsAnyExcept("0123456789abcdef");
 
     private async Task<Dictionary<string, string>> AgentsAsync(CancellationToken ct)
     {
@@ -44,12 +47,18 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
     internal async Task<FleetContainer[]> ListAsync(CancellationToken ct)
     {
         var agents = await AgentsAsync(ct);
+        if (string.IsNullOrWhiteSpace(Project)) return [];
+        var composeIds = await docker.ListComposeIdsAsync(Project, ct);
+        var candidates = composeIds.Select(id => (Key: id, Compose: true))
+            .Concat(agents.Keys.Select(name => (Key: name, Compose: false)));
         var rows = new ConcurrentBag<FleetContainer>();
-        await Parallel.ForEachAsync(Groups.Keys.Union(agents.Keys),
-            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (name, token) =>
+        await Parallel.ForEachAsync(candidates,
+            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct }, async (candidate, token) =>
             {
-                var info = await docker.ReadContainerAsync(name, token);
-                if (info?.Name == "/" + name && Verify(info, agents) is { } target)
+                var info = await docker.ReadContainerAsync(candidate.Key, token);
+                if (info is null || (candidate.Compose ? info.Id != candidate.Key : info.Name != "/" + candidate.Key))
+                    return;
+                if (Verify(info, agents) is { } target && candidate.Compose == (target.Agent is null))
                     rows.Add(await docker.WithStatsAsync(target.Row, samples, token));
             });
         return rows.OrderBy(row => row.Name, StringComparer.Ordinal).ToArray();
@@ -82,26 +91,26 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
         var name = info.Name[1..];
         var labels = info.Config.Labels;
         string? agent = null;
-        if (Groups.TryGetValue(name, out var group))
+        string group;
+        const string prefix = "com.docker.compose.";
+        var service = labels?.GetValueOrDefault(prefix + "service");
+        if (labels is not null && labels.Keys.Any(key => key.StartsWith(prefix, StringComparison.Ordinal)))
         {
-            const string prefix = "com.docker.compose.";
-            var project = configuration["COMPOSE_PROJECT_NAME"];
-            if (string.IsNullOrWhiteSpace(project)) project = _options.ComposeProject;
+            // Inspect is authoritative even after a project-filtered list. Actions and log
+            // streams reach this same check directly by ID, without going through ListAsync.
             var directory = Path.TrimEndingDirectorySeparator(root);
-            if (labels is null || string.IsNullOrWhiteSpace(project) ||
-                labels.GetValueOrDefault(prefix + "project") != project ||
-                labels.GetValueOrDefault(prefix + "service") != name ||
+            if (string.IsNullOrWhiteSpace(Project) || labels.GetValueOrDefault(prefix + "project") != Project ||
+                service is null || !Groups.TryGetValue(service, out var category) ||
                 labels.GetValueOrDefault(prefix + "project.working_dir") != directory ||
-                !string.Equals(labels.GetValueOrDefault(prefix + "oneoff"), "false", StringComparison.OrdinalIgnoreCase))
-                return null;
-            if (labels.TryGetValue(prefix + "project.config_files", out var files) &&
+                !string.Equals(labels.GetValueOrDefault(prefix + "oneoff"), "false", StringComparison.OrdinalIgnoreCase) ||
+                !labels.TryGetValue(prefix + "project.config_files", out var files) || string.IsNullOrWhiteSpace(files) ||
                 files.Split(',', StringSplitOptions.TrimEntries).Any(file => Path.GetDirectoryName(file) != directory))
                 return null;
+            group = category;
         }
         else
         {
-            if (labels?.ContainsKey("com.docker.compose.project") == true ||
-                !agents.TryGetValue(name, out agent) || info.Mounts is null) return null;
+            if (!agents.TryGetValue(name, out agent) || info.Mounts is null) return null;
             var workspace = Path.Combine(root, "workspaces", name);
             var settings = Path.Combine(workspace, ".generated", "appsettings.json");
             if (info.Mounts.Where(m => m.Destination == "/workspace").ToArray() is not [{ Type: "bind" } work] ||
@@ -113,7 +122,7 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
         }
 
         var state = info.State.Status;
-        var readOnly = group == "Setup" || name is "fleet-dashboard" or "fleet-orchestrator" or "fleet-mysql";
+        var readOnly = group == "Setup" || service is "fleet-dashboard" or "fleet-orchestrator" or "fleet-mysql";
         string[] actions = readOnly ? [] : state switch
         {
             "running" => ["restart", "stop"],

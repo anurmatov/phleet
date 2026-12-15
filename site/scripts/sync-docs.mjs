@@ -35,6 +35,8 @@ function splitAnchor(target) {
  * and excluded repo paths (e.g. `docs/evidence/...`) resolve cleanly on GitHub.
  */
 export function rewriteLinkTarget(rawTarget, sourceRelPath, publishedRepoPaths, repoRoot = REPO_ROOT) {
+  // Keep links to homepage sections on the same host in previews and on mirrors.
+  if (rawTarget?.startsWith('https://phleet.org/#')) return rawTarget.slice('https://phleet.org'.length)
   if (!rawTarget || /^(?:https?:|mailto:|tel:|#|\/)/i.test(rawTarget)) {
     return rawTarget
   }

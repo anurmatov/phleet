@@ -1,10 +1,17 @@
-# Documentation
+# Phleet documentation
 
-Everything in `/docs` is built directly from `docs/` and `CHANGELOG.md` in [anurmatov/phleet](https://github.com/anurmatov/phleet) — every page links back to its source file on GitHub. Machine-readable index: [`/llms.txt`](/llms.txt).
+Phleet runs a team of AI agents in Docker. Give each one a role and a model. Chat with an agent directly, bring one into a Telegram group or have several work together.
 
 ## Start here
 
-- [**Setup & Installation**](/docs/setup) — Install `phleet`, initialize `~/.phleet/`, auto-open the signed-in 3-step Setup Wizard, and manage optional profiles.
+1. [**Choose a provider**](/docs/providers/) — Sign in with an existing subscription or connect [a local model](/docs/providers/local-models).
+2. [**Install Phleet**](/docs/setup) — Launch the stack and send your first message. GitHub and Telegram are optional for chat.
+3. [**Give an agent a role**](/docs/agents#give-an-agent-a-role) — Try a budget helper or a quiz host, then write instructions for your own agent.
+
+[Try the interactive examples](/#demo) before installing. For a coding workflow, [follow a pull request](/docs/first-workflow) or [watch the demo](https://youtu.be/DIx7Y3GfmGc).
+
+## Running Phleet
+
 - [**CLI Reference (`phleet`)**](/docs/cli) — Full command, flag, profile, and state-directory reference for `init`, `open`, `auth`, `up`, `down`, `status`, `doctor`, `enable`/`disable`, and `upgrade`.
 - [**Architecture**](/docs/architecture) — Core services, isolated internal networks, RabbitMQ dispatch, Temporal orchestration, and consensus review.
 - [**Platform Support**](/docs/platform-support) — Supported host OSes, container architectures, and AI providers.
@@ -31,3 +38,5 @@ Everything in `/docs` is built directly from `docs/` and `CHANGELOG.md` in [anur
 
 - [**Sign-in**](/docs/sign-in), [**Agent Identity**](/docs/agent-identity), [**Secret Placeholders**](/docs/secret-placeholders), and [**Datastore Client Auth**](/docs/datastore-client-auth).
 - [**Upgrading**](/docs/upgrading/), [**Troubleshooting**](/docs/troubleshooting), [**Releases**](/docs/releases), and [**Changelog**](/docs/changelog).
+
+These docs come from [the Phleet repository](https://github.com/anurmatov/phleet). A [machine-readable index](/llms.txt) is also available.

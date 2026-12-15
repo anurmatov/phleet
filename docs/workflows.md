@@ -2,6 +2,8 @@
 
 Phleet runs durable multi-agent workflows on **Temporal** via `fleet-temporal-bridge`. Workflows survive container restarts, track parent-child execution trees, coordinate parallel consensus reviews, and pause cleanly at human approval gates.
 
+[Walk through a first pull request](first-workflow.md) to see where to review a design, request a change and approve a commit.
+
 ## Universal Workflow Engine (UWE)
 
 Most workflows in Phleet are versioned JSON definitions stored in MySQL rather than compiled C# code — so you can edit or author workflows live in the dashboard's **Visual Workflow Editor** (with visual graph, raw JSON, and split views) with no redeploy.

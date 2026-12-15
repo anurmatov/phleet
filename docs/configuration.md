@@ -130,7 +130,29 @@ waiting, a workflow failed or an agent went down. Off by default; it needs an Ap
 
 ## Usage feed (optional)
 
-Off by default (`USAGE_ENABLED=false` → orchestrator `Usage__Enabled`, `Usage__ReceiverUrl`, `Usage__AuthToken`). Each executor opens a `UsageTurn` before provider input and completes it at that turn's terminal result through `UsageReporter`, publishing `Fleet.Contracts.AgentTurnUsage` rows to `usage.{shortName}` (queue 128, 60 s expiry, 2 s deadline). The orchestrator's `UsageRelay` (queue 512) POSTs exact frozen bytes to the receiver with a 5 s deadline, and `GET /api/usage` (`UsageReader`) passes receiver JSON through unchanged (`503 usage_disabled` / `usage_not_configured` / `usage_unavailable`). Wire sample: `tests/fixtures/wire/orchestrator.usage.json`.
+The optional **Usage** page shows provider-reported token counts and cost estimates by agent, model and hour. Each agent sends metadata for completed turns. The orchestrator forwards the rows to an external receiver and reads back a summary covering up to 168 hours, grouped by UTC hour and limited to the top 20 groups.
+
+The receiver must support `POST /api/usage` with a `{"rows":[row]}` body and `GET /api/usage?from=&to=&metric=`.
+
+| `.env` key | Default | Orchestrator setting |
+|---|---|---|
+| `USAGE_ENABLED` | `false` | `Usage__Enabled` |
+| `USAGE_RECEIVER_URL` | empty | `Usage__ReceiverUrl` (origin only, e.g. `http://usage-receiver:3900`) |
+| `USAGE_AUTH_TOKEN` | empty | `Usage__AuthToken` (receiver bearer token) |
+
+**Enable the feed** by setting all three values, recreating the orchestrator and reprovisioning the agents. Agents receive only `Usage__Enabled=true`. If the URL is invalid or the token is missing, the feed stays off, the orchestrator logs `usage_misconfigured` once and the page reports that the feed is unconfigured.
+
+**Read the estimates** as a record of reported turns. A missing value means the provider omitted it. A zero means the provider reported zero. A full queue, stopped broker or receiver error can drop rows. The page labels partial totals with their coverage and fetches data on load, filter changes and Refresh.
+
+Claude and Codex report session totals. Each row carries the difference for this turn and the provider totals (`cum_*`). If no earlier turn is comparable, `delta_reset` excludes the row from every sum. This happens on the first turn, a session, process or model change, or a decrease in a counter.
+
+**Rotate the token** on the receiver and in `USAGE_AUTH_TOKEN` together, then recreate the orchestrator. Until the values match, the feed drops rows and the page reports `usage_unavailable`. The Credentials page masks the token. Never print it.
+
+**Disable the feed** by setting `USAGE_ENABLED=false`, recreating the orchestrator and reprovisioning the agents. The receiver, schema and stored rows remain intact.
+
+### Delivery details
+
+Each executor opens a `UsageTurn` before provider input and completes it at that turn's terminal result through `UsageReporter`, publishing `Fleet.Contracts.AgentTurnUsage` rows to `usage.{shortName}` (queue 128, 60 s expiry, 2 s deadline). The orchestrator's `UsageRelay` (queue 512) POSTs exact frozen bytes to the receiver with a 5 s deadline, and `GET /api/usage` (`UsageReader`) passes receiver JSON through unchanged (`503 usage_disabled` / `usage_not_configured` / `usage_unavailable`). Wire sample: `tests/fixtures/wire/orchestrator.usage.json`.
 
 **MUST NOT:** put message text, tool arguments, or output in a row; send receiver bearer/URL to an agent (only `Usage__Enabled=true` when ready); re-serialize a frozen row; retry/spool/invent rows for non-terminal turns; render null as `0`; sum `cum_*` columns.
 

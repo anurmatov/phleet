@@ -18,6 +18,14 @@ The shared `fleet-telegram` `send_message` tool accepts optional `file_url` and 
 - Authorization uses the standard `fleet-telegram` `AgentToolAuthorization` grants.
 - The legacy agent-local `send_media` tool (`127.0.0.1:8092`) is retired. `local-media` stays a reserved MCP server name: `prepare config` (Codex, Gemini) and `ClaudeExecutor` drop it in any case, and stale `mcp__local-media__send_media` grants do nothing.
 
+For example, an agent with the `mcp__fleet-telegram__send_message` grant can upload a chart using `mc cp /path/to/chart.png fleet/telegram-media/agent1/chart.png`. Pass the resulting key to `send_message` with the destination chat ID.
+
+```json
+{"chat_id":"<chat-id>","file_url":"telegram-media/agent1/chart.png","text":"Latest metrics"}
+```
+
+In `auto` mode, `.png`, `.jpg`, `.jpeg` and `.webp` files up to 10 MiB go as photos. Other files go as documents.
+
 ## Reply metadata
 
 - Task prompts carry `[telegram_message_id: M]` for the current message and `[reply_to_message_id: R]` only for a local Telegram reply (including `/new`, voice, media groups, queue parts, and continuations).

@@ -55,7 +55,7 @@ public sealed class IntegrationRequests(IConfiguration configuration, TimeProvid
                 name = $"Phleet-{Guid.NewGuid().ToString("N")[..10]}",
                 url = "https://phleet.org", @public = false,
                 redirect_url = origin + "/github-return.html",
-                hook_attributes = new { active = false },
+                hook_attributes = new { url = "https://phleet.org", active = false },
                 default_permissions = GitHubRoutes.RepositoryPermissions,
             },
         };

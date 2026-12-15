@@ -31,6 +31,27 @@ public sealed class WorkflowEventValueEndpointsTests
     private const string Sentinel = "synthetic-payload-must-not-appear-in-errors";
     
     [Theory]
+    [InlineData(null, null)]
+    [InlineData(0, null)]
+    [InlineData(120, 120)]
+    public async Task HistoryStartEventShowsOnlyPositiveBackoff(int? backoff, int? expected)
+    {
+        var started = Started(1, P("json/plain", """{"TargetAgent":"agent1"}"""));
+        if (backoff is { } seconds)
+            started.WorkflowExecutionStartedEventAttributes.FirstWorkflowTaskBackoff = new() { Seconds = seconds };
+        await using var host = await Host.Start([started]);
+
+        using var response = await host.Client.GetAsync("/api/workflows/alpha/history/wf?runId=run-one");
+        response.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var workflowStarted = doc.RootElement[0];
+        Assert.Equal("WorkflowStarted", workflowStarted.GetProperty("eventType").GetString());
+        Assert.Equal("""{"TargetAgent":"agent1"}""", workflowStarted.GetProperty("inputSummary").GetString());
+        if (expected is null) Assert.False(workflowStarted.TryGetProperty("startDelaySeconds", out _));
+        else Assert.Equal(expected.Value, workflowStarted.GetProperty("startDelaySeconds").GetInt32());
+    }
+
+    [Theory]
     [InlineData("json/plain")]
     [InlineData("json/protobuf")]
     [InlineData("text/plain")]

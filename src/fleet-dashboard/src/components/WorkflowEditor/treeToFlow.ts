@@ -9,6 +9,7 @@ import {
   type StepPath,
   type ValidationError,
 } from './editorTypes.ts'
+import { previewRunStep, type RunInput } from './runInspection.ts'
 import type { ExecutionOverlayResult, NodeExecutionInfo } from './executionOverlay.ts'
 import {
   ancestorIdsForPath,
@@ -61,6 +62,7 @@ export interface StepFlowNodeData extends Record<string, unknown> {
   path: StepPath
   direction: FlowDirection
   selected: boolean
+  previewSummary?: string
   collapsible: boolean
   collapsed: boolean
   childCount: number
@@ -81,6 +83,7 @@ export interface GroupFrameNodeData extends Record<string, unknown> {
   path: StepPath
   direction: FlowDirection
   selected: boolean
+  previewSummary?: string
   childCount: number
   errors: ValidationError[]
   hasBlockingError: boolean
@@ -95,6 +98,8 @@ export interface GroupFrameNodeData extends Record<string, unknown> {
 export interface TerminalNodeData extends Record<string, unknown> {
   kind: 'terminal'
   terminalKind: 'start' | 'done'
+  inspectable?: boolean
+  selected?: boolean
   label: string
   direction: FlowDirection
   execution?: NodeExecutionInfo
@@ -145,6 +150,9 @@ export interface TreeToFlowOptions {
   searchQuery?: string
   readonly?: boolean
   execution?: ExecutionOverlayResult | null
+  inspectStart?: boolean
+  startSelected?: boolean
+  runInputs?: RunInput | null
 }
 
 export interface TreeToFlowResult {
@@ -295,6 +303,9 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
     searchQuery = '',
     readonly = false,
     execution = null,
+    inspectStart = false,
+    startSelected = false,
+    runInputs = null,
   } = opts
 
   const isLR = direction === 'LR'
@@ -386,7 +397,9 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         step,
         path,
         direction,
-        selected: pathsEqual(path, selectedPath),
+        selected: !startSelected && pathsEqual(path, selectedPath),
+        previewSummary: readonly && runInputs && (execution?.byNodeId.get(id)?.status ?? 'pending') === 'pending'
+          ? getStepSummary(previewRunStep(step, runInputs)) : undefined,
         collapsible,
         collapsed,
         childCount: Math.max(0, countSteps(step) - 1),
@@ -454,7 +467,9 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         step,
         path,
         direction,
-        selected: pathsEqual(path, selectedPath),
+        selected: !startSelected && pathsEqual(path, selectedPath),
+        previewSummary: readonly && runInputs && (execution?.byNodeId.get(id)?.status ?? 'pending') === 'pending'
+          ? getStepSummary(previewRunStep(step, runInputs)) : undefined,
         childCount: Math.max(0, countSteps(step) - 1),
         errors: nodeErrors,
         hasBlockingError: nodeErrors.some(e => e.blocking),
@@ -1112,6 +1127,8 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
       kind: 'terminal',
       terminalKind: 'start',
       label: 'Start',
+      inspectable: readonly && inspectStart,
+      selected: readonly && inspectStart && startSelected,
       direction,
       execution: execution?.byNodeId.get('__start__'),
     },

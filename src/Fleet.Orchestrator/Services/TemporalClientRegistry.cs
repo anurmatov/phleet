@@ -455,7 +455,8 @@ public sealed class TemporalClientRegistry(
                         InputSummary: DecodePayloads(attrs?.Input?.Payloads_),
                         OutputSummary: null,
                         SignalName: null,
-                        FailureMessage: null));
+                        FailureMessage: null,
+                        StartDelaySeconds: StartDelaySeconds(attrs?.FirstWorkflowTaskBackoff)));
                     break;
                 }
                 case Temporalio.Api.Enums.V1.EventType.WorkflowExecutionCompleted:
@@ -749,6 +750,11 @@ public sealed class TemporalClientRegistry(
         string.IsNullOrEmpty(activityType)
         || (activityType == "CheckAndRefresh" && field is "output" or "failure")
         || (activityType is "Broadcast" or "BroadcastVersioned" && field == "input");
+
+    internal static int? StartDelaySeconds(Google.Protobuf.WellKnownTypes.Duration? backoff) =>
+        backoff is { Seconds: >= 0 } && (backoff.Seconds > 0 || backoff.Nanos > 0)
+            ? (int)Math.Min(int.MaxValue, Math.Ceiling(backoff.Seconds + backoff.Nanos / 1e9))
+            : null;
 
     /// Decodes all payloads in a list, joins with newline. Returns null if empty.
     private static string? DecodePayloads(Google.Protobuf.Collections.RepeatedField<Temporalio.Api.Common.V1.Payload>? payloads)

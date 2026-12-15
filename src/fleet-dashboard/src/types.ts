@@ -100,6 +100,7 @@ export interface WorkflowEvent {
    * the current orchestrator; when present it is the exact link the execution graph uses.
    */
   scheduledEventId?: number | null
+  startDelaySeconds?: number | null
 }
 
 export interface SignalButton {

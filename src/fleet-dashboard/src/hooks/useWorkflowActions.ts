@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import type { SignalButton, SignalDef, SignalModalState, WfActionState, WorkflowEvent, WorkflowSummary } from '../types'
 import type { KeyedTimers } from '../reconnect'
 import { apiFetch, apiGet, apiSend, errorMessage } from '../utils'
@@ -80,6 +80,7 @@ export function useWorkflowActions(timers: KeyedTimers, signalRegistry: Record<s
   const [signalModal, setSignalModal] = useState<SignalModalState | null>(null)
   const [menuOpen, setMenuOpen] = useState<Record<string, boolean>>({})
   const [selectedWf, setSelectedWf] = useState<WorkflowSummary | null>(null)
+  const historyRequest = useRef(0)
   const [history, setHistory] = useState<WorkflowEvent[]>([])
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyError, setHistoryError] = useState<string | null>(null)
@@ -165,20 +166,23 @@ export function useWorkflowActions(timers: KeyedTimers, signalRegistry: Record<s
   }
 
   async function openDetail(wf: WorkflowSummary) {
+    const request = ++historyRequest.current
     setSelectedWf(wf)
     setHistory([])
     setHistoryError(null)
     setExpandedEvents(new Set())
     setHistoryLoading(true)
     try {
-      const events = await apiGet<WorkflowEvent[]>(`/api/workflows/${encodeURIComponent(wf.namespace)}/history/${encodeURIComponent(wf.workflowId)}`)
+      const runQuery = wf.runId ? `?runId=${encodeURIComponent(wf.runId)}` : ''
+      const events = await apiGet<WorkflowEvent[]>(`/api/workflows/${encodeURIComponent(wf.namespace)}/history/${encodeURIComponent(wf.workflowId)}${runQuery}`)
+      if (request !== historyRequest.current) return
       const sorted = [...events].reverse()
       setHistory(sorted)
       if (sorted.length > 0) setExpandedEvents(new Set([sorted[0].eventId]))
     } catch (e: unknown) {
-      setHistoryError(errorMessage(e))
+      if (request === historyRequest.current) setHistoryError(errorMessage(e))
     } finally {
-      setHistoryLoading(false)
+      if (request === historyRequest.current) setHistoryLoading(false)
     }
   }
 
@@ -198,6 +202,6 @@ export function useWorkflowActions(timers: KeyedTimers, signalRegistry: Record<s
     signalModal, setSignalModal,
     menuOpen, toggleMenu,
     selectedWf, history, historyLoading, historyError, expandedEvents,
-    openDetail, refreshDetail: () => { if (selectedWf) void openDetail(selectedWf) }, closeDetail: () => setSelectedWf(null), toggleEvent,
+    openDetail, refreshDetail: () => { if (selectedWf) void openDetail(selectedWf) }, closeDetail: () => { historyRequest.current++; setSelectedWf(null) }, toggleEvent,
   }
 }

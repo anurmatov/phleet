@@ -1,0 +1,48 @@
+import type { WorkflowEvent } from '../../types.ts'
+import type { AnyStep, StepPath } from './editorTypes.ts'
+
+export type RunInput = Record<string, unknown>
+export type RunSelection = StepPath | 'start'
+
+export function runSelection(selected: RunSelection | null, focusPath: StepPath | null | undefined): RunSelection {
+  return selected ?? focusPath ?? 'start'
+}
+
+export function readWorkflowStart(history: readonly WorkflowEvent[], fallbackStart: string) {
+  const event = history.find(e => e.eventType === 'WorkflowStarted')
+  const raw = event?.inputSummary ?? null
+  let inputs: RunInput | null = null
+  if (raw) {
+    try {
+      const value: unknown = JSON.parse(raw)
+      if (value && typeof value === 'object' && !Array.isArray(value)) inputs = value as RunInput
+    } catch {
+      // A bounded summary can be truncated or hold more than one argument. Show it as text.
+    }
+  }
+  const startedAt = event?.timestamp ?? fallbackStart
+  const delay = event?.startDelaySeconds
+  const delaySeconds = typeof delay === 'number' && Number.isSafeInteger(delay) && delay > 0 ? delay : null
+  const fire = new Date(Date.parse(startedAt) + (delaySeconds ?? 0) * 1000)
+  return { inputs, raw, startedAt, delaySeconds, scheduledAt: delaySeconds && Number.isFinite(fire.getTime()) ? fire : null }
+}
+
+export function inputText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? ''
+}
+
+export function previewRunInput(template: string, inputs: RunInput | null): string {
+  if (!inputs) return template
+  return template.replace(/\{\{\s*input\.([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g, (token, key: string) =>
+    Object.prototype.hasOwnProperty.call(inputs, key) ? inputText(inputs[key]) : token)
+}
+
+export function previewRunStep(step: AnyStep, inputs: RunInput | null): AnyStep {
+  if (!inputs) return step
+  const preview = { ...step }
+  for (const key of ['target', 'instruction', 'signalName', 'phase', 'workflowType', 'on', 'forEach', 'url', 'message'] as const) {
+    const value = step[key]
+    if (typeof value === 'string') preview[key] = previewRunInput(value, inputs)
+  }
+  return preview
+}

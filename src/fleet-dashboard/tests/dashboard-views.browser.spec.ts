@@ -689,6 +689,29 @@ test('workflows: clicking a type opens its history, and completed runs list on d
   await expect(page.locator('.wf-row-muted')).toContainText('BuildWorkflow')
 })
 
+test('workflows: clicking Start after a step reopens Run info', async ({ page }) => {
+  await open(page, 'workflows')
+  await page.route('**/api/workflow-definitions/BuildWorkflow', route => route.fulfill({
+    json: { definition: JSON.stringify({ type: 'sequence', steps: [{ type: 'sleep', name: 'Pause', seconds: 60 }] }) },
+  }))
+  await page.route('**/api/workflows/fleet/history/wf-build-2?*', route => route.fulfill({
+    json: [{ eventId: 1, eventType: 'WorkflowStarted', timestamp: '2026-12-14T10:00:00Z', inputSummary: '{"IssueNumber":7}' }],
+  }))
+
+  await wfRow(page, 'BuildWorkflow').locator('.wf-type').click()
+  const dialog = page.getByRole('dialog', { name: 'Workflow history' })
+  const start = dialog.getByRole('button', { name: 'Start', exact: true })
+  const runInfo = dialog.getByRole('complementary', { name: 'Run info' })
+  await expect(runInfo).toContainText('IssueNumber')
+  await dialog.locator('[data-step-name="Pause"]').click()
+  await expect(dialog.getByRole('complementary', { name: 'Step inspection' })).toContainText('Pause')
+  await expect(runInfo).toHaveCount(0)
+  await expect(start).toHaveAttribute('aria-pressed', 'false')
+  await start.click()
+  await expect(runInfo).toContainText('IssueNumber')
+  await expect(start).toHaveAttribute('aria-pressed', 'true')
+})
+
 test('agents view: its workflow rows confirm on the second click', async ({ page }) => {
   const fleet = await open(page, 'agents')
   const review = wfRow(page, 'ReviewWorkflow')

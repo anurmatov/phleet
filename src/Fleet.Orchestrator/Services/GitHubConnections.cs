@@ -6,11 +6,12 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Fleet.Orchestrator.Application;
+using Fleet.Shared;
 
 namespace Fleet.Orchestrator.Services;
 
 /// <summary>GitHub.com app credentials never appear in discovery results or agent tool responses.</summary>
-public sealed class GitHubConnections(IConfiguration config, IHttpClientFactory factory)
+public sealed class GitHubConnections(IConfiguration config, IHttpClientFactory factory, SecretProxyStateWriter? state = null)
 {
     internal const string Client = "github-connections";
     private const string Prefix = "APP_";
@@ -18,10 +19,10 @@ public sealed class GitHubConnections(IConfiguration config, IHttpClientFactory 
     internal long Revision(long id) => _revisions.GetValueOrDefault(id);
 
     private readonly string _env = EnvFile.PathFrom(config);
-    private string Keys => Path.Combine(Path.GetDirectoryName(_env)!, "github-apps.env");
+    private static string KeyFile(string env) => Path.Combine(Path.GetDirectoryName(env)!, "github-apps.env");
+    private string Keys => KeyFile(_env);
     private static readonly Regex Slug = new(@"\A[a-zA-Z0-9_-]{1,100}\z");
-    internal static bool FullName(string name) =>
-        Regex.IsMatch(name, @"\A[a-zA-Z0-9-]{1,100}/[a-zA-Z0-9_.-]{1,100}\z") && !name.EndsWith("/.") && !name.EndsWith("/..");
+    internal static bool FullName(string name) => GitHubRoutes.IsRepository(name);
 
     internal static void AddTo(IServiceCollection services)
     {
@@ -41,25 +42,27 @@ public sealed class GitHubConnections(IConfiguration config, IHttpClientFactory 
         }).RemoveAllLoggers();
     }
 
-    private sealed class Key(long id, string value, bool primary)
+    private sealed class Key(long id, string value)
     {
         public long Id => id;
         public string Value => value;
-        public bool Primary => primary;
     }
 
-    private Dictionary<long, Key> Stored()
+    private Dictionary<long, Key> Stored() => Stored(_env);
+
+    internal static Dictionary<long, string> RoutedKeys(string path, IReadOnlySet<long> active) =>
+        Stored(path).Where(p => active.Contains(p.Key)).ToDictionary(p => p.Key, p => p.Value.Value);
+
+    private static Dictionary<long, Key> Stored(string path)
     {
-        var env = EnvFile.ReadOrThrow(_env);
         var result = new Dictionary<long, Key>();
-        foreach (var (name, value) in EnvFile.ReadOrThrow(Keys))
+        foreach (var (name, value) in EnvFile.ReadOrThrow(KeyFile(path)))
             if (name.StartsWith(Prefix, StringComparison.Ordinal) && long.TryParse(name[Prefix.Length..], out var id) && id > 0)
-                result[id] = new(id, value, false);
-        if (long.TryParse(env.GetValueOrDefault("GITHUB_APP_ID"), out var primary) && primary > 0 &&
-            SetupService.IsConfigured(env, "GITHUB_APP_PEM"))
-            result[primary] = new(primary, env["GITHUB_APP_PEM"], true);
+                result[id] = new(id, value);
         return result;
     }
+
+    internal static bool HasConnections(string path) => Stored(path).Count != 0;
 
     private Key Read(long id) => Stored().GetValueOrDefault(id) ?? throw new CatalogError("GitHub connection not found.", 404);
 
@@ -111,62 +114,42 @@ public sealed class GitHubConnections(IConfiguration config, IHttpClientFactory 
             throw new CatalogError("Enter an App ID and a private key.");
         if (input.ReplaceAppId is long expected && id != expected)
             throw new CatalogError("Reconnect with the same App ID. Add a different app separately.");
-        var key = new Key(id, Convert.ToBase64String(Encoding.UTF8.GetBytes(input.PrivateKeyPem.Trim())), false);
+        var key = new Key(id, Convert.ToBase64String(Encoding.UTF8.GetBytes(input.PrivateKeyPem.Trim())));
         var app = await InspectAsync(key, ct);
         using var held = await EnvFile.LockAsync(ct);
         var previous = Stored().GetValueOrDefault(id);
         if (previous is not null && input.ReplaceAppId is null) throw new CatalogError("Already connected. Choose Reconnect to rotate its key.", 409);
         if (previous is null && input.ReplaceAppId is not null) throw new CatalogError("Connection was removed.", 409);
-        if (previous?.Primary == true)
-            await EnvFile.EditWhileLockedAsync(_env, lines => EnvFile.Upsert(lines, new() { ["GITHUB_APP_PEM"] = key.Value }), ct, ownerOnly: true);
-        else
-            await EnvFile.EditWhileLockedAsync(Keys, lines => EnvFile.Upsert(lines, new() { [Prefix + id] = key.Value }), ct, ownerOnly: true);
+        await EnvFile.EditWhileLockedAsync(Keys, lines => EnvFile.Upsert(lines, new() { [Prefix + id] = key.Value }), ct, ownerOnly: true);
+        await PublishAsync();
         _revisions.AddOrUpdate(id, 1, (_, old) => old + 1);
-        return app with { Primary = previous?.Primary == true };
-    }
-
-    // The first run can opt into the existing agent authentication path. Additional connections
-    // remain private to the orchestrator. Never silently replace a deployment's default.
-    internal async Task ActivateAsync(long id, CancellationToken ct)
-    {
-        var key = Read(id);
-        var connection = await InspectAsync(key, ct);
-        if (!connection.Installations.Any(i => i.Repositories.Length > 0))
-            throw new CatalogError("Install the app and grant repository access first.", 409);
-        using var held = await EnvFile.LockAsync(ct);
-        if (Read(id).Value != key.Value || Stored().Values.Any(k => k.Primary))
-            throw new CatalogError("The default connection changed. Refresh and try again.", 409);
-        await EnvFile.EditWhileLockedAsync(_env, lines => EnvFile.Upsert(lines, new()
-        {
-            ["GITHUB_APP_ID"] = id.ToString(), ["GITHUB_APP_PEM"] = key.Value,
-            ["GITHUB_APP_EXPLICIT_REFS"] = "true",
-            ["GITHUB_LAST_VALIDATED_UTC"] = DateTime.UtcNow.ToString("O"),
-        }), ct, ownerOnly: true);
-        await EnvFile.EditWhileLockedAsync(Keys, lines => EnvFile.Remove(lines, Prefix + id), ct, ownerOnly: true);
+        return app;
     }
 
     internal async Task DisconnectAsync(long id, CancellationToken ct)
     {
         using var held = await EnvFile.LockAsync(ct);
-        var key = Read(id);
+        _ = Read(id);
         await EnvFile.EditWhileLockedAsync(Keys, lines => EnvFile.Remove(lines, Prefix + id), ct, ownerOnly: true);
-        if (key.Primary)
-        {
-            string[] fields = ["GITHUB_APP_ID", "GITHUB_APP_PEM", "GITHUB_LAST_VALIDATED_UTC", "GITHUB_APP_EXPLICIT_REFS"];
-            await EnvFile.EditWhileLockedAsync(_env, lines => fields.Aggregate(lines, EnvFile.Remove), ct, ownerOnly: true);
-        }
+        await PublishAsync();
+    }
+
+    private async Task PublishAsync()
+    {
+        if (state is not null && await state.WriteAsync(CancellationToken.None) is not null)
+            throw new CatalogError("Saved, but GitHub routing could not be refreshed. Check the secret proxy.", 503);
     }
 
     internal async Task<List<GitHubConnection>> ListAsync(CancellationToken ct)
     {
         var result = new List<GitHubConnection>();
-        foreach (var key in Stored().Values.OrderByDescending(k => k.Primary))
+        foreach (var key in Stored().Values.OrderBy(k => k.Id))
         {
             try { result.Add(await InspectAsync(key, ct)); }
             catch (Exception e) when (!ct.IsCancellationRequested && e is CatalogError or HttpRequestException or
                 OperationCanceledException or JsonException or InvalidOperationException or KeyNotFoundException)
             {
-                result.Add(new(key.Id, $"App {key.Id}", "", key.Primary, [], "Verification failed. Retry or reconnect."));
+                result.Add(new(key.Id, $"App {key.Id}", "", [], "Verification failed. Retry or reconnect."));
             }
         }
         return result;
@@ -203,7 +186,7 @@ public sealed class GitHubConnections(IConfiguration config, IHttpClientFactory 
             }
             if (list.RootElement.GetArrayLength() < 100) break;
         }
-        return new(key.Id, root.GetProperty("name").GetString() ?? slug, slug, key.Primary, installations.ToArray());
+        return new(key.Id, root.GetProperty("name").GetString() ?? slug, slug, installations.ToArray());
     }
 
     private async Task<GitHubRepo[]> RepositoriesAsync(Key key, long installation, CancellationToken ct)

@@ -526,9 +526,7 @@ services:
       - Usage__Enabled=${USAGE_ENABLED:-false}
       - Usage__ReceiverUrl=${USAGE_RECEIVER_URL:-}
       - Usage__AuthToken=${USAGE_AUTH_TOKEN:-}
-      # Secret placeholders: off unless FLEET_SECRETS_ENABLED=true. The subnet and address must equal
-      # the fleet-secrets-net definition and the fleet-secrets service below.
-      - SecretProxy__Enabled=${FLEET_SECRETS_ENABLED:-false}
+      # Must match the fleet-secrets network and service below.
       - SecretProxy__Subnet=${FLEET_SECRETS_SUBNET:-10.213.96.0/22}
       - SecretProxy__Address=${FLEET_SECRETS_ADDRESS:-10.213.96.2}
     mem_limit: 512m
@@ -550,8 +548,7 @@ services:
       - fleet-net
       - fleet-temporal-net
 
-  # Secret placeholders, only with `--profile secrets` (the CLI adds the profile when
-  # FLEET_SECRETS_ENABLED=true). An agent that holds a bound secret reaches this service at its fixed
+  # All agents reach the credential forwarder at its fixed
   # address on the internal fleet-secrets-net; the service reaches the bound hosts through fleet-net.
   # No host port, ever.
   #   state/  written by the orchestrator (bindings, their current values, grant hashes); read-only here
@@ -559,7 +556,6 @@ services:
   #   ssh/    one subdirectory per agent that holds a bound SSH key: its signing socket and the
   #           bound hosts' host keys. The orchestrator mounts an agent's own subdirectory into it.
   fleet-secrets:
-    profiles: ["secrets"]
     image: ghcr.io/anurmatov/phleet-secrets:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-secrets
     volumes:
@@ -965,7 +961,7 @@ networks:
     name: fleet-memory-net
     driver: bridge
     internal: true
-  # Created only with the `secrets` profile. Internal: it carries agent-to-forwarder traffic and
+  # Internal: it carries agent-to-forwarder traffic and
   # nothing else. The subnet is fixed because the forwarder and every granted agent have a fixed
   # address on it; set FLEET_SECRETS_SUBNET (and FLEET_SECRETS_ADDRESS) if it overlaps a network on
   # this host.

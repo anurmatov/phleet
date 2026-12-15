@@ -44,7 +44,7 @@ With `ORCHESTRATOR_AUTH_TOKEN` empty the ordinary API stays open, and the sign-i
 browser session without asking so chat still has a credential to present; that open-mode cookie
 never substitutes for `ORCHESTRATOR_CONFIG_TOKEN`, and HumanInput still requires configured auth.
 
-[GitHub integrations](projects.md#connect-github) require configured authentication and the owner's browser session on `/api/integrations/*` and the legacy `/api/setup/github/validate` and `/api/setup/github/save` routes. Writes require `X-Fleet-Request: 1`. Device and service credentials cannot change the default GitHub App through these routes.
+[GitHub integrations](projects.md#connect-github) require configured authentication and the owner's browser session on `/api/integrations/*`. Writes require `X-Fleet-Request: 1`. Device and service credentials cannot change GitHub connections.
 
 [Container management](containers.md) requires configured authentication and an owner browser session for `/api/containers`, its action routes and `/ws/containers/{id}/logs`, including direct internal requests.
 

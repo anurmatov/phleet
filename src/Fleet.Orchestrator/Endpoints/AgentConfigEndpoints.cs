@@ -103,7 +103,7 @@ app.MapGet("/api/agents/{name}/config", async (string name, IServiceScopeFactory
         Projects = agent.Projects.Select(p => p.ProjectName),
         McpEndpoints = agent.McpEndpoints.Select(e => new { e.McpName, e.Url, e.TransportType, HeaderEnvRefs = mappings[e.Id] }),
         Networks = agent.Networks.Select(n => n.NetworkName),
-        EnvRefs = agent.EnvRefs.Select(r => r.EnvKeyName),
+        EnvRefs = agent.EnvRefs.Where(r => !SecretGrantPlanner.GitHubCredential(r.EnvKeyName)).Select(r => r.EnvKeyName),
         TelegramUsers = agent.TelegramUsers.Select(u => u.UserId),
         TelegramGroups = agent.TelegramGroups.Select(g => g.GroupId),
         Instructions = agent.Instructions.Select(i => new { i.Instruction.Name, i.LoadOrder }),

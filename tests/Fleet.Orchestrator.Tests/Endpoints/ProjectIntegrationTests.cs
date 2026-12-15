@@ -75,7 +75,11 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
         await File.WriteAllTextAsync(Settings, "KEEP=1\n");
         _host = await SignInHost.StartAsync(durable: true, configure: b =>
         {
-            b.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Provisioning:EnvFilePath"] = Settings });
+            b.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Provisioning:EnvFilePath"] = Settings,
+                ["Provisioning:BaseDir"] = _dir, ["SecretProxy:Enabled"] = "true" });
+            b.Services.AddSingleton(SecretProxySettings.ForTests());
+            b.Services.AddSingleton<SecretProxyStateWriter>();
+            b.Services.AddSingleton<SecretStateSaveInterceptor>();
             GitHubConnections.AddTo(b.Services);
             b.Services.AddHttpClient(GitHubConnections.Client).ConfigurePrimaryHttpMessageHandler(() => _github);
             b.Services.AddSingleton<ITelegramSetup, StubSetup>();
@@ -91,6 +95,7 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
         }, map: app =>
         {
             app.MapProjectIntegrationEndpoints();
+            app.MapAgentConfigEndpoints();
             app.MapSetupEndpoints();
         });
         _cookie = await _host.SignInBrowserAsync();
@@ -139,28 +144,18 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task LegacyGitHubSaveRequiresOwnerSessionAndWriteHeader()
+    public async Task LegacyGitHubCredentialsAreIgnoredAndNeverOverwritten()
     {
+        const string old = "GITHUB_APP_ID=123456\nGITHUB_APP_PEM=c3ludGhldGlj\n";
+        await File.WriteAllTextAsync(Settings, old);
+        var setup = _host.Services.GetRequiredService<SetupService>();
+        Assert.False(setup.GetStatus().GitHub.Configured);
+        Assert.Empty(await _host.Services.GetRequiredService<GitHubConnections>().ListAsync(default));
         await Connect();
-        (await Post(Hub + "/123456/activate", new { })).EnsureSuccessStatusCode();
-        var previous = await File.ReadAllTextAsync(Settings);
-        const string url = "/api/setup/github/save";
-        var body = new { appId = "654321", privateKeyPem = "synthetic-key" };
-        var (_, _, _, access) = await _host.EnrolledAppAsync();
-        foreach (var bearer in new[] { access, SignInHost.ServiceToken })
-        {
-            var response = await _host.SendAsync(HttpMethod.Post, url, bearer: bearer, body: body, requestHeader: true);
-            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-            Assert.True(previous == await File.ReadAllTextAsync(Settings));
-        }
-        var missing = await _host.SendAsync(HttpMethod.Post, url, cookie: _cookie, body: body);
-        Assert.Equal(HttpStatusCode.Forbidden, missing.StatusCode);
-        var wrong = SignInHost.Request(HttpMethod.Post, url, cookie: _cookie, body: body);
-        wrong.Headers.Add(OrchestratorAuth.RequestHeader, "0");
-        Assert.Equal(HttpStatusCode.Forbidden, (await _host.Client().SendAsync(wrong)).StatusCode);
-        Assert.True(previous == await File.ReadAllTextAsync(Settings));
-        (await Post(url, body)).EnsureSuccessStatusCode();
-        Assert.Equal(body.appId, EnvFile.Read(Settings)["GITHUB_APP_ID"]);
+        Assert.True(setup.GetStatus().GitHub.Configured);
+        (await _host.SendAsync(HttpMethod.Delete, Hub + "/123456", cookie: _cookie, requestHeader: true)).EnsureSuccessStatusCode();
+        Assert.False(setup.GetStatus().GitHub.Configured);
+        Assert.Equal(old, await File.ReadAllTextAsync(Settings));
     }
 
     [Fact]
@@ -189,6 +184,53 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
         Assert.Equal("KEEP=1\n", await File.ReadAllTextAsync(Settings));
     }
 
+    [Fact]
+    public async Task ProjectAccessRefreshesAtEachMembershipChangeWithoutOptIn()
+    {
+        await _host.SeedAgentAsync("agent1", false);
+        await _host.SeedAgentAsync("agent2", false);
+        await Connect();
+        foreach (var project in new[] { "shop", "shared" })
+        {
+            await Change("create", project);
+            (await Post(Hub + "/import", new GitHubImport(123456, 42, 101, project))).EnsureSuccessStatusCode();
+        }
+        using var scope = _host.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+        // Both agents hold a placeholder. Only the first receives project membership.
+        foreach (var agent in await db.Agents.ToListAsync())
+            agent.GitHubGrantHash = SecretPlaceholders.Hash(SecretPlaceholders.Create());
+        db.AgentProjectAccess.AddRange(
+            new AgentProjectAccess { AgentName = "agent2", Project = "*" },
+            new AgentProjectAccess { AgentName = "agent2", Project = "shop" });
+        await db.SaveChangesAsync();
+        var path = _host.Services.GetRequiredService<SecretProxyStateWriter>().StatePath!;
+        SecretProxyState Current() => SecretProxyState.TryParse(File.ReadAllText(path), out _)!;
+        Assert.Equal(2, Current().Grants.Count);
+        Assert.Empty(Current().GitHub!.Repositories);
+        await Change("assign", "shop", "agent1");
+        await Change("assign", "shared", "agent1");
+        Assert.Equal(["agent1"], Assert.Single(Current().GitHub!.Repositories).Agents);
+        await Change("unassign", "shop", "agent1");
+        Assert.Single(Current().GitHub!.Repositories);
+        await Change("archive", "shared");
+        Assert.Empty(Current().GitHub!.Repositories);
+        await Change("restore", "shared");
+        Assert.Single(Current().GitHub!.Repositories);
+        await Change("unlink", "shared", "shop");
+        Assert.Empty(Current().GitHub!.Repositories);
+        await Change("link", "shared", "shop");
+        Assert.Single(Current().GitHub!.Repositories);
+        await Change("unassign", "shared", "agent1");
+        Assert.Empty(Current().GitHub!.Repositories);
+        await Change("assign", "shop", "agent1");
+        Assert.Single(Current().GitHub!.Repositories);
+        (await _host.SendAsync(HttpMethod.Delete, Hub + "/123456", cookie: _cookie, requestHeader: true)).EnsureSuccessStatusCode();
+        Assert.Empty(Current().GitHub!.Repositories);
+        await Connect();
+        Assert.Single(Current().GitHub!.Repositories);
+    }
+
     private async Task Connect() =>
         (await Post(Hub + "/connect", new GitHubManualInput(_github.AppId.ToString(), _github.Pem))).EnsureSuccessStatusCode();
 
@@ -205,10 +247,8 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
         Assert.All(catalog.Projects, p => Assert.Equal(["shop"], p.Repositories));
         _github.Empty = true;
         Assert.Equal(HttpStatusCode.Conflict, (await Post(Hub + "/import", new GitHubImport(123456, 42, 101))).StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, (await Post(Hub + "/123456/activate", new { })).StatusCode);
         _github.Empty = false;
-        (await Post(Hub + "/123456/activate", new { })).EnsureSuccessStatusCode();
-        Assert.Equal("123456", EnvFile.Read(Settings)["GITHUB_APP_ID"]);
+        Assert.False(EnvFile.Read(Settings).ContainsKey("GITHUB_APP_ID"));
         var previous = await File.ReadAllTextAsync(Settings);
         _github.Rejected = true;
         var refused = await Post(Hub + "/connect", new GitHubManualInput("123456", _github.Pem, 123456));
@@ -222,18 +262,16 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AdditionalAppDoesNotReplaceDefaultOrChangeAgentCredentials()
+    public async Task MultipleAppsDoNotModifyTheDeploymentEnv()
     {
         await File.WriteAllTextAsync(Settings, "GITHUB_APP_ID=123456\nGITHUB_APP_PEM=base64-encoded-private-key-here\n");
         await Connect();
-        (await Post(Hub + "/123456/activate", new { })).EnsureSuccessStatusCode();
         var before = await File.ReadAllTextAsync(Settings);
         _github.AppId = 654321;
         await Connect();
         var apps = await (await _host.SendAsync(HttpMethod.Get, Hub, cookie: _cookie)).Content.ReadFromJsonAsync<GitHubConnection[]>();
         Assert.Equal(2, apps!.Length);
-        Assert.Equal(123456, Assert.Single(apps, a => a.Primary).AppId);
-        Assert.Equal(HttpStatusCode.Conflict, (await Post(Hub + "/654321/activate", new { })).StatusCode);
+        Assert.Contains(apps, a => a.AppId == 123456);
         (await Post(Hub + "/import", new GitHubImport(654321, 42, 101))).EnsureSuccessStatusCode();
         Assert.Equal(654321, Assert.Single((await Read()).Repositories).GitHubAppId);
         Assert.True(before == await File.ReadAllTextAsync(Settings));

@@ -200,7 +200,7 @@ public sealed class AgentCreator(
         // The key that signs agent identities is attached by nobody, the operator's create included.
         if (suppliedRefs.FirstOrDefault(ContainerSpecBuilder.IsNeverDelivered) is { } reserved)
             return WriteFaults.Invalid("env_ref_reserved",
-                $"Env ref '{reserved}' signs agent identities and is never given to an agent. Nothing was changed.");
+                $"Env ref '{reserved}' {ContainerSpecBuilder.ReservedReason(reserved)} and is never given to an agent. Nothing was changed.");
         foreach (var endpoint in (request.McpEndpoints ?? []).DistinctBy(e => e.McpName, StringComparer.OrdinalIgnoreCase))
         {
             IReadOnlyList<McpHeaderEnvRef?> mappings = endpoint.HeaderEnvRefs ?? [];

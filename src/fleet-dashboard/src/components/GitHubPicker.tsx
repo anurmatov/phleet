@@ -46,7 +46,7 @@ export function GitHubPicker({ apps, project, onImported }: {
   if (!sources.length) return null
   return <section className="hub-panel">
     <h2>Import from GitHub</h2>
-    <p className="hub-muted">Choose an installation and optionally link a project. Importing keeps your local alias and archive status. Agent credentials stay unchanged.</p>
+    <p className="hub-muted">Choose an installation and optionally link a project. Importing keeps your local alias and archive status. Agents assigned to the project gain access to its connected repositories.</p>
     <div className="hub-actions">
       <select aria-label="GitHub installation" value={filter} onChange={e => setFilter(e.target.value)}>
         <option value="">All installations</option>
@@ -57,6 +57,7 @@ export function GitHubPicker({ apps, project, onImported }: {
         {catalog.data?.projects.filter(p => p.isActive).map(p => <option key={p.name}>{p.name}</option>)}
       </select>
     </div>
+    {target && <p className="hub-muted">Agents in {target} · {catalog.data?.projects.find(p => p.name === target)?.agents.join(', ') || 'None assigned yet'}</p>}
     <input type="search" aria-label="Search GitHub repositories" placeholder="Search owner/repository" value={query} onChange={e => setQuery(e.target.value)} />
     {catalog.error && <p role="alert">{catalog.error}</p>}
     {message && <p role="status">{message}</p>}

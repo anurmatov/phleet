@@ -26,7 +26,7 @@ Test it in Web Chat first. To bring the agent into a group, [enable Telegram](se
 
 When an agent is provisioned, `fleet-orchestrator` renders its database-backed configuration into a read-only `appsettings.json`, mounts its workspace and assigned role/project files, and launches the container:
 
-1. `entrypoint.sh` handles shell-level startup (CA trust, credential copy, GitHub App token setup, broker readiness wait) and invokes `dotnet Fleet.Agent.dll prepare facts|config`.
+1. `entrypoint.sh` handles shell-level startup (CA trust, credential copy, GitHub helper setup, broker readiness wait) and invokes `dotnet Fleet.Agent.dll prepare facts|config`.
 2. `prepare config` writes provider-native MCP config (`~/.claude`, `~/.codex/config.toml`, or `~/.gemini/config/mcp_config.json`) with the agent's signed `fa1` identity header, failing closed if required config is invalid.
 3. The agent starts a persistent provider CLI process (`claude -p`, `codex app-server`, or `agy acp`), consumes tasks from its RabbitMQ queue (or Web Chat / Telegram), and streams progress and heartbeats back to the orchestrator.
 
@@ -58,7 +58,8 @@ Project contexts ([Projects → Context](projects.md)) give agents shared backgr
 ## Tools, MCP grants & secrets
 
 - **Built-in & MCP tools:** Each agent holds an explicit tool list. Fleet MCP servers (`fleet-memory`, `fleet-temporal`, `fleet-telegram`) verify the caller's signed `fa1` identity token and enforce per-agent grants server-side. The upstream Playwright MCP server does not enforce Phleet identity checks or grants. See [Agent Identity](agent-identity.md).
-- **Env Refs & Secret Bindings:** Use **Env Refs** to pass selected `.env` values to an agent. New GitHub defaults selected in [Integrations](projects.md) require explicit references. Legacy deployments still inject the unbound GitHub App private key into every agent. To keep the key out of agent containers, bind it using the `secrets` profile and grant it only to agents that need it. Those agents receive a placeholder that `fleet-secrets` swaps on approved outbound hosts. See [Secret Placeholders](secret-placeholders.md).
+- **GitHub** access follows [project membership](projects.md#agent-credentials-and-disconnecting). Choose an app when importing a repository. Every agent in a linked active project can use that connection.
+- **Env Refs and secret bindings** let you provide other settings and keys. Use [Secret Placeholders](secret-placeholders.md) to keep bound values out of the agent container.
 - **Harness defaults & `harnessExtra`:** Provider-specific options (thinking/effort level, context window, extra flags) follow deterministic per-mode defaults documented in [Harness Defaults](providers/harness-defaults.md).
 - **Output styles:** Control how an agent formats replies for chat vs. structured reports. See [Output Styles](output-styles.md).
 

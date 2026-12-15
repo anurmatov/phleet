@@ -92,7 +92,11 @@ class Handler(BaseHTTPRequestHandler):
                 parts = path.strip("/").split("/")
                 if len(parts) == 4 and parts[3] == "access_tokens" and self.command == "POST":
                     expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))
-                    return self.send(201, {"token": f"ghs_synthetic_installation_{parts[2]}", "expires_at": expires})
+                    repo_id, name = {"11": (101, "solo-dev/notes"), "22": (102, "acme/widgets")}[parts[2]]
+                    if json.loads(entry["body"]).get("repository_ids") != [repo_id]:
+                        return self.send(403, {"message": "Expected one repository"})
+                    return self.send(201, {"token": f"ghs_synthetic_installation_{parts[2]}", "expires_at": expires,
+                                           "repositories": [{"id": repo_id, "full_name": name}]})
                 return self.send(404, {"message": "Not Found"})
             installation = self.installation_of(auth)
             if installation is None:

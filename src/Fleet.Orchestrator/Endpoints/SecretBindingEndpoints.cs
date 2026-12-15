@@ -65,6 +65,7 @@ public static class SecretBindingEndpoints
                 return Results.Problem("Database is not configured on this orchestrator");
 
             var bindings = await db.SecretBindings.AsNoTracking().OrderBy(b => b.EnvKeyName).ToListAsync(ct);
+            bindings.RemoveAll(SecretGrantPlanner.LegacyGitHubBinding);
             var keys = bindings.Select(b => b.EnvKeyName).ToList();
             var references = await db.AgentEnvRefs.AsNoTracking()
                 .Where(r => keys.Contains(r.EnvKeyName))

@@ -110,7 +110,7 @@ public static class AgentTemplateRegistry
     );
 
     private static readonly IReadOnlyList<string> CoreEnvRefs =
-        ["TELEGRAM_CTO_BOT_TOKEN", "GITHUB_APP_ID", "GITHUB_APP_PEM"];
+        ["TELEGRAM_CTO_BOT_TOKEN"];
 
     private static readonly IReadOnlyList<string> CoreNetworks = ["fleet-net"];
 

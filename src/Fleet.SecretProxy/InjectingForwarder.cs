@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using Fleet.Shared;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Http.Features;
@@ -30,7 +29,7 @@ namespace Fleet.SecretProxy;
 /// Bodies are streamed, not inspected. No header value, URL, placeholder or secret is ever logged.
 /// </para>
 /// </remarks>
-internal sealed partial class InjectingForwarder(
+internal sealed class InjectingForwarder(
     StateStore store, GitHubAppTokens github, HttpMessageInvoker upstream, ILogger<InjectingForwarder> logger)
 {
     internal const string ErrorHeader = "X-Fleet-Secrets-Error";
@@ -51,11 +50,6 @@ internal sealed partial class InjectingForwarder(
     {
         "Connection", "Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade", "Alt-Svc",
     };
-
-    // A GitHub App placeholder may carry ".{account}" to name the installation, as the agent image's
-    // gh wrapper does for commands whose requests do not name the repository owner.
-    [GeneratedRegex(@"\G\.([A-Za-z0-9][A-Za-z0-9-]{0,38})(?![A-Za-z0-9_.-])", RegexOptions.CultureInvariant)]
-    private static partial Regex OwnerHint();
 
     private sealed record Outcome(int Status, string? Code, string? Agent, string? Key, string? Detail);
 
@@ -177,7 +171,7 @@ internal sealed partial class InjectingForwarder(
 
                     if (!plan.TryGetValue(name, out var list))
                         plan[name] = list = [];
-                    list.Add(new Substitution(i, basic is not null, placeholder, binding));
+                    list.Add(new Substitution(i, basic is not null, placeholder, binding, grant.Agent));
                 }
             }
         }
@@ -194,7 +188,10 @@ internal sealed partial class InjectingForwarder(
                 var text = isBasic ? TryDecodeBasic(name, values[group.Key])! : values[group.Key];
                 foreach (var substitution in group)
                 {
-                    var (replaced, fault) = await ReplaceAsync(text, substitution, uri, ct);
+                    var (replaced, fault) = await ReplaceAsync(text, substitution, uri, snapshot, ct);
+                    if (fault == "github_repository_denied")
+                        return await RefuseAsync(context, 403, fault, "No authorized GitHub repository matched this request.",
+                            ct, agent: agent, key: substitution.Binding.Key);
                     if (replaced is null)
                         return await RefuseAsync(context, 503, "secret_unavailable",
                             "the secret has no usable value right now; ask the operator to check the binding", ct,
@@ -259,16 +256,50 @@ internal sealed partial class InjectingForwarder(
         }
     }
 
-    private sealed record Substitution(int ValueIndex, bool Basic, string Placeholder, SecretProxyBinding Binding);
+    private sealed record Substitution(int ValueIndex, bool Basic, string Placeholder, SecretProxyBinding Binding, string Agent);
+
+    // An owner-only hint cannot distinguish two apps installed in the same organization.
+    // A hint never overrides a URL, and only a scoped token can leave on a GraphQL call.
+    internal static string? RepositoryOf(Uri uri, string? hint)
+    {
+        if (uri.Host == "api.github.com" && uri.AbsolutePath == "/graphql")
+            return GitHubRoutes.IsRepository(hint) ? hint : null;
+        var segments = uri.AbsolutePath.Split('/');
+        string full;
+        if (uri.Host is "api.github.com" or "uploads.github.com" && segments.Length >= 4 && segments[1] == "repos")
+            full = segments[2] + "/" + segments[3];
+        else if (uri.Host == "github.com" && segments.Length >= 3)
+        {
+            var name = segments[2];
+            if (name.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+            full = segments[1] + "/" + name;
+        }
+        else return null;
+        return GitHubRoutes.IsRepository(full) && (hint is null || hint.Equals(full, StringComparison.OrdinalIgnoreCase))
+            ? full : null;
+    }
 
     /// <summary>
     /// <paramref name="text"/> with every occurrence of the placeholder replaced by the binding's
     /// value, or null with a fixed fault when there is no usable value.
     /// </summary>
     private async Task<((string Text, string Secret)? Replaced, string? Fault)> ReplaceAsync(
-        string text, Substitution substitution, Uri uri, CancellationToken ct)
+        string text, Substitution substitution, Uri uri, StateSnapshot snapshot, CancellationToken ct)
     {
         var binding = substitution.Binding;
+        if (binding.Key == GitHubRoutes.Grant)
+        {
+            var prefix = text[..text.IndexOf(substitution.Placeholder, StringComparison.Ordinal)];
+            var suffix = text[(prefix.Length + substitution.Placeholder.Length)..];
+            var validSlot = substitution.Basic ? prefix == "x-access-token:" :
+                prefix.Equals("token ", StringComparison.OrdinalIgnoreCase) || prefix.Equals("Bearer ", StringComparison.OrdinalIgnoreCase);
+            if (!validSlot || (suffix.Length > 0 && !suffix.StartsWith('.')) ||
+                RepositoryOf(uri, suffix.Length == 0 ? null : suffix[1..]) is not { } full ||
+                snapshot.ResolveGitHub(substitution.Agent, full) is not { } access)
+                return (null, "github_repository_denied");
+            var (routed, fault) = await github.GetRoutedTokenAsync(access.Route, access.Key, ct);
+            return routed is null ? (null, fault) : ((prefix + routed, routed), null);
+        }
         if (binding.Kind == SecretBindingRules.KindStatic)
         {
             if (string.IsNullOrEmpty(binding.Value) || binding.Value == "<secret>")
@@ -276,27 +307,8 @@ internal sealed partial class InjectingForwarder(
             return ((text.Replace(substitution.Placeholder, binding.Value, StringComparison.Ordinal), binding.Value), null);
         }
 
-        // GitHub App: each occurrence may name its own installation.
-        var result = new StringBuilder(text.Length + 64);
-        var position = 0;
-        string? last = null;
-        while (true)
-        {
-            var index = text.IndexOf(substitution.Placeholder, position, StringComparison.Ordinal);
-            if (index < 0)
-                break;
-            var end = index + substitution.Placeholder.Length;
-            var hint = OwnerHint().Match(text, end);
-            var owner = hint.Success ? hint.Groups[1].Value : GitHubAppTokens.OwnerOf(uri);
-            var (token, reason) = await github.GetTokenAsync(binding, owner, ct);
-            if (token is null)
-                return (null, reason);
-            result.Append(text, position, index - position).Append(token);
-            position = hint.Success ? end + hint.Length : end;
-            last = token;
-        }
-        result.Append(text, position, text.Length - position);
-        return last is null ? (null, "value_missing") : ((result.ToString(), last), null);
+        // Never use an old single-app binding or fall back to an account-wide token.
+        return (null, "github_repository_denied");
     }
 
     /// <summary>The decoded <c>user:password</c> of a Basic <c>Authorization</c> value, or null.</summary>

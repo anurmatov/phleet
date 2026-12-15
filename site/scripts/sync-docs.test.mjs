@@ -128,7 +128,7 @@ test('syncSite copies single-source brand assets and generates docs cleanly', ()
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'favicon.svg')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', 'phleet-logo-dark.svg')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', 'phleet-logo-light.svg')))
-  for (const base of ['phleet-roles', 'phleet-roles-mobile', 'phleet-architecture', 'phleet-task-flow', 'phleet-consensus-review', 'phleet-network-isolation']) {
+  for (const base of ['phleet-roles', 'phleet-roles-mobile', 'phleet-architecture', 'phleet-task-flow', 'phleet-consensus-review', 'phleet-network-isolation', 'phleet-github-access']) {
     assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', `${base}-dark.svg`)), `missing ${base}-dark.svg`)
     assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', `${base}-light.svg`)), `missing ${base}-light.svg`)
   }

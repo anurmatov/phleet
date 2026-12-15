@@ -12,7 +12,7 @@ namespace Fleet.Orchestrator.Services;
 
 /// <summary>
 /// Handles post-install setup: reading setup status, atomic .env writes,
-/// Telegram/GitHub credential validation.
+/// Telegram credential validation.
 /// Every .env write goes through <see cref="EnvFile"/>, which holds the one write lock.
 /// </summary>
 public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
@@ -88,9 +88,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
             IsConfigured(env, "FLEET_GROUP_CHAT_ID") &&
             env.TryGetValue("FLEET_GROUP_CHAT_ID", out var g) && g != "0";
 
-        var githubConfigured =
-            IsConfigured(env, "GITHUB_APP_ID") &&
-            IsConfigured(env, "GITHUB_APP_PEM");
+        var githubConfigured = GitHubConnections.HasConnections(_envFilePath);
 
         return new SetupStatusDto(
             new TelegramStatusDto(telegramConfigured, groupEnabled),
@@ -119,9 +117,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
             IsConfigured(env, "TELEGRAM_CTO_BOT_TOKEN") &&
             IsConfigured(env, "TELEGRAM_NOTIFIER_BOT_TOKEN");
 
-        var githubConfigured =
-            IsConfigured(env, "GITHUB_APP_ID") &&
-            IsConfigured(env, "GITHUB_APP_PEM");
+        var githubConfigured = GitHubConnections.HasConnections(_envFilePath);
 
         DateTime? ParseUtc(string key) =>
             env.TryGetValue(key, out var v) && DateTime.TryParse(v, out var dt) ? dt : null;
@@ -140,17 +136,12 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
                 env.GetValueOrDefault("FLEET_CTO_AGENT")),
             new RichGitHubStatusDto(
                 githubConfigured,
-                Mask("GITHUB_APP_ID"),
-                env.TryGetValue("GITHUB_APP_PEM", out var pem) && !string.IsNullOrEmpty(pem)
-                    ? $"•••[{pem.Length} chars]" : null,
-                ParseUtc("GITHUB_LAST_VALIDATED_UTC")));
+                null, null, null));
     }
 
-    public async Task UpdateLastValidatedAsync(string provider)
+    public async Task UpdateTelegramLastValidatedAsync()
     {
-        var key = provider.Equals("github", StringComparison.OrdinalIgnoreCase)
-            ? "GITHUB_LAST_VALIDATED_UTC"
-            : "TELEGRAM_LAST_VALIDATED_UTC";
+        const string key = "TELEGRAM_LAST_VALIDATED_UTC";
         try
         {
             await AtomicWriteEnvAsync(new Dictionary<string, string>
@@ -160,7 +151,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Could not write last-validated timestamp for {Provider}", provider);
+            _logger.LogWarning(ex, "Could not write the Telegram validation timestamp");
         }
     }
 
@@ -332,87 +323,6 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         return new TelegramValidateResult(true, ctoBot, notifierBot, groupInfo, [], null);
     }
 
-    // ── GitHub ────────────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Writes GITHUB_APP_ID and/or GITHUB_APP_PEM to .env directly (bypassing the config API
-    /// denylist which intentionally blocks GITHUB_APP_PEM from the general PUT /api/config/values
-    /// endpoint). Called by the owner-only POST /api/setup/github/save.
-    /// </summary>
-    public async Task SaveGitHubAsync(string? appId, string? pem)
-    {
-        var updates = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (!string.IsNullOrWhiteSpace(appId))
-            updates["GITHUB_APP_ID"] = appId;
-        if (!string.IsNullOrWhiteSpace(pem))
-        {
-            // .env files cannot hold multi-line values — base64-encode the PEM.
-            // Containers decode it at runtime via gh-auth.sh.
-            var trimmed = pem.Trim();
-            updates["GITHUB_APP_PEM"] = trimmed.StartsWith("-----BEGIN")
-                ? Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(trimmed))
-                : trimmed; // already base64-encoded
-        }
-        if (updates.Count > 0)
-            await AtomicWriteEnvAsync(updates);
-    }
-
-    public async Task<GitHubValidateResult> ValidateGitHubAsync(
-        GitHubSetupRequest req, CancellationToken ct)
-    {
-        // Step 1: numeric app ID
-        if (!Regex.IsMatch(req.AppId ?? "", @"^\d+$"))
-            return GitHubValidateResult.Fail("app_id_invalid", "appId must be a numeric string");
-
-        // Step 2: PEM structure
-        var pem = req.PrivateKeyPem?.Trim() ?? "";
-        if (!pem.StartsWith("-----BEGIN") || !pem.Contains("-----END"))
-            return GitHubValidateResult.Fail("pem_invalid", "privateKeyPem must be a valid PEM-encoded RSA private key");
-
-        // Step 3: JWT generation test
-        string? jwtForStep4 = null;
-        try
-        {
-            jwtForStep4 = GenerateGitHubJwt(req.AppId!, pem);
-        }
-        catch (Exception ex)
-        {
-            return GitHubValidateResult.Fail("pem_invalid", $"Could not parse RSA private key: {ex.Message}");
-        }
-
-        // Step 4: best-effort GitHub API call
-        string? appName = null;
-        var warnings = new List<string>();
-        try
-        {
-            using var http = new HttpClient();
-            http.Timeout = TimeSpan.FromSeconds(5);
-            http.DefaultRequestHeaders.Add("Authorization", $"Bearer {jwtForStep4}");
-            http.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
-            http.DefaultRequestHeaders.Add("User-Agent", "fleet-orchestrator");
-
-            var resp = await http.GetAsync("https://api.github.com/app", ct);
-            if (resp.IsSuccessStatusCode)
-            {
-                var body = await resp.Content.ReadAsStringAsync(ct);
-                using var doc = JsonDocument.Parse(body);
-                appName = doc.RootElement.TryGetProperty("name", out var n) ? n.GetString() : null;
-            }
-            else
-            {
-                return GitHubValidateResult.Fail("app_id_mismatch",
-                    $"GitHub API returned {(int)resp.StatusCode} — check App ID and private key");
-            }
-        }
-        catch (Exception ex)
-        {
-            warnings.Add("github_api_unreachable");
-            _logger.LogWarning(ex, "GitHub API call failed during validation — proceeding without app name verification");
-        }
-
-        return new GitHubValidateResult(true, req.AppId, appName, warnings, null, null);
-    }
-
     // ── Internals ─────────────────────────────────────────────────────────────
 
     private async Task AtomicWriteEnvAsync(Dictionary<string, string> updates)
@@ -565,10 +475,6 @@ public sealed record TelegramSetupRequest(
     string? GroupChatId,
     string? UserId);
 
-public sealed record GitHubSetupRequest(
-    string? AppId,
-    string? PrivateKeyPem);
-
 public sealed record Bot(long Id, string Username);
 public sealed record GroupInfo(long Id, string Title);
 
@@ -583,18 +489,6 @@ public sealed record TelegramValidateResult(
 {
     public static TelegramValidateResult Fail(string code, string detail) =>
         new(false, null, null, null, [], code, detail);
-}
-
-public sealed record GitHubValidateResult(
-    bool Valid,
-    string? AppId,
-    string? AppName,
-    List<string> Warnings,
-    string? ErrorCode,
-    string? ErrorDetail)
-{
-    public static GitHubValidateResult Fail(string code, string detail) =>
-        new(false, null, null, [], code, detail);
 }
 
 public sealed record SetupWriteResult(

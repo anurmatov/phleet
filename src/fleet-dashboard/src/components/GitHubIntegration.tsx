@@ -117,7 +117,7 @@ function OwnerAction({ id, apps, changed }: { id: string, apps: Connection[], ch
         {apps.map(c => <option key={c.appId} value={c.appId}>{c.name}</option>)}
       </select></label>}
       {!source ? <p>Connect the requested GitHub App below, then return here.</p> : remove ?
-        <p>Disconnect {source.name} from Phleet? Running agents may retain earlier credentials until reprovisioned. This leaves the app installed on GitHub.</p> :
+        <p>Disconnect {source.name} from Phleet? Project members will lose access through this connection. The app stays installed on GitHub.</p> :
         <>
           {data.action === 'reconnect' && <p>Use Reconnect below to replace the app’s private key, then verify.</p>}
           {source.slug && <a className="hub-link" target="_blank" rel="noreferrer" href={installation ? accessUrl(installation) : installUrl(source)}>
@@ -141,7 +141,7 @@ function GitHubPanel({ onChanged, requestId = '', wizard = false }: {
   const { data, error, loading, reload } = useCatalogData<Connection[]>(github)
   const [add, setAdd] = useState<number | null>(null)
   const [dismissed, setDismissed] = useState(false)
-  const [confirm, setConfirm] = useState<{ id: number, action: 'disconnect' | 'activate' }>()
+  const [confirm, setConfirm] = useState<number>()
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const apps = data ?? []
@@ -156,9 +156,8 @@ function GitHubPanel({ onChanged, requestId = '', wizard = false }: {
     if (!confirm) return
     setBusy(true)
     try {
-      if (confirm.action === 'activate') await apiSend(`${github}/${confirm.id}/activate`, 'POST')
-      else await apiSend(`${github}/${confirm.id}`, 'DELETE')
-      setNotice(confirm.action === 'activate' ? 'Default saved. Reprovision existing agents to pick up changes.' : 'Disconnected from Phleet.')
+      await apiSend(`${github}/${confirm}`, 'DELETE')
+      setNotice('Disconnected from Phleet.')
       setConfirm(undefined)
       changed()
     } catch (e) { setNotice(errorMessage(e)) }
@@ -180,7 +179,6 @@ function GitHubPanel({ onChanged, requestId = '', wizard = false }: {
       return <section className="hub-panel" key={app.appId}>
         <div className="hub-actions">
           <h2>{app.name}</h2>
-          {app.primary && <small>Agent default</small>}
           <span className={'hub-badge' + (!count ? ' muted' : '')}>{app.error ? 'Unverified' : count ? 'Connected' : 'Needs repository access'}</span>
         </div>
         {app.error && <p role="alert">{app.error}</p>}
@@ -191,20 +189,17 @@ function GitHubPanel({ onChanged, requestId = '', wizard = false }: {
         </div>)}
         <div className="hub-actions">
           {app.slug && <a className="btn" target="_blank" rel="noreferrer" href={installUrl(app)}>Install on GitHub ↗</a>}
-          {!apps.some(c => c.primary) && count > 0 && <button className="btn btn-primary"
-            onClick={() => setConfirm({ id: app.appId, action: 'activate' })}>Use for agents</button>}
           <button className="btn" onClick={() => setAdd(app.appId)}>Reconnect</button>
-          <button className="btn btn-quiet" onClick={() => setConfirm({ id: app.appId, action: 'disconnect' })}>Disconnect</button>
+          <button className="btn btn-quiet" onClick={() => setConfirm(app.appId)}>Disconnect</button>
         </div>
-        {confirm?.id === app.appId && <div className="hub-confirm">
-          <p>{confirm.action === 'disconnect' ? 'Remove this connection from Phleet? Repositories and projects stay. Reprovision running agents and revoke the key on GitHub to retire it.' :
-            'Use this app for agent Git commands? Agents with the GitHub App Env Refs receive credentials on provision. Use a secret binding to keep the key outside their containers. Project membership alone grants no GitHub access.'}</p>
+        {confirm === app.appId && <div className="hub-confirm">
+          <p>Disconnect this app? Project members will lose access through it. Projects and repositories stay in Phleet.</p>
           <div className="hub-actions"><button className="btn" disabled={busy} onClick={() => setConfirm(undefined)}>Cancel</button>
-            <button className="btn btn-primary" disabled={busy} onClick={() => void apply()}>Confirm {confirm.action}</button></div>
+            <button className="btn btn-primary" disabled={busy} onClick={() => void apply()}>Confirm disconnect</button></div>
         </div>}
       </section>
     })}
-    {apps.length > 0 && <p className="hub-muted">After changing access on GitHub, select Sync. The agent default is separate from repository imports.</p>}
+    {apps.length > 0 && <p className="hub-muted">After changing access on GitHub, select Sync. Link an imported repository to a project to give its agents access.</p>}
     {apps.length > 0 && (wizard ? <GitHubPicker apps={apps} /> : <a className="hub-link" href="#repositories">Choose repositories to import →</a>)}
   </>
 }
@@ -224,7 +219,7 @@ export function ConnectGitHubModal({ onClose, onConnected }: {
     <div className="config-modal-header"><span className="config-modal-title">Connect GitHub App</span>
       <button className="icon-btn" aria-label="Close" onClick={onClose}><Icon name="close" /></button></div>
     <div className="config-modal-body hub">
-      <p className="hub-muted">Register an app, install it on GitHub and sync. Choose “Use for agents” to set the default for Git commands.</p>
+      <p className="hub-muted">Register or reuse an app, install it on GitHub and sync. Choose the fleet project when importing to give the lead and its fellow project members access.</p>
       <GitHubPanel wizard onChanged={() => onConnected('GitHub settings updated')} />
     </div>
     <div className="config-modal-footer"><button className="btn btn-primary" onClick={onClose}>Done</button></div>

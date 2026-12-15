@@ -266,7 +266,7 @@ export default function AgentConfigModal({
                   </div>
                   <div className="config-field">
                     <label className="config-label">Projects</label>
-                    <FieldHint>Checked projects have their full context loaded into the agent's system prompt. Size is the current context in UTF-8 bytes. <strong>Takes effect on reprovision.</strong></FieldHint>
+                    <FieldHint>Saving updates access to project memory and connected GitHub repositories. Size is the current context in UTF-8 bytes. <strong>Reprovision to update instructions.</strong></FieldHint>
                     <ProjectAssignmentTable
                       contexts={projectContexts}
                       value={configEdits}
@@ -315,7 +315,7 @@ export default function AgentConfigModal({
                   </div>
                   <div className="config-section-label">Memory Project Access</div>
                   <div className="config-field">
-                    <FieldHint>Projects this agent can read from fleet-memory. Add project names explicitly, or grant wildcard (*) for full access. Changes take effect immediately (no reprovision needed).</FieldHint>
+                    <FieldHint>These grants apply only to memory. A wildcard (*) grants access to all project memory. GitHub access requires project membership.</FieldHint>
                     {projectAccessLoading && <div className="config-loading">Loading…</div>}
                     {!projectAccessLoading && projectAccess !== null && (
                       <>
@@ -511,7 +511,7 @@ export default function AgentConfigModal({
                   </div>
                   <div className="config-section-label">Env Refs</div>
                   <div className="config-field">
-                    <FieldHint>Names of <code>.env</code> keys to inject into the container as environment variables. Store key names only — not values (e.g. <code>TELEGRAM_BOT_TOKEN,GITHUB_APP_ID</code>).</FieldHint>
+                    <FieldHint>Enter <code>.env</code> key names only. Manage GitHub access through Projects.</FieldHint>
                     <input className="config-input" value={configEdits.envRefs} onChange={e => onEditsChange({ envRefs: e.target.value })} placeholder="comma-separated env key names" />
                   </div>
                   <div className="config-field">

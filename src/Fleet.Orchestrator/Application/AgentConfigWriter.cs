@@ -735,7 +735,7 @@ public sealed class AgentConfigWriter(
         // may attach it, the operator included; provisioning would not deliver it either.
         if (ContainerSpecBuilder.IsNeverDelivered(envKeyName))
             return WriteFaults.Invalid("env_ref_reserved",
-                $"Env ref '{envKeyName}' signs agent identities and is never given to an agent. Nothing was changed.");
+                $"Env ref '{envKeyName}' {ContainerSpecBuilder.ReservedReason(envKeyName)} and is never given to an agent. Nothing was changed.");
 
         if (authority == WriteAuthority.Operator) return null;
 

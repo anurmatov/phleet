@@ -385,8 +385,8 @@ export default function SetupWizard({
             <h1 className="wizard-title">Optional integrations</h1>
             <p className="wizard-subtitle">
               {chatAvailable
-                ? 'Built-in Web Chat is ready. Connect Telegram or GitHub now so your first agent starts with them wired, or skip for now.'
-                : 'Connect Telegram so your first agent can receive commands. GitHub is optional and lets agents open PRs.'}
+                ? 'Built-in Web Chat is ready. Connect Telegram or import GitHub repositories now, or skip for now.'
+                : 'Connect Telegram so your first agent can receive commands. GitHub is optional. Assign agents to projects to give them repository access.'}
             </p>
 
             <div className="wizard-provider-list">
@@ -416,7 +416,7 @@ export default function SetupWizard({
                   <div className="wizard-option-title">
                     GitHub App{' '}
                     <span className={`wizard-badge ${githubOk ? 'wizard-badge--ok' : 'wizard-badge--muted'}`}>
-                      {githubOk ? 'Agent default set' : 'Optional'}
+                      {githubOk ? 'Connected' : 'Optional'}
                     </span>
                   </div>
                   <div className="wizard-option-desc">Create or reuse an app, select repositories and choose the default for your lead agent.</div>

@@ -47,11 +47,15 @@ internal static class ContainerSpecBuilder
     public const string AgentIdentityKeyName = "FLEET_AGENT_IDENTITY_KEY";
 
     /// <summary>
-    /// Whether a <c>.env</c> key is one no agent may hold, as an Env Ref or any other way. The
-    /// identity key is the only one: an agent with it could mint any agent's token.
+    /// Identity signing keys and legacy GitHub credentials may never enter an agent.
     /// </summary>
     internal static bool IsNeverDelivered(string envKeyName) =>
+        SecretGrantPlanner.GitHubCredential(envKeyName) ||
         string.Equals(envKeyName.Trim(), AgentIdentityKeyName, StringComparison.OrdinalIgnoreCase);
+
+    internal static string ReservedReason(string name) => SecretGrantPlanner.GitHubCredential(name)
+        ? "is reserved for GitHub Integrations and Projects"
+        : "signs agent identities";
 
     /// <param name="bindings">Every secret binding. A bound key is never written here, whatever <paramref name="secrets"/> holds.</param>
     /// <param name="secrets">The agent's placeholder plan, or <see cref="SecretPlan.None"/>.</param>
@@ -67,13 +71,11 @@ internal static class ContainerSpecBuilder
             // A bound secret never enters the container. Its placeholder is added below, from the plan.
             if (SecretGrantPlanner.IsBound(bindings, envRef.EnvKeyName))
                 continue;
-            // Nor does the key that signs agent identities, whatever a stored row says.
+            // Ignore retired credentials even when a stored reference predates this rule.
             if (IsNeverDelivered(envRef.EnvKeyName))
                 continue;
 
             var value = envValues.TryGetValue(envRef.EnvKeyName, out var v) ? v : "<secret>";
-            if (envRef.EnvKeyName is "GITHUB_APP_ID" or "GITHUB_APP_PEM" && string.IsNullOrWhiteSpace(v))
-                continue; // A disconnected default must not trigger authentication with a sentinel.
             // Only *_BOT_TOKEN-shaped TELEGRAM_* keys map to the Telegram__BotToken ASP.NET config key.
             // Other TELEGRAM_* keys (e.g. TELEGRAM_USER_ID, TELEGRAM_GROUP_ID) pass through as-is
             // so they can be used as normal env vars without colliding with the bot token config slot.
@@ -94,13 +96,6 @@ internal static class ContainerSpecBuilder
         var gitEmail = $"{agent.ContainerName}@users.noreply.github.com";
         env.Add($"GIT_USER_NAME={gitName}");
         env.Add($"GIT_USER_EMAIL={gitEmail}");
-
-        // Legacy deployments delivered the unbound key to every agent. New defaults selected in
-        // Integrations use only the explicit Env Refs handled above, including proxy bindings.
-        if (!envValues.ContainsKey("GITHUB_APP_EXPLICIT_REFS")
-            && envValues.TryGetValue("GITHUB_APP_PEM", out var githubAppPem)
-            && !SecretGrantPlanner.IsBound(bindings, "GITHUB_APP_PEM"))
-            env.Add($"GITHUB_APP_PEM={githubAppPem}");
 
         // Claude auto-memory — disable when agent uses fleet-memory instead
         if (!agent.AutoMemoryEnabled)

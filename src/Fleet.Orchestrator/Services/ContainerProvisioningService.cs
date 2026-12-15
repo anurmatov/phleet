@@ -442,7 +442,7 @@ public sealed class ContainerProvisioningService(
 
         // The swap publishes twice: the old placeholders are revoked, then the new ones granted. If
         // the state cannot be written, either step would fail after the container is already gone.
-        var publishes = plan.HasGrants || agent.EnvRefs.Any(r => r.PlaceholderSha256 is not null);
+        var publishes = plan.HasGrants || agent.GitHubGrantHash is not null || agent.EnvRefs.Any(r => r.PlaceholderSha256 is not null);
         if (!publishes)
             return null;
         if (secretState is null)
@@ -462,7 +462,11 @@ public sealed class ContainerProvisioningService(
         OrchestratorDbContext db, int agentId, SecretPlan plan, CancellationToken ct)
     {
         var references = await db.AgentEnvRefs.Where(r => r.AgentId == agentId).ToListAsync(ct);
-        var changed = false;
+        var stored = await db.Agents.SingleAsync(a => a.Id == agentId, ct);
+        var routed = plan.Grants.SingleOrDefault(g => g.EnvKeyName == GitHubRoutes.Grant);
+        var routedHash = routed is null ? null : SecretPlaceholders.Hash(routed.Placeholder);
+        var changed = stored.GitHubGrantHash != routedHash;
+        stored.GitHubGrantHash = routedHash;
         foreach (var reference in references)
         {
             var hash = plan.Grants.FirstOrDefault(g => g.EnvKeyName == reference.EnvKeyName) is { } grant

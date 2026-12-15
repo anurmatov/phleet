@@ -14,8 +14,7 @@ namespace Fleet.SecretProxy.Tests;
 public sealed class GitHubAppTests : IDisposable
 {
     private const string Api = "api.github.com";
-    private const string Git = "github.com";
-    private const string Key = "GITHUB_APP_PEM";
+    private const string Key = GitHubRoutes.Grant;
     private const string AppId = "424242";
 
     private readonly RSA _rsa = RSA.Create(2048);
@@ -32,25 +31,23 @@ public sealed class GitHubAppTests : IDisposable
         {
             Version = SecretProxyState.CurrentVersion,
             GeneratedAtUtc = proxy.Time.GetUtcNow(),
-            Bindings = [new SecretProxyBinding(Key, SecretBindingRules.KindGitHubApp, [Api, Git], "Authorization", StoredKey, AppId)],
+            Bindings = [new(Key, SecretBindingRules.KindGitHubApp, GitHubRoutes.Hosts.Split(','), "Authorization", null)],
+            GitHub = new(new Dictionary<long, string> { [424242] = StoredKey },
+                [new("acme/widgets", 102, 22, 424242, ["agent1"]), new("solo-dev/notes", 101, 11, 424242, ["agent1"])]),
             Grants = [new SecretProxyGrant("agent1", Loopback, Key, SecretPlaceholders.Hash(proxy.PlaceholderA))],
         });
 
-        // GitHub's listing order: a personal account first, then two organisations.
         proxy.Upstream.Respond = call =>
         {
-            if (call.Uri.AbsolutePath == "/app/installations")
-                return Json("""
-                    [{"id":11,"account":{"login":"solo-dev","type":"User"}},
-                     {"id":22,"account":{"login":"acme","type":"Organization"}},
-                     {"id":33,"account":{"login":"globex","type":"Organization"}}]
-                    """);
             if (call.Uri.AbsolutePath.StartsWith("/app/installations/", StringComparison.Ordinal)
                 && call.Uri.AbsolutePath.EndsWith("/access_tokens", StringComparison.Ordinal))
             {
                 var id = call.Uri.AbsolutePath.Split('/')[3];
                 var n = Interlocked.Increment(ref _mints);
-                return Json($$"""{"token":"ghs_synthetic_{{id}}_{{n}}","expires_at":"{{proxy.Time.GetUtcNow().AddHours(1):yyyy-MM-ddTHH:mm:ssZ}}"}""",
+                var expected = id == "22" ? 102 : 101;
+                var name = id == "22" ? "acme/widgets" : "solo-dev/notes";
+                Assert.Equal(expected, JsonSerializer.Deserialize<JsonElement>(call.BodyText).GetProperty("repository_ids")[0].GetInt32());
+                return Json($$"""{"token":"ghs_synthetic_{{id}}_{{n}}","expires_at":"{{proxy.Time.GetUtcNow().AddHours(1):yyyy-MM-ddTHH:mm:ssZ}}","repositories":[{"id":{{expected}},"full_name":"{{name}}"}]}""",
                     HttpStatusCode.Created);
             }
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("github-ok") };
@@ -69,77 +66,34 @@ public sealed class GitHubAppTests : IDisposable
         [.. proxy.Upstream.Calls.Where(c => c.Uri.AbsolutePath.StartsWith("/app/", StringComparison.Ordinal))];
 
     [Theory]
-    [InlineData("/repos/acme/widgets/pulls", "22")]
-    [InlineData("/repos/solo-dev/notes/issues", "11")]
-    [InlineData("/repos/SOLO-DEV/notes", "11")]
-    [InlineData("/orgs/globex/repos", "33")]
-    [InlineData("/users/solo-dev/repos", "11")]
-    [InlineData("/graphql", "33")]
-    [InlineData("/user", "33")]
-    [InlineData("/repos/someone-else/public-repo", "33")]
-    public async Task RestRequest_GetsTheTokenOfTheOwnersInstallation_ElseThePrimary(string path, string installation)
+    [InlineData("/user")]
+    [InlineData("/orgs/acme/repos")]
+    [InlineData("/repos/acme/unlinked")]
+    [InlineData("/repos/unknown/r")]
+    [InlineData("/graphql")]
+    public async Task UnknownOrMissingRepositoryHasNoDefault(string path)
     {
         await using var proxy = await StartGitHubAsync();
         using var client = proxy.CreateClient();
-
-        using var response = await client.SendAsync(Get($"https://{Api}{path}", "token " + proxy.PlaceholderA));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var sent = Assert.Single(Targets(proxy)).Header("Authorization")!;
-        Assert.StartsWith($"token ghs_synthetic_{installation}_", sent);
-    }
-
-    [Theory]
-    [InlineData("/acme/widgets.git/info/refs?service=git-upload-pack", "22")]
-    [InlineData("/solo-dev/notes.git/git-receive-pack", "11")]
-    [InlineData("/login/oauth/access_token", "33")]
-    public async Task GitRequest_WithBasicAuth_GetsTheTokenOfTheOwnersInstallation(string path, string installation)
-    {
-        await using var proxy = await StartGitHubAsync();
-        using var client = proxy.CreateClient();
-        var basic = Convert.ToBase64String(Encoding.UTF8.GetBytes("x-access-token:" + proxy.PlaceholderA));
-
-        using var response = await client.SendAsync(Get($"https://{Git}{path}", "Basic " + basic));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var sent = Assert.Single(Targets(proxy)).Header("Authorization")!;
-        var decoded = Encoding.UTF8.GetString(Convert.FromBase64String(sent[6..]));
-        Assert.StartsWith($"x-access-token:ghs_synthetic_{installation}_", decoded);
-    }
-
-    [Theory]
-    [InlineData("/graphql", "solo-dev", "11")]
-    [InlineData("/repos/acme/widgets", "solo-dev", "11")]
-    [InlineData("/graphql", "ACME", "22")]
-    [InlineData("/graphql", "no-such-account", "33")]
-    public async Task OwnerHintAfterThePlaceholder_SelectsTheInstallation_AndIsNotSentUpstream(string path, string hint, string installation)
-    {
-        // The agent image's gh wrapper appends ".{owner}" for commands whose requests do not name one.
-        await using var proxy = await StartGitHubAsync();
-        using var client = proxy.CreateClient();
-
-        using var response = await client.SendAsync(Get($"https://{Api}{path}", $"token {proxy.PlaceholderA}.{hint}"));
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var sent = Assert.Single(Targets(proxy)).Header("Authorization")!;
-        Assert.Matches($@"\Atoken ghs_synthetic_{installation}_\d+\z", sent);
-        Assert.DoesNotContain(hint, sent, StringComparison.OrdinalIgnoreCase);
+        using var response = await client.SendAsync(Get($"https://{Api}{path}", "Bearer " + proxy.PlaceholderA));
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Empty(proxy.Upstream.Calls);
     }
 
     [Fact]
-    public async Task Tokens_AreCachedPerInstallation_AndReMintedBeforeTheyExpire()
+    public async Task Tokens_AreCachedPerRepository_AndReMintedBeforeTheyExpire()
     {
         await using var proxy = await StartGitHubAsync();
         using var client = proxy.CreateClient();
 
         using var first = await client.SendAsync(Get($"https://{Api}/repos/acme/widgets", "Bearer " + proxy.PlaceholderA));
-        using var second = await client.SendAsync(Get($"https://{Api}/repos/acme/gadgets", "Bearer " + proxy.PlaceholderA));
+        using var second = await client.SendAsync(Get($"https://{Api}/repos/acme/widgets/issues", "Bearer " + proxy.PlaceholderA));
         using var other = await client.SendAsync(Get($"https://{Api}/repos/solo-dev/notes", "Bearer " + proxy.PlaceholderA));
 
         var targets = Targets(proxy);
         Assert.Equal(targets[0].Header("Authorization"), targets[1].Header("Authorization"));
         Assert.NotEqual(targets[0].Header("Authorization"), targets[2].Header("Authorization"));
-        Assert.Equal(1, Minting(proxy).Count(c => c.Uri.AbsolutePath == "/app/installations"));
+        Assert.DoesNotContain(Minting(proxy), c => c.Uri.AbsolutePath == "/app/installations");
         Assert.Equal(2, Minting(proxy).Count(c => c.Uri.AbsolutePath.EndsWith("/access_tokens", StringComparison.Ordinal)));
 
         // 56 minutes later the token has under five minutes left. The orchestrator has kept the state fresh.
@@ -148,7 +102,9 @@ public sealed class GitHubAppTests : IDisposable
         {
             Version = SecretProxyState.CurrentVersion,
             GeneratedAtUtc = proxy.Time.GetUtcNow(),
-            Bindings = [new SecretProxyBinding(Key, SecretBindingRules.KindGitHubApp, [Api, Git], "Authorization", StoredKey, AppId)],
+            Bindings = [new(Key, SecretBindingRules.KindGitHubApp, GitHubRoutes.Hosts.Split(','), "Authorization", null)],
+            GitHub = new(new Dictionary<long, string> { [424242] = StoredKey },
+                [new("acme/widgets", 102, 22, 424242, ["agent1"]), new("solo-dev/notes", 101, 11, 424242, ["agent1"])]),
             Grants = [new SecretProxyGrant("agent1", Loopback, Key, SecretPlaceholders.Hash(proxy.PlaceholderA))],
         });
         using var later = await client.SendAsync(Get($"https://{Api}/repos/acme/widgets", "Bearer " + proxy.PlaceholderA));
@@ -166,11 +122,10 @@ public sealed class GitHubAppTests : IDisposable
         using var response = await client.SendAsync(Get($"https://{Api}/repos/acme/widgets", "Bearer " + proxy.PlaceholderA));
 
         var minting = Minting(proxy);
-        Assert.Equal(2, minting.Length);
+        Assert.Single(minting);
         Assert.All(minting, call => Assert.Equal("https://api.github.com", call.Uri.GetLeftPart(UriPartial.Authority)));
-        Assert.Equal(HttpMethod.Get, minting[0].Method);
-        Assert.Equal(HttpMethod.Post, minting[1].Method);
-        Assert.Equal("/app/installations/22/access_tokens", minting[1].Uri.AbsolutePath);
+        Assert.Equal(HttpMethod.Post, minting[0].Method);
+        Assert.Equal("/app/installations/22/access_tokens", minting[0].Uri.AbsolutePath);
 
         foreach (var call in minting)
         {
@@ -207,27 +162,20 @@ public sealed class GitHubAppTests : IDisposable
         Assert.Single(Minting(proxy));
     }
 
-    [Theory]
-    [InlineData("not-a-key", AppId)]
-    [InlineData(null, AppId)]
-    [InlineData("VALID", null)]
-    [InlineData("VALID", " ")]
-    public async Task UnusableKeyOrAppId_IsRefused_WithNoCallAnywhere(string? key, string? appId)
+    [Fact]
+    public async Task LegacyAppBindingCannotMintOrForward()
     {
         await using var proxy = await StartGitHubAsync();
         proxy.WriteState(new SecretProxyState
         {
             Version = SecretProxyState.CurrentVersion,
             GeneratedAtUtc = proxy.Time.GetUtcNow(),
-            Bindings = [new SecretProxyBinding(Key, SecretBindingRules.KindGitHubApp, [Api, Git], "Authorization", key == "VALID" ? StoredKey : key, appId)],
-            Grants = [new SecretProxyGrant("agent1", Loopback, Key, SecretPlaceholders.Hash(proxy.PlaceholderA))],
+            Bindings = [new("GITHUB_APP_PEM", SecretBindingRules.KindGitHubApp, [Api], "Authorization", StoredKey, AppId)],
+            Grants = [new("agent1", Loopback, "GITHUB_APP_PEM", SecretPlaceholders.Hash(proxy.PlaceholderA))],
         });
         using var client = proxy.CreateClient();
-
         using var response = await client.SendAsync(Get($"https://{Api}/repos/acme/widgets", "Bearer " + proxy.PlaceholderA));
-
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-        Assert.Equal("secret_unavailable", response.Headers.GetValues(InjectingForwarder.ErrorHeader).Single());
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
         Assert.Empty(proxy.Upstream.Calls);
     }
 
@@ -244,13 +192,15 @@ public sealed class GitHubAppTests : IDisposable
         {
             Version = SecretProxyState.CurrentVersion,
             GeneratedAtUtc = proxy.Time.GetUtcNow(),
-            Bindings = [new SecretProxyBinding(Key, SecretBindingRules.KindGitHubApp, [Api, Git], "Authorization", rotated.ExportRSAPrivateKeyPem(), AppId)],
+            Bindings = [new(Key, SecretBindingRules.KindGitHubApp, GitHubRoutes.Hosts.Split(','), "Authorization", null)],
+            GitHub = new(new Dictionary<long, string> { [424242] = rotated.ExportRSAPrivateKeyPem() },
+                [new("acme/widgets", 102, 22, 424242, ["agent1"]), new("solo-dev/notes", 101, 11, 424242, ["agent1"])]),
             Grants = [new SecretProxyGrant("agent1", Loopback, Key, SecretPlaceholders.Hash(proxy.PlaceholderA))],
         });
         using var second = await client.SendAsync(Get($"https://{Api}/repos/acme/widgets", "Bearer " + proxy.PlaceholderA));
 
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
-        Assert.Equal(before + 2, Minting(proxy).Length);
+        Assert.Equal(before + 1, Minting(proxy).Length);
         Assert.NotEqual(Targets(proxy)[0].Header("Authorization"), Targets(proxy)[1].Header("Authorization"));
     }
 
@@ -282,7 +232,9 @@ public sealed class GitHubAppTests : IDisposable
         {
             Version = SecretProxyState.CurrentVersion,
             GeneratedAtUtc = proxy.Time.GetUtcNow(),
-            Bindings = [new SecretProxyBinding(Key, SecretBindingRules.KindGitHubApp, [Api, Git], "Authorization", StoredKey, AppId)],
+            Bindings = [new(Key, SecretBindingRules.KindGitHubApp, GitHubRoutes.Hosts.Split(','), "Authorization", null)],
+            GitHub = new(new Dictionary<long, string> { [424242] = StoredKey },
+                [new("acme/widgets", 102, 22, 424242, ["agent1"]), new("solo-dev/notes", 101, 11, 424242, ["agent1"])]),
             Grants = [],
         });
         using var after = await client.SendAsync(Get($"https://{Api}/repos/acme/widgets", "Bearer " + proxy.PlaceholderA));
@@ -292,16 +244,16 @@ public sealed class GitHubAppTests : IDisposable
     }
 
     [Theory]
-    [InlineData("https://api.github.com/repos/acme/widgets/pulls", "acme")]
+    [InlineData("https://api.github.com/repos/acme/widgets/pulls", "acme/widgets")]
     [InlineData("https://api.github.com/graphql", null)]
     [InlineData("https://api.github.com/repos/bad_name!/x", null)]
-    [InlineData("https://uploads.github.com/repos/acme/widgets/releases/1/assets", "acme")]
+    [InlineData("https://uploads.github.com/repos/acme/widgets/releases/1/assets", "acme/widgets")]
     [InlineData("https://uploads.github.com/acme/widgets", null)]
-    [InlineData("https://github.com/acme/widgets.git/info/refs", "acme")]
+    [InlineData("https://github.com/acme/widgets.git/info/refs", "acme/widgets")]
     [InlineData("https://github.com/acme", null)]
     [InlineData("https://github.com/", null)]
-    public void OwnerOf_ReadsTheAccountFromTheUrlThatIsSent(string url, string? owner) =>
-        Assert.Equal(owner, GitHubAppTokens.OwnerOf(new Uri(url)));
+    public void ReadsTheRepositoryFromTheUrlThatIsSent(string url, string? repository) =>
+        Assert.Equal(repository, InjectingForwarder.RepositoryOf(new Uri(url), null));
 
     private static byte[] FromBase64Url(string text)
     {

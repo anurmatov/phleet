@@ -46,6 +46,10 @@ public sealed record SecretProxyState
     public required IReadOnlyList<SecretProxyBinding> Bindings { get; init; }
     public required IReadOnlyList<SecretProxyGrant> Grants { get; init; }
 
+    // Absent until a routed agent is provisioned. Older installations keep their exact wire format.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GitHubRoutes? GitHub { get; init; }
+
     public static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -103,6 +107,16 @@ public sealed record SecretProxyState
             }
         }
 
+        var routed = state.Bindings.SingleOrDefault(b => b.Key == GitHubRoutes.Grant);
+        if ((state.GitHub is null) != (routed is null) ||
+            state.GitHub is not null && !state.GitHub.Valid() ||
+            routed is not null && (routed.Kind != SecretBindingRules.KindGitHubApp ||
+                routed.Value is not null || routed.AppId is not null ||
+                !routed.Hosts.SequenceEqual(GitHubRoutes.Hosts.Split(','))))
+        {
+            fault = "state_github_invalid";
+            return null;
+        }
         foreach (var grant in state.Grants)
         {
             if (grant is null

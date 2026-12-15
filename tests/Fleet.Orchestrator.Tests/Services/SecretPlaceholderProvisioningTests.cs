@@ -147,10 +147,10 @@ public class SecretPlaceholderProvisioningTests
         }
 
         var state = State(harness);
-        var binding = Assert.Single(state.Bindings);
+        var binding = Assert.Single(state.Bindings, b => b.Key == BoundKey);
         Assert.Equal((BoundKey, BoundValue, "Authorization"), (binding.Key, binding.Value, binding.Header));
         Assert.Equal([Host], binding.Hosts);
-        var grant = Assert.Single(state.Grants);
+        var grant = Assert.Single(state.Grants, g => g.Key == BoundKey);
         Assert.Equal(("agent1", BoundKey, SecretPlaceholders.Hash(placeholder)), (grant.Agent, grant.Key, grant.PlaceholderSha256));
         Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.tmp"));
     }
@@ -184,7 +184,7 @@ public class SecretPlaceholderProvisioningTests
         Assert.True(result.Success, result.Message);
         using var body = JsonDocument.Parse(harness.CreateBodies.Single());
         var hostConfig = body.RootElement.GetProperty("HostConfig");
-        Assert.Equal([$"{Host}:{SecretProxyNetwork.DefaultAddress}"],
+        Assert.Equal(GitHubRoutes.Hosts.Split(',').Append(Host).Order(StringComparer.Ordinal).Select(h => $"{h}:{SecretProxyNetwork.DefaultAddress}"),
             hostConfig.GetProperty("ExtraHosts").EnumerateArray().Select(h => h.GetString()));
         Assert.Contains(hostConfig.GetProperty("Binds").EnumerateArray().Select(b => b.GetString()),
             b => b == $"{harness.BaseDir}/{SecretProxyState.CaDirectory}/{SecretProxyState.CaCertificateFile}:{SecretProxyState.AgentCaPath}:ro");
@@ -200,7 +200,7 @@ public class SecretPlaceholderProvisioningTests
         Assert.Equal(SecretProxyNetwork.NetworkName, name);
         Assert.Equal(expected, JsonDocument.Parse(connect).RootElement
             .GetProperty("EndpointConfig").GetProperty("IPAMConfig").GetProperty("IPv4Address").GetString());
-        Assert.Equal(expected, State(harness).Grants.Single().SourceIp);
+        Assert.Equal(expected, State(harness).Grants.Single(g => g.Key == BoundKey).SourceIp);
 
         // The network is joined before the container starts.
         var requests = harness.DockerRequests.ToList();
@@ -208,28 +208,19 @@ public class SecretPlaceholderProvisioningTests
             < requests.FindIndex(r => r.EndsWith("/start", StringComparison.Ordinal)));
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task AgentWithoutABoundSecret_IsCreatedExactlyAsBefore(bool enabled)
+    [Fact]
+    public async Task AgentsWithoutCustomBindingsOnlyHaveTheBuiltInGitHubGrant()
     {
-        // The same agent, with and without the forwarder enabled: byte-identical Docker input.
-        await using var baseline = await StartAsync(enabled: false, seed: db => db.Agents.Add(NewAgent("agent1", PlainKey)));
-        await using var harness = await StartAsync(enabled, seed: db =>
+        await using var harness = await StartAsync(seed: db =>
         {
             db.SecretBindings.Add(Binding());
             db.Agents.Add(NewAgent("agent1", PlainKey));
         });
-
-        await baseline.Service.ProvisionAsync("agent1");
         var result = await harness.Service.ProvisionAsync("agent1");
-
         Assert.True(result.Success, result.Message);
-        Assert.Equal(
-            baseline.CreateBodies.Single().Replace(baseline.BaseDir, "<base>"),
-            harness.CreateBodies.Single().Replace(harness.BaseDir, "<base>"));
-        Assert.Empty(harness.NetworkConnects);
-        Assert.DoesNotContain("ExtraHosts", harness.CreateBodies.Single());
+        Assert.Equal(GitHubRoutes.Grant, Assert.Single(State(harness).Grants).Key);
+        Assert.Single(harness.NetworkConnects);
+        Assert.DoesNotContain(BoundValue, Assert.Single(harness.CreateBodies));
     }
 
     // ── Refusals: never fall back to the value ────────────────────────────────
@@ -260,7 +251,6 @@ public class SecretPlaceholderProvisioningTests
     }
 
     [Theory]
-    [InlineData("SecretProxy:Enabled", "yes", "secret_proxy_setting_invalid")]
     [InlineData("SecretProxy:Subnet", "10.213.96.0/30", "secret_proxy_subnet_invalid")]
     [InlineData("SecretProxy:Address", "10.213.96.200", "secret_proxy_address_invalid")]
     public async Task MisconfiguredForwarder_RefusesTheProvision_WithTheSettingFault(string key, string value, string fault)
@@ -281,54 +271,16 @@ public class SecretPlaceholderProvisioningTests
         Assert.Empty(harness.CreateBodies);
     }
 
-    // The same spellings the Phleet CLI profile resolver accepts and refuses:
-    // setup and upgrade start the forwarder for exactly the values the orchestrator enables it for.
-    [Theory]
-    [InlineData("true")]
-    [InlineData("TRUE")]
-    [InlineData("True")]
-    [InlineData(" true ")]
-    [InlineData("\"true\"")]
-    [InlineData("'TRUE'")]
-    public void EnabledSetting_AcceptsTrueInAnyLetterCase_WithBlanksAndOnePairOfQuotes(string value)
-    {
-        var settings = SecretProxySettings.FromConfiguration(new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["SecretProxy:Enabled"] = value }).Build());
-
-        Assert.True(settings.Enabled);
-        Assert.Null(settings.Fault);
-    }
-
     [Theory]
     [InlineData(null)]
-    [InlineData("")]
     [InlineData("false")]
-    [InlineData("FALSE")]
-    [InlineData("\"false\"")]
-    public void EnabledSetting_IsOff_ForFalseOrNothing_WithNoFault(string? value)
+    [InlineData("true")]
+    public void ForwarderIsCoreEvenWithStaleProfileConfiguration(string? value)
     {
         var settings = SecretProxySettings.FromConfiguration(new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["SecretProxy:Enabled"] = value }).Build());
-
-        Assert.False(settings.Enabled);
+        Assert.True(settings.Enabled);
         Assert.Null(settings.Fault);
-    }
-
-    [Theory]
-    [InlineData("yes")]
-    [InlineData("1")]
-    [InlineData("on")]
-    [InlineData("tru")]
-    [InlineData("\"true")]
-    [InlineData("true # note")]
-    [InlineData("truefalse")]
-    public void EnabledSetting_IsAFault_ForAnythingElse_NeverSilentlyOff(string value)
-    {
-        var settings = SecretProxySettings.FromConfiguration(new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["SecretProxy:Enabled"] = value }).Build());
-
-        Assert.False(settings.Enabled);
-        Assert.StartsWith("secret_proxy_setting_invalid", settings.Fault);
     }
 
     [Fact]
@@ -401,7 +353,6 @@ public class SecretPlaceholderProvisioningTests
     }
 
     [Theory]
-    [InlineData("SecretProxy:Enabled", "yes", "secret_proxy_setting_invalid")]
     [InlineData("SecretProxy:Subnet", "10.213.96.0/30", "secret_proxy_subnet_invalid")]
     [InlineData("SecretProxy:Address", "10.213.96.200", "secret_proxy_address_invalid")]
     public async Task Reprovision_WithAMisconfiguredForwarder_RefusesBeforeTheOldContainerIsRemoved(string key, string value, string fault)
@@ -460,7 +411,7 @@ public class SecretPlaceholderProvisioningTests
         // publish a new one; neither can be published, so nothing is touched, not even the state.
         await using var harness = await StartAsync();
         await harness.Service.ProvisionAsync("agent1");
-        var grant = State(harness).Grants.Single();
+        var grant = State(harness).Grants.Single(g => g.Key == BoundKey);
         var requestsBefore = harness.DockerRequests.Count;
         harness.ContainerExists = true;
         ForceWriteFailure(harness);
@@ -473,7 +424,7 @@ public class SecretPlaceholderProvisioningTests
         Assert.DoesNotContain(harness.DockerRequests.Skip(requestsBefore), r => r.StartsWith("DELETE ", StringComparison.Ordinal));
         Assert.DoesNotContain(harness.DockerRequests.Skip(requestsBefore), r => r.EndsWith("/stop", StringComparison.Ordinal));
         Assert.Single(harness.CreateBodies);
-        Assert.Equal(grant, State(harness).Grants.Single());
+        Assert.Equal(grant, State(harness).Grants.Single(g => g.Key == BoundKey));
     }
 
     [Fact]
@@ -511,11 +462,11 @@ public class SecretPlaceholderProvisioningTests
         Assert.Contains(harness.DockerRequests, r => r.StartsWith("DELETE ", StringComparison.Ordinal));
         var second = ValueOf(harness.CreateBodies[1], BoundKey);
         Assert.NotEqual(first, second);
-        Assert.Equal(SecretPlaceholders.Hash(second), State(harness).Grants.Single().PlaceholderSha256);
+        Assert.Equal(SecretPlaceholders.Hash(second), State(harness).Grants.Single(g => g.Key == BoundKey).PlaceholderSha256);
     }
 
     [Fact]
-    public async Task Reprovision_OfAnAgentWithoutBoundSecrets_DoesNotTouchTheForwarderState()
+    public async Task Reprovision_WithoutCustomBindings_StillRequiresWritableGitHubGrantState()
     {
         await using var harness = await StartAsync(seed: db =>
         {
@@ -527,8 +478,9 @@ public class SecretPlaceholderProvisioningTests
 
         var result = await harness.Service.ReprovisionAsync("agent1");
 
-        Assert.True(result.Success, result.Message);
-        Assert.False(File.Exists(harness.SecretState.StatePath!));
+        Assert.False(result.Success);
+        Assert.Contains("secret_proxy_state_write_failed", result.Message);
+        Assert.Empty(harness.CreateBodies);
     }
 
     // ── Revocation ────────────────────────────────────────────────────────────
@@ -544,7 +496,7 @@ public class SecretPlaceholderProvisioningTests
         var second = ValueOf(harness.CreateBodies[1], BoundKey);
 
         Assert.NotEqual(first, second);
-        Assert.Equal(SecretPlaceholders.Hash(second), State(harness).Grants.Single().PlaceholderSha256);
+        Assert.Equal(SecretPlaceholders.Hash(second), State(harness).Grants.Single(g => g.Key == BoundKey).PlaceholderSha256);
     }
 
     [Fact]
@@ -552,7 +504,7 @@ public class SecretPlaceholderProvisioningTests
     {
         await using var harness = await StartAsync();
         await harness.Service.ProvisionAsync("agent1");
-        Assert.Single(State(harness).Grants);
+        Assert.Equal(2, State(harness).Grants.Count);
         harness.ContainerExists = true;
 
         var result = await harness.Service.DeprovisionAsync("agent1");
@@ -572,7 +524,7 @@ public class SecretPlaceholderProvisioningTests
             db.AgentEnvRefs.Remove(await db.AgentEnvRefs.SingleAsync(r => r.EnvKeyName == BoundKey)));
         Assert.Null(await harness.SecretState.WriteAsync());
 
-        Assert.Empty(State(harness).Grants);
+        Assert.Equal(GitHubRoutes.Grant, Assert.Single(State(harness).Grants).Key);
     }
 
     [Fact]
@@ -580,13 +532,13 @@ public class SecretPlaceholderProvisioningTests
     {
         await using var harness = await StartAsync();
         await harness.Service.ProvisionAsync("agent1");
-        var grant = State(harness).Grants.Single();
+        var grant = State(harness).Grants.Single(g => g.Key == BoundKey);
 
         File.WriteAllText(harness.EnvFile, $"{BoundKey}=synthetic-rotated-0e77\n");
         Assert.Null(await harness.SecretState.WriteAsync());
 
-        Assert.Equal("synthetic-rotated-0e77", State(harness).Bindings.Single().Value);
-        Assert.Equal(grant, State(harness).Grants.Single());
+        Assert.Equal("synthetic-rotated-0e77", State(harness).Bindings.Single(b => b.Key == BoundKey).Value);
+        Assert.Equal(grant, State(harness).Grants.Single(g => g.Key == BoundKey));
     }
 
     [Theory]
@@ -601,7 +553,7 @@ public class SecretPlaceholderProvisioningTests
         File.WriteAllText(harness.EnvFile, env);
         Assert.Null(await harness.SecretState.WriteAsync());
 
-        Assert.Null(State(harness).Bindings.Single().Value);
+        Assert.Null(State(harness).Bindings.Single(b => b.Key == BoundKey).Value);
     }
 
     [Fact]
@@ -618,7 +570,8 @@ public class SecretPlaceholderProvisioningTests
 
         Assert.True(second.GeneratedAtUtc > first.GeneratedAtUtc);
         Assert.True(DateTimeOffset.UtcNow - second.GeneratedAtUtc < TimeSpan.FromSeconds(SecretProxyState.HeartbeatSeconds));
-        Assert.Equal(first.Bindings.Single(), second.Bindings.Single() with { Hosts = first.Bindings.Single().Hosts });
+        Assert.Equal(first.Bindings.Select(b => b.Key), second.Bindings.Select(b => b.Key));
+        Assert.Equal(first.Bindings.Select(b => b.Value), second.Bindings.Select(b => b.Value));
         Assert.Equal(first.Grants, second.Grants);
     }
 
@@ -637,7 +590,7 @@ public class SecretPlaceholderProvisioningTests
         await using var harness = await StartAsync();
         await harness.Service.ProvisionAsync("agent1");
         var path = harness.SecretState.StatePath!;
-        Assert.Single(State(harness).Grants);
+        Assert.Equal(2, State(harness).Grants.Count);
         harness.ContainerExists = true;
         ForceWriteFailure(harness);
 
@@ -711,7 +664,7 @@ public class SecretPlaceholderProvisioningTests
         await using var enabled = await StartAsync();
         await enabled.Service.ProvisionAsync("agent1");
         var path = enabled.SecretState.StatePath!;
-        Assert.Single(State(enabled).Grants);
+        Assert.Equal(2, State(enabled).Grants.Count);
 
         var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["Provisioning:BaseDir"] = enabled.BaseDir }).Build();
@@ -761,71 +714,74 @@ public class SecretPlaceholderProvisioningTests
 
     private const string Pem = "c3ludGhldGljLXBlbS1iYXNlNjQ=";
 
-    private static SecretBinding GitHubBinding() => new()
-    {
-        EnvKeyName = "GITHUB_APP_PEM",
-        Kind = SecretBindingRules.KindGitHubApp,
-        Hosts = "api.github.com,github.com",
-        ExposeAs = "GH_TOKEN,GITHUB_TOKEN",
-        AppIdEnvKey = "GITHUB_APP_ID",
-    };
-
     [Fact]
-    public async Task UnboundGitHubAppKey_IsStillInjectedIntoEveryAgent()
-    {
-        await using var harness = await StartAsync(enabled: false, seed: db => db.Agents.Add(NewAgent("agent1", "GITHUB_APP_ID")));
-        File.AppendAllText(harness.EnvFile, $"GITHUB_APP_PEM={Pem}\nGITHUB_APP_ID=424242\n");
-
-        await harness.Service.ProvisionAsync("agent1");
-
-        Assert.Equal(Pem, ValueOf(harness.CreateBodies.Single(), "GITHUB_APP_PEM"));
-    }
-
-    [Fact]
-    public async Task NewGitHubDefaultRequiresExplicitReferences()
-    {
-        await using var harness = await StartAsync(enabled: false, seed: db =>
-        {
-            db.Agents.Add(NewAgent("agent1", "GITHUB_APP_PEM", "GITHUB_APP_ID"));
-            db.Agents.Add(NewAgent("agent2", "GITHUB_APP_ID"));
-        });
-        File.AppendAllText(harness.EnvFile, $"GITHUB_APP_EXPLICIT_REFS=true\nGITHUB_APP_PEM={Pem}\nGITHUB_APP_ID=424242\n");
-        Assert.True((await harness.Service.ProvisionAsync("agent1")).Success);
-        Assert.True((await harness.Service.ProvisionAsync("agent2")).Success);
-        Assert.Equal(Pem, ValueOf(harness.CreateBodies[0], "GITHUB_APP_PEM"));
-        Assert.DoesNotContain(Pem, harness.CreateBodies[1]);
-    }
-
-    [Fact]
-    public async Task BoundGitHubAppKey_ReachesNoAgent_AndAGrantedAgentGetsOnePlaceholderUnderTheTokenNames()
+    public async Task ProjectGitHubUsesOnePlaceholderAndOnlyTheRequiredAppKey()
     {
         await using var harness = await StartAsync(seed: db =>
         {
-            db.SecretBindings.Add(GitHubBinding());
-            db.Agents.Add(NewAgent("granted", "GITHUB_APP_PEM", "GITHUB_APP_ID"));
-            db.Agents.Add(NewAgent("other", "GITHUB_APP_ID"));
+            var agent = NewAgent();
+            agent.Projects.Add(new AgentProject { ProjectName = "shop" });
+            db.Agents.Add(agent);
+            db.ProjectRepositories.Add(new ProjectRepository
+            {
+                Project = new ProjectContext { Name = "shop" },
+                Repository = new Repository { Name = "web", FullName = "example/web",
+                    GitHubAppId = 123, GitHubInstallationId = 42, GitHubRepositoryId = 101 },
+            });
         });
         File.AppendAllText(harness.EnvFile, $"GITHUB_APP_PEM={Pem}\nGITHUB_APP_ID=424242\n");
+        var keys = Path.Combine(harness.BaseDir, "github-apps.env");
+        File.WriteAllText(keys, $"APP_123={Pem}\n");
+        var result = await harness.Service.ProvisionAsync("agent1");
+        Assert.True(result.Success, result.Message);
+        var body = Assert.Single(harness.CreateBodies);
+        Assert.DoesNotContain(Pem, body);
+        Assert.DoesNotContain("GITHUB_APP_", body);
+        var placeholder = ValueOf(body, "GH_TOKEN");
+        Assert.Equal(placeholder, ValueOf(body, "GITHUB_TOKEN"));
+        var state = State(harness);
+        Assert.Equal(SecretPlaceholders.Hash(placeholder), Assert.Single(state.Grants).PlaceholderSha256);
+        Assert.Equal(123L, Assert.Single(state.GitHub!.Keys).Key);
+        Assert.Equal(["agent1"], Assert.Single(state.GitHub.Repositories).Agents);
+        await harness.MutateAsync(async db => (await db.Repositories.SingleAsync()).IsActive = false);
+        Assert.Null(await harness.SecretState.WriteAsync());
+        Assert.Empty(State(harness).GitHub!.Repositories);
+        await harness.MutateAsync(async db => (await db.Repositories.SingleAsync()).IsActive = true);
+        File.Delete(keys);
+        Assert.Null(await harness.SecretState.WriteAsync());
+        Assert.Empty(State(harness).GitHub!.Repositories);
+        await harness.MutateAsync(async db => (await db.Agents.SingleAsync()).IsEnabled = false);
+        Assert.Null(await harness.SecretState.WriteAsync());
+        Assert.Empty(State(harness).Grants);
+    }
 
-        Assert.True((await harness.Service.ProvisionAsync("granted")).Success);
-        Assert.True((await harness.Service.ProvisionAsync("other")).Success);
-
-        var granted = harness.CreateBodies[0];
-        var other = harness.CreateBodies[1];
-        Assert.DoesNotContain(Pem, granted);
-        Assert.DoesNotContain(Pem, other);
-        Assert.DoesNotContain(Env(granted), e => e.StartsWith("GITHUB_APP_PEM=", StringComparison.Ordinal));
-        Assert.DoesNotContain(Env(other), e => e.StartsWith("GITHUB_APP_PEM=", StringComparison.Ordinal));
-        var token = ValueOf(granted, "GH_TOKEN");
-        Assert.True(SecretPlaceholders.IsPlaceholder(token));
-        Assert.Equal(token, ValueOf(granted, "GITHUB_TOKEN"));
-        Assert.DoesNotContain(Env(other), e => e.StartsWith("GH_TOKEN=", StringComparison.Ordinal));
-        // The App id is not a secret and stays a plain reference.
-        Assert.Equal("424242", ValueOf(granted, "GITHUB_APP_ID"));
-
-        var binding = State(harness).Bindings.Single();
-        Assert.Equal((SecretBindingRules.KindGitHubApp, Pem, "424242"), (binding.Kind, binding.Value, binding.AppId));
-        Assert.Equal("granted", State(harness).Grants.Single().Agent);
+    [Fact]
+    public async Task EveryAgentGetsAPlaceholderAndLegacyGitHubRefsAndBindingsAreIgnored()
+    {
+        await using var harness = await StartAsync(seed: db =>
+        {
+            db.SecretBindings.Add(new SecretBinding { EnvKeyName = "OLD_APP_KEY", Kind = SecretBindingRules.KindGitHubApp,
+                Hosts = "api.github.com", ExposeAs = "GH_TOKEN,GITHUB_TOKEN", AppIdEnvKey = "GITHUB_APP_ID" });
+            db.Agents.Add(NewAgent("agent1", "GITHUB_APP_PEM", "GITHUB_APP_ID", "GITHUB_APP_PEM_OVERRIDE",
+                "GH_TOKEN", "GITHUB_TOKEN", "OLD_APP_KEY"));
+            db.Agents.Add(NewAgent("agent2"));
+        });
+        File.AppendAllText(harness.EnvFile, $"GITHUB_APP_PEM={Pem}\nGITHUB_APP_ID=424242\nGITHUB_APP_PEM_OVERRIDE={Pem}\nGH_TOKEN={Pem}\nGITHUB_TOKEN={Pem}\nOLD_APP_KEY={Pem}\n");
+        foreach (var name in new[] { "agent1", "agent2" })
+        {
+            var result = await harness.Service.ProvisionAsync(name);
+            Assert.True(result.Success, result.Message);
+            var body = harness.CreateBodies.Last();
+            Assert.DoesNotContain(Pem, body);
+            Assert.DoesNotContain("GITHUB_APP_", body);
+            Assert.DoesNotContain("OLD_APP_KEY", body);
+            var token = ValueOf(body, "GH_TOKEN");
+            Assert.Equal(token, ValueOf(body, "GITHUB_TOKEN"));
+            Assert.Contains(State(harness).Grants, g => g.Agent == name && g.PlaceholderSha256 == SecretPlaceholders.Hash(token));
+        }
+        Assert.NotEqual(ValueOf(harness.CreateBodies[0], "GH_TOKEN"), ValueOf(harness.CreateBodies[1], "GH_TOKEN"));
+        Assert.Empty(State(harness).GitHub!.Keys);
+        Assert.Empty(State(harness).GitHub!.Repositories);
     }
 
     // ── SSH keys: used through a socket, never delivered ───────────────────────
@@ -870,15 +826,16 @@ public class SecretPlaceholderProvisioningTests
         Assert.DoesNotContain(env, e => e.StartsWith(SshKeyName + "=", StringComparison.Ordinal));
         Assert.Contains("SSH_AUTH_SOCK=/run/fleet-secrets/ssh/agent.sock", env);
         // The placeholder of an SSH grant is recorded, not handed out.
-        Assert.DoesNotContain(env, e => SecretPlaceholders.FindAll(e).Count > 0);
+        Assert.All(env.Where(e => SecretPlaceholders.FindAll(e).Count > 0),
+            e => Assert.True(e.StartsWith("GH_TOKEN=") || e.StartsWith("GITHUB_TOKEN=")));
 
         using var json = JsonDocument.Parse(body);
         var hostConfig = json.RootElement.GetProperty("HostConfig");
         Assert.Contains(hostConfig.GetProperty("Binds").EnumerateArray().Select(b => b.GetString()),
             b => b == $"{harness.BaseDir}/secret-proxy/ssh/agent1:/run/fleet-secrets/ssh:ro");
         // The agent reaches the SSH server itself: nothing is steered to the forwarder for it.
-        Assert.True(!hostConfig.TryGetProperty("ExtraHosts", out var extraHosts)
-            || extraHosts.ValueKind == JsonValueKind.Null || extraHosts.GetArrayLength() == 0);
+        Assert.All(hostConfig.GetProperty("ExtraHosts").EnumerateArray(),
+            h => Assert.Contains(h.GetString()!.Split(':')[0], GitHubRoutes.Hosts.Split(',')));
         Assert.True(Directory.Exists(Path.Combine(harness.BaseDir, "secret-proxy", "ssh", "agent1")));
     }
 
@@ -895,7 +852,7 @@ public class SecretPlaceholderProvisioningTests
         Assert.Equal([SshDestination], binding.Hosts);
         Assert.Equal([SshHostKeyLine], binding.KnownHosts);
         Assert.Equal(SshKeyValue, binding.Value);
-        var grant = Assert.Single(state.Grants);
+        var grant = Assert.Single(state.Grants, g => g.Key == SshKeyName);
         Assert.Equal(("agent1", SshKeyName), (grant.Agent, grant.Key));
     }
 
@@ -910,9 +867,9 @@ public class SecretPlaceholderProvisioningTests
         Assert.True(SecretPlaceholders.IsPlaceholder(ValueOf(body, BoundKey)));
         Assert.Contains("SSH_AUTH_SOCK=/run/fleet-secrets/ssh/agent.sock", Env(body));
         using var json = JsonDocument.Parse(body);
-        Assert.Equal([$"{Host}:{SecretProxyNetwork.DefaultAddress}"],
+        Assert.Equal(GitHubRoutes.Hosts.Split(',').Append(Host).Order(StringComparer.Ordinal).Select(h => $"{h}:{SecretProxyNetwork.DefaultAddress}"),
             json.RootElement.GetProperty("HostConfig").GetProperty("ExtraHosts").EnumerateArray().Select(h => h.GetString()));
-        Assert.Equal(2, State(harness).Grants.Count);
+        Assert.Equal(3, State(harness).Grants.Count);
     }
 
     [Fact]
@@ -968,7 +925,7 @@ public class SecretPlaceholderProvisioningTests
     {
         await using var harness = await StartWithSshAsync();
         Assert.True((await harness.Service.ProvisionAsync("agent1")).Success);
-        Assert.Single(State(harness).Grants);
+        Assert.Equal(2, State(harness).Grants.Count);
         harness.ContainerExists = true;
 
         var result = await harness.Service.DeprovisionAsync("agent1");
@@ -979,7 +936,7 @@ public class SecretPlaceholderProvisioningTests
     }
 
     [Theory]
-    [InlineData(new[] { "GH_TOKEN" }, null, "secret_binding_expose_invalid")]
+    [InlineData(new[] { "EXAMPLE_TOKEN" }, null, "secret_binding_expose_invalid")]
     [InlineData(null, "GITHUB_APP_ID", "secret_binding_app_id_unexpected")]
     public void SshBinding_HasNoExposedNameAndNoAppId(string[]? exposeAs, string? appIdKey, string fault)
     {

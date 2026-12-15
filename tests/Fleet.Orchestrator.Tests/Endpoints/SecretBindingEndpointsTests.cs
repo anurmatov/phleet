@@ -225,10 +225,10 @@ public class SecretBindingEndpointsTests : IAsyncLifetime
         { "TELEGRAM_EXAMPLE_BOT_TOKEN", new { hosts = new[] { "api.example.test" } }, "secret_binding_key_unsupported" },
         { "ZAI_CODING_PLAN_API_KEY", new { hosts = new[] { "api.example.test" } }, "secret_binding_key_unsupported" },
         { "Section__Token", new { hosts = new[] { "api.example.test" } }, "secret_binding_expose_invalid" },
-        { "GITHUB_APP_PEM", new { kind = "github_app", hosts = new[] { "api.github.com" }, exposeAs = new[] { "GH_TOKEN" } }, "secret_binding_app_id_missing" },
-        { "GITHUB_APP_PEM", new { kind = "github_app", hosts = new[] { "api.github.com" }, appIdEnvKey = "GITHUB_APP_ID" }, "secret_binding_expose_invalid" },
-        { "GITHUB_APP_PEM", new { kind = "github_app", hosts = new[] { "api.github.com" }, appIdEnvKey = "GITHUB_APP_ID", exposeAs = new[] { "GITHUB_APP_PEM" } }, "secret_binding_expose_invalid" },
-        { "GITHUB_APP_PEM", new { kind = "github_app", hosts = new[] { "api.github.com" }, appIdEnvKey = "GITHUB_APP_ID", exposeAs = new[] { "GH_TOKEN" }, headerName = "X-Token" }, "secret_binding_header_invalid" },
+        { "GITHUB_APP_PEM", new { kind = "github_app", hosts = new[] { "api.github.com" }, exposeAs = new[] { "GH_TOKEN" } }, "secret_binding_key_unsupported" },
+        { "GITHUB_APP_PEM", new { kind = "github_app", hosts = new[] { "api.github.com" }, appIdEnvKey = "GITHUB_APP_ID" }, "secret_binding_key_unsupported" },
+        { "GITHUB_APP_PEM", new { kind = "github_app", hosts = new[] { "api.github.com" }, appIdEnvKey = "GITHUB_APP_ID", exposeAs = new[] { "GITHUB_APP_PEM" } }, "secret_binding_key_unsupported" },
+        { "GITHUB_APP_PEM", new { kind = "github_app", hosts = new[] { "api.github.com" }, appIdEnvKey = "GITHUB_APP_ID", exposeAs = new[] { "GH_TOKEN" }, headerName = "X-Token" }, "secret_binding_key_unsupported" },
     };
 
     [Theory]
@@ -243,21 +243,15 @@ public class SecretBindingEndpointsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task GitHubAppBinding_IsAccepted_WithItsAppIdKeyAndTokenNames()
+    public async Task GitHubCredentialsAreReservedForIntegrations()
     {
-        using var response = await PutAsync("GITHUB_APP_PEM", new
+        foreach (var key in new[] { "GITHUB_APP_PEM", "GH_TOKEN", "GITHUB_TOKEN" })
         {
-            kind = "github_app",
-            hosts = new[] { "api.github.com", "github.com", "uploads.github.com" },
-            appIdEnvKey = "GITHUB_APP_ID",
-            exposeAs = new[] { "GH_TOKEN", "GITHUB_TOKEN" },
-        });
-
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        var stored = await DbAsync(db => db.SecretBindings.SingleAsync());
-        Assert.Equal(("github_app", "GITHUB_APP_ID", "GH_TOKEN,GITHUB_TOKEN"), (stored.Kind, stored.AppIdEnvKey, stored.ExposeAs));
-        // GITHUB_APP_PEM is not in this test's .env, so the binding has no usable value yet.
-        Assert.False((await ReadJsonAsync(response)).GetProperty("binding").GetProperty("valuePresent").GetBoolean());
+            using var response = await PutAsync(key, new { hosts = new[] { "api.github.com" } });
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        }
+        using var alias = await PutAsync(Key, new { hosts = new[] { "api.github.com" }, exposeAs = new[] { "GH_TOKEN" } });
+        Assert.Equal(HttpStatusCode.BadRequest, alias.StatusCode);
     }
 
     [Fact]

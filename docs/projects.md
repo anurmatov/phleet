@@ -24,7 +24,7 @@ Open **Fleet → Projects**. Choose **New project**, enter a stable name and opt
 | Context | Write instructions for the agents, compare versions and roll back. |
 | Memory | Browse project memories and open individual entries. |
 
-Phleet saves project assignments and their [memory grants](agent-identity.md) in the same database transaction. Manual memory grants survive unassignment. [Reprovision agents](agents.md#creating-and-reprovisioning-agents) to apply context changes. Archiving retains the history and relationships. It does not revoke credentials.
+Phleet saves project assignments and their [memory grants](agent-identity.md) in the same database transaction. Manual memory grants survive unassignment. [Reprovision agents](agents.md#creating-and-reprovisioning-agents) to apply context changes. Archiving retains the history and relationships, and removes that project from GitHub routing until restored.
 
 ## Connect GitHub
 
@@ -33,7 +33,7 @@ The first-run wizard and **Settings → Integrations** use the same GitHub.com s
 1. Choose **Create an app**. Leave the organization blank for a personal app. Review the requested permissions and select **Prepare GitHub App**, then **Continue on GitHub**. GitHub lets you confirm the name. The [manifest registration flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest) delivers the generated key to the orchestrator. Keep the original tab open.
 2. If you already have an app, choose **Use existing app** instead. Enter its numeric App ID and select its RSA private key file in the owner dashboard. Phleet checks the credentials with GitHub before saving.
 3. **Install on GitHub** and choose the repositories the app should see. Some organizations require administrator approval. Return to Phleet and select **Sync**. Registration alone does not give the app repository access.
-4. To use this app with the lead agent during first-run setup, select **Use for agents** and confirm. You can also import repositories without selecting an agent default.
+4. Choose **Import from GitHub**. Select a project and check its members. The lead belongs to `fleet` by default. Choose **No project** to register a repository without granting access.
 
 The generated private app requests write access to contents, issues and pull requests and read access to checks, statuses and Actions. It does not request repository administration access. A lead already authorized to create repositories can do so with its GitHub tools. Otherwise it can send a request with a link to GitHub’s new repository form. Check visibility and ownership there before creating it.
 
@@ -51,11 +51,29 @@ A lost installation or removed grant leaves the local record intact. An unsucces
 
 ### Agent credentials and disconnecting
 
-A project's repository links describe its resources. They grant no GitHub permissions. The app chosen for a repository is used for discovery and verification. An agent’s `git` and `gh` commands keep using the credentials provisioned for that agent, including the existing account routing. Selecting another connection on a repository does not change an agent’s credentials.
+**An agent can use a connected repository when they share at least one active project.** If both belong to Shop and Support, removing the agent from Shop leaves access through Support. Removing the last shared project stops the next authenticated request, even with a cached token.
 
-Additional app keys live in the owner-only `github-apps.env` beside the deployment’s `.env`. Protect both files and their backups. The agent default uses the existing `GITHUB_APP_ID` and `GITHUB_APP_PEM` settings. New defaults selected here require explicit Env Refs. The wizard includes them when launching the lead with a default configured. For existing agents add the references and reprovision. Use a [GitHub App secret binding](secret-placeholders.md#github-app) to keep the private key outside agent containers. Older installations retain their existing credential delivery behavior.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-github-access-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-github-access-light.svg">
+    <img src="../.github/assets/phleet-github-access-light.svg" alt="An agent can reach example/store through Shop or Support. Removing both assignments ends access." width="720">
+  </picture>
+</p>
 
-**Reconnect** verifies a new key for the same App ID before replacing the saved one. **Disconnect** removes Phleet’s stored connection and leaves projects, repositories and the GitHub App intact. To change the agent default, disconnect the current default before activating another. Reprovision running agents and revoke obsolete keys or uninstall the app on GitHub when retiring access.
+1. Import a verified repository from GitHub. A manually registered name alone cannot grant access.
+2. Open **Projects**, choose an active project, then link the repository under **Repositories** and assign the agent under **Agents**. Check the other members first. Every enabled member gets access to the active repositories in this project.
+3. Try `gh issue list -R example/shop`. Phleet selects the repository’s app and installation. The GitHub App determines the operations available there.
+
+Every provisioned agent receives a [GitHub placeholder](secret-placeholders.md#github-project-routing). A placeholder alone grants no access. Assignments, links and connection changes take effect without restarting agents. Reprovision separately for updated instructions. Manual memory grants and wildcard memory access never count as membership.
+
+**Reconnect** verifies a replacement key for the same App ID. **Disconnect** stops access through that connection and removes its stored key. It leaves local projects, repository links and the GitHub App intact. Connecting that App ID again restores access through existing links. Review them before reconnecting.
+
+Keys live in the owner-only `github-apps.env` beside the deployment’s `.env`. Protect both files and their backups. Phleet controls the credentials it issues. Independently supplied credentials, including mounted SSH keys, have their own access rules.
+
+### Upgrading an existing fleet
+
+[Reconnect GitHub and reprovision existing agents](upgrading/README.md#github-access-through-projects) once. Phleet ignores old GitHub Env Refs and single-app bindings. It never imports the previous keys automatically.
 
 ## Lead agent tools
 
@@ -71,4 +89,6 @@ New lead agents receive the following orchestrator tools. For an existing lead, 
 | `request_integration` | Request an owner action for connect, access, create, reconnect or disconnect. |
 | `get_integration_request_status` | Check a request issued by the same signed agent. |
 
-The existing project context and repository tools remain available. An agent with repository discovery tools can see private repository metadata for the connected apps. Grant these tools only to trusted agents.
+Use `get_agent_config` to see whether an older agent needs reprovisioning. The lead can do the assignment and repository import itself. Use `request_integration` when GitHub needs the owner’s approval.
+
+Treat tools that can change project assignments, links or verified repository connections as access administration. This includes `manage_project`, `update_agent_config` and `import_github_repository`. Give them only to agents you trust to grant repository access. An agent with repository discovery tools can see private repository metadata for the connected apps. Grant these tools only to trusted agents.

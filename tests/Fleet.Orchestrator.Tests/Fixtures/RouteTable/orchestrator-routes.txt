@@ -117,8 +117,6 @@ Post /api/secret-intake/preview
 Post /api/secret-intake/redeem
 Post /api/secret-intake/request-code
 Post /api/services/restart
-Post /api/setup/github/save
-Post /api/setup/github/validate
 Post /api/setup/providers/relogin
 Post /api/setup/providers/relogin/{id}/code
 Post /api/setup/telegram/save
@@ -149,7 +147,6 @@ Get /api/integrations/github
 Post /api/integrations/github/connect
 Post /api/integrations/github/manifest
 Post /api/integrations/github/complete
-Post /api/integrations/github/{id:long}/activate
 Delete /api/integrations/github/{id:long}
 Post /api/integrations/github/import
 Get /api/integrations/requests/{id}

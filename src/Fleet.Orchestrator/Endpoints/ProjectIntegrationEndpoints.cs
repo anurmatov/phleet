@@ -33,11 +33,6 @@ public static class ProjectIntegrationEndpoints
             requests.Consume(input.State, CallerIdentity.Of(http).CredentialId!, http.Request.Headers.Origin.ToString());
             return Results.Ok(await github.ConvertAsync(input.Code, ct));
         }).AddEndpointFilter(RequireGitHubOwner);
-        app.MapPost("/api/integrations/github/{id:long}/activate", async (long id, GitHubConnections github, CancellationToken ct) =>
-        {
-            await github.ActivateAsync(id, ct);
-            return Results.NoContent();
-        }).AddEndpointFilter(RequireGitHubOwner);
         app.MapDelete("/api/integrations/github/{id:long}", async (long id, GitHubConnections github, CancellationToken ct) =>
         {
             await github.DisconnectAsync(id, ct);

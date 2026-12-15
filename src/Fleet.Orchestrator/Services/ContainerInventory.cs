@@ -19,7 +19,7 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
         ["temporal-postgresql"] = "Infrastructure", ["temporal-server"] = "Infrastructure",
         ["comms-mysql"] = "Infrastructure", ["fleet-share"] = "Infrastructure", ["fleet-minio"] = "Infrastructure",
         ["fleet-whisper"] = "Optional", ["fleet-kokoro-tts"] = "Optional", ["fleet-playwright"] = "Optional",
-        ["temporal-ui"] = "Optional", ["fleet-telegram"] = "Optional", ["fleet-secrets"] = "Optional",
+        ["temporal-ui"] = "Optional", ["fleet-telegram"] = "Optional", ["fleet-secrets"] = "Core",
         ["comms-minio"] = "Optional", ["comms-seaweedfs"] = "Optional",
         ["fleet-minio-init"] = "Setup", ["fleet-share-init"] = "Setup",
         ["comms-minio-init"] = "Setup", ["comms-seaweedfs-init"] = "Setup",

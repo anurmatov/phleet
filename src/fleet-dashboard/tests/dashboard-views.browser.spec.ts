@@ -3014,7 +3014,7 @@ const projectCatalog = {
   repositories: [{ name: 'shop', fullName: 'example/shop', isActive: true, gitHubAppId: 123456, gitHubRepositoryId: 81, gitHubInstallationId: 42 }],
 }
 const apps = [{
-  name: 'Example app', appId: 123456, slug: 'example', primary: true,
+  name: 'Example app', appId: 123456, slug: 'example',
   installations: [{ id: 42, account: 'example', accountType: 'Organization', suspended: false, repositories: [
     { id: 81, fullName: 'example/shop', defaultBranch: 'main', private: true, archived: false },
     { id: 82, fullName: 'example/help', defaultBranch: 'main', private: false, archived: false },
@@ -3058,6 +3058,7 @@ test('integrations: a direct action link waits for confirmation, then notifies t
   })
   await page.goto('/#integrations/request1')
   await expect(page.getByText('example/shop · Project fleet')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Use for agents' })).toHaveCount(0)
   expect(decisions).toEqual([])
   await expect(page.getByText('Manage repository access on GitHub')).toHaveAttribute('href', 'https://github.com/organizations/example/settings/installations/42')
   await page.screenshot({ path: test.info().outputPath('integrations.png') })
@@ -3079,6 +3080,7 @@ test('repositories: choose a verified repository for a project on mobile', async
   })
   await page.goto('/#repositories/travel')
   await page.getByLabel('Search GitHub repositories').fill('help')
+  await expect(page.getByText('Agents in travel · agent1')).toBeVisible()
   await page.getByRole('button', { name: 'Import', exact: true }).click()
   await expect(page.getByText('example/help registered in travel.')).toBeVisible()
   expect(writes).toEqual([{ appId: 123456, installationId: 42, repositoryId: 82, project: 'travel' }])

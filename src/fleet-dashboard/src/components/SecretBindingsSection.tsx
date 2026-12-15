@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { apiFetch, apiGet, apiSend, errorMessage } from '../utils'
 import {
-  GITHUB_APP_KIND, SSH_KEY_KIND, STATIC_KIND, agentSummary, bindingBody, emptyForm, formFor, statusProblem, withKind,
+  SSH_KEY_KIND, STATIC_KIND, agentSummary, bindingBody, emptyForm, formFor, statusProblem, withKind,
   type SecretBinding, type SecretBindingForm, type SecretBindingsStatus,
 } from '../secretBindings'
 import Icon from './Icon'
@@ -104,7 +104,6 @@ export default function SecretBindingsSection({ onToast }: { onToast: (message: 
               <tr key={binding.envKeyName}>
                 <td data-label="Key" className="mono">
                   {binding.envKeyName}
-                  {binding.kind === GITHUB_APP_KIND && <div className="muted">GitHub App ({binding.appIdEnvKey})</div>}
                   {binding.kind === SSH_KEY_KIND && <div className="muted">SSH key ({binding.knownHosts?.length ?? 0} host keys)</div>}
                   {!binding.valuePresent && <div className="cred-note-error">no value in .env</div>}
                 </td>
@@ -138,7 +137,6 @@ export default function SecretBindingsSection({ onToast }: { onToast: (message: 
               <select className="config-input" value={form.kind}
                 onChange={e => setForm(withKind(form, e.target.value))}>
                 <option value={STATIC_KIND}>Static value</option>
-                <option value={GITHUB_APP_KIND}>GitHub App private key</option>
                 <option value={SSH_KEY_KIND}>SSH private key</option>
               </select>
             </div>
@@ -151,7 +149,7 @@ export default function SecretBindingsSection({ onToast }: { onToast: (message: 
             {form.kind !== SSH_KEY_KIND && (
               <div>
                 <span className="config-label">Request header</span>
-                <input className="config-input" value={form.headerName} disabled={form.kind === GITHUB_APP_KIND}
+                <input className="config-input" value={form.headerName}
                   onChange={e => setForm({ ...form, headerName: e.target.value })} />
               </div>
             )}
@@ -160,13 +158,6 @@ export default function SecretBindingsSection({ onToast }: { onToast: (message: 
                 <span className="config-label">Variable names in the agent (blank: the key itself)</span>
                 <input className="config-input" value={form.exposeAs}
                   onChange={e => setForm({ ...form, exposeAs: e.target.value })} />
-              </div>
-            )}
-            {form.kind === GITHUB_APP_KIND && (
-              <div>
-                <span className="config-label">.env key that holds the App id</span>
-                <input className="config-input" value={form.appIdEnvKey}
-                  onChange={e => setForm({ ...form, appIdEnvKey: e.target.value })} />
               </div>
             )}
           </div>

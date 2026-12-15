@@ -73,6 +73,10 @@ namespace Fleet.Orchestrator.Migrations
                     b.Property<byte>("FormattingMode")
                         .HasColumnType("tinyint unsigned");
 
+                    b.Property<string>("GitHubGrantHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
                     b.Property<int>("GroupDebounceSeconds")
                         .HasColumnType("int");
 

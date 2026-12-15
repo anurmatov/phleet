@@ -18,7 +18,7 @@ The next steps can create issues, push a branch, open a pull request and, with y
 
 1. [Connect a GitHub App](projects.md#connect-github) in the setup wizard or **Settings → Integrations**. Give it access to the test repository and use **Settings → Repositories → Import from GitHub**. Choose a repository with CI so the workflow can check the commit.
 2. Ask the Co-CTO to create a developer and a separate reviewer, or use **Agents → New agent**. Give each the [role, tools and project context](agents.md) it needs. Have the developer handle both design and implementation. The reviewer must be independent of the author and the Co-CTO.
-3. Give the intended agents the [GitHub Env Refs](projects.md#agent-credentials-and-disconnecting). If you added GitHub after launching the agents, [reprovision](agents.md#creating-and-reprovisioning-agents) them to pick up the new configuration. Check that they can access the repository. The developer needs to write issues and branches and open PRs. The reviewer needs to read the issue and diff. The Co-CTO needs permission to merge. Agents can share a [provider](providers/README.md) or use different ones.
+3. [Link the repository and assign the lead, developer and reviewer to the same project](projects.md#agent-credentials-and-disconnecting). Check that they can access the repository. The developer needs to write issues and branches and open PRs. The reviewer needs to read the issue and diff. The Co-CTO needs permission to merge. Agents can share a [provider](providers/README.md) or use different ones.
 
 ## Start a run in Web Chat
 

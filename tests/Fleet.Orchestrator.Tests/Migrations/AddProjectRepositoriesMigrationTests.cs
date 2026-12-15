@@ -66,6 +66,27 @@ public sealed class AddProjectRepositoriesMigrationTests : IAsyncLifetime
         await MigrateAsync(Target);
     }
 
+    [Fact]
+    public async Task ExistingAgentsNeedFreshGitHubGrantsAfterUpgrade()
+    {
+        await MigrateAsync(Target);
+        await ExecAsync(_connectionString, """
+            INSERT INTO agents (Name, DisplayName, Role, Model, ContainerName, MemoryLimitMb, IsEnabled,
+                                GroupDebounceSeconds, PrefixMessages, ProactiveIntervalMinutes, ShowStats, TelegramSendOnly)
+            VALUES ('agent1', 'agent1', 'dev', 'model-x', 'fleet-agent1', 1024, 1, 15, 0, 0, 1, 0)
+            """);
+        await MigrateAsync("20261215133235_AddAgentGitHubRouting");
+        await using (var db = NewContext())
+        {
+            var agent = await db.Agents.SingleAsync();
+            Assert.Null(agent.GitHubGrantHash);
+            agent.GitHubGrantHash = Fleet.Shared.SecretPlaceholders.Hash(Fleet.Shared.SecretPlaceholders.Create());
+            await db.SaveChangesAsync();
+        }
+        await MigrateAsync(Target);
+        Assert.Equal("agent1", await ScalarAsync<string>("SELECT Name FROM agents"));
+    }
+
     private OrchestratorDbContext NewContext() =>
         new(new DbContextOptionsBuilder<OrchestratorDbContext>()
             .UseMySql(_connectionString, new MySqlServerVersion(new Version(8, 0, 0)))

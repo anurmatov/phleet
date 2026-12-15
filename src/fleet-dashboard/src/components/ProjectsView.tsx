@@ -71,8 +71,8 @@ function ProjectDetails({ project, catalog, state, sizeLimit, change, busy }: {
       </div>
     </>}
     {(agents || tab === 'Repositories') && <section className="hub-panel">
-      <p className="hub-muted">{agents ? 'An agent can belong to several projects. Assignment updates memory access. Reprovision to apply context changes.' :
-        'Links organize repositories. GitHub access is configured separately.'}</p>
+      <p className="hub-muted">{agents ? 'Assigning an agent gives it access to project memory and connected repositories. Reprovision for updated instructions.' :
+        'Linking an active GitHub repository gives all project agents access. Unlinking removes access unless they share another active project.'}</p>
       {options.length === 0 && <p>No {agents ? 'agents' : 'repositories'} available.</p>}
       {options.map(key => {
         const on = assigned.includes(key)

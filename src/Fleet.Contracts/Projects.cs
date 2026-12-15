@@ -9,7 +9,7 @@ public sealed record ProjectChange(string Action, string Name, string? Value = n
 
 public sealed record GitHubRepo(long Id, string FullName, string DefaultBranch, bool Private, bool Archived);
 public sealed record GitHubInstallation(long Id, string Account, string AccountType, bool Suspended, GitHubRepo[] Repositories);
-public sealed record GitHubConnection(long AppId, string Name, string Slug, bool Primary,
+public sealed record GitHubConnection(long AppId, string Name, string Slug,
     GitHubInstallation[] Installations, string? Error = null);
 public sealed record GitHubImport(long AppId, long InstallationId, long RepositoryId, string? Project = null, string? Alias = null);
 public sealed record GitHubManifestStart(string Origin, string? Organization);

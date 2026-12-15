@@ -41,7 +41,7 @@ if (!string.IsNullOrEmpty(connectionString))
 }
 
 // Secret placeholders: bound .env keys reach agents only as placeholders that fleet-secrets resolves.
-// Default off (FLEET_SECRETS_ENABLED); settings are read once, here.
+// The core forwarder network settings are read once at startup.
 builder.Services.AddSingleton(sp => SecretProxySettings.FromConfiguration(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<SecretProxyStateWriter>();
 builder.Services.AddSingleton<SecretStateSaveInterceptor>();
@@ -342,7 +342,7 @@ app.MapScheduleEndpoints();
 app.MapRepositoryEndpoints();
 app.MapProjectIntegrationEndpoints();
 
-// REST: setup status, and validating and saving the Telegram and GitHub App settings.
+// REST setup status and provider configuration.
 app.MapSetupEndpoints();
 
 // REST: connection status, service restarts and credential files with their mounts.

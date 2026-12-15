@@ -382,7 +382,7 @@ public class McpHeaderEnvTests
         };
         var files = new Dictionary<string, string>();
         // Minted once and handed to both plans, so both client configurations carry the same placeholders.
-        string[] minted = [SecretPlaceholders.Create(), SecretPlaceholders.Create()];
+        string[] minted = [SecretPlaceholders.Create(), SecretPlaceholders.Create(), SecretPlaceholders.Create()];
         var placeholders = new Dictionary<string, string>();
         foreach (var provider in new[] { "claude", "codex" })
         {
@@ -399,7 +399,8 @@ public class McpHeaderEnvTests
             var next = 0;
             var (plan, planFault) = SecretGrantPlanner.Plan(agent, bindings, SecretProxySettings.ForTests(), caPresent: true, () => minted[next++]);
             Assert.Null(planFault);
-            foreach (var grant in plan!.Grants) placeholders[grant.EnvKeyName] = grant.Placeholder;
+            foreach (var grant in plan!.Grants.Where(g => g.EnvKeyName != GitHubRoutes.Grant))
+                placeholders[grant.EnvKeyName] = grant.Placeholder;
 
             var (headers, fault) = AgentConfigFiles.ResolveMcpHeaders(agent, new Dictionary<string, string> { ["ORCHESTRATOR_CONFIG_TOKEN"] = "synthetic-config-token" }, bindings, plan!);
             Assert.Null(fault);

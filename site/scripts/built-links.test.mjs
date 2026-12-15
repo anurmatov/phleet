@@ -156,7 +156,7 @@ test('the README and homepage use responsive role diagrams and link to the trip 
 
 test('technical guides publish expandable figures and render API sequences locally', () => {
   const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
-  for (const [page, count] of [['architecture', 4], ['workflows', 1], ['agent-identity', 1], ['first-party-api', 4]]) {
+  for (const [page, count] of [['architecture', 4], ['workflows', 1], ['agent-identity', 1], ['projects', 1], ['first-party-api', 4]]) {
     const html = read(`docs/${page}.html`)
     assert.equal((html.match(/<dialog\b[^>]*aria-label="Expanded diagram"/g) ?? []).length, count, page)
     assert.doesNotMatch(html, /language-mermaid|<DiagramView/)

@@ -426,7 +426,7 @@ export default function SetupBanner({ status, agentCount, onConnected, onNewAgen
             <div className="setup-card-icon"><Icon name="workflows" size={20} /></div>
             <div className="setup-card-body">
               <div className="setup-card-title">Connect GitHub App</div>
-              <div className="setup-card-desc">Add your GitHub App credentials so agents can push code and open PRs.</div>
+              <div className="setup-card-desc">Connect an app, import repositories and give agents access through Projects.</div>
             </div>
             <button className="config-save-btn setup-card-btn" onClick={() => setGithubOpen(true)}>
               Connect

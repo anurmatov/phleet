@@ -161,13 +161,48 @@ public sealed class SecretProxyStateWriter(
         // so a value read here always has its binding in the read below.
         var env = EnvFile.Read(ProvisioningOptions.From(config).EnvFilePath);
         var bindings = await db.SecretBindings.AsNoTracking().OrderBy(b => b.EnvKeyName).ToListAsync(ct);
+        bindings.RemoveAll(SecretGrantPlanner.LegacyGitHubBinding);
         var held = await db.AgentEnvRefs.AsNoTracking()
             .Where(r => r.PlaceholderSha256 != null)
             .Select(r => new HeldGrant(r.Agent.Id, r.Agent.Name, r.EnvKeyName, r.PlaceholderSha256!))
             .ToListAsync(ct);
 
-        Replace(path, Build(bindings, held, env, settings, logger), "current");
+        held.RemoveAll(g => SecretGrantPlanner.GitHubCredential(g.EnvKeyName));
+        var routed = await db.Agents.AsNoTracking()
+            .Where(a => a.IsEnabled && a.GitHubGrantHash != null)
+            .Select(a => new HeldGrant(a.Id, a.Name, GitHubRoutes.Grant, a.GitHubGrantHash!))
+            .ToListAsync(ct);
+        GitHubRoutes? routes = null;
+        if (routed.Count != 0)
+        {
+            bindings.Add(SecretGrantPlanner.GitHubBinding());
+            held.AddRange(routed);
+            routes = await BuildRoutesAsync(db, EnvFile.PathFrom(config), ct);
+        }
+        Replace(path, Build(bindings, held, env, settings, logger) with { GitHub = routes }, "current");
         return null;
+    }
+
+    // Project membership is the authority here. Manual memory ACLs (including *) do not grant GitHub.
+    private static async Task<GitHubRoutes> BuildRoutesAsync(OrchestratorDbContext db,
+        string path, CancellationToken ct)
+    {
+        var assignments = await db.AgentProjects
+            .Where(a => a.Agent.IsEnabled && a.Agent.GitHubGrantHash != null)
+            .Select(a => new { a.ProjectName, a.Agent.Name }).ToArrayAsync(ct);
+        var members = assignments.ToLookup(a => a.ProjectName, a => a.Name, StringComparer.OrdinalIgnoreCase);
+        var links = await db.ProjectRepositories
+            .Where(l => l.Project.IsActive && l.Repository.IsActive && l.Repository.GitHubAppId != null &&
+                l.Repository.GitHubRepositoryId != null && l.Repository.GitHubInstallationId != null)
+            .Select(l => new { Project = l.Project.Name, l.Repository.FullName, App = l.Repository.GitHubAppId!.Value,
+                Installation = l.Repository.GitHubInstallationId!.Value, Repo = l.Repository.GitHubRepositoryId!.Value })
+            .ToListAsync(ct);
+        var routes = links.GroupBy(l => new { l.FullName, l.App, l.Installation, l.Repo })
+            .Select(g => new GitHubRoute(g.Key.FullName, g.Key.Repo, g.Key.Installation, g.Key.App,
+                g.SelectMany(l => members[l.Project]).Distinct().Order(StringComparer.Ordinal).ToArray()))
+            .Where(r => r.Agents.Count > 0).OrderBy(r => r.FullName, StringComparer.Ordinal).ToArray();
+        var keys = GitHubConnections.RoutedKeys(path, routes.Select(r => r.AppId).ToHashSet());
+        return new(keys, routes.Where(r => keys.ContainsKey(r.AppId)).ToArray());
     }
 
     /// <summary>
@@ -223,7 +258,7 @@ public sealed class SecretProxyStateWriter(
 
             stateBindings.Add(new SecretProxyBinding(
                 binding.EnvKeyName, binding.Kind, hosts, binding.HeaderName,
-                Usable(env, binding.EnvKeyName),
+                binding.EnvKeyName == GitHubRoutes.Grant ? null : Usable(env, binding.EnvKeyName),
                 binding.Kind == SecretBindingRules.KindGitHubApp && binding.AppIdEnvKey is { } appIdKey
                     ? Usable(env, appIdKey)
                     : null,
@@ -316,7 +351,7 @@ public sealed class SecretProxyStateService(
     {
         if (settings.Fault is { } fault)
             logger.LogCritical(
-                "SecretProxy is misconfigured ({Fault}). Agents that hold a bound secret will not provision until it is fixed.", fault);
+                "SecretProxy is misconfigured ({Fault}). Agents will not provision until it is fixed.", fault);
         else
             logger.LogInformation("SecretProxy enabled={Enabled} subnet={Subnet}", settings.Enabled, settings.Network?.Subnet ?? "-");
 
@@ -351,7 +386,7 @@ public sealed class SecretProxyStateService(
 }
 
 /// <summary>
-/// Rewrites the state file as soon as a save changes a binding, an Env Ref or deletes an agent, so a
+/// Rewrites the state file as soon as a save changes a binding, a grant or a GitHub access relationship, so a
 /// removed grant stops working when the call that removed it returns, whichever endpoint or tool
 /// made the change.
 /// </summary>
@@ -414,8 +449,11 @@ public sealed class SecretStateSaveInterceptor(IServiceProvider services) : Save
         if (context is null)
             return;
         var relevant = context.ChangeTracker.Entries().Any(e =>
-            (e.Entity is AgentEnvRef or SecretBinding && e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
-            || (e.Entity is Agent && e.State == EntityState.Deleted));
+            (e.Entity is AgentEnvRef or SecretBinding or AgentProject or ProjectContext or ProjectRepository or Repository
+                && e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            || (e.Entity is Agent && (e.State == EntityState.Deleted ||
+                e.Property(nameof(Agent.GitHubGrantHash)).IsModified ||
+                e.Property(nameof(Agent.IsEnabled)).IsModified)));
         if (relevant)
             _pending.AddOrUpdate(context, new object());
     }

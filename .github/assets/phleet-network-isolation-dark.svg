@@ -28,7 +28,7 @@
   <rect x="0.75" y="0.75" width="718.5" height="668.5" rx="13.5" fill="none" stroke="#28303b" stroke-width="1.5"/>
 <path d="M28 26C42 26 35 35 50 35M28 44C42 44 35 35 50 35M28 35H54" stroke="#3ecf8e" stroke-width="4" stroke-linecap="round" fill="none"/>
 <text x="68" y="44" text-anchor="start" font-size="25" font-weight="700" fill="#e8ebf0">Network and identity boundaries</text>
-<text x="28" y="71" text-anchor="start" font-size="16" font-weight="400" fill="#a4adba">Agents use gateways to reach data. Dashed lines show the optional proxy.</text>
+<text x="28" y="71" text-anchor="start" font-size="16" font-weight="400" fill="#a4adba">All agents use the secret proxy for project-based GitHub access.</text>
 <rect x="26" y="98" width="668" height="76" rx="12" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
 <text x="360" y="131" text-anchor="middle" font-size="18" font-weight="700" fill="#e8ebf0">Dashboard</text>
 <text x="360" y="154" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">Routes chat to Comms and management requests to the orchestrator</text>
@@ -41,8 +41,8 @@
 <path d="M132 450V490" fill="none" stroke="#b193ff" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
 <path d="M360 304V352" fill="none" stroke="#6ea8ff" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
 <path d="M360 450V490" fill="none" stroke="#6ea8ff" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
-<path d="M588 304V352" fill="none" stroke="#f2b544" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-amber)" stroke-dasharray="6 5"/>
-<path d="M588 450V490" fill="none" stroke="#f2b544" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-amber)" stroke-dasharray="6 5"/>
+<path d="M588 304V352" fill="none" stroke="#f2b544" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-amber)"/>
+<path d="M588 450V490" fill="none" stroke="#f2b544" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-amber)"/>
 <rect x="28" y="352" width="208" height="98" rx="12" fill="#1e1733" stroke="#433375" stroke-width="1.5"/>
 <text x="132" y="385" text-anchor="middle" font-size="18" font-weight="700" fill="#b193ff">Memory service</text>
 <text x="132" y="408" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">Checks identity</text>
@@ -51,8 +51,8 @@
 <text x="360" y="385" text-anchor="middle" font-size="18" font-weight="700" fill="#6ea8ff">Temporal bridge</text>
 <text x="360" y="408" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">Checks identity</text>
 <text x="360" y="430" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">and workflow grants</text>
-<rect x="484" y="352" width="208" height="98" rx="12" fill="#2a2010" stroke="#61471c" stroke-width="1.5" stroke-dasharray="6 4"/>
-<text x="588" y="385" text-anchor="middle" font-size="18" font-weight="700" fill="#f2b544">Bound agents</text>
+<rect x="484" y="352" width="208" height="98" rx="12" fill="#2a2010" stroke="#61471c" stroke-width="1.5"/>
+<text x="588" y="385" text-anchor="middle" font-size="18" font-weight="700" fill="#f2b544">All agents</text>
 <text x="588" y="408" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">Also join the</text>
 <text x="588" y="430" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">proxy network</text>
 <rect x="28" y="490" width="208" height="98" rx="12" fill="#1e1733" stroke="#433375" stroke-width="1.5"/>
@@ -63,10 +63,10 @@
 <text x="360" y="523" text-anchor="middle" font-size="18" font-weight="700" fill="#6ea8ff">Temporal</text>
 <text x="360" y="546" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">fleet-temporal-net</text>
 <text x="360" y="568" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">No agents</text>
-<rect x="484" y="490" width="208" height="98" rx="12" fill="#2a2010" stroke="#61471c" stroke-width="1.5" stroke-dasharray="6 4"/>
+<rect x="484" y="490" width="208" height="98" rx="12" fill="#2a2010" stroke="#61471c" stroke-width="1.5"/>
 <text x="588" y="523" text-anchor="middle" font-size="18" font-weight="700" fill="#f2b544">Secret proxy</text>
 <text x="588" y="546" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">fleet-secrets-net</text>
-<text x="588" y="568" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">Checks destination</text>
+<text x="588" y="568" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">Checks access</text>
 <text x="360" y="623" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">The orchestrator also connects to the Temporal network.</text>
 <text x="360" y="646" text-anchor="middle" font-size="16" font-weight="400" fill="#a4adba">A Docker socket mount grants control of the host Docker daemon.</text>
 </svg>

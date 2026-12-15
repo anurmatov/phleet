@@ -21,7 +21,7 @@ export interface ProjectRepo {
 export interface Catalog { projects: Project[], repositories: ProjectRepo[], agents: string[] }
 export interface GitHubRepo { id: number, fullName: string, defaultBranch: string, private: boolean, archived: boolean }
 export interface Installation { id: number, account: string, accountType: string, suspended: boolean, repositories: GitHubRepo[] }
-export interface Connection { appId: number, name: string, slug: string, primary: boolean, installations: Installation[], error?: string }
+export interface Connection { appId: number, name: string, slug: string, installations: Installation[], error?: string }
 export interface ActionRequest {
   id: string, requestedBy?: string, action: string, project?: string, repository?: string, appId?: number, status: string, expiresAt: string
 }

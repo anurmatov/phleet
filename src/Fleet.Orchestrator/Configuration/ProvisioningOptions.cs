@@ -12,8 +12,8 @@ namespace Fleet.Orchestrator.Configuration;
 /// </para>
 /// <para>
 /// Not here, on purpose: the advisory size limits (<c>PromptSizeWarnings:*</c>), which are parsed
-/// from the raw string so a bad value is a warning and not a crash, and the secret-proxy switch,
-/// which <c>SecretProxySettings</c> reads by the same rule as the shell scripts.
+/// from the raw string so a bad value is a warning and not a crash, and the secret proxy network,
+/// which <c>SecretProxySettings</c> reads at startup.
 /// </para>
 /// </remarks>
 public sealed class ProvisioningOptions

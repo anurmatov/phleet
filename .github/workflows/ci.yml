@@ -150,9 +150,9 @@ jobs:
           log=$(mktemp)
           trap 'rm -f "$log"' EXIT
           bash tests/gh-auth-wrapper/run.sh | tee "$log"
-          # Mode-000 rows must execute on the non-root runner, never skip.
+          # Exercise every routing case on the runner.
           if grep -q '^SKIP' "$log"; then
-            echo "ERROR: unreadable-token regressions require a non-root user"
+            echo "ERROR: GitHub helper checks were skipped"
             exit 1
           fi
           set +e

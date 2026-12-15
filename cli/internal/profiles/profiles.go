@@ -15,7 +15,6 @@ var OptionalProfiles = []string{
 	"telegram",
 	"voice",
 	"browser",
-	"secrets",
 	"temporal-ui",
 }
 
@@ -37,7 +36,7 @@ func IsValidProfile(name string) bool {
 }
 
 // Resolve computes the docker compose profile names implied by env.
-// Fails closed on malformed FLEET_SECRETS_ENABLED, FLEET_COMMS_MEDIA_STORE, or FLEET_PROFILES.
+// Fails closed on malformed FLEET_COMMS_MEDIA_STORE or FLEET_PROFILES.
 func Resolve(env *envfile.File) ([]string, error) {
 	seen := make(map[string]bool)
 	var out []string
@@ -46,14 +45,6 @@ func Resolve(env *envfile.File) ([]string, error) {
 			seen[p] = true
 			out = append(out, p)
 		}
-	}
-
-	secretsOn, err := envfile.ParseBoolStrict(env.Get("FLEET_SECRETS_ENABLED"))
-	if err != nil {
-		return nil, fmt.Errorf("FLEET_SECRETS_ENABLED: %w", err)
-	}
-	if secretsOn {
-		add("secrets")
 	}
 
 	if env.Has("FLEET_SHARE_STORE") {
@@ -137,8 +128,6 @@ func Enable(env *envfile.File, name string) error {
 			return err
 		}
 		return EnableCommsMedia(env)
-	case "secrets":
-		return env.Set("FLEET_SECRETS_ENABLED", "true")
 	case "telegram", "voice", "browser", "temporal-ui":
 		return updateProfileList(env, name, true)
 	default:
@@ -153,8 +142,6 @@ func Disable(env *envfile.File, name string) error {
 		return env.Set("FLEET_COMMS_ENABLED", "false")
 	case "comms-media":
 		return env.Set("FLEET_COMMS_MEDIA_ENDPOINT", "")
-	case "secrets":
-		return env.Set("FLEET_SECRETS_ENABLED", "false")
 	case "telegram", "voice", "browser", "temporal-ui":
 		return updateProfileList(env, name, false)
 	default:

@@ -14,6 +14,9 @@ public class Agent
     public required string ContainerName { get; set; }
     public bool IsEnabled { get; set; } = true;
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? GitHubGrantHash { get; set; }
+
     // Behavior
     public string PermissionMode { get; set; } = "acceptEdits";
     public int MaxTurns { get; set; } = 50;
@@ -375,7 +378,7 @@ public class ProjectRepository
 
 public class Repository
 {
-    // A repository selection is metadata. It grants no agent a credential.
+    // Verified installation identity for project-based GitHub access. Manual entries leave these null.
     public long? GitHubAppId { get; set; }
     public long? GitHubInstallationId { get; set; }
     public long? GitHubRepositoryId { get; set; }

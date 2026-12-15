@@ -143,3 +143,14 @@ Put /api/secret-bindings/{key}
 Put /api/widgets/{id}
 Put /api/workflow-definitions/{name}
 Get /api/usage
+Get /api/projects
+Post /api/projects
+Get /api/integrations/github
+Post /api/integrations/github/connect
+Post /api/integrations/github/manifest
+Post /api/integrations/github/complete
+Post /api/integrations/github/{id:long}/activate
+Delete /api/integrations/github/{id:long}
+Post /api/integrations/github/import
+Get /api/integrations/requests/{id}
+Post /api/integrations/requests/{id}

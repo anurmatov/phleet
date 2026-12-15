@@ -493,7 +493,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 
     // ── GitHub JWT ────────────────────────────────────────────────────────────
 
-    private static string GenerateGitHubJwt(string appId, string pem)
+    internal static string GenerateGitHubJwt(string appId, string pem)
     {
         using var rsa = System.Security.Cryptography.RSA.Create();
         rsa.ImportFromPem(pem);
@@ -517,7 +517,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 
     // ── Env file helpers ──────────────────────────────────────────────────────
 
-    private static bool IsConfigured(Dictionary<string, string> env, string key) =>
+    internal static bool IsConfigured(Dictionary<string, string> env, string key) =>
         env.TryGetValue(key, out var val) && !WeakDefaults.Contains(val) && IsValidFormat(key, val);
 
     private static bool IsValidFormat(string key, string val) => key switch

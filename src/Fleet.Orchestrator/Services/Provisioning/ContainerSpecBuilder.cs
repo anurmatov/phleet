@@ -72,6 +72,8 @@ internal static class ContainerSpecBuilder
                 continue;
 
             var value = envValues.TryGetValue(envRef.EnvKeyName, out var v) ? v : "<secret>";
+            if (envRef.EnvKeyName is "GITHUB_APP_ID" or "GITHUB_APP_PEM" && string.IsNullOrWhiteSpace(v))
+                continue; // A disconnected default must not trigger authentication with a sentinel.
             // Only *_BOT_TOKEN-shaped TELEGRAM_* keys map to the Telegram__BotToken ASP.NET config key.
             // Other TELEGRAM_* keys (e.g. TELEGRAM_USER_ID, TELEGRAM_GROUP_ID) pass through as-is
             // so they can be used as normal env vars without colliding with the bot token config slot.
@@ -93,9 +95,10 @@ internal static class ContainerSpecBuilder
         env.Add($"GIT_USER_NAME={gitName}");
         env.Add($"GIT_USER_EMAIL={gitEmail}");
 
-        // GitHub App PEM — inject for all agents when present in .env (base64-encoded), unless the key
-        // is a bound secret: then no agent holds it, and those granted it hold a placeholder instead.
-        if (envValues.TryGetValue("GITHUB_APP_PEM", out var githubAppPem)
+        // Legacy deployments delivered the unbound key to every agent. New defaults selected in
+        // Integrations use only the explicit Env Refs handled above, including proxy bindings.
+        if (!envValues.ContainsKey("GITHUB_APP_EXPLICIT_REFS")
+            && envValues.TryGetValue("GITHUB_APP_PEM", out var githubAppPem)
             && !SecretGrantPlanner.IsBound(bindings, "GITHUB_APP_PEM"))
             env.Add($"GITHUB_APP_PEM={githubAppPem}");
 

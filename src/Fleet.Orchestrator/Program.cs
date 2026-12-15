@@ -70,6 +70,7 @@ builder.Services.AddSingleton<Fleet.Orchestrator.Services.McpTools.McpToolDiscov
 builder.Services.AddSingleton(_ => new TelegramMembershipClient());
 builder.Services.AddSingleton<CommsJournalStatusProxy>();
 builder.Services.AddSingleton<SetupService>();
+GitHubConnections.AddTo(builder.Services);
 builder.Services.AddSingleton<ProviderRelogin>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ProviderRelogin>());
 builder.Services.AddSingleton<ICredentialsReader, EnvFileCredentialsReader>();
@@ -339,6 +340,7 @@ app.MapScheduleEndpoints();
 
 // REST: the repository list.
 app.MapRepositoryEndpoints();
+app.MapProjectIntegrationEndpoints();
 
 // REST: setup status, and validating and saving the Telegram and GitHub App settings.
 app.MapSetupEndpoints();

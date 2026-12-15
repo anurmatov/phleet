@@ -782,6 +782,21 @@ public class SecretPlaceholderProvisioningTests
     }
 
     [Fact]
+    public async Task NewGitHubDefaultRequiresExplicitReferences()
+    {
+        await using var harness = await StartAsync(enabled: false, seed: db =>
+        {
+            db.Agents.Add(NewAgent("agent1", "GITHUB_APP_PEM", "GITHUB_APP_ID"));
+            db.Agents.Add(NewAgent("agent2", "GITHUB_APP_ID"));
+        });
+        File.AppendAllText(harness.EnvFile, $"GITHUB_APP_EXPLICIT_REFS=true\nGITHUB_APP_PEM={Pem}\nGITHUB_APP_ID=424242\n");
+        Assert.True((await harness.Service.ProvisionAsync("agent1")).Success);
+        Assert.True((await harness.Service.ProvisionAsync("agent2")).Success);
+        Assert.Equal(Pem, ValueOf(harness.CreateBodies[0], "GITHUB_APP_PEM"));
+        Assert.DoesNotContain(Pem, harness.CreateBodies[1]);
+    }
+
+    [Fact]
     public async Task BoundGitHubAppKey_ReachesNoAgent_AndAGrantedAgentGetsOnePlaceholderUnderTheTokenNames()
     {
         await using var harness = await StartAsync(seed: db =>

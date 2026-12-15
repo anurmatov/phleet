@@ -70,6 +70,7 @@ Get /health
 Get /internal/agent-mcp-grants
 Get /internal/agent-project-access
 Mcp /mcp
+Patch /api/widgets/{id}
 Post /api/agents
 Post /api/agents/reprovision-running
 Post /api/agents/{name}/cancel
@@ -119,6 +120,7 @@ Post /api/setup/providers/relogin
 Post /api/setup/providers/relogin/{id}/code
 Post /api/setup/telegram/save
 Post /api/setup/telegram/validate
+Post /api/widgets/{id}/refresh
 Post /api/workflow-definitions
 Post /api/workflow-definitions/{name}/toggle-active
 Post /api/workflows/start

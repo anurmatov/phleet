@@ -176,7 +176,7 @@ public sealed class WidgetCardsTests : IAsyncLifetime
     {
         var context = new DefaultHttpContext();
         if (name is not null) AgentCallerHttp.Set(context, new AgentCaller(name, AgentCallerKind.Agent));
-        return new(Cards, new HttpContextAccessor { HttpContext = context });
+        return new(Cards, new HttpContextAccessor { HttpContext = context }, _host.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>());
     }
 
     private static JsonElement Parse(string json) => JsonSerializer.Deserialize<JsonElement>(json);

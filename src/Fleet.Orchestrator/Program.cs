@@ -58,6 +58,7 @@ builder.Services.AddHttpClient();
 builder.Services.AddSingleton<TaskHistoryStore>();
 builder.Services.AddSingleton<AgentRegistry>();
 builder.Services.AddSingleton<WidgetCards>();
+builder.Services.AddSingleton<IWidgetRefreshStarter, TemporalWidgetRefreshStarter>();
 builder.Services.AddSingleton<DockerService>();
 builder.Services.AddSingleton<ContainerProvisioningService>();
 builder.Services.AddSingleton<JournalTokenService>();

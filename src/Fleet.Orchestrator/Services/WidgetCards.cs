@@ -9,10 +9,39 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Fleet.Orchestrator.Services;
 
+/// <param name="PinnedOnDashboard">Null (omitted) keeps the stored value, as do the three after it (#771).</param>
+/// <param name="RefreshPrompt">Null keeps it; <c>""</c> clears it.</param>
+/// <param name="RefreshAgent">Null keeps it; <c>""</c> clears it (the creator refreshes).</param>
 public sealed record WidgetWrite(
-    string? Title, string? Layout, JsonElement Payload, string? Subtitle = null, string? Accent = null, string? Icon = null);
+    string? Title, string? Layout, JsonElement Payload, string? Subtitle = null, string? Accent = null, string? Icon = null,
+    bool? PinnedOnDashboard = null, int? DashboardOrder = null, string? RefreshPrompt = null, string? RefreshAgent = null);
+
+/// <summary>Dashboard and refresh settings only (#771): the payload and <c>updatedAt</c> stay as they are.</summary>
+public sealed record WidgetPatch(
+    bool? PinnedOnDashboard = null, int? DashboardOrder = null, string? RefreshPrompt = null, string? RefreshAgent = null);
 
 public sealed record WidgetWriteResult(int Status, string? Error = null, WidgetCard? Card = null);
+
+/// <summary>How a refresh request ended: 200 (the live built-in card), 202 (started) or a refusal.</summary>
+public sealed record WidgetRefreshResult(
+    int Status, string? Error = null, WidgetCard? Card = null, string? WorkflowId = null, string? TargetAgent = null,
+    int? RetryAfterSeconds = null);
+
+/// <summary>Starts the workflow that asks an agent to refresh a card. Tests substitute it.</summary>
+public interface IWidgetRefreshStarter
+{
+    bool IsConfigured { get; }
+    Task StartAsync(string workflowId, string inputJson, string title, CancellationToken ct);
+}
+
+/// <summary>A <c>FireAndForgetTaskWorkflow</c> in the <c>fleet</c> namespace and task queue.</summary>
+public sealed class TemporalWidgetRefreshStarter(TemporalClientRegistry temporal) : IWidgetRefreshStarter
+{
+    public bool IsConfigured => temporal.IsConfigured;
+
+    public Task StartAsync(string workflowId, string inputJson, string title, CancellationToken ct) =>
+        temporal.StartWorkflowAsync("FireAndForgetTaskWorkflow", workflowId, "fleet", "fleet", inputJson, ct, title);
+}
 
 /// <summary>Shared by the REST and MCP adapters. Only the orchestrator writes the table.</summary>
 public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegistry registry, TimeProvider time)
@@ -27,6 +56,13 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
 
     // Serialize count-and-insert across both adapters in the single orchestrator.
     private readonly SemaphoreSlim _write = new(1, 1);
+
+    /// <summary>The least time between two refreshes of one card.</summary>
+    public static readonly TimeSpan RefreshCooldown = TimeSpan.FromSeconds(60);
+    private const int MaxRefreshPrompt = 500;
+    private const int MaxRefreshAgent = 64;
+    private readonly Lock _refreshGate = new();
+    private readonly Dictionary<string, long> _refreshedAt = new(StringComparer.Ordinal);
 
     public async Task<WidgetCardsResponse> ListAsync(CancellationToken ct)
     {
@@ -46,11 +82,18 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
         return row is null ? null : ToCard(row);
     }
 
-    public async Task<WidgetWriteResult> UpsertAsync(string id, WidgetWrite body, string creator, CancellationToken ct)
+    /// <param name="mayRefreshOthers">
+    /// True for the operator and the CTO agent: they may name another agent as the refresh agent. Any
+    /// other agent may name only itself.
+    /// </param>
+    public async Task<WidgetWriteResult> UpsertAsync(
+        string id, WidgetWrite body, string creator, CancellationToken ct, bool mayRefreshOthers = true)
     {
         if (id == ProviderQuotasId) return new(409, "widget_read_only");
         if (!Slug().IsMatch(id)) return new(400, "widget_id_invalid");
         if (Validate(body, out var payloadJson) is { } error) return new(400, error);
+        var settings = new WidgetPatch(body.PinnedOnDashboard, body.DashboardOrder, body.RefreshPrompt, body.RefreshAgent);
+        if (SettingsFault(settings, creator, mayRefreshOthers) is { } settingsFault) return settingsFault;
 
         await _write.WaitAsync(ct);
         try
@@ -58,6 +101,7 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
             using var scope = scopes.CreateScope();
             var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
             if (db is null) return new(503, "widget_storage_unavailable");
+            if (await RefreshAgentFaultAsync(db, settings.RefreshAgent, ct) is { } agentFault) return agentFault;
             var row = await db.WidgetCards.FindAsync([id], ct);
             if (row is null)
             {
@@ -72,10 +116,115 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
             row.Layout = body.Layout!;
             row.PayloadJson = payloadJson!;
             row.UpdatedAt = time.GetUtcNow().UtcDateTime;
+            Apply(row, settings);
             await db.SaveChangesAsync(ct);
             return new(200, Card: ToCard(row));
         }
         finally { _write.Release(); }
+    }
+
+    /// <summary>Changes only the dashboard and refresh settings the patch names (#771).</summary>
+    public async Task<WidgetWriteResult> PatchAsync(string id, WidgetPatch patch, CancellationToken ct)
+    {
+        if (id == ProviderQuotasId) return new(409, "widget_read_only");
+        if (!Slug().IsMatch(id)) return new(404, "widget_not_found");
+        if (SettingsFault(patch, "operator", mayRefreshOthers: true) is { } fault) return fault;
+
+        await _write.WaitAsync(ct);
+        try
+        {
+            using var scope = scopes.CreateScope();
+            var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
+            if (db is null) return new(503, "widget_storage_unavailable");
+            var row = await db.WidgetCards.FindAsync([id], ct);
+            if (row is null) return new(404, "widget_not_found");
+            if (await RefreshAgentFaultAsync(db, patch.RefreshAgent, ct) is { } agentFault) return agentFault;
+            Apply(row, patch);
+            await db.SaveChangesAsync(ct);
+            return new(200, Card: ToCard(row));
+        }
+        finally { _write.Release(); }
+    }
+
+    /// <summary>
+    /// Asks the card's refresh agent (or its creator) to fetch fresh data and write the card again,
+    /// through a <c>FireAndForgetTaskWorkflow</c>. At most once per <see cref="RefreshCooldown"/> per card.
+    /// The built-in quotas card is live already and is simply returned.
+    /// </summary>
+    public async Task<WidgetRefreshResult> RefreshAsync(string id, IWidgetRefreshStarter starter, CancellationToken ct)
+    {
+        if (id == ProviderQuotasId) return new(200, Card: ProviderQuotas());
+        if (!Slug().IsMatch(id)) return new(404, "widget_not_found");
+
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
+        if (db is null) return new(503, "widget_storage_unavailable");
+        var row = await db.WidgetCards.AsNoTracking().FirstOrDefaultAsync(w => w.Id == id, ct);
+        if (row is null) return new(404, "widget_not_found");
+        if (string.IsNullOrWhiteSpace(row.RefreshPrompt)) return new(400, "widget_refresh_prompt_missing");
+        var target = string.IsNullOrEmpty(row.RefreshAgent) ? row.CreatedByAgent : row.RefreshAgent;
+        if (!await IsEnabledAgentAsync(db, target, ct)) return new(400, "widget_refresh_agent_unavailable");
+        if (!starter.IsConfigured) return new(503, "widget_refresh_unavailable");
+
+        var now = time.GetTimestamp();
+        lock (_refreshGate)
+        {
+            if (_refreshedAt.TryGetValue(id, out var last) && time.GetElapsedTime(last, now) < RefreshCooldown)
+                return new(429, "widget_refresh_cooldown",
+                    RetryAfterSeconds: (int)Math.Ceiling((RefreshCooldown - time.GetElapsedTime(last, now)).TotalSeconds));
+            _refreshedAt[id] = now;
+        }
+
+        var workflowId = $"widget-refresh-{id}-{time.GetUtcNow():yyyyMMddHHmmss}";
+        var input = JsonSerializer.Serialize(new { TargetAgent = target, TaskDescription = RefreshInstruction(row) });
+        try
+        {
+            await starter.StartAsync(workflowId, input, $"Refresh widget: {id}", ct);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            // Not started: the next press may try again at once.
+            lock (_refreshGate)
+                if (_refreshedAt.TryGetValue(id, out var mine) && mine == now) _refreshedAt.Remove(id);
+            return new(503, "widget_refresh_start_failed");
+        }
+        return new(202, WorkflowId: workflowId, TargetAgent: target);
+    }
+
+    private static string RefreshInstruction(WidgetCardEntity row) =>
+        $"Refresh the widget card \"{row.Id}\" ({row.Title}).\n\n{row.RefreshPrompt!.Trim()}\n\n"
+        + $"Fetch the fresh data as described, then call upsert_widget_card with id \"{row.Id}\", title \"{row.Title}\" "
+        + $"and layout \"{row.Layout}\", with the new values in payload_json. Leave its pinning and refresh settings out "
+        + "so they stay as they are. Never put a secret in a widget card.";
+
+    private static WidgetWriteResult? SettingsFault(WidgetPatch patch, string caller, bool mayRefreshOthers)
+    {
+        if (patch.RefreshPrompt is { } prompt && prompt.Trim().Length > MaxRefreshPrompt)
+            return new(400, "widget_refresh_prompt_invalid");
+        if (patch.RefreshAgent is { Length: > 0 } agent)
+        {
+            if (agent.Trim().Length is 0 or > MaxRefreshAgent) return new(400, "widget_refresh_agent_invalid");
+            if (!mayRefreshOthers && !string.Equals(agent.Trim(), caller, StringComparison.Ordinal))
+                return new(403, "widget_refresh_agent_forbidden");
+        }
+        return null;
+    }
+
+    private static async Task<WidgetWriteResult?> RefreshAgentFaultAsync(
+        OrchestratorDbContext db, string? agent, CancellationToken ct) =>
+        agent is { Length: > 0 } && !await IsEnabledAgentAsync(db, agent.Trim(), ct)
+            ? new(400, "widget_refresh_agent_unknown") : null;
+
+    private static async Task<bool> IsEnabledAgentAsync(OrchestratorDbContext db, string name, CancellationToken ct) =>
+        (await db.Agents.AsNoTracking().Where(a => a.Name == name && a.IsEnabled).Select(a => a.Name).ToListAsync(ct))
+            .Contains(name, StringComparer.Ordinal);
+
+    private static void Apply(WidgetCardEntity row, WidgetPatch patch)
+    {
+        if (patch.PinnedOnDashboard is { } pinned) row.PinnedOnDashboard = pinned;
+        if (patch.DashboardOrder is { } order) row.DashboardOrder = order;
+        if (patch.RefreshPrompt is { } prompt) row.RefreshPrompt = prompt.Trim().Length == 0 ? null : prompt.Trim();
+        if (patch.RefreshAgent is { } agent) row.RefreshAgent = agent.Trim().Length == 0 ? null : agent.Trim();
     }
 
     public async Task<WidgetWriteResult> DeleteAsync(string id, CancellationToken ct)
@@ -133,7 +282,8 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
     private static WidgetCard ToCard(WidgetCardEntity row) => new(
         row.Id, row.Title, row.Subtitle, row.Accent, row.Icon, row.Layout, false, row.CreatedByAgent,
         new DateTimeOffset(DateTime.SpecifyKind(row.UpdatedAt, DateTimeKind.Utc)),
-        JsonSerializer.Deserialize<WidgetPayload>(row.PayloadJson, Json)!);
+        JsonSerializer.Deserialize<WidgetPayload>(row.PayloadJson, Json)!,
+        row.PinnedOnDashboard, row.DashboardOrder, row.RefreshPrompt, row.RefreshAgent);
 
     private WidgetCard ProviderQuotas()
     {

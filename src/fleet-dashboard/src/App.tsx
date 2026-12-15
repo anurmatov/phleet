@@ -54,6 +54,7 @@ import SetupBanner from './components/SetupBanner'
 import ProviderHealthBanner from './components/ProviderHealthBanner'
 import ProviderSummaryCards from './components/ProviderSummaryCards'
 import SetupWizard from './components/SetupWizard'
+import WidgetsView from './components/WidgetsView'
 import { WIZARD_DISMISSED_KEY, shouldShowSetupWizard } from './setupWizard'
 
 // App holds what every page shares: which page is showing, the agent and workflow lists the socket
@@ -546,6 +547,8 @@ export default function App() {
         {activeView === 'wf-definitions' && (
           <WorkflowDefinitionsView state={wfDefs} namespaces={catalog.namespaces} />
         )}
+
+        {activeView === 'widgets' && <WidgetsView agentNames={sorted.map(a => a.agentName)} />}
 
         {activeView === 'schedules' && (
           <SchedulesView

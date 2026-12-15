@@ -422,6 +422,10 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Property(x => x.Layout).HasMaxLength(8);
             e.Property(x => x.CreatedByAgent).HasMaxLength(100);
             e.Property(x => x.PayloadJson).HasColumnType("text");
+            e.Property(x => x.PinnedOnDashboard).HasDefaultValue(false);
+            e.Property(x => x.DashboardOrder).HasDefaultValue(0);
+            e.Property(x => x.RefreshPrompt).HasMaxLength(500);
+            e.Property(x => x.RefreshAgent).HasMaxLength(64);
         });
 
         modelBuilder.Entity<OutputStyle>(e =>

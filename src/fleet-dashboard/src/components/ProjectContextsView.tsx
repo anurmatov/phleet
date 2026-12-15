@@ -10,13 +10,14 @@ import Icon from './Icon'
 import VersionCompare, { CompareButton, openFromRow } from './VersionCompare'
 
 interface ProjectContextsViewProps {
+  only?: string
   /** The page's state and requests: the same versioned editor the instructions page uses. */
   state: VersionedResource<ProjectContextSummary, ProjectContextDetail>
   /** #346 — the project-context soft limit from GET /api/prompt-size-policy; undefined when unavailable. */
   sizeLimit: MeterLimit
 }
 
-export default function ProjectContextsView({ state, sizeLimit }: ProjectContextsViewProps) {
+export default function ProjectContextsView({ state, sizeLimit, only }: ProjectContextsViewProps) {
   const {
     items: contexts,
     loading: contextsLoading,
@@ -54,11 +55,11 @@ export default function ProjectContextsView({ state, sizeLimit }: ProjectContext
 
   const activeContexts = contexts.filter(c => c.isActive)
   const inactiveContexts = contexts.filter(c => !c.isActive)
-  const displayed = showArchived ? contexts : activeContexts
+  const displayed = only ? contexts.filter(c => c.name === only) : showArchived ? contexts : activeContexts
 
   return (
     <div className="view-page">
-      <div className="view-page-header">
+      {!only && <div className="view-page-header">
         <h1 className="view-page-title">
           Project Contexts
           {contexts.length > 0 && (
@@ -81,10 +82,10 @@ export default function ProjectContextsView({ state, sizeLimit }: ProjectContext
             {showNewForm ? 'Cancel' : <><Icon name="plus" size={16} />New project context</>}
           </button>
         </div>
-      </div>
+      </div>}
 
       {/* New project context inline form */}
-      {showNewForm && (
+      {!only && showNewForm && (
         <div className="wfd-new-form">
           <div className="wfd-new-form-title">New Project Context</div>
           <div className="wfd-new-form-fields">

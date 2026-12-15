@@ -182,6 +182,11 @@ export class FakeFleet {
       '/api/prompt-size-policy': { unit: 'utf8Bytes', instruction: { limitBytes: 10000, limitKey: 'PromptSizeWarnings__InstructionBytes' }, projectContext: { limitBytes: 10000, limitKey: 'PromptSizeWarnings__ProjectContextBytes' } },
       '/api/output-styles': [{ name: 'terse', description: 'Short answers', body: '---\nname: terse\n---\n', agents: [] }],
       '/api/instructions': this.summaries(this.instructions),
+      '/api/projects': {
+        projects: this.summaries(this.contexts).map(p => ({ ...p, description: null, repositories: [] })),
+        repositories: [{ name: 'fleet-repo', fullName: 'example/fleet-repo', isActive: true }],
+        agents: this.agents.map(a => a.agentName),
+      },
       '/api/project-contexts': this.summaries(this.contexts),
       '/api/workflow-definitions': this.definitions.map(({ definition: _d, versions: _v, ...summary }) => summary),
       '/api/schedules': [{ scheduleId: 'nightly-review', namespace: 'fleet', workflowType: 'ReviewWorkflow', cronExpression: '0 3 * * *', paused: false, memo: null }],

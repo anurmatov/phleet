@@ -59,7 +59,7 @@ test('the sidenav switches views, keeps the hash in step and counts what was loa
   await open(page, 'agents')
   await expect(navBadge(page, 'Agents')).toHaveText('3')
   await expect(navBadge(page, 'Instructions')).toHaveText('3')
-  await expect(navBadge(page, 'Project Contexts')).toHaveText('2')
+  await expect(navBadge(page, 'Projects')).toHaveText('2')
   await expect(navBadge(page, 'Output Styles')).toHaveText('1')
   await expect(navBadge(page, 'Namespaces')).toHaveText('2')
   // One workflow waits on a signal, so the badge counts attention, not the two that run.
@@ -3003,4 +3003,121 @@ test('containers: scoped controls, confirmation, live log search and mobile layo
   await expect(page.locator('.log-line')).toHaveText('warn: retry')
   await page.locator('.log-fullscreen-overlay').getByTitle('Close', { exact: true }).click()
   await expect(page.locator('.log-fullscreen-overlay')).toHaveCount(0)
+})
+
+const projectCatalog = {
+  projects: [
+    { name: 'fleet', description: 'Tools for a shared project', agents: ['agent1'], repositories: ['shop'], currentVersion: 2, isActive: true },
+    { name: 'travel', description: 'Plan our next trip', agents: ['agent1'], repositories: [], currentVersion: 1, isActive: true },
+  ],
+  agents: ['agent1', 'agent2'],
+  repositories: [{ name: 'shop', fullName: 'example/shop', isActive: true, gitHubAppId: 123456, gitHubRepositoryId: 81, gitHubInstallationId: 42 }],
+}
+const apps = [{
+  name: 'Example app', appId: 123456, slug: 'example', primary: true,
+  installations: [{ id: 42, account: 'example', accountType: 'Organization', suspended: false, repositories: [
+    { id: 81, fullName: 'example/shop', defaultBranch: 'main', private: true, archived: false },
+    { id: 82, fullName: 'example/help', defaultBranch: 'main', private: false, archived: false },
+  ] }],
+}]
+
+test('projects: members, repositories and versioned context work from the project page', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  const updates: unknown[] = []
+  await page.route('**/api/projects', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: projectCatalog })
+    updates.push(route.request().postDataJSON())
+    return route.fulfill({ status: 204 })
+  })
+  await page.goto('/#projects')
+  await page.getByText('Tools for a shared project').click()
+  await expect(page.getByText('About this project')).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('project.png') })
+  await page.getByRole('button', { name: 'Agents · 1' }).click()
+  await page.getByRole('button', { name: 'Assign', exact: true }).click()
+  await expect.poll(() => updates).toContainEqual({ name: 'fleet', action: 'assign', value: 'agent2' })
+  await page.getByRole('button', { name: 'Repositories · 1' }).click()
+  await page.getByRole('button', { name: 'Unlink', exact: true }).click()
+  await expect.poll(() => updates).toContainEqual({ name: 'fleet', action: 'unlink', value: 'shop' })
+  await page.getByRole('button', { name: 'Context', exact: true }).click()
+  await expect(page.locator('textarea.instr-editor')).toHaveValue('fleet context v2')
+  await page.locator('.hub-tabs').getByRole('button', { name: 'Memory', exact: true }).click()
+  await expect(page.locator('.hub-tabs')).not.toContainText('Workflow')
+})
+
+test('integrations: a direct action link waits for confirmation, then notifies the agent', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  await page.route('**/api/integrations/github', route => route.fulfill({ json: apps }))
+  const decisions: unknown[] = []
+  await page.route('**/api/integrations/requests/request1', route => {
+    if (route.request().method() === 'POST') decisions.push(route.request().postDataJSON())
+    return route.fulfill({ json: { action: 'access', project: 'fleet', appId: 123456, repository: 'example/shop',
+      status: decisions.length ? 'completed' : 'pending', expiresAt: '2030-01-01T00:00:00Z' } })
+  })
+  await page.goto('/#integrations/request1')
+  await expect(page.getByText('example/shop · Project fleet')).toBeVisible()
+  expect(decisions).toEqual([])
+  await expect(page.getByText('Manage repository access on GitHub')).toHaveAttribute('href', 'https://github.com/organizations/example/settings/installations/42')
+  await page.screenshot({ path: test.info().outputPath('integrations.png') })
+  await page.getByRole('button', { name: 'Verify and notify agent' }).click()
+  await expect(page.getByText('Request completed.')).toBeVisible()
+  expect(decisions).toEqual([{ appId: 123456, cancel: false }])
+})
+
+test('repositories: choose a verified repository for a project on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  await page.route('**/api/projects', route => route.fulfill({ json: projectCatalog }))
+  await page.route('**/api/integrations/github', route => route.fulfill({ json: apps }))
+  const writes: unknown[] = []
+  await page.route('**/api/integrations/github/import', route => {
+    writes.push(route.request().postDataJSON())
+    return route.fulfill({ json: { fullName: 'example/help' } })
+  })
+  await page.goto('/#repositories/travel')
+  await page.getByLabel('Search GitHub repositories').fill('help')
+  await page.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(page.getByText('example/help registered in travel.')).toBeVisible()
+  expect(writes).toEqual([{ appId: 123456, installationId: 42, repositoryId: 82, project: 'travel' }])
+  await page.screenshot({ path: test.info().outputPath('repositories.png') })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+})
+
+test('first-run: prepare a GitHub App or reuse an existing one without losing the wizard', async ({ page }) => {
+  await openFirstRun(page, true)
+  await page.route('**/api/integrations/github', route => route.fulfill({ json: [] }))
+  await page.route('**/api/integrations/github/manifest', route => route.fulfill({ json: {
+    state: 'test', url: 'https://github.com/settings/apps/new?state=test', manifest: { public: false },
+  } }))
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.locator('.wizard-integration-card', { hasText: 'GitHub App' }).getByRole('button', { name: 'Connect' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Connect GitHub App' })
+  await dialog.getByText('Prepare GitHub App').click()
+  await expect(dialog.locator('form')).toHaveAttribute('method', 'post')
+  await page.screenshot({ path: test.info().outputPath('first-run.png') })
+  await expect(dialog.locator('form')).toHaveAttribute('action', 'https://github.com/settings/apps/new?state=test')
+  await dialog.getByRole('button', { name: 'Use existing app' }).click()
+  await expect(dialog.getByLabel('App ID')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(dialog.getByLabel('App ID')).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Add connection' }).click()
+  await expect(dialog.getByText('Prepare GitHub App')).toBeVisible()
+  await dialog.getByText('Done').click()
+  await expect(page.getByRole('button', { name: 'Skip for now' })).toBeVisible()
+})
+
+test('integrations: callback clears the temporary query before sending credentials to Phleet', async ({ page }) => {
+  let request: unknown
+  await page.route('**/api/integrations/github/complete', route => {
+    request = route.request().postDataJSON()
+    return route.fulfill({ json: { slug: 'example' } })
+  })
+  await page.goto('/github-return.html?state=example&code=sample')
+  await expect(page.getByRole('link')).toHaveAttribute('href', 'https://github.com/apps/example/installations/new')
+  expect(new URL(page.url()).search).toBe('')
+  expect(request).toEqual({ code: 'sample', state: 'example' })
 })

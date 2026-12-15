@@ -198,23 +198,29 @@ public partial class DashboardNginxConfigTests
 
     // nginx inherits add_header only into a block that declares none of its own, so one
     // add_header inside a location would silently drop all three headers for that location.
-    // The secret intake page (#751) is the one exception, and repeats them itself.
+    // Both credential return pages repeat these headers and disallow caching.
     [Fact]
     public void NoOtherLocation_DeclaresItsOwnResponseHeaders() =>
         Assert.DoesNotContain(Directives.Value,
-            d => d.Context is not ("server" or IntakeLocation) && d.Name == "add_header");
+            d => d.Context is not ("server" or IntakeLocation or GitHubLocation) && d.Name == "add_header");
 
     private const string IntakeLocation = "location = /secret-intake";
 
-    [Fact]
-    public void TheSecretIntakePage_IsHardened_NeverCached_AndSendsNoReferrer()
+    private const string GitHubLocation = "location = /github-return.html";
+
+    [Theory]
+    [InlineData(IntakeLocation, "/index.html =404")]
+    [InlineData(GitHubLocation, "/github-return.html =404")]
+    public void CredentialPageIsHardenedNeverCachedAndSendsNoReferrer(string location, string fallback)
     {
-        var page = In(IntakeLocation);
+        var page = In(location);
+        if (location == GitHubLocation)
+            Assert.Contains(page, d => d is { Name: "access_log", Value: "off" });
         Assert.Equal(
             ["Cache-Control \"no-store\" always", "Referrer-Policy \"no-referrer\" always",
              "X-Content-Type-Options \"nosniff\" always", "X-Frame-Options \"DENY\" always"],
             page.Where(d => d.Name == "add_header").Select(d => d.Value).Order(StringComparer.Ordinal).ToArray());
-        Assert.Contains(page, d => d is { Name: "try_files", Value: "/index.html =404" });
+        Assert.Contains(page, d => d.Name == "try_files" && d.Value == fallback);
     }
 
     [GeneratedRegex(@"\bvalid=(\d+)s\b")]

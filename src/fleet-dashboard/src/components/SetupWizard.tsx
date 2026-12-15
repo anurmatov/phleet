@@ -19,7 +19,8 @@ import type { AgentState, CodexLocalServer } from '../types'
 import { apiFetch, apiGet, errorMessage } from '../utils'
 import BrandMark from './BrandMark'
 import Icon from './Icon'
-import { ConnectGitHubModal, ConnectTelegramModal } from './SetupBanner'
+import { ConnectTelegramModal } from './SetupBanner'
+import { ConnectGitHubModal } from './GitHubIntegration'
 
 interface SetupWizardProps {
   status: SetupStatus | null
@@ -415,10 +416,10 @@ export default function SetupWizard({
                   <div className="wizard-option-title">
                     GitHub App{' '}
                     <span className={`wizard-badge ${githubOk ? 'wizard-badge--ok' : 'wizard-badge--muted'}`}>
-                      {githubOk ? '✓ Connected' : 'Optional'}
+                      {githubOk ? 'Agent default set' : 'Optional'}
                     </span>
                   </div>
-                  <div className="wizard-option-desc">Let agents clone private repos, push branches, and open pull requests.</div>
+                  <div className="wizard-option-desc">Create or reuse an app, select repositories and choose the default for your lead agent.</div>
                 </div>
                 <button
                   type="button"
@@ -598,7 +599,6 @@ export default function SetupWizard({
         <ConnectGitHubModal
           onClose={() => setGithubOpen(false)}
           onConnected={() => onRefreshStatus()}
-          configured={githubOk}
         />
       )}
     </div>

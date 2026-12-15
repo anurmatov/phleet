@@ -4,7 +4,7 @@ import type { SetupStatus } from '../setupWizard'
 import type { ProviderRefreshOutcome } from '../providerHealth'
 import type { ProviderQuota } from '../providerQuota'
 import AiProvidersSection from './AiProvidersSection'
-import { ConnectGitHubModal, ConnectTelegramModal } from './SetupBanner'
+import { ConnectTelegramModal } from './SetupBanner'
 import type { RichTelegramStatus } from '../telegramSetup'
 import SecretBindingsSection from './SecretBindingsSection'
 import DevicesSection from './DevicesSection'
@@ -263,7 +263,7 @@ export default function CredentialsView({ onSetupConnected, setupStatus, provide
   const [toast, setToast] = useState<string | null>(null)
   const [deleteFileConfirm, setDeleteFileConfirm] = useState<number | null>(null)
 
-  const [connecting, setConnecting] = useState<'telegram' | 'github' | null>(null)
+  const [connecting, setConnecting] = useState<'telegram' | null>(null)
 
   function showToast(msg: string) {
     setToast(msg)
@@ -311,7 +311,7 @@ export default function CredentialsView({ onSetupConnected, setupStatus, provide
     loadCredFiles()
   }, [])
 
-  async function handleTest(provider: 'telegram' | 'github') {
+  async function handleTest(provider: 'telegram') {
     setTestState(s => ({ ...s, [provider]: 'testing' }))
     setTestMsg(s => ({ ...s, [provider]: '' }))
     try {
@@ -497,40 +497,11 @@ export default function CredentialsView({ onSetupConnected, setupStatus, provide
             )}
           </div>
 
-          {/* GitHub card */}
           <div className="cred-card">
-            <div className="cred-card-header">
-              <span className="cred-card-name">GitHub App</span>
-              <StatusBadge configured={connections?.gitHub.configured ?? false} />
-            </div>
-            {connections && (
-              <div className="cred-card-body">
-                <MaskedRow label="App ID" value={connections.gitHub.maskedAppId} />
-                <MaskedRow label="Private key" value={connections.gitHub.maskedPrivateKey} />
-                <div className="cred-last-validated">
-                  Last validated: {formatTimestamp(connections.gitHub.lastValidatedUtc)}
-                </div>
-              </div>
-            )}
-            <div className="cred-card-actions">
-              <button
-                className="wfd-cancel-btn"
-                disabled={testState.github === 'testing'}
-                onClick={() => handleTest('github')}
-              >
-                {testState.github === 'testing' ? 'Testing…' : 'Test connection'}
-              </button>
-              <button className="wfd-cancel-btn" onClick={() => setConnecting('github')}>
-                {connections?.gitHub.configured ? 'Update' : 'Connect'}
-              </button>
-            </div>
-            {testMsg.github && (
-              <div className={`cred-test-result ${testState.github === 'ok' ? 'ok' : 'failed'}`}>
-                {testMsg.github}
-              </div>
-            )}
+            <div className="cred-card-header"><span className="cred-card-name">GitHub Apps</span></div>
+            <div className="cred-card-body">Manage GitHub connections and repository access in Integrations.</div>
+            <div className="cred-card-actions"><a className="btn" href="#integrations">Open integrations →</a></div>
           </div>
-
         </div>
       </section>
 
@@ -698,9 +669,7 @@ export default function CredentialsView({ onSetupConnected, setupStatus, provide
       {connecting === 'telegram' && (
         <ConnectTelegramModal current={connections?.telegram} onClose={() => setConnecting(null)} onConnected={connected} />
       )}
-      {connecting === 'github' && (
-        <ConnectGitHubModal onClose={() => setConnecting(null)} onConnected={connected} configured={connections?.gitHub.configured ?? false} />
-      )}
+
       {mountingFile && (
         <MountModal
           fileId={mountingFile.id}

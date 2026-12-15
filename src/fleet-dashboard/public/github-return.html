@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GitHub registration · Phleet</title>
+<style>
+body{color-scheme:light dark;font:16px/1.6 system-ui,sans-serif;max-width:32rem;margin:12vh auto;padding:24px}
+h1{font-size:24px}a{color:inherit}
+</style>
+<h1>GitHub App registration</h1>
+<p role="status">Verifying registration with Phleet…</p>
+<a hidden>Choose repositories on GitHub →</a>
+<script>
+const params = new URLSearchParams(location.search)
+history.replaceState(null, '', location.pathname)
+const statusLine = document.querySelector('p')
+async function complete() {
+  const state = params.get('state')
+  const code = params.get('code')
+  if (!state || !code) throw new Error()
+  const response = await fetch('/api/integrations/github/complete', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Request': '1' },
+    body: JSON.stringify({ state, code }), credentials: 'same-origin'
+  })
+  if (!response.ok) throw new Error()
+  const app = await response.json()
+  statusLine.textContent = 'App registered. Install it on the repositories you choose, then return to the original Phleet tab and select Sync.'
+  const link = document.querySelector('a')
+  link.href = 'https://github.com/apps/' + encodeURIComponent(app.slug) + '/installations/new'
+  link.hidden = false
+  if (typeof BroadcastChannel !== 'undefined') {
+    const channel = new BroadcastChannel('phleet-github')
+    channel.postMessage({ state })
+    channel.close()
+  }
+}
+complete().catch(() => {
+  statusLine.textContent = 'Could not finish registration. Return to the signed-in dashboard. If GitHub already created the app, generate a new private key and choose Use existing app.'
+})
+</script>
+</html>

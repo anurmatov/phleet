@@ -30,6 +30,8 @@ import TabBar from './components/TabBar'
 import AgentsView from './components/AgentsView'
 import WorkflowsView from './components/WorkflowsView'
 import InstructionsView from './components/InstructionsView'
+import ProjectsView from './components/ProjectsView'
+import { IntegrationsView } from './components/GitHubIntegration'
 import ProjectContextsView from './components/ProjectContextsView'
 import WorkflowDefinitionsView from './components/WorkflowDefinitionsView'
 import WorkflowDefinitionEditor from './components/WorkflowEditor/WorkflowDefinitionEditor'
@@ -455,7 +457,7 @@ export default function App() {
           agents: sorted.length,
           workflows: workflows.length,
           instructions: instructions.length,
-          'project-contexts': projectContexts.length,
+          projects: projectContexts.length,
           'output-styles': catalog.outputStyles.length,
           'wf-definitions': wfDefs.definitions.length,
           namespaces: catalog.namespaces.length,
@@ -538,7 +540,14 @@ export default function App() {
           />
         )}
 
-        {activeView === 'project-contexts' && (
+        {activeView === 'integrations' && <IntegrationsView key={viewParam} requestId={viewParam} onChanged={catalog.loadSetupStatus} />}
+
+        {activeView === 'projects' && viewParam !== ':contexts' && (
+          <ProjectsView state={ctx} project={viewParam}
+            sizeLimit={catalog.promptSizeLimits ? catalog.promptSizeLimits.projectContext.limitBytes : undefined} />
+        )}
+
+        {activeView === 'projects' && viewParam === ':contexts' && (
           <ProjectContextsView
             state={ctx}
             sizeLimit={catalog.promptSizeLimits ? catalog.promptSizeLimits.projectContext.limitBytes : undefined}
@@ -584,7 +593,7 @@ export default function App() {
         )}
 
         {activeView === 'repositories' && (
-          <RepositoriesView />
+          <RepositoriesView project={viewParam} />
         )}
 
         {activeView === 'usage' && (

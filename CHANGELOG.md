@@ -7,9 +7,15 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
-- **Gemini quota and Agents provider cards:** Gemini agents read their 5-hour and weekly quota with `agy /usage`, which runs no turn and spends no quota. **Agents** replaces the provider and 24-hour usage pill rows with three provider cards. Each card shows what is left of every quota window, with a ring and the time to refresh, plus that provider's 24-hour usage by model. **Credentials** uses the same rows.
+## [0.2.0] - 2026-12-15
 
-- **Provider rate limits:** Agents report the subscription rate limits their Claude, Codex, and Gemini CLIs show during turns, with no extra polling. **Credentials** shows each limit window, its reset, and how old the reading is; the **Agents** provider strip flags a provider that is near or at its limit, and the Co-CTO sees the same in `system_health`.
+- **Containers and live logs:** **Fleet → Containers** discovers services by Compose labels and shows health, CPU, and memory. Owners can start, stop, or restart eligible containers; the dashboard, orchestrator, its database, and setup jobs are read only. Container and agent logs share a live viewer with search, level filters, and credential filtering.
+- **Widget cards:** Agents can publish declarative `metric`, `list`, and `progress` cards. Use **Widgets** (`#widgets`) to manage cards, pin them to the dashboard, and ask an agent to refresh a card on demand. The built-in **Provider Quotas** card updates live.
+- **Workflows:** Edit workflows visually and follow runs in the live execution graph. Select **Start** for the run title, Unicode-safe inputs, readable start delay, and scheduled run time. Pending steps preview the values of workflow input references. Workflows accept optional titles via Temporal memo and delayed starts with `start_delay_seconds`; agents can use `temporal_schedule_once` to schedule a run for themselves. Pending runs appear in the collapsed **Scheduled** panel.
+- **Provider quotas, usage, and credentials:** **Agents** and **Credentials** show Claude, Codex, and Gemini quota rings and reset times, plus 24-hour usage by model. Gemini reads quota with `agy /usage` without spending a turn. Rate limits reported in agent heartbeats surface in the dashboard and `system_health`, without extra provider polling. The interactive **Usage** chart stays hidden when collection is off. Owners can sign in to providers again from the browser, and local model settings check the server and model tag on save.
+- **Secret intake and uninstall:** One-time, pre-filled links let operators submit and bind a secret without posting it in chat. When enabled, owners without a dashboard session can confirm with a six-digit Telegram code. `phleet uninstall` removes the stack and provisioned agents; `--purge` also removes volumes and local state.
+- **Reliability:** Telegram polling recovers from timeouts, and inline `[IMAGE:]` captions render as Telegram HTML. Comms journal health and metrics distinguish warnings from primary stats. The pinned Codex CLI is now `0.177.4`, and the dashboard sidebar shows the release tag.
+- **Website and docs:** [phleet.org](https://phleet.org) adds interactive everyday and coding examples, responsive role maps, a trip collaboration walkthrough, and zoomable technical diagrams with Mermaid sequence SVGs generated at build time. The site adds privacy and support pages, and the docs use the Phleet CLI for setup and upgrades.
 
 ## [0.1.0] - 2026-12-12
 

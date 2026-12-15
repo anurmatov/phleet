@@ -90,7 +90,7 @@ func RenderCompose(template, tag string, build bool, stateDir string) string {
 
 // Materialize writes docker-compose.yml, embedded deploy/ scripts, seed.json (if missing),
 // credential placeholders (if missing), and required state directories into stateDir.
-func Materialize(stateDir, tag string, build bool, secretsEnabled bool) error {
+func Materialize(stateDir, tag string, build bool) error {
 	dirs := []string{
 		stateDir,
 		filepath.Join(stateDir, "workspaces"),
@@ -103,13 +103,13 @@ func Materialize(stateDir, tag string, build bool, secretsEnabled bool) error {
 			return err
 		}
 	}
-	if secretsEnabled {
-		for _, sub := range []string{"secret-proxy", "secret-proxy/state", "secret-proxy/ca", "secret-proxy/ssh"} {
-			p := filepath.Join(stateDir, sub)
-			if err := os.MkdirAll(p, 0o700); err != nil {
-				return err
-			}
-			_ = os.Chmod(p, 0o700)
+	for _, sub := range []string{"secret-proxy", "secret-proxy/state", "secret-proxy/ca", "secret-proxy/ssh"} {
+		p := filepath.Join(stateDir, sub)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			return err
+		}
+		if err := os.Chmod(p, 0o700); err != nil {
+			return err
 		}
 	}
 

@@ -6,7 +6,7 @@
 // Kept free of JSX and `import.meta.env` so `node --test` can run it.
 
 export const ACTIVE_VIEWS = [
-  'agents', 'workflows', 'chat', 'instructions', 'project-contexts', 'output-styles',
+  'agents', 'workflows', 'chat', 'instructions', 'projects', 'integrations', 'output-styles',
   'wf-definitions', 'alerts', 'schedules', 'namespaces', 'repositories', 'credentials',
   'memory', 'usage', 'widgets', 'containers',
 ] as const
@@ -25,6 +25,7 @@ export function isActiveView(value: string): value is ActiveView {
  */
 export function parseViewHash(hash: string): { view: ActiveView; param: string } | null {
   const raw = hash.startsWith('#') ? hash.slice(1) : hash
+  if (raw === 'project-contexts') return { view: 'projects', param: ':contexts' }
   const slash = raw.indexOf('/')
   const head = slash === -1 ? raw : raw.slice(0, slash)
   if (!isActiveView(head)) return null

@@ -4,14 +4,8 @@ using Fleet.Shared;
 namespace Fleet.Orchestrator.Services;
 
 /// <summary>
-/// The orchestrator's startup-only view of <c>fleet-secrets</c>: whether it is on, and the internal
-/// network the two share. Read once from the raw configuration; a change needs a recreate.
+/// The core credential forwarder uses the same network settings as the Compose service.
 /// </summary>
-/// <remarks>
-/// A wrong value never turns the feature silently off. <see cref="Fault"/> is logged at startup and
-/// returned by every provision of an agent that holds a bound secret, so that agent does not start
-/// with the secret delivered some other way. Agents without bound secrets are unaffected.
-/// </remarks>
 public sealed class SecretProxySettings
 {
     public bool Enabled { get; }
@@ -29,17 +23,6 @@ public sealed class SecretProxySettings
 
     public static SecretProxySettings FromConfiguration(IConfiguration config)
     {
-        // Match the Phleet CLI's profile resolver, which decides whether to start the forwarder:
-        // true or false in any letter case, blanks and
-        // one pair of quotes ignored. The two must agree, or one side waits for the other.
-        var raw = (config["SecretProxy:Enabled"] ?? "").Trim();
-        if (raw.Length >= 2 && ((raw[0] == '"' && raw[^1] == '"') || (raw[0] == '\'' && raw[^1] == '\'')))
-            raw = raw[1..^1].Trim();
-        if (raw.Length == 0 || string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase))
-            return Disabled;
-        if (!string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase))
-            return new(false, null, "secret_proxy_setting_invalid: FLEET_SECRETS_ENABLED must be true or false");
-
         var subnet = config["SecretProxy:Subnet"];
         var address = config["SecretProxy:Address"];
         var fault = SecretProxyNetwork.TryParse(
@@ -65,7 +48,7 @@ public sealed record SecretPlanGrant(string EnvKeyName, string Placeholder);
 /// Everything a container needs to use its bound secrets through placeholders: the environment
 /// entries, the host steering, the CA mount and its fixed address on the secrets network.
 /// </summary>
-/// <param name="Grants">One per bound Env Ref. Empty when the agent holds no bound secret.</param>
+/// <param name="Grants">One built-in GitHub grant plus one per bound Env Ref.</param>
 /// <param name="Env">Placeholder variables and CA trust variables, <c>NAME=value</c>.</param>
 /// <param name="ExtraHosts"><c>host:address</c> entries that point each bound host at the forwarder.</param>
 /// <param name="Bind">The read-only CA certificate mount, relative to the fleet base directory.</param>
@@ -111,6 +94,20 @@ public static class SecretGrantPlanner
     public static string CaBind =>
         $"./{SecretProxyState.CaDirectory}/{SecretProxyState.CaCertificateFile}:{SecretProxyState.AgentCaPath}:ro";
 
+    internal static SecretBinding GitHubBinding() => new()
+    {
+        EnvKeyName = GitHubRoutes.Grant, Kind = SecretBindingRules.KindGitHubApp,
+        Hosts = GitHubRoutes.Hosts, ExposeAs = "GH_TOKEN,GITHUB_TOKEN",
+    };
+
+    internal static bool GitHubCredential(string key) => key.Trim().ToUpperInvariant() is
+        "GH_TOKEN" or "GITHUB_TOKEN" or "GITHUB_APP_ID" or "GITHUB_APP_PEM" or
+        "GITHUB_APP_ID_OVERRIDE" or "GITHUB_APP_PEM_OVERRIDE" or GitHubRoutes.Grant;
+
+    internal static bool LegacyGitHubBinding(SecretBinding binding) =>
+        binding.Kind == SecretBindingRules.KindGitHubApp || GitHubCredential(binding.EnvKeyName) ||
+        binding.ExposeAsList.Any(GitHubCredential);
+
     /// <summary>True when <paramref name="envKeyName"/> has a binding and so must never reach a container.</summary>
     public static bool IsBound(IEnumerable<SecretBinding> bindings, string envKeyName) =>
         bindings.Any(b => string.Equals(b.EnvKeyName, envKeyName, StringComparison.Ordinal));
@@ -126,21 +123,23 @@ public static class SecretGrantPlanner
         bool caPresent, Func<string> mint)
     {
         var bound = agent.EnvRefs
+            .Where(r => !GitHubCredential(r.EnvKeyName))
             .Select(r => (Ref: r, Binding: bindings.FirstOrDefault(b => string.Equals(b.EnvKeyName, r.EnvKeyName, StringComparison.Ordinal))))
-            .Where(x => x.Binding is not null)
+            .Where(x => x.Binding is not null && !LegacyGitHubBinding(x.Binding))
             .OrderBy(x => x.Ref.EnvKeyName, StringComparer.Ordinal)
             .ToList();
 
+        if (settings.Fault is { } settingsFault)
+            return (null, settingsFault);
+        if (settings.Enabled)
+            bound.Add((new AgentEnvRef { EnvKeyName = GitHubRoutes.Grant }, GitHubBinding()));
         if (bound.Count == 0)
             return (SecretPlan.None, null);
 
         var keys = string.Join(", ", bound.Select(x => x.Ref.EnvKeyName));
-        if (settings.Fault is { } settingsFault)
-            return (null, $"{settingsFault} (agent '{agent.Name}' holds bound secrets: {keys})");
         if (!settings.Enabled || settings.Network is null)
             return (null,
-                $"secret_proxy_disabled: {keys} can only be delivered as placeholders, and FLEET_SECRETS_ENABLED is not true. "
-                + "Enable fleet-secrets, or remove the Env Ref from this agent.");
+                $"secret_proxy_disabled: {keys} requires fleet-secrets. Check that the core services are running.");
 
         if (settings.Network.AgentAddress(agent.Id) is not { } address)
             return (null,
@@ -155,7 +154,7 @@ public static class SecretGrantPlanner
         var exposed = new Dictionary<string, string>(StringComparer.Ordinal);
         var hosts = new SortedSet<string>(StringComparer.Ordinal);
         var rawKeys = agent.EnvRefs
-            .Where(r => !IsBound(bindings, r.EnvKeyName))
+            .Where(r => !GitHubCredential(r.EnvKeyName) && !IsBound(bindings, r.EnvKeyName))
             .Select(r => r.EnvKeyName)
             .ToHashSet(StringComparer.Ordinal);
 
@@ -229,6 +228,9 @@ public static class SecretGrantPlanner
         string? envKeyName, string? kind, IReadOnlyList<string>? hosts, string? header,
         IReadOnlyList<string>? exposeAs, string? appIdEnvKey, IReadOnlyList<string>? knownHosts = null)
     {
+        if (kind == SecretBindingRules.KindGitHubApp || envKeyName is not null && GitHubCredential(envKeyName) ||
+            exposeAs?.Any(GitHubCredential) == true)
+            return "secret_binding_key_unsupported: manage GitHub access through Integrations and Projects.";
         if (SecretBindingRules.DescribeFault(envKeyName, kind, hosts, header, knownHosts) is { } fault)
             return fault;
 
@@ -246,7 +248,7 @@ public static class SecretGrantPlanner
                     + "the agent gets a signing socket instead";
             return string.IsNullOrEmpty(appIdEnvKey)
                 ? null
-                : "secret_binding_app_id_unexpected: only a GitHub App binding has an App id key";
+                : "secret_binding_app_id_unexpected: App IDs are managed in Integrations";
         }
 
         if (exposeAs is { Count: > 0 })
@@ -263,17 +265,9 @@ public static class SecretGrantPlanner
         if (effective.Any(n => JournalGrants.IsBotRef(n) || n.Contains("__", StringComparison.Ordinal)))
             return "secret_binding_expose_invalid: a placeholder cannot be exposed under a name the agent process reads as its own configuration";
 
-        if (kind == SecretBindingRules.KindGitHubApp)
+        if (!string.IsNullOrEmpty(appIdEnvKey))
         {
-            if (!SecretBindingRules.IsEnvKey(appIdEnvKey))
-                return "secret_binding_app_id_missing: a GitHub App binding names the .env key that holds the App id";
-            if (exposeAs is not { Count: > 0 } || exposeAs.Contains(envKeyName!, StringComparer.Ordinal))
-                return "secret_binding_expose_invalid: a GitHub App binding exposes its placeholder under other names, "
-                    + "such as GH_TOKEN and GITHUB_TOKEN, never under the private key's own name";
-        }
-        else if (!string.IsNullOrEmpty(appIdEnvKey))
-        {
-            return "secret_binding_app_id_unexpected: only a GitHub App binding has an App id key";
+            return "secret_binding_app_id_unexpected: App IDs are managed in Integrations";
         }
 
         return null;

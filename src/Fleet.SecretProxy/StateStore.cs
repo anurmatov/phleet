@@ -9,6 +9,8 @@ internal sealed class StateSnapshot
     private readonly Dictionary<string, SecretProxyBinding> _bindings;
     private readonly Dictionary<string, SecretProxyGrant> _grantsByHash;
     private readonly HashSet<string> _hosts;
+    private readonly Dictionary<string, GitHubRoute> _routes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly GitHubRoutes? _github;
 
     /// <summary>When the orchestrator wrote this state.</summary>
     public DateTimeOffset GeneratedAtUtc { get; }
@@ -25,6 +27,9 @@ internal sealed class StateSnapshot
     public StateSnapshot(SecretProxyState state)
     {
         GeneratedAtUtc = state.GeneratedAtUtc;
+        _github = state.GitHub;
+        if (_github is not null)
+            foreach (var route in _github.Repositories) _routes.Add(route.FullName, route);
         Content = (state with { GeneratedAtUtc = default }).Serialize();
         BindingCount = state.Bindings.Count;
         GrantCount = state.Grants.Count;
@@ -42,6 +47,14 @@ internal sealed class StateSnapshot
             .GroupBy(g => g.PlaceholderSha256, StringComparer.Ordinal)
             .Where(g => g.Count() == 1)
             .ToDictionary(g => g.Key, g => g.Single(), StringComparer.Ordinal);
+    }
+
+    internal (GitHubRoute Route, string Key)? ResolveGitHub(string agent, string repository)
+    {
+        if (_github is null || !_routes.TryGetValue(repository, out var route) ||
+            !route.Agents.Contains(agent, StringComparer.Ordinal) || !_github.Keys.TryGetValue(route.AppId, out var key))
+            return null;
+        return (route, key);
     }
 
     public bool IsBoundHost(string host) => _hosts.Contains(host);

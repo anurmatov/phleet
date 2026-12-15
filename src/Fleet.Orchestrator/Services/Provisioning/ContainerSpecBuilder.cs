@@ -47,11 +47,15 @@ internal static class ContainerSpecBuilder
     public const string AgentIdentityKeyName = "FLEET_AGENT_IDENTITY_KEY";
 
     /// <summary>
-    /// Whether a <c>.env</c> key is one no agent may hold, as an Env Ref or any other way. The
-    /// identity key is the only one: an agent with it could mint any agent's token.
+    /// Identity signing keys and legacy GitHub credentials may never enter an agent.
     /// </summary>
     internal static bool IsNeverDelivered(string envKeyName) =>
+        SecretGrantPlanner.GitHubCredential(envKeyName) ||
         string.Equals(envKeyName.Trim(), AgentIdentityKeyName, StringComparison.OrdinalIgnoreCase);
+
+    internal static string ReservedReason(string name) => SecretGrantPlanner.GitHubCredential(name)
+        ? "is reserved for GitHub Integrations and Projects"
+        : "signs agent identities";
 
     /// <param name="bindings">Every secret binding. A bound key is never written here, whatever <paramref name="secrets"/> holds.</param>
     /// <param name="secrets">The agent's placeholder plan, or <see cref="SecretPlan.None"/>.</param>
@@ -67,7 +71,7 @@ internal static class ContainerSpecBuilder
             // A bound secret never enters the container. Its placeholder is added below, from the plan.
             if (SecretGrantPlanner.IsBound(bindings, envRef.EnvKeyName))
                 continue;
-            // Nor does the key that signs agent identities, whatever a stored row says.
+            // Ignore retired credentials even when a stored reference predates this rule.
             if (IsNeverDelivered(envRef.EnvKeyName))
                 continue;
 
@@ -92,12 +96,6 @@ internal static class ContainerSpecBuilder
         var gitEmail = $"{agent.ContainerName}@users.noreply.github.com";
         env.Add($"GIT_USER_NAME={gitName}");
         env.Add($"GIT_USER_EMAIL={gitEmail}");
-
-        // GitHub App PEM — inject for all agents when present in .env (base64-encoded), unless the key
-        // is a bound secret: then no agent holds it, and those granted it hold a placeholder instead.
-        if (envValues.TryGetValue("GITHUB_APP_PEM", out var githubAppPem)
-            && !SecretGrantPlanner.IsBound(bindings, "GITHUB_APP_PEM"))
-            env.Add($"GITHUB_APP_PEM={githubAppPem}");
 
         // Claude auto-memory — disable when agent uses fleet-memory instead
         if (!agent.AutoMemoryEnabled)

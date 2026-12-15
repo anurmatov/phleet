@@ -1,5 +1,7 @@
 import { useState, useEffect, useRef } from 'react'
 import { apiGet, apiSend, errorMessage } from '../utils'
+import { GitHubPicker, accessStatus } from './GitHubPicker'
+import { github, useCatalogData, type Catalog, type Connection } from '../projects'
 import FieldHint from './FieldHint'
 import Icon from './Icon'
 
@@ -9,7 +11,10 @@ interface RepoRow {
   isActive: boolean
 }
 
-export default function RepositoriesView() {
+export default function RepositoriesView({ project }: { project?: string }) {
+  const apps = useCatalogData<Connection[]>(github)
+  const catalog = useCatalogData<Catalog>('/api/projects')
+  const [picker, setPicker] = useState(!!project)
   const [repos, setRepos] = useState<RepoRow[]>([])
   const [loading, setLoading] = useState(true)
   const [showArchived, setShowArchived] = useState(false)
@@ -116,6 +121,20 @@ export default function RepositoriesView() {
         </div>
       </div>
 
+      <div className="hub repo-sync">
+        <div className="hub-actions">
+          <a href="#integrations" className="btn">{apps.data?.length ? 'Manage GitHub' : 'Connect GitHub'}</a>
+          <button className="btn" disabled={apps.loading} onClick={() => { apps.reload(); catalog.reload(); load() }}>
+            <Icon name="refresh" size={15} />{apps.loading ? 'Syncing…' : 'Sync'}
+          </button>
+          {!!apps.data?.length && <button className="btn btn-primary" onClick={() => setPicker(!picker)}>{picker ? 'Hide importer' : 'Import from GitHub'}</button>}
+        </div>
+        {catalog.error && <p className="hub-error">Project associations unavailable. You can still manage manual entries.</p>}
+        {apps.error && <p role="alert" className="hub-error">{apps.error}</p>}
+        {picker && apps.data && <GitHubPicker key={project} apps={apps.data} project={project}
+          onImported={() => { load(); catalog.reload() }} />}
+      </div>
+
       {showNewForm && (
         <div className="wfd-new-form">
           <div className="wfd-new-form-title">New Repository</div>
@@ -174,6 +193,8 @@ export default function RepositoriesView() {
 
       <div className="instructions-list">
         {displayed.map(repo => {
+          const saved = catalog.data?.repositories.find(r => r.name === repo.name)
+          const projects = catalog.data?.projects.filter(p => p.repositories.includes(repo.name)) ?? []
           const confirming = toggleConfirm[repo.name] ?? false
           const state = toggleState[repo.name] ?? 'idle'
           const msg = toggleMsg[repo.name] ?? ''
@@ -183,6 +204,8 @@ export default function RepositoriesView() {
                 <span className="instr-name">{repo.name}</span>
                 <span className="instr-meta">
                   <span className="instr-total">{repo.fullName}</span>
+                  {saved && apps.data && <small>{accessStatus(apps.data, saved)}</small>}
+                  {projects.map(p => <a key={p.name} href={`#projects/${encodeURIComponent(p.name)}`}>{p.name}</a>)}
                   <span className={`wfd-active-badge${repo.isActive ? ' active' : ' inactive'}`}>
                     {repo.isActive ? 'active' : 'inactive'}
                   </span>

@@ -94,7 +94,7 @@ write_state() {
 set -e
 value='$1'; grants='$2'; age='${3:-0}'
 static_grant='{\"agent\":\"agent1\",\"sourceIp\":\"$AGENT_IP\",\"key\":\"EXAMPLE_API_KEY\",\"placeholderSha256\":\"'\$(cat fixture/placeholder.static.sha256)'\"}'
-github_grant='{\"agent\":\"agent1\",\"sourceIp\":\"$AGENT_IP\",\"key\":\"GITHUB_APP_PEM\",\"placeholderSha256\":\"'\$(cat fixture/placeholder.github.sha256)'\"}'
+github_grant='{\"agent\":\"agent1\",\"sourceIp\":\"$AGENT_IP\",\"key\":\"PHLEET_GITHUB_ROUTING\",\"placeholderSha256\":\"'\$(cat fixture/placeholder.github.sha256)'\"}'
 ssh_grant='{\"agent\":\"agent1\",\"sourceIp\":\"$AGENT_IP\",\"key\":\"SSH_KEY_EXAMPLE\",\"placeholderSha256\":\"'\$(cat fixture/placeholder.ssh.sha256)'\"}'
 case \$grants in both) list=\"\$static_grant,\$github_grant,\$ssh_grant\" ;; github) list=\"\$github_grant\" ;; none) list='' ;; esac
 jq -n --arg value \"\$value\" --arg pem \"\$(cat fixture/app.pem.b64)\" --arg sshkey \"\$(cat fixture/ssh_user.b64)\" \\
@@ -102,9 +102,13 @@ jq -n --arg value \"\$value\" --arg pem \"\$(cat fixture/app.pem.b64)\" --arg ss
   version: 1, generatedAtUtc: ((now - \$age) | todate),
   bindings: [
     {key: \"EXAMPLE_API_KEY\", kind: \"static\", hosts: [\"api.example.test\"], header: \"Authorization\", value: \$value, appId: null},
-    {key: \"GITHUB_APP_PEM\", kind: \"github_app\", hosts: [\"api.github.com\", \"github.com\"], header: \"Authorization\", value: \$pem, appId: \"424242\"},
+    {key: \"PHLEET_GITHUB_ROUTING\", kind: \"github_app\", hosts: [\"api.github.com\", \"github.com\", \"uploads.github.com\"], header: \"Authorization\", value: null, appId: null},
     {key: \"SSH_KEY_EXAMPLE\", kind: \"ssh_key\", hosts: [\"deploy@$SSH_BOUND_HOST\"], header: \"Authorization\", value: \$sshkey, appId: null, knownHosts: [\$hostkey]}
   ],
+  gitHub: {keys: {\"424242\": \$pem}, repositories: [
+    {fullName: \"solo-dev/notes\", repositoryId: 101, installationId: 11, appId: 424242, agents: [\"agent1\"]},
+    {fullName: \"acme/widgets\", repositoryId: 102, installationId: 22, appId: 424242, agents: [\"agent1\"]}
+  ]},
   grants: \$grants}' > state/.state.tmp
 chmod 600 state/.state.tmp
 mv state/.state.tmp state/state.json

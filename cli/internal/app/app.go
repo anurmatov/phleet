@@ -133,7 +133,7 @@ Usage:
   phleet version
 
 Profiles:
-  comms (default ON), comms-media, telegram, voice, browser, secrets, temporal-ui
+  comms (default ON), comms-media, telegram, voice, browser, temporal-ui
 
 State directory:
   Uses --dir, then $PHLEET_DIR, then ./fleet (if ./fleet/.env exists), else ~/.phleet.
@@ -210,8 +210,7 @@ func (a *App) cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	secretsOn := contains(profs, "secrets")
-	if err := state.Materialize(stateDir, tag, *buildFlag, secretsOn); err != nil {
+	if err := state.Materialize(stateDir, tag, *buildFlag); err != nil {
 		return err
 	}
 
@@ -646,13 +645,6 @@ func (a *App) cmdToggleProfile(args []string, enable bool) error {
 	if err := env.Save(filepath.Join(stateDir, ".env")); err != nil {
 		return err
 	}
-	if enable && profileArg == "secrets" {
-		for _, sub := range []string{"secret-proxy", "secret-proxy/state", "secret-proxy/ca", "secret-proxy/ssh"} {
-			p := filepath.Join(stateDir, sub)
-			_ = os.MkdirAll(p, 0o700)
-			_ = os.Chmod(p, 0o700)
-		}
-	}
 	fmt.Fprintf(a.Stdout, "Profile %q %sd in %s/.env. Run `phleet up` to apply.\n", profileArg, verb, stateDir)
 	return nil
 }
@@ -830,7 +822,7 @@ func (a *App) cmdUpgrade(args []string) error {
 	composePath := filepath.Join(stateDir, "docker-compose.yml")
 	prevCompose, hadPrev := os.ReadFile(composePath)
 
-	if err := state.Materialize(stateDir, tag, *buildFlag, contains(profs, "secrets")); err != nil {
+	if err := state.Materialize(stateDir, tag, *buildFlag); err != nil {
 		return err
 	}
 	rollbackCompose := func() {
@@ -925,7 +917,7 @@ var localBuildTargets = []localBuildTarget{
 	{"comms", "src/Fleet.Comms/Dockerfile", ".", "comms"},
 	{"telegram", "src/Fleet.Telegram/Dockerfile", ".", "telegram"},
 	{"whisper", "whisper/Dockerfile", "whisper", "voice"},
-	{"secrets", "src/Fleet.SecretProxy/Dockerfile", ".", "secrets"},
+	{"secrets", "src/Fleet.SecretProxy/Dockerfile", ".", ""},
 }
 
 func (a *App) buildLocalImages(sourceDir string, profs []string) error {

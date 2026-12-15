@@ -470,6 +470,24 @@ public sealed class WriteParityTests : IAsyncLifetime
         Assert.Empty(await DbAsync(db => db.AgentEnvRefs.ToListAsync()));
     }
 
+    [Theory]
+    [InlineData("GITHUB_APP_PEM")]
+    [InlineData("github_app_id_override")]
+    [InlineData("GH_TOKEN")]
+    [InlineData("GITHUB_TOKEN")]
+    public async Task GitHubAccessCannotBeAddedAsAnEnvRef(string key)
+    {
+        await SeedAgentAsync("agent1");
+        var create = await _client.PostAsJsonAsync("/api/agents", new
+        {
+            name = "agent2", role = "developer", model = "sonnet", provision = false, envRefs = new[] { key },
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, create.StatusCode);
+        var edit = await _client.PutAsJsonAsync("/api/agents/agent1/config", new { envRefs = new[] { key } });
+        Assert.Equal(HttpStatusCode.BadRequest, edit.StatusCode);
+        Assert.Empty(await DbAsync(db => db.AgentEnvRefs.ToListAsync()));
+    }
+
     [Fact]
     public async Task Create_NeverTakesAPortAnotherAgentAnswersOn()
     {

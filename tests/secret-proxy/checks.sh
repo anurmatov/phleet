@@ -67,15 +67,16 @@ print(urllib.request.urlopen(r).status)")" 200
     grep -q "$SECRET" /tmp/head /tmp/body && fail "the secret reached the client"
     expect "unbound host is not steered" "$(getent hosts unbound.example.test | wc -l | tr -d ' ')" 0
 
-    # GitHub: REST by URL owner, by primary, by wrapper hint; GraphQL by wrapper hint; git over HTTPS.
+    # GitHub: REST, GraphQL and HTTPS git with project membership.
     expect "curl GH_TOKEN, URL owner" "$(curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/solo-dev/notes | jq -r .installation)" 11
-    expect "curl GH_TOKEN, primary" "$(curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/user | jq -r .installation)" 22
+    expect "no default installation" "$(status -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/user)" 403
+    expect "repository outside project" "$(status -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/acme/other)" 403
     cd /tmp
-    expect "gh api, primary" "$(gh api user --jq .installation)" 22
+    expect "gh api, project" "$(gh api repos/acme/widgets --jq .installation)" 22
     expect "gh api, endpoint owner" "$(gh api repos/solo-dev/notes --jq .installation)" 11
     rm -rf /tmp/checkout && git init -q /tmp/checkout && git -C /tmp/checkout remote add origin https://github.com/solo-dev/notes.git
     expect "gh graphql inside a checkout" "$(cd /tmp/checkout && gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login)" installation-11
-    expect "gh graphql outside a checkout" "$(gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login)" installation-22
+    expect "gh graphql outside a checkout" "$(GH_REPO=acme/widgets gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login)" installation-22
     expect "git ls-remote, organisation" "$(git ls-remote https://github.com/acme/widgets.git 2>/dev/null | grep -c refs/heads/main)" 1
     expect "git ls-remote, personal account" "$(git ls-remote https://github.com/solo-dev/notes.git 2>/dev/null | grep -c refs/heads/main)" 1
 
@@ -131,7 +132,7 @@ PY
 revoked)
     expect "revoked grant is refused" "$(status -H "Authorization: Bearer $EXAMPLE_API_KEY" $API/v1/whoami)" 403
     expect "... refusal code" "$(refusal)" secret_grant_unknown
-    expect "the other grant still works" "$(curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/user | jq -r .installation)" 22
+    expect "the other grant still works" "$(curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/acme/widgets | jq -r .installation)" 22
     expect "revoked SSH grant no longer signs" "$(ssh_result "$SSH_BOUND")" refused
     ;;
 

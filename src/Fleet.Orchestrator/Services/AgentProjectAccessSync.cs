@@ -15,6 +15,12 @@ namespace Fleet.Orchestrator.Services;
 /// </summary>
 public static class AgentProjectAccessSync
 {
+    // The orchestrator is the single runtime writer. Hold the same per-agent gate from
+    // before loading memberships or manual grants through the shared SaveChanges commit.
+    private static readonly KeyedAsyncLock Writes = new();
+    internal static Task<IDisposable> EnterAsync(string agentName, CancellationToken ct = default) =>
+        Writes.AcquireAsync(Normalize(agentName), ct);
+
     /// <summary>The wildcard project token, which this hook never creates or removes.</summary>
     public const string Wildcard = "*";
 

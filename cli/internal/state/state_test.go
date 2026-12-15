@@ -92,7 +92,7 @@ func TestBootstrapFreshEnablesCommsAndGeneratesSecrets(t *testing.T) {
 
 func TestMaterializeWritesComposeSeedAndDeployScripts(t *testing.T) {
 	dir := t.TempDir()
-	if err := Materialize(dir, "v0.1.0", false, false); err != nil {
+	if err := Materialize(dir, "v0.1.0", false); err != nil {
 		t.Fatal(err)
 	}
 	composeBytes, err := os.ReadFile(filepath.Join(dir, "docker-compose.yml"))
@@ -100,6 +100,15 @@ func TestMaterializeWritesComposeSeedAndDeployScripts(t *testing.T) {
 		t.Fatal(err)
 	}
 	compose := string(composeBytes)
+	if !strings.Contains(compose, "ghcr.io/anurmatov/phleet-secrets:v0.1.0") || strings.Contains(compose, `profiles: ["secrets"]`) {
+		t.Fatal("expected the credential forwarder in the core stack")
+	}
+	for _, sub := range []string{"state", "ca", "ssh"} {
+		info, err := os.Stat(filepath.Join(dir, "secret-proxy", sub))
+		if err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("expected a private secret-proxy/%s directory", sub)
+		}
+	}
 	if !strings.Contains(compose, "ghcr.io/anurmatov/phleet-orchestrator:v0.1.0") {
 		t.Fatal("expected tagged orchestrator image in rendered compose")
 	}
@@ -125,7 +134,7 @@ func TestMaterializeWritesComposeSeedAndDeployScripts(t *testing.T) {
 
 func TestMaterializeBuildModeUsesLocalFleetTags(t *testing.T) {
 	dir := t.TempDir()
-	if err := Materialize(dir, "", true, false); err != nil {
+	if err := Materialize(dir, "", true); err != nil {
 		t.Fatal(err)
 	}
 	composeBytes, err := os.ReadFile(filepath.Join(dir, "docker-compose.yml"))

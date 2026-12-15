@@ -14,6 +14,9 @@ public class Agent
     public required string ContainerName { get; set; }
     public bool IsEnabled { get; set; } = true;
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? GitHubGrantHash { get; set; }
+
     // Behavior
     public string PermissionMode { get; set; } = "acceptEdits";
     public int MaxTurns { get; set; } = 50;
@@ -335,8 +338,10 @@ public class SecretBinding
 
 // ─── Project Contexts ─────────────────────────────────────────────────────────
 
+// A project retains its original context identity, history and name-based agent assignments.
 public class ProjectContext
 {
+    public string? Description { get; set; }
     public int Id { get; set; }
     public required string Name { get; set; }
     public int CurrentVersion { get; set; } = 1;
@@ -362,9 +367,29 @@ public class ProjectContextVersion
 
 // ─── Repositories ─────────────────────────────────────────────────────────────
 
-/// <summary>A managed GitHub repository used as a picker source in workflow start forms.</summary>
+/// <summary>Projects and locally registered repositories have a many-to-many relationship.</summary>
+public class ProjectRepository
+{
+    public int ProjectId { get; set; }
+    public int RepositoryId { get; set; }
+    public ProjectContext Project { get; set; } = null!;
+    public Repository Repository { get; set; } = null!;
+}
+
 public class Repository
 {
+    // Verified installation identity for project-based GitHub access. Manual entries leave these null.
+    public long? GitHubAppId { get; set; }
+    public long? GitHubInstallationId { get; set; }
+    public long? GitHubRepositoryId { get; set; }
+
+    public void ChangeFullName(string fullName)
+    {
+        if (!FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase))
+            GitHubAppId = GitHubInstallationId = GitHubRepositoryId = null;
+        FullName = fullName;
+    }
+
     public int Id { get; set; }
 
     /// <summary>Short name used as a key (e.g. "fleet").</summary>

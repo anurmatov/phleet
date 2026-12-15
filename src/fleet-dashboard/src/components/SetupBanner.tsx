@@ -1,3 +1,4 @@
+import { ConnectGitHubModal } from './GitHubIntegration'
 import { useState, useEffect } from 'react'
 import { ApiError, apiFetch, apiGet, apiSend, errorMessage } from '../utils'
 import type { AgentState, AgentTemplateSummary } from '../types'
@@ -348,239 +349,6 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
   )
 }
 
-// ── GitHub Modal ──────────────────────────────────────────────────────────────
-
-interface GitHubModalProps {
-  onClose: () => void
-  onConnected: (toast: string) => void
-  configured: boolean
-}
-
-export function ConnectGitHubModal({ onClose, onConnected, configured }: GitHubModalProps) {
-  const [appId, setAppId] = useState('')
-  const [pem, setPem] = useState('')
-  const [appIdRevealed, setAppIdRevealed] = useState(!configured)
-  const [pemRevealed, setPemRevealed] = useState(!configured)
-  const [testState, setTestState] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle')
-  const [testMsg, setTestMsg] = useState('')
-  const [fieldErrors, setFieldErrors] = useState<Record<string, boolean>>({})
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'error'>('idle')
-  const [saveMsg, setSaveMsg] = useState('')
-
-  function handlePemFile(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const reader = new FileReader()
-    reader.onload = ev => setPem((ev.target?.result as string) ?? '')
-    reader.readAsText(file)
-  }
-
-  // At least one field changed (revealed + non-empty)
-  const hasChanges = (appIdRevealed && appId !== '') || (pemRevealed && pem !== '')
-  // Test can run if: all revealed fields have values, and there's something to test
-  const canTest = configured
-    ? (!appIdRevealed || !!appId) && (!pemRevealed || !!pem) && (appIdRevealed || pemRevealed)
-    : !!appId && !!pem
-
-  async function handleTest() {
-    setTestState('testing')
-    setTestMsg('')
-    setFieldErrors({})
-    try {
-      const res = await apiFetch('/api/setup/github/validate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          appId: appId || undefined,
-          privateKeyPem: pem || undefined,
-        }),
-      })
-      const data = await res.json()
-      if (res.ok && data.valid) {
-        setTestState('ok')
-        setTestMsg(data.appName ? `App: ${data.appName}` : 'Credentials OK')
-        setFieldErrors({})
-      } else {
-        setTestState('error')
-        const errDetail = String(data.errorDetail ?? data.error ?? 'Validation failed')
-        setTestMsg(errDetail)
-        const fe: Record<string, boolean> = {}
-        if (data.errors && typeof data.errors === 'object') {
-          const errs = data.errors as Record<string, unknown>
-          if (errs.pem_invalid) fe.pem = true
-          if (errs.app_id_mismatch) fe.appId = true
-        } else {
-          if (errDetail.includes('pem_invalid') || /pem|private.?key/i.test(errDetail)) fe.pem = true
-          if (errDetail.includes('app_id_mismatch') || /app.?id/i.test(errDetail)) fe.appId = true
-        }
-        setFieldErrors(fe)
-      }
-    } catch (e) {
-      setTestState('error')
-      setTestMsg(String(e))
-    }
-  }
-
-  async function handleSave() {
-    setSaveState('saving')
-    setSaveMsg('')
-    try {
-      // GITHUB_APP_PEM is on the config-API denylist, so use the dedicated setup endpoint
-      // instead of PUT /api/config/values (which would return 403 for GITHUB_APP_PEM).
-      await apiSend('/api/setup/github/save', 'POST', { appId: appId || undefined, privateKeyPem: pem || undefined })
-      onConnected('✓ GitHub connected')
-      onClose()
-    } catch (e) {
-      setSaveState('error')
-      setSaveMsg(errorMessage(e))
-    }
-  }
-
-  return (
-    <div className="config-modal-overlay" onClick={onClose}>
-      <div className="config-modal" style={{ maxWidth: 480 }} onClick={e => e.stopPropagation()}>
-        <div className="config-modal-header">
-          <span className="config-modal-title">Connect GitHub App</span>
-          <button className="icon-btn config-modal-close" onClick={onClose} title="Close" aria-label="Close"><Icon name="close" /></button>
-        </div>
-        <div className="config-modal-body">
-
-          {/* Intro */}
-          <p className="setup-modal-intro">
-            Fleet uses a GitHub App to authenticate as itself when cloning repos and pushing PRs —
-            not a personal token. You create the app once, install it on your repos, and paste the
-            App ID + private key here.
-          </p>
-
-          {/* App ID */}
-          <div className="config-row">
-            <label className="config-label">App ID <span style={{ color: 'var(--danger)' }}>*</span></label>
-            {configured && !appIdRevealed ? (
-              <div className="setup-masked-field">
-                <span className="setup-masked-value">••••••• (configured)</span>
-                <button
-                  className="wfd-cancel-btn"
-                  style={{ flexShrink: 0 }}
-                  onClick={() => setAppIdRevealed(true)}
-                >Change</button>
-              </div>
-            ) : (
-              <input
-                className={`config-input${fieldErrors.appId ? ' input--error' : ''}`}
-                placeholder="123456"
-                value={appId}
-                onChange={e => { setAppId(e.target.value); setTestState('idle') }}
-              />
-            )}
-            {fieldErrors.appId && (
-              <div className="setup-field-error">
-                App ID mismatch — check the App ID in your GitHub App settings.
-              </div>
-            )}
-            <div className="setup-field-hint">
-              <a
-                href="https://github.com/settings/apps/new"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="setup-helper-link"
-              >→ Create a GitHub App (github.com/settings/apps/new)</a>
-              {' '}· numeric ID shown at the top of your app's settings page
-            </div>
-          </div>
-
-          {/* Private key */}
-          <div className="config-row">
-            <label className="config-label">Private key (.pem) <span style={{ color: 'var(--danger)' }}>*</span></label>
-            {configured && !pemRevealed ? (
-              <div className="setup-masked-field">
-                <span className="setup-masked-value">••••••• (configured)</span>
-                <button
-                  className="wfd-cancel-btn"
-                  style={{ flexShrink: 0 }}
-                  onClick={() => setPemRevealed(true)}
-                >Change</button>
-              </div>
-            ) : (
-              <>
-                <input
-                  type="file"
-                  accept=".pem,.key"
-                  className="config-input"
-                  style={{ padding: '6px 8px' }}
-                  onChange={handlePemFile}
-                />
-                {pem && (
-                  <div style={{ fontSize: 12, color: 'var(--text-2)', marginTop: 4 }}>
-                    {pem.split('\n').length} lines loaded
-                  </div>
-                )}
-              </>
-            )}
-            {fieldErrors.pem && (
-              <div className="setup-field-error">
-                PEM invalid — ensure the file is the private key (.pem) from your GitHub App.
-              </div>
-            )}
-            <div className="setup-field-hint">
-              <a
-                href="https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="setup-helper-link"
-              >→ How to generate a .pem</a>
-              {' '}· paste the full PEM contents (including BEGIN/END lines) or base64-encoded
-            </div>
-          </div>
-
-          {/* Footer note */}
-          <div className="setup-modal-footer-note">
-            After saving, install the app on the repos you want Fleet to access.
-          </div>
-
-          {/* Test result */}
-          {testMsg && (
-            <div
-              className="config-feedback"
-              style={{ color: testState === 'ok' ? 'var(--accent)' : 'var(--danger)', marginBottom: 8 }}
-            >
-              {testMsg}
-            </div>
-          )}
-
-          {/* Action row */}
-          <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-            <button
-              className="wfd-cancel-btn"
-              disabled={!canTest || testState === 'testing'}
-              onClick={handleTest}
-            >
-              {testState === 'testing' ? 'Testing…' : testState === 'ok' ? 'Re-test' : 'Test connection'}
-            </button>
-            <button
-              className="config-save-btn"
-              disabled={(configured && !hasChanges) || testState !== 'ok' || saveState === 'saving'}
-              onClick={handleSave}
-            >
-              {saveState === 'saving'
-                ? 'Saving…'
-                : 'Save & connect'}
-            </button>
-          </div>
-
-          {saveMsg && (
-            <div
-              className="config-feedback"
-              style={{ color: 'var(--danger)', marginTop: 8 }}
-            >
-              {saveMsg}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}
-
 // ── Banner ────────────────────────────────────────────────────────────────────
 
 export default function SetupBanner({ status, agentCount, onConnected, onNewAgentFromTemplate }: SetupBannerProps) {
@@ -658,7 +426,7 @@ export default function SetupBanner({ status, agentCount, onConnected, onNewAgen
             <div className="setup-card-icon"><Icon name="workflows" size={20} /></div>
             <div className="setup-card-body">
               <div className="setup-card-title">Connect GitHub App</div>
-              <div className="setup-card-desc">Add your GitHub App credentials so agents can push code and open PRs.</div>
+              <div className="setup-card-desc">Connect an app, import repositories and give agents access through Projects.</div>
             </div>
             <button className="config-save-btn setup-card-btn" onClick={() => setGithubOpen(true)}>
               Connect
@@ -744,7 +512,6 @@ export default function SetupBanner({ status, agentCount, onConnected, onNewAgen
         <ConnectGitHubModal
           onClose={() => setGithubOpen(false)}
           onConnected={handleModalConnected}
-          configured={githubOk}
         />
       )}
     </>

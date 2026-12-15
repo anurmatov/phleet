@@ -23,6 +23,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     label: 'Fleet',
     items: [
       { view: 'agents', label: 'Agents', icon: 'agents' },
+      { view: 'projects', label: 'Projects', icon: 'contexts' },
       { view: 'workflows', label: 'Workflows', icon: 'workflows' },
       { view: 'chat', label: 'Chat', icon: 'chat' },
       { view: 'usage', label: 'Usage', icon: 'bolt' },
@@ -34,7 +35,6 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     label: 'Knowledge',
     items: [
       { view: 'instructions', label: 'Instructions', icon: 'instructions' },
-      { view: 'project-contexts', label: 'Project Contexts', icon: 'contexts' },
       { view: 'output-styles', label: 'Output Styles', icon: 'styles' },
       { view: 'memory', label: 'Memory', icon: 'memory' },
     ],
@@ -50,6 +50,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
   {
     label: 'Settings',
     items: [
+      { view: 'integrations', label: 'Integrations', icon: 'integrations' },
       { view: 'repositories', label: 'Repositories', icon: 'repositories' },
       { view: 'credentials', label: 'Credentials', icon: 'credentials' },
       { view: 'alerts', label: 'Alerts', icon: 'alerts' },

@@ -166,6 +166,7 @@ public sealed class AgentCreator(
         // host_port update reads them: two creates never take the same port, and a second create
         // of one name is refused here, not by the database.
         using var hostPortGate = await hostPorts.EnterAsync(ct);
+        using var membershipGate = await AgentProjectAccessSync.EnterAsync(name, ct);
 
         // First agent must be a co-cto — specialists are provisioned by it on demand.
         var isFirstAgent = !await db.Agents.AnyAsync(ct);
@@ -199,7 +200,7 @@ public sealed class AgentCreator(
         // The key that signs agent identities is attached by nobody, the operator's create included.
         if (suppliedRefs.FirstOrDefault(ContainerSpecBuilder.IsNeverDelivered) is { } reserved)
             return WriteFaults.Invalid("env_ref_reserved",
-                $"Env ref '{reserved}' signs agent identities and is never given to an agent. Nothing was changed.");
+                $"Env ref '{reserved}' {ContainerSpecBuilder.ReservedReason(reserved)} and is never given to an agent. Nothing was changed.");
         foreach (var endpoint in (request.McpEndpoints ?? []).DistinctBy(e => e.McpName, StringComparer.OrdinalIgnoreCase))
         {
             IReadOnlyList<McpHeaderEnvRef?> mappings = endpoint.HeaderEnvRefs ?? [];
@@ -273,15 +274,12 @@ public sealed class AgentCreator(
             return WriteFaults.Failed(SessionFileRemoval.FaultCode, sessionFault);
 
         db.Agents.Add(agent);
+        var grantsChanged = await AgentProjectAccessSync.StageAssignmentsAsync(db, agent.Name, projects, ct);
         await db.SaveChangesAsync(ct);
-        // Committed: the port is taken. What follows (the memory grant, the registry, the container)
-        // reads no port and can take long, so it runs outside the gate.
+        membershipGate.Dispose();
         hostPortGate.Dispose();
 
-        // A new agent's projects are assignments too — grant them now so its first memory read works
-        // without a second manual step.
-        if (projects.Count > 0)
-            await AgentProjectAccessSync.SyncAndBroadcastAsync(db, aclNotifier, agent.Name, projects, ct);
+        if (grantsChanged) await aclNotifier.PublishAclChangedAsync(ct);
 
         // Visible in GET /api/agents and list_agents before provisioning or a first heartbeat.
         registry.PreloadFromDbConfig(agent);

@@ -222,6 +222,7 @@ public sealed class AgentLifecycle(
         var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
         if (db is null) return WriteFaults.NoDatabase;
 
+        using var membershipGate = await AgentProjectAccessSync.EnterAsync(agentName);
         var agent = await db.Agents
             .Include(a => a.Tools)
             .Include(a => a.Projects)
@@ -240,15 +241,12 @@ public sealed class AgentLifecycle(
         var deprovision = await provisioning.DeprovisionAsync(agentName);
 
         db.Agents.Remove(agent);
+        // Name-keyed assignment grants must go in the same commit as the deleted agent.
+        var grantsChanged = await AgentProjectAccessSync.StageAssignmentsAsync(db, agent.Name, []);
         await db.SaveChangesAsync();
-
-        // agent_project_access is keyed by name, not by a foreign key, so deleting the agent leaves
-        // its rows behind. Deleting an agent unassigns every project, so the same hook applies: the
-        // rows it created go, an operator's manual rows and any wildcard stay.
-        await AgentProjectAccessSync.SyncAndBroadcastAsync(db, aclNotifier, agent.Name, []);
-
-        // No ghost in the dashboard.
         registry.Remove(agentName);
+        membershipGate.Dispose();
+        if (grantsChanged) await aclNotifier.PublishAclChangedAsync();
 
         return WriteOutcome<AgentDeleted>.Ok(new AgentDeleted(agentName, deprovision.Success));
     }

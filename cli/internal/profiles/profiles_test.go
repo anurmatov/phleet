@@ -35,8 +35,8 @@ func TestResolveProfiles(t *testing.T) {
 		{name: "comms seaweedfs", env: "FLEET_COMMS_ENABLED=true\nFLEET_COMMS_MEDIA_ENDPOINT=http://store\nFLEET_COMMS_MEDIA_STORE=seaweedfs\n", want: []string{"comms", "comms-media-seaweedfs"}},
 		{name: "comms minio", env: "FLEET_COMMS_ENABLED=true\nFLEET_COMMS_MEDIA_ENDPOINT=http://store\nFLEET_COMMS_MEDIA_STORE=minio\n", want: []string{"comms", "comms-media"}},
 		{name: "comms invalid media store", env: "FLEET_COMMS_ENABLED=true\nFLEET_COMMS_MEDIA_ENDPOINT=http://store\nFLEET_COMMS_MEDIA_STORE=bad\n", wantErr: true},
-		{name: "secrets strict true", env: "FLEET_SECRETS_ENABLED='TRUE'\n", want: []string{"secrets"}},
-		{name: "secrets invalid refused", env: "FLEET_SECRETS_ENABLED=yes\n", wantErr: true},
+		{name: "old secrets toggle ignored", env: "FLEET_SECRETS_ENABLED='TRUE'\n", want: nil},
+		{name: "stale secrets flag ignored", env: "FLEET_SECRETS_ENABLED=yes\n", want: nil},
 		{name: "extra profiles", env: "FLEET_COMMS_ENABLED=true\nFLEET_PROFILES=telegram,voice,browser\n", want: []string{"comms", "telegram", "voice", "browser"}},
 		{name: "unknown profile refused", env: "FLEET_PROFILES=bogus\n", wantErr: true},
 	}

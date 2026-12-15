@@ -3,7 +3,6 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Fleet.Shared;
 
 namespace Fleet.SecretProxy;
@@ -13,108 +12,38 @@ namespace Fleet.SecretProxy;
 /// The App's private key stays here: an agent holds a placeholder, and a request it sends to a bound
 /// GitHub host leaves with an installation token it never sees.
 /// </summary>
-/// <remarks>
-/// <para>
-/// Which installation: the one whose account owns the repository, organisation or user the request
-/// names. A request that names none, or names an account with no installation, uses the primary
-/// installation: the last organisation in GitHub's listing, or the first installation when there is
-/// no organisation. That is the routing the agent image's <c>gh-auth.sh</c> has always applied.
-/// </para>
-/// <para>
-/// Tokens live in memory only and are re-minted five minutes before they expire. Nothing here is
-/// logged except fixed reasons and status codes.
-/// </para>
-/// </remarks>
-internal sealed partial class GitHubAppTokens(
+internal sealed class GitHubAppTokens(
     HttpMessageInvoker http, SecretProxyOptions options, ILogger<GitHubAppTokens> logger, TimeProvider? time = null)
 {
-    private static readonly TimeSpan InstallationsLifetime = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan TokenRenewBefore = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan FailureBackoff = TimeSpan.FromSeconds(15);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly ConcurrentDictionary<string, App> _apps = new(StringComparer.Ordinal);
-
-    [GeneratedRegex(@"\A[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\z", RegexOptions.CultureInvariant)]
-    private static partial Regex Login();
-
-    /// <summary>
-    /// The account a request names, from the URL that is actually sent upstream, or null. REST hosts
-    /// name it as <c>/repos/{owner}/…</c>, <c>/orgs/{org}/…</c> or <c>/users/{user}/…</c>; the git
-    /// host as <c>/{owner}/{repo}/…</c>.
-    /// </summary>
-    internal static string? OwnerOf(Uri uri)
+    private readonly ConcurrentDictionary<long, (string Version, App App)> _routed = new();
+    // Only called after the current snapshot authorized this agent and repository.
+    // A cache hit cannot authorize a request. A changed key or installation gets a new entry.
+    internal async Task<(string? Token, string? Reason)> GetRoutedTokenAsync(
+        GitHubRoute route, string key, CancellationToken ct)
     {
-        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        string? owner = null;
-        if (segments.Length >= 2 && segments[0] is "repos" or "orgs" or "users")
-            owner = segments[1];
-        else if (segments.Length >= 2
-                 && !uri.Host.StartsWith("api.", StringComparison.Ordinal)
-                 && !uri.Host.StartsWith("uploads.", StringComparison.Ordinal))
-            owner = segments[0];
-        return owner is not null && Login().IsMatch(owner) ? owner : null;
-    }
-
-    /// <summary>
-    /// An installation token for <paramref name="owner"/> (or the primary installation), or null when
-    /// none can be had; <paramref name="reason"/> then holds a fixed code.
-    /// </summary>
-    public async Task<(string? Token, string? Reason)> GetTokenAsync(
-        SecretProxyBinding binding, string? owner, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(binding.Value) || string.IsNullOrWhiteSpace(binding.AppId))
-            return (null, "github_app_not_configured");
-
-        // A rotated key or App id is a different App: its cached tokens must not be reused.
-        var identity = binding.Key + ":" + Convert.ToHexStringLower(
-            SHA256.HashData(Encoding.UTF8.GetBytes(binding.AppId + "\n" + binding.Value)));
-        var app = _apps.GetOrAdd(identity, _ => new App());
-        foreach (var stale in _apps.Keys.Where(k => k != identity && k.StartsWith(binding.Key + ":", StringComparison.Ordinal)))
-            _apps.TryRemove(stale, out _);
+        var version = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"{route.AppId}/{route.InstallationId}/{route.FullName}\n{key}")));
+        var app = _routed.AddOrUpdate(route.RepositoryId, _ => (version, new App()),
+            (_, existing) => existing.Version == version ? existing : (version, new App())).App;
 
         await app.Gate.WaitAsync(ct);
         try
         {
             var now = _time.GetUtcNow();
-            if (app.FailedUntil > now)
-                return (null, app.FailureReason);
-
-            if (app.Installations is null || now - app.InstallationsAt > InstallationsLifetime)
-            {
-                var (installations, fault) = await ListInstallationsAsync(binding, ct);
-                if (installations is null)
-                {
-                    // Keep serving from a list we already have; a brief GitHub outage must not
-                    // take every agent down. Without one, back off instead of hammering the API.
-                    if (app.Installations is null)
-                        return Fail(app, now, fault!);
-                }
-                else
-                {
-                    app.Installations = installations;
-                    app.InstallationsAt = now;
-                }
-            }
-
-            var installation = Select(app.Installations!, owner);
-            if (installation is null)
-                return Fail(app, now, "github_app_no_installation");
-
-            if (app.Tokens.TryGetValue(installation.Id, out var cached) && cached.ExpiresAt - now > TokenRenewBefore)
+            if (app.FailedUntil > now) return (null, app.FailureReason);
+            if (app.Token is { } cached && cached.ExpiresAt - now > TokenRenewBefore)
                 return (cached.Token, null);
 
-            var (token, expiresAt, tokenFault) = await MintAsync(binding, installation.Id, ct);
-            if (token is null)
-                return Fail(app, now, tokenFault!);
-
-            app.Tokens[installation.Id] = (token, expiresAt);
+            var (token, expiresAt, fault) = await MintAsync(route, key, ct);
+            if (token is null) return Fail(app, now, fault!);
+            app.Token = (token, expiresAt);
             return (token, null);
         }
-        finally
-        {
-            app.Gate.Release();
-        }
+        finally { app.Gate.Release(); }
     }
 
     private (string? Token, string? Reason) Fail(App app, DateTimeOffset now, string reason)
@@ -124,89 +53,92 @@ internal sealed partial class GitHubAppTokens(
         return (null, reason);
     }
 
-    /// <summary>The owner's installation, else the primary: the last organisation, else the first installation.</summary>
-    internal static Installation? Select(IReadOnlyList<Installation> installations, string? owner)
+    // A repository ID does not restrict the installation's organization permissions. At mint
+    // time intersect the current installation grants with the repository permissions Phleet uses.
+    private async Task<Dictionary<string, string>?> RepositoryPermissionsAsync(
+        GitHubRoute route, string jwt, CancellationToken ct)
     {
-        if (owner is not null
-            && installations.FirstOrDefault(i => string.Equals(i.Login, owner, StringComparison.OrdinalIgnoreCase)) is { } owned)
-            return owned;
-        return installations.LastOrDefault(i => i.IsOrganization) ?? installations.FirstOrDefault();
+        using var request = Request(HttpMethod.Get, $"/app/installations/{route.InstallationId}", jwt);
+        using var response = await http.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode) return null;
+
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct),
+            new JsonDocumentOptions { AllowDuplicateProperties = false });
+        var installation = document.RootElement;
+        if (!installation.TryGetProperty("id", out var id) || !id.TryGetInt64(out var installationId) ||
+            installationId != route.InstallationId ||
+            !installation.TryGetProperty("app_id", out var app) || !app.TryGetInt64(out var appId) || appId != route.AppId ||
+            installation.TryGetProperty("suspended_at", out var suspended) && suspended.ValueKind != JsonValueKind.Null ||
+            !installation.TryGetProperty("permissions", out var granted) || granted.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var requested = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var permission in granted.EnumerateObject())
+        {
+            var ceiling = permission.Name == "metadata" ? "read" :
+                GitHubRoutes.RepositoryPermissions.GetValueOrDefault(permission.Name);
+            if (ceiling is null) continue;
+            var level = permission.Value.GetString();
+            if (level is "read" or "write")
+                requested[permission.Name] = level == "read" ? "read" : ceiling;
+        }
+        // Never send an empty permissions object or retry without a restriction.
+        return requested.Count == 0 ? null : requested;
     }
 
-    private async Task<(IReadOnlyList<Installation>? Installations, string? Fault)> ListInstallationsAsync(
-        SecretProxyBinding binding, CancellationToken ct)
+    private static bool PermissionsMatch(JsonElement response, Dictionary<string, string> requested)
     {
-        if (CreateJwt(binding) is not { } jwt)
-            return (null, "github_app_key_invalid");
-
-        var all = new List<Installation>();
-        for (var page = 1; page <= 10; page++)
+        if (!response.TryGetProperty("permissions", out var granted) || granted.ValueKind != JsonValueKind.Object ||
+            granted.GetPropertyCount() == 0)
+            return false;
+        foreach (var permission in granted.EnumerateObject())
         {
-            using var request = Request(HttpMethod.Get, $"/app/installations?per_page=100&page={page}", jwt);
-            try
-            {
-                using var response = await http.SendAsync(request, ct);
-                if (!response.IsSuccessStatusCode)
-                {
-                    logger.LogWarning("SecretProxy GitHub App {Key}: listing installations returned {Status}",
-                        binding.Key, (int)response.StatusCode);
-                    return (null, "github_app_rejected");
-                }
-
-                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-                if (document.RootElement.ValueKind != JsonValueKind.Array)
-                    return (null, "github_app_response_invalid");
-                var count = 0;
-                foreach (var item in document.RootElement.EnumerateArray())
-                {
-                    count++;
-                    if (item.TryGetProperty("id", out var id) && id.TryGetInt64(out var value)
-                        && item.TryGetProperty("account", out var account) && account.ValueKind == JsonValueKind.Object
-                        && account.TryGetProperty("login", out var login) && login.GetString() is { Length: > 0 } name)
-                    {
-                        var type = account.TryGetProperty("type", out var t) ? t.GetString() : null;
-                        all.Add(new Installation(value, name, type == "Organization"));
-                    }
-                }
-                if (count < 100)
-                    break;
-            }
-            catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException
-                                       || (ex is OperationCanceledException && !ct.IsCancellationRequested))
-            {
-                logger.LogWarning("SecretProxy GitHub App {Key}: listing installations failed ({Error})",
-                    binding.Key, ex.GetBaseException().GetType().Name);
-                return (null, "github_app_unreachable");
-            }
+            if (!requested.TryGetValue(permission.Name, out var limit)) return false;
+            var level = permission.Value.GetString();
+            if (level != "read" && !(level == "write" && limit == "write")) return false;
         }
-
-        return (all, null);
+        return true;
     }
 
     private async Task<(string? Token, DateTimeOffset ExpiresAt, string? Fault)> MintAsync(
-        SecretProxyBinding binding, long installationId, CancellationToken ct)
+        GitHubRoute route, string key, CancellationToken ct)
     {
-        if (CreateJwt(binding) is not { } jwt)
+        if (CreateJwt(route.AppId, key) is not { } jwt)
             return (null, default, "github_app_key_invalid");
 
-        using var request = Request(HttpMethod.Post, $"/app/installations/{installationId}/access_tokens", jwt);
         try
         {
+            var permissions = await RepositoryPermissionsAsync(route, jwt, ct);
+            if (permissions is null) return (null, default, "github_installation_unverified");
+
+            using var request = Request(HttpMethod.Post, $"/app/installations/{route.InstallationId}/access_tokens", jwt);
+            request.Content = new StringContent(JsonSerializer.Serialize(new { repository_ids = new[] { route.RepositoryId }, permissions }),
+                Encoding.UTF8, "application/json");
             using var response = await http.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {
                 logger.LogWarning("SecretProxy GitHub App {Key}: minting a token returned {Status}",
-                    binding.Key, (int)response.StatusCode);
+                    GitHubRoutes.Grant, (int)response.StatusCode);
                 return (null, default, "github_app_rejected");
             }
 
-            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct),
+                new JsonDocumentOptions { AllowDuplicateProperties = false });
+            if (!PermissionsMatch(document.RootElement, permissions))
+                return (null, default, "github_permissions_unverified");
+            if (!document.RootElement.TryGetProperty("repositories", out var repos) ||
+                 repos.ValueKind != JsonValueKind.Array || repos.GetArrayLength() != 1 ||
+                 !repos[0].TryGetProperty("id", out var id) || !id.TryGetInt64(out var returnedId) || returnedId != route.RepositoryId ||
+                 !repos[0].TryGetProperty("full_name", out var fullName) ||
+                 !string.Equals(fullName.GetString(), route.FullName, StringComparison.OrdinalIgnoreCase))
+                return (null, default, "github_repository_unverified");
+
             if (document.RootElement.ValueKind == JsonValueKind.Object
                 && document.RootElement.TryGetProperty("token", out var token) && token.GetString() is { Length: > 0 } value
                 && document.RootElement.TryGetProperty("expires_at", out var expires)
                 && expires.TryGetDateTimeOffset(out var expiresAt))
             {
-                logger.LogInformation("SecretProxy GitHub App {Key}: minted an installation token", binding.Key);
+                logger.LogInformation("SecretProxy GitHub App {Key}: minted an installation token", GitHubRoutes.Grant);
                 return (value, expiresAt, null);
             }
             return (null, default, "github_app_response_invalid");
@@ -215,7 +147,7 @@ internal sealed partial class GitHubAppTokens(
                                    || (ex is OperationCanceledException && !ct.IsCancellationRequested))
         {
             logger.LogWarning("SecretProxy GitHub App {Key}: minting a token failed ({Error})",
-                binding.Key, ex.GetBaseException().GetType().Name);
+                GitHubRoutes.Grant, ex.GetBaseException().GetType().Name);
             return (null, default, "github_app_unreachable");
         }
     }
@@ -232,13 +164,13 @@ internal sealed partial class GitHubAppTokens(
 
     /// <summary>
     /// An RS256 App JWT: issued 60 s ago for clock skew, valid 9 minutes. Null when the stored key is
-    /// not a usable RSA key. <c>.env</c> holds the PEM base64-encoded; a bare PEM is accepted too.
+    /// not a usable RSA key. The integration store holds the PEM base64-encoded; a bare PEM is accepted too.
     /// </summary>
-    private string? CreateJwt(SecretProxyBinding binding)
+    private string? CreateJwt(long appId, string key)
     {
         try
         {
-            var stored = binding.Value!.Trim();
+            var stored = key.Trim();
             var pem = stored.Contains("-----BEGIN", StringComparison.Ordinal)
                 ? stored
                 : Encoding.UTF8.GetString(Convert.FromBase64String(stored));
@@ -249,7 +181,7 @@ internal sealed partial class GitHubAppTokens(
             var now = _time.GetUtcNow().ToUnixTimeSeconds();
             var header = Base64Url("""{"alg":"RS256","typ":"JWT"}"""u8);
             var payload = Base64Url(JsonSerializer.SerializeToUtf8Bytes(
-                new Dictionary<string, object> { ["iat"] = now - 60, ["exp"] = now + 540, ["iss"] = binding.AppId!.Trim() }));
+                new Dictionary<string, object> { ["iat"] = now - 60, ["exp"] = now + 540, ["iss"] = appId.ToString(System.Globalization.CultureInfo.InvariantCulture) }));
             var signature = rsa.SignData(
                 Encoding.ASCII.GetBytes(header + "." + payload), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             return header + "." + payload + "." + Base64Url(signature);
@@ -263,14 +195,10 @@ internal sealed partial class GitHubAppTokens(
     private static string Base64Url(ReadOnlySpan<byte> bytes) =>
         Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
-    internal sealed record Installation(long Id, string Login, bool IsOrganization);
-
     private sealed class App
     {
         public SemaphoreSlim Gate { get; } = new(1, 1);
-        public IReadOnlyList<Installation>? Installations { get; set; }
-        public DateTimeOffset InstallationsAt { get; set; }
-        public Dictionary<long, (string Token, DateTimeOffset ExpiresAt)> Tokens { get; } = [];
+        public (string Token, DateTimeOffset ExpiresAt)? Token { get; set; }
         public DateTimeOffset FailedUntil { get; set; }
         public string? FailureReason { get; set; }
     }

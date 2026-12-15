@@ -1,6 +1,6 @@
 # Secret placeholders
 
-Off by default (`FLEET_SECRETS_ENABLED=false`). When on, a `.env` key that has a **secret binding**
+`fleet-secrets` runs as a core service. A `.env` key that has a **secret binding**
 is never written into an agent container. The agent gets a placeholder (`fleet_placeholder_`
 followed by 43 random characters), and the `fleet-secrets` service swaps it for the real value only
 on an HTTPS request to one of the binding's hosts, in the binding's header.
@@ -12,9 +12,8 @@ one of the binding's hosts. See [SSH keys](#ssh-keys).
 The prefix says what the value is and matches no vendor's key format, so a placeholder that ends up
 in a commit, a log or a chat does not trip secret scanning, and a real key is never taken for one.
 
-A key without a binding is delivered exactly as before: its value goes into the container
-environment. An agent that references no bound key is created with byte-identical Docker input,
-whether the feature is on or off.
+All agents join the internal secrets network and receive a GitHub placeholder. Other Env Refs
+without a binding still deliver their values directly, except reserved credentials.
 
 All examples below use synthetic names and values.
 
@@ -59,19 +58,13 @@ unchanged.
 
 ## Enable it
 
-1. Run `phleet enable secrets` (sets `FLEET_SECRETS_ENABLED=true` in `.env` and creates the
-   `secret-proxy/` state directories).
-2. Run `phleet up` (or `phleet upgrade`). It starts the `secrets` compose profile, creates
-   `fleet-secrets-net`, and waits for the forwarder to create its CA.
-3. Create bindings (below), attach the keys to agents as Env Refs, and reprovision those agents.
+The CLI creates the private state directories and starts `fleet-secrets` with the core services.
+The forwarder creates its CA on first start. For GitHub, [connect an app and link a project](projects.md#connect-github).
+For other secrets, create bindings, attach their keys to agents as Env Refs and reprovision them.
 
 The network uses `10.213.96.0/22` with the forwarder at `10.213.96.2`. If that overlaps a network on
 the host, set `FLEET_SECRETS_SUBNET` and `FLEET_SECRETS_ADDRESS` before the first start. An agent's
 address is the subnet base plus 16 plus its database id, so a /22 serves agent ids up to 1006.
-
-To turn it off again: remove the bound Env Refs or the bindings first, run `phleet disable secrets`,
-and then run `phleet up` (which removes inactive profile containers automatically). While a bound Env
-Ref remains, its agent refuses to provision (`secret_proxy_disabled`) rather than receive the value.
 
 ## Bind a secret
 
@@ -89,8 +82,7 @@ curl -X PUT http://localhost:3600/api/secret-bindings/EXAMPLE_API_KEY \
 | `hosts` | required | Up to 8 exact lowercase DNS names. No scheme, port, path, wildcard or IP address. |
 | `headerName` | `Authorization` | The one request header the value may be injected into. |
 | `exposeAs` | the key itself | Up to 4 environment variable names that carry the placeholder in the container. |
-| `kind` | `static` | `static`, or `github_app` (below). |
-| `appIdEnvKey` | none | GitHub App only: the `.env` key holding the App id. |
+| `kind` | `static` | `static` or `ssh_key`. |
 | `agentAttachable` | `false` | Whether the `manage_agent_env_refs` MCP tool may attach the key. |
 
 `GET /api/secret-bindings` lists the bindings, which agents reference each key, and
@@ -107,38 +99,36 @@ agent can only *propose* a new one, which the owner approves in the browser: see
 binding says `agentAttachable`. Removing an Env Ref is always allowed, by anyone who could remove it
 before.
 
-Not bindable: a `TELEGRAM_*_BOT_TOKEN` (the agent process uses it in a URL path), a hosted-model
+GitHub credentials are reserved for Integrations. Other exclusions include a `TELEGRAM_*_BOT_TOKEN` (the agent process uses it in a URL path), a hosted-model
 key (already kept out of the agent by its own forwarder), and any name the agent process reads as
 its own configuration (`Section__Key`).
 
-## GitHub App
+## GitHub project routing
 
-Bind the App's private key and no agent holds it, or any token minted from it:
+[Project membership](projects.md#agent-credentials-and-disconnecting) controls GitHub access.
+Every provisioned agent receives one placeholder as both `GH_TOKEN` and `GITHUB_TOKEN`.
+The agent never receives the App key or installation token. During upgrades, update
+`fleet-secrets` before reprovisioning. Older proxies reject the new private routing data.
 
-```sh
-curl -X PUT http://localhost:3600/api/secret-bindings/GITHUB_APP_PEM \
-  -H "Authorization: Bearer $ORCHESTRATOR_AUTH_TOKEN" -H "Content-Type: application/json" \
-  -d '{"kind": "github_app", "appIdEnvKey": "GITHUB_APP_ID",
-       "hosts": ["api.github.com", "github.com", "uploads.github.com"],
-       "exposeAs": ["GH_TOKEN", "GITHUB_TOKEN"]}'
-```
+The orchestrator reads enabled agent grants, project memberships and active repository links in
+one database query. This keeps concurrent changes from combining an old membership with a new link.
+The orchestrator publishes the resulting access list and relevant App keys on changes. It also refreshes the file every 10 seconds. On each request
+the proxy checks the source address, placeholder and current repository membership locally. It reuses
+the parsed state while the bytes match. No request to the orchestrator is needed. Missing, invalid or
+stale state stops access (120 seconds by default).
 
-Then attach `GITHUB_APP_PEM` as an Env Ref to each agent that should use GitHub, and reprovision.
-
-- `fleet-secrets` signs the App JWT, lists the installations and mints installation tokens itself.
-  Tokens stay in its memory and are re-minted five minutes before they expire.
-- The agent's `GH_TOKEN` and `GITHUB_TOKEN` are the placeholder. `entrypoint.sh` sees that and runs
-  `gh-auth.sh --placeholder`: the `gh` wrapper and the git credential helper are installed, and no
-  key file, token file or cron refresh exists in the container.
-- Which installation: the account that owns the repository, organisation or user in the request
-  URL. A request that names none uses the primary installation, the last organisation GitHub lists
-  or else the first installation. The `gh` wrapper appends the owner it resolved to the placeholder
-  (`fleet_placeholder_….owner`), because most `gh` commands call GraphQL, whose URL names no owner.
-  This is the same routing `gh-auth.sh` has always applied.
-- Once `GITHUB_APP_PEM` is bound, the orchestrator no longer injects it into every agent. An agent
-  without the Env Ref has no GitHub credential at all.
-- A second App is a second binding (for example `GITHUB_APP_PEM_OVERRIDE` with
-  `appIdEnvKey: GITHUB_APP_ID_OVERRIDE`). An agent may hold only one binding per exposed name.
+- HTTPS Git, REST and release uploads identify the repository in the path. For GraphQL, the `gh`
+  wrapper supplies the full repository from `-R owner/repo`, `GH_REPO` or the origin remote.
+- Missing, conflicting and unauthorized targets return 403 `github_repository_denied`. Account-wide
+  commands without a repository are unavailable in this mode. There is no fallback installation.
+- On a cache miss or renewal, the proxy checks the installation’s current permissions with GitHub.
+  It requests only [supported repository permissions](projects.md#connect-github) within those grants.
+  It never requests organization permissions or retries with unrestricted permissions.
+- The proxy requests a [single-repository installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
+  and verifies the returned repository ID, full name and permissions before forwarding or caching.
+  Missing, empty or broader permissions cause a refusal. Cached tokens stay inside the proxy. Changing
+  the app, key, installation or repository identity prevents reuse of the previous token.
+  GitHub enforces the token scope, including for GraphQL, whose request body the proxy does not parse.
 
 ## SSH keys
 
@@ -476,8 +466,8 @@ container, so a refusal leaves a working agent working. The one exception is
 
 | Fault | Meaning |
 |---|---|
-| `secret_proxy_disabled` | The agent references a bound key and `FLEET_SECRETS_ENABLED` is not `true`. |
-| `secret_proxy_setting_invalid`, `secret_proxy_subnet_invalid`, `secret_proxy_address_invalid` | A setting is wrong. Logged at startup too. |
+| `secret_proxy_disabled` | The core credential forwarder is unavailable. |
+| `secret_proxy_subnet_invalid`, `secret_proxy_address_invalid` | Check the subnet and proxy address. |
 | `secret_proxy_ca_missing` | `fleet-secrets` has not created its CA yet. |
 | `secret_proxy_address_exhausted` | The subnet has no address for this agent id. |
 | `secret_expose_conflict` | Two bound keys, or a bound and a plain key, use one variable name. |
@@ -496,18 +486,10 @@ container, so a refusal leaves a working agent working. The one exception is
 
 | `.env` key | Default | Used by |
 |---|---|---|
-| `FLEET_SECRETS_ENABLED` | `false` | Orchestrator `SecretProxy__Enabled`; selects the `secrets` compose profile |
 | `FLEET_SECRETS_SUBNET` | `10.213.96.0/22` | `fleet-secrets-net`; orchestrator `SecretProxy__Subnet` |
 | `FLEET_SECRETS_ADDRESS` | `10.213.96.2` | The forwarder's address; orchestrator `SecretProxy__Address` |
 
-All three are read at startup. A change needs `phleet up` (or `phleet upgrade`), and a changed subnet also needs every
-granted agent reprovisioned.
-
-`FLEET_SECRETS_ENABLED` is `true` or `false`, in any letter case, with or without quotes. `phleet`
-and the orchestrator read it the same way, so the CLI starts the forwarder for
-exactly the values the orchestrator enables it for. Any other value (`yes`, `1`, `on`) is refused:
-`phleet` stops before changing anything, and the orchestrator reports
-`secret_proxy_setting_invalid`. It is never read as off.
+Both settings are read at startup. Run `phleet up` after changing them. Reprovision every agent after changing the subnet.
 
 Replacing the CA: stop `fleet-secrets`, remove both files in `secret-proxy/ca/`, start it, then
 reprovision every agent that holds a placeholder. With only one of the two files present the

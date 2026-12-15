@@ -12,7 +12,7 @@ You can talk to a single agent directly. When a task needs more than one agent, 
 
 ## What runs
 
-`phleet init` provisions the core stack plus built-in Web Chat (`comms`, enabled by default). Agents and most services share the `fleet-net` Docker network; no agent joins the Temporal or Qdrant datastore networks (`fleet-temporal-net` and `fleet-memory-net`). Agents with secret bindings also join `fleet-secrets-net` to reach the secret proxy. See [Agent Identity](agent-identity.md#networks).
+`phleet init` provisions the core stack plus built-in Web Chat (`comms`, enabled by default). Agents and most services share the `fleet-net` Docker network; no agent joins the Temporal or Qdrant datastore networks (`fleet-temporal-net` and `fleet-memory-net`). All agents also join `fleet-secrets-net` to reach the secret proxy. See [Agent Identity](agent-identity.md#networks).
 
 **Core services (always started):**
 
@@ -22,6 +22,7 @@ You can talk to a single agent directly. When a task needs more than one agent, 
 - `temporal-postgresql` & `temporal-server` — durable workflow engine (on `fleet-temporal-net`, reached only by the orchestrator, Temporal bridge, and optional `temporal-ui`)
 - `fleet-share` (+ `fleet-share-init`, SeaweedFS) on a fresh install, or `fleet-minio` (+ `fleet-minio-init`) where MinIO already holds files — S3-compatible store for inter-agent file sharing, reached as `fleet-minio:9000` either way ([setup](setup.md#5-share-store))
 - `fleet-memory` — semantic memory MCP server with local ONNX embeddings
+- `fleet-secrets` — checks project access for GitHub, forwards HTTPS requests with [bound secrets](secret-placeholders.md) and signs SSH requests
 - `fleet-orchestrator` — agent registry, config generation, auth, and container lifecycle manager
 - `fleet-temporal-bridge` — Temporal workflow worker and MCP bridge
 - `fleet-bridge` — RabbitMQ relay
@@ -34,7 +35,6 @@ You can talk to a single agent directly. When a task needs more than one agent, 
 - `telegram`: `fleet-telegram` — Telegram bot bridge and MCP notification tools ([docs/telegram.md](telegram.md))
 - `voice`: `fleet-whisper` + `fleet-kokoro-tts` — speech-to-text and text-to-speech
 - `browser`: `fleet-playwright` — browser automation MCP server
-- `secrets`: `fleet-secrets` — swaps placeholders for bound secrets on outbound HTTPS/SSH/MCP calls, on its own `fleet-secrets-net` ([docs/secret-placeholders.md](secret-placeholders.md))
 - `temporal-ui`: `temporal-ui` — Temporal web UI on loopback port `8080`
 
 ## Network & identity boundaries
@@ -43,7 +43,7 @@ You can talk to a single agent directly. When a task needs more than one agent, 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-network-isolation-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-network-isolation-light.svg">
-    <img src="../.github/assets/phleet-network-isolation-light.svg" alt="Agents use the memory service and Temporal bridge to reach isolated data networks. Agents with secret bindings also join the proxy network." width="720">
+    <img src="../.github/assets/phleet-network-isolation-light.svg" alt="Agents use the memory service and Temporal bridge to reach isolated data networks. All agents also join the proxy network." width="720">
   </picture>
 </p>
 

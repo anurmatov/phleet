@@ -12,7 +12,8 @@ Runtime state lives under `~/.phleet/` by default (auto-detecting `./fleet/` whe
 | `~/.phleet/workspaces/` | Per-agent git workspaces and persisted CLI session homes |
 | `~/.phleet/memories/` | Per-agent memory files |
 | `~/.phleet/.claude-credentials.json`, `.codex-credentials.json`, `.gemini-credentials.json` | AI provider OAuth credentials (`chmod 600`, written by `phleet auth`) |
-| `GITHUB_APP_PEM` (in `~/.phleet/.env`) | GitHub App private key, base64-encoded; decoded inside containers at runtime (or held in `fleet-secrets` when secret bindings are used) |
+| `github-apps.env` beside the deployment’s `.env` | Owner-only GitHub integration credentials. See [Projects](projects.md). |
+| `GitHub__DashboardOrigin` | Dashboard origin for GitHub callbacks and agent requests, HTTPS or loopback. |
 | `src/Fleet.Orchestrator/appsettings.json` | Orchestrator defaults |
 | `src/Fleet.Agent/appsettings.json` | Agent image defaults |
 
@@ -80,7 +81,7 @@ Each agent created in the dashboard, Setup Wizard, or via the co-CTO's `create_a
 - `shortName` — displayed in group messages when `prefixMessages` is on
 - `tools` — whitelist of tool names the agent may call (built-ins + MCP tool IDs)
 - `mcpEndpoints` — MCP servers the agent can reach (`fleet-memory`, `fleet-temporal`, etc.)
-- `envRefs` — names of env vars the container is allowed to read (e.g. `TELEGRAM_NOTIFIER_BOT_TOKEN`, `GITHUB_APP_ID`)
+- `envRefs` lists settings an agent may read. GitHub access follows [project membership](projects.md).
 - `networks` — docker networks to attach (typically `fleet-net`)
 - `telegramUsers` / `telegramGroups` — who may DM the agent / which groups it listens to
 - `groupListenMode` — `off` / `mention` / `all`
@@ -95,15 +96,12 @@ Every agent–project assignment mounts the project's canonical `context.md` rea
 
 Keep each project context concise (~1.5–4 KB in plain English): stack/repos/hosts, active traps, and pointers to repo docs or `fleet-memory`. Never minify prose to beat a soft size limit.
 
-## Secret placeholders (optional)
+## Secret placeholders
 
-Off by default. With `FLEET_SECRETS_ENABLED=true`, a `.env` key you give a **secret binding** is
-never written into an agent container. The agent holds a placeholder, and the `fleet-secrets` service
-swaps it for the real value only on an HTTPS request to the hosts you named. A bound GitHub App key
-stays out of every container too: the service mints the installation tokens itself. Bindings are
-made in the dashboard (**Credentials → Secret bindings**) or over REST with the operator token.
-See **[docs/secret-placeholders.md](secret-placeholders.md)** for setup, the GitHub App
-binding and the security limits.
+`fleet-secrets` starts with the core services. It handles [GitHub project access](projects.md) and
+holds bound credentials outside agent containers. Create bindings for other services under
+**Credentials → Secret bindings**. See [Secret placeholders](secret-placeholders.md) for
+network settings, SSH signing and security limits.
 
 ## Credentials for Qdrant and Temporal (optional)
 

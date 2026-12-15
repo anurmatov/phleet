@@ -105,6 +105,7 @@ See [provider quotas and billing](docs/providers/README.md#quotas-usage--billing
 | Configuration files, size warnings, agent config fields | [docs/configuration.md](docs/configuration.md) |
 | Memory search: what it finds, filters, settings | [docs/memory-search.md](docs/memory-search.md) |
 | Sign-in, agent identity, secret placeholders | [docs/sign-in.md](docs/sign-in.md), [docs/agent-identity.md](docs/agent-identity.md), [docs/secret-placeholders.md](docs/secret-placeholders.md) |
+| Projects, GitHub Apps, repository sync and agent requests | [docs/projects.md](docs/projects.md) |
 | Container health, CPU, memory, logs and restarts | [docs/containers.md](docs/containers.md) |
 | Troubleshooting | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | Upgrade notes for existing installations | [docs/upgrading/](docs/upgrading/README.md) |

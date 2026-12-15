@@ -11,7 +11,7 @@ The short version is in the [README](../README.md#quickstart). This page is the 
   - Or a **local model server** (Ollama / LM Studio) configured directly in the browser wizard.
 - **Optional integrations** (skip during first run if you want to start in built-in Web Chat):
   - **Telegram bots** via [@BotFather](https://t.me/BotFather) (a CTO bot + notifier bot, plus an optional group chat ID) — enable with `phleet enable telegram` and connect in the wizard or **Credentials**.
-  - **GitHub App** ([create one](https://github.com/settings/apps)) so agents can clone private repos, push branches, and open PRs.
+  - **GitHub App** ([create or reuse one](projects.md#connect-github)) so agents can clone private repos, push branches, and open PRs.
 
 ## 2. Install `phleet` and initialize the stack
 
@@ -37,6 +37,8 @@ When no agents exist yet, the **3-step First-Run Setup Wizard** guides you throu
 2. **Optional Integrations** — connect Telegram and/or GitHub App now so your first agent wires them on initial provision, or click **Skip for now** to use built-in Web Chat.
 3. **Launch First Agent** — starts your Co-CTO agent and opens built-in Web Chat with an automatic greeting.
 
+For GitHub, install the app on the repositories you choose and import them into a project. The lead belongs to `fleet` by default. See [Projects and GitHub integrations](projects.md) for remote dashboard links and credential handling.
+
 To connect the [iOS app](https://github.com/anurmatov/phleet-ios), open **Credentials → Devices → Connect a phone** and scan the setup code; see [`docs/phone-setup-code.md`](phone-setup-code.md).
 
 ### Send your first message
@@ -47,7 +49,7 @@ Next, [give an agent a role](agents.md#give-an-agent-a-role) so you can return t
 
 ## 4. Managing the stack and optional profiles
 
-Core services (`rabbitmq`, `qdrant`, `fleet-mysql`, `temporal-postgresql`, `temporal-server`, `fleet-memory`, `fleet-bridge`, `fleet-orchestrator`, `fleet-temporal-bridge`, `fleet-dashboard`, `fleet-share` [SeaweedFS], plus `fleet-comms` + `comms-mysql` for built-in Web Chat) start by default. Heavy or optional capabilities are opt-in profiles:
+Core services (`fleet-secrets`, `rabbitmq`, `qdrant`, `fleet-mysql`, `temporal-postgresql`, `temporal-server`, `fleet-memory`, `fleet-bridge`, `fleet-orchestrator`, `fleet-temporal-bridge`, `fleet-dashboard`, `fleet-share` [SeaweedFS], plus `fleet-comms` + `comms-mysql` for built-in Web Chat) start by default. Heavy or optional capabilities are opt-in profiles:
 
 | Profile | Services | Enable command |
 |---|---|---|
@@ -56,7 +58,6 @@ Core services (`rabbitmq`, `qdrant`, `fleet-mysql`, `temporal-postgresql`, `temp
 | `telegram` | `fleet-telegram` | `phleet enable telegram` |
 | `voice` | `fleet-whisper`, `fleet-kokoro-tts` | `phleet enable voice` |
 | `browser` | `fleet-playwright` | `phleet enable browser` |
-| `secrets` | `fleet-secrets` | `phleet enable secrets` |
 | `temporal-ui` | `temporal-ui` | `phleet enable temporal-ui` |
 
 Use [Fleet → Containers](containers.md) to check resource usage, read logs and restart individual services.

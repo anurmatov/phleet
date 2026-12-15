@@ -124,7 +124,7 @@ The script prints the token only; handle stdout as a secret. Do not distribute i
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-network-isolation-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-network-isolation-light.svg">
-    <img src="../.github/assets/phleet-network-isolation-light.svg" alt="Agents use the memory service and Temporal bridge to reach isolated data networks. Agents with secret bindings also join the proxy network." width="720">
+    <img src="../.github/assets/phleet-network-isolation-light.svg" alt="Agents use the memory service and Temporal bridge to reach isolated data networks. All agents also join the proxy network." width="720">
   </picture>
 </p>
 

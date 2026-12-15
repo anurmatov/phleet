@@ -190,25 +190,12 @@ git config --global user.name "${GIT_USER_NAME:-Fleet Agent}"
 git config --global user.email "${GIT_USER_EMAIL:-fleet@example.com}"
 git config --global safe.directory '*'
 
-# GitHub App auth (opt-in: only runs if GITHUB_APP_ID / GITHUB_APP_ID_OVERRIDE + PEM available)
-# Prefer GITHUB_APP_PEM_OVERRIDE over GITHUB_APP_PEM so per-agent override takes effect at startup.
-_GITHUB_PEM_B64="${GITHUB_APP_PEM_OVERRIDE:-${GITHUB_APP_PEM:-}}"
+# Project credentials are resolved by fleet-secrets. Ignore credentials from older images.
+unset GITHUB_APP_ID GITHUB_APP_PEM GITHUB_APP_ID_OVERRIDE GITHUB_APP_PEM_OVERRIDE
 if [ "$GH_TOKEN_PLACEHOLDER" = "true" ]; then
-    # The App key is a bound secret: this container holds a placeholder, not a key or a token.
-    # fleet-secrets mints installation tokens outside and swaps one in on the way to GitHub.
     /app/gh-auth.sh --placeholder
-elif [ -n "${_GITHUB_PEM_B64:-}" ]; then
-    echo "$_GITHUB_PEM_B64" | base64 -d > /tmp/github-app-key.pem
-    chmod 600 /tmp/github-app-key.pem
-fi
-if [ "$GH_TOKEN_PLACEHOLDER" = "true" ]; then
-    :
-elif [ -n "${GITHUB_APP_ID_OVERRIDE:-${GITHUB_APP_ID:-}}" ] && [ -f /tmp/github-app-key.pem ]; then
-    /app/gh-auth.sh
-    # Refresh token every 45min (installation tokens expire after 1h).
-    # Pass override vars so cron refreshes honour the same App identity as startup.
-    echo "*/45 * * * * GITHUB_APP_ID=${GITHUB_APP_ID:-} GITHUB_APP_ID_OVERRIDE=${GITHUB_APP_ID_OVERRIDE:-} /app/gh-auth.sh >> /var/log/gh-auth.log 2>&1" | crontab -
-    cron
+else
+    unset GH_TOKEN GITHUB_TOKEN
 fi
 
 # Workspace

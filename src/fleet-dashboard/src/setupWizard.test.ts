@@ -161,7 +161,7 @@ test('buildFirstAgentRequest keeps Telegram and GitHub refs when configured and 
   assert.equal(built.body.model, 'lmstudio/qwen3.8:27b')
   assert.equal(built.body.localBaseUrl, 'http://host.docker.internal:1234')
   assert.equal(built.body.contextWindow, 131072)
-  assert.deepEqual(built.body.envRefs, ['TELEGRAM_CTO_BOT_TOKEN', 'GITHUB_APP_ID', 'GITHUB_APP_PEM'])
+  assert.deepEqual(built.body.envRefs, ['TELEGRAM_CTO_BOT_TOKEN'])
   assert.equal((built.body.mcpEndpoints as unknown[]).length, 2)
 })
 

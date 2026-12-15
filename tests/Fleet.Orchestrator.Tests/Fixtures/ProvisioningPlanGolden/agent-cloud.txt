@@ -2,7 +2,7 @@
 container: fleet-agent-cloud (resolved fleet-agent-cloud)
 image: fleet:agent-golden
 memory: 2147483648
-secret network address: (none)
+secret network address: 10.213.96.17
 env:
   NOT_IN_ENV_FILE=<secret>
   PLAIN_SETTING=synthetic-plain-value
@@ -12,10 +12,14 @@ env:
   RabbitMq__Host=rabbitmq
   GIT_USER_NAME=Cloudy
   GIT_USER_EMAIL=fleet-agent-cloud@users.noreply.github.com
-  GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==
   CLAUDE_CODE_DISABLE_AUTO_MEMORY=1
   Whisper__ServiceUrl=http://fleet-whisper:8080
   Tts__ServiceUrl=http://fleet-kokoro-tts:8880
+  GH_TOKEN=<placeholder>
+  GITHUB_TOKEN=<placeholder>
+  NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/fleet-secrets.crt
+  REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+  SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 binds:
   ./workspaces/fleet-agent-cloud:/workspace
   ./workspaces/fleet-agent-cloud/.generated/projects:/app/projects:ro
@@ -29,20 +33,26 @@ binds:
   ./workspaces/fleet-agent-cloud/.generated/output-styles:/workspace/.claude/output-styles:ro
   ./.claude-credentials.json:/root/.claude-host/.credentials.json:ro
   <base>/credentials/deploy.key:/workspace/.ssh/deploy.key:ro
+  ./secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro
 networks:
   fleet-net
   project-net
+  fleet-secrets-net
 extra hosts:
+  api.github.com:10.213.96.2
+  github.com:10.213.96.2
+  uploads.github.com:10.213.96.2
 diffs:
   container not found — not running
 
 ## result
-ok: container 'fleet-agent-cloud' created and started (id=0123456789ab, networks=[fleet-net, project-net])
+ok: container 'fleet-agent-cloud' created and started (id=0123456789ab, networks=[fleet-net, project-net, fleet-secrets-net])
 
 ## docker calls
 GET /v1.41/containers/fleet-agent-cloud/json
 POST /v1.41/containers/create
 POST /v1.41/networks/project-net/connect
+POST /v1.41/networks/fleet-secrets-net/connect
 POST /v1.41/containers/fleet-agent-cloud/start
 
 ## create body
@@ -57,10 +67,14 @@ POST /v1.41/containers/fleet-agent-cloud/start
     "RabbitMq__Host=rabbitmq",
     "GIT_USER_NAME=Cloudy",
     "GIT_USER_EMAIL=fleet-agent-cloud@users.noreply.github.com",
-    "GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
     "Whisper__ServiceUrl=http://fleet-whisper:8080",
-    "Tts__ServiceUrl=http://fleet-kokoro-tts:8880"
+    "Tts__ServiceUrl=http://fleet-kokoro-tts:8880",
+    "GH_TOKEN=<placeholder>",
+    "GITHUB_TOKEN=<placeholder>",
+    "NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/fleet-secrets.crt",
+    "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt",
+    "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
   ],
   "ExposedPorts": {
     "8080/tcp": {}
@@ -79,12 +93,18 @@ POST /v1.41/containers/fleet-agent-cloud/start
       "/var/run/docker.sock:/var/run/docker.sock",
       "<base>/workspaces/fleet-agent-cloud/.generated/output-styles:/workspace/.claude/output-styles:ro",
       "<base>/.claude-credentials.json:/root/.claude-host/.credentials.json:ro",
-      "<base>/credentials/deploy.key:/workspace/.ssh/deploy.key:ro"
+      "<base>/credentials/deploy.key:/workspace/.ssh/deploy.key:ro",
+      "<base>/secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro"
     ],
     "RestartPolicy": {
       "Name": "unless-stopped"
     },
     "NetworkMode": "fleet-net",
+    "ExtraHosts": [
+      "api.github.com:10.213.96.2",
+      "github.com:10.213.96.2",
+      "uploads.github.com:10.213.96.2"
+    ],
     "PortBindings": {
       "8080/tcp": [
         {
@@ -110,6 +130,7 @@ POST /v1.41/containers/fleet-agent-cloud/start
 
 ## network connects
 project-net: {"Container":"0123456789abcdef0123"}
+fleet-secrets-net: {"Container":"0123456789abcdef0123","EndpointConfig":{"IPAMConfig":{"IPv4Address":"10.213.96.17"}}}
 
 ## generated files
 --- .mcp.json
@@ -283,3 +304,4 @@ Review v2: the latest, since nothing is current.
 [Information] Generated instruction files for 'agent-cloud' in <base>/workspaces/fleet-agent-cloud/.generated/roles (4 instruction(s))
 [Information] Generated project context files for 'agent-cloud' in <base>/workspaces/fleet-agent-cloud/.generated/projects (3 project(s))
 [Information] Provisioning 'agent-cloud' container='fleet-agent-cloud' image='fleet:agent-golden'
+[Information] SecretProxy state written (current): bindings=2 grants=1

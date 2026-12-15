@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text;
 using Fleet.Orchestrator.Application;
 using Fleet.Orchestrator.Data;
+using Fleet.Orchestrator.Services;
 using Fleet.Shared;
 using Microsoft.EntityFrameworkCore;
 using ModelContextProtocol.Server;
@@ -90,9 +91,13 @@ public sealed class GetAgentConfigTool(IServiceScopeFactory scopeFactory)
         else foreach (var t in agent.Tools) sb.AppendLine($"- {t.ToolName}");
         sb.AppendLine();
 
+        sb.AppendLine(agent.GitHubGrantHash is null
+            ? "GitHub project access requires provisioning with the current agent image."
+            : "GitHub access follows active projects. Use list_projects to check repository links.");
         sb.AppendLine("### Env Refs");
-        if (agent.EnvRefs.Count == 0) sb.AppendLine("(none)");
-        else foreach (var e in agent.EnvRefs) sb.AppendLine($"- {e.EnvKeyName}");
+        var visibleRefs = agent.EnvRefs.Where(r => !SecretGrantPlanner.GitHubCredential(r.EnvKeyName)).ToList();
+        if (visibleRefs.Count == 0) sb.AppendLine("(none)");
+        else foreach (var e in visibleRefs) sb.AppendLine($"- {e.EnvKeyName}");
         sb.AppendLine();
 
         // #460: stored verbatim; GET /api/agents/{name}/effective-harness shows the merged result.

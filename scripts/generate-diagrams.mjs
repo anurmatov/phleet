@@ -271,30 +271,45 @@ function renderConsensusReview(t) {
 }
 
 function renderNetworkIsolation(t) {
-  return figure(t, 670, 'Network and identity boundaries', 'Agents use gateways to reach data. Dashed lines show the optional proxy.', [
+  return figure(t, 670, 'Network and identity boundaries', 'All agents use the secret proxy for project-based GitHub access.', [
     card(t, 26, 98, 668, 'Dashboard', ['Routes chat to Comms and management requests to the orchestrator']),
     line(t, 'M360 174V206'),
     card(t, 26, 206, 668, 'Shared network · fleet-net', ['Agents, RabbitMQ, file sharing and services', 'The orchestrator provisions agents and signs their identities'], 'mint'),
     ...[132, 360, 588].flatMap((x, i) => {
-      const dashed = i === 2
       const tone = ['purple', 'blue', 'amber'][i]
       return [
-        line(t, `M${x} 304V352`, tone, true, dashed),
-        line(t, `M${x} 450V490`, tone, true, dashed),
+        line(t, `M${x} 304V352`, tone),
+        line(t, `M${x} 450V490`, tone),
       ]
     }),
     card(t, 28, 352, 208, 'Memory service', ['Checks identity', 'and access scope'], 'purple'),
     card(t, 256, 352, 208, 'Temporal bridge', ['Checks identity', 'and workflow grants'], 'blue'),
-    card(t, 484, 352, 208, 'Bound agents', ['Also join the', 'proxy network'], 'amber', true),
+    card(t, 484, 352, 208, 'All agents', ['Also join the', 'proxy network'], 'amber'),
     card(t, 28, 490, 208, 'Qdrant', ['fleet-memory-net', 'No agents'], 'purple'),
     card(t, 256, 490, 208, 'Temporal', ['fleet-temporal-net', 'No agents'], 'blue'),
-    card(t, 484, 490, 208, 'Secret proxy', ['fleet-secrets-net', 'Checks destination'], 'amber', true),
+    card(t, 484, 490, 208, 'Secret proxy', ['fleet-secrets-net', 'Checks access'], 'amber'),
     label(360, 623, 'The orchestrator also connects to the Temporal network.', t.text2),
     label(360, 646, 'A Docker socket mount grants control of the host Docker daemon.', t.text2),
   ])
 }
 
+function renderGitHubAccess(t) {
+  return figure(t, 538, 'How an agent gets GitHub access', 'One shared project is enough. Here the same repository belongs to two.', [
+    card(t, 216, 98, 288, 'Agent', ['Assigned to both projects'], 'mint'),
+    line(t, 'M360 174V196H183V218', 'purple'),
+    line(t, 'M360 174V196H537V218', 'blue'),
+    card(t, 28, 218, 310, 'Shop project', ['Links the store repository'], 'purple'),
+    card(t, 382, 218, 310, 'Support project', ['Links the same repository'], 'blue'),
+    line(t, 'M183 294V316H282V338', 'purple'),
+    line(t, 'M537 294V316H438V338', 'blue'),
+    card(t, 136, 338, 448, 'example/store', ['Uses the GitHub App selected on import'], 'amber'),
+    label(360, 458, 'Remove either assignment and the other still grants access.', t.text2),
+    label(360, 490, 'Remove both and the next request is denied.', t.text, 18, 700),
+  ])
+}
+
 const GENERATORS = [
+  { base: 'phleet-github-access', render: renderGitHubAccess },
   { base: 'phleet-roles', render: renderRoles },
   { base: 'phleet-roles-mobile', render: t => renderRoles(t, true) },
   { base: 'phleet-architecture', render: renderArchitecture },

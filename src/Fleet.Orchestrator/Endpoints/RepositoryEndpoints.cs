@@ -53,7 +53,7 @@ public static class RepositoryEndpoints
             var repo = await db.Repositories.FirstOrDefaultAsync(r => r.Name == name);
             if (repo is null) return Results.NotFound(new { error = $"Repository '{name}' not found" });
 
-            if (!string.IsNullOrWhiteSpace(req.FullName)) repo.FullName = req.FullName.Trim();
+            if (!string.IsNullOrWhiteSpace(req.FullName)) repo.ChangeFullName(req.FullName.Trim());
             if (!string.IsNullOrWhiteSpace(req.Name) && req.Name != name) repo.Name = req.Name.Trim();
             repo.UpdatedAt = DateTime.UtcNow;
 

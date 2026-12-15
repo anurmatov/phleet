@@ -15,7 +15,7 @@ interface ProjectAssignmentTableProps {
 export default function ProjectAssignmentTable({ contexts, value, sizeLimit, onChange }: ProjectAssignmentTableProps) {
   const rows = projectRows(contexts, value)
   if (rows.length === 0) {
-    return <div className="config-hint-text">No project contexts yet — create one under Project Contexts.</div>
+    return <div className="config-hint-text">No projects yet. Create one under Projects.</div>
   }
   return (
     <table className="project-table">

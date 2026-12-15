@@ -92,8 +92,10 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
             NullLogger<DockerService>.Instance,
             new HttpClient(_dockerApi) { BaseAddress = new Uri("http://localhost") });
 
-        // Off unless a test sets SecretProxy:Enabled; then exactly what Program.cs registers.
-        SecretSettings = SecretProxySettings.FromConfiguration(config);
+        // Tests without a CA fixture exercise the isolated container builder. Proxy fixtures
+        // use the production settings, including the built-in GitHub placeholder.
+        SecretSettings = config["SecretProxy:Enabled"] is null
+            ? SecretProxySettings.Disabled : SecretProxySettings.FromConfiguration(config);
         SecretState = new SecretProxyStateWriter(
             Services.GetRequiredService<IServiceScopeFactory>(), config, SecretSettings, Logs.For<SecretProxyStateWriter>());
 

@@ -220,7 +220,6 @@ export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild 
   }
 
   const telegramOk = input.setupStatus?.telegram.configured === true
-  const githubOk = input.setupStatus?.gitHub.configured === true
   const rawTools = t.tools.filter(x => x.isEnabled !== false).map(x => x.toolName)
   const tools = telegramOk
     ? rawTools
@@ -236,7 +235,7 @@ export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild 
   const envRefs = rawEnvRefs.filter(key => {
     const upper = key.toUpperCase()
     if (!telegramOk && upper.startsWith('TELEGRAM_') && upper.endsWith('_BOT_TOKEN')) return false
-    if (!githubOk && (upper === 'GITHUB_APP_ID' || upper === 'GITHUB_APP_PEM')) return false
+    if (/^(GH_TOKEN|GITHUB_TOKEN|GITHUB_APP_(ID|PEM)(_OVERRIDE)?)$/.test(upper)) return false
     return true
   })
 

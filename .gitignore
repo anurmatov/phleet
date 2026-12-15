@@ -19,6 +19,8 @@ publish/
 .env.*
 !.env.example
 deploy/.env
+github-apps.env
+github-apps.env.tmp
 
 # Fleet runtime data dir (setup.sh puts everything here):
 #   .env, seed.json, docker-compose.yml, workspaces/, memories/,

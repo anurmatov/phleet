@@ -2,6 +2,16 @@
 
 Read the note that applies before upgrading an existing installation. Day-to-day upgrading is `phleet upgrade`, described in the [setup guide](../setup.md#6-upgrade-phleet).
 
+## GitHub access through projects
+
+**Breaking change.** The old app credentials in `.env`, agent GitHub Env Refs, overrides and GitHub App bindings no longer grant access. The upgrade leaves your stored values in place. It cannot remove keys or tokens already delivered to a running container.
+
+1. Update the CLI and stack together with `phleet upgrade`. Confirm that `fleet-secrets` is healthy. It now runs on every installation. If the internal network overlaps another subnet, adjust [the network settings](../secret-placeholders.md#files-and-settings) before upgrading.
+2. Review project members. Give tools that can change assignments, import repositories or link them to projects only to trusted administrators.
+3. In **Settings → Integrations**, [create or reuse a GitHub App](../projects.md#connect-github). For an existing app, use a new private key so that you can revoke the previous one. Install the app on the intended repositories, sync, import each repository and link it to the appropriate projects.
+4. Reprovision all existing agents with the updated image. A restart keeps the previous container environment. Revoke retired keys and tokens on GitHub and remove unused deployment credentials after checking the replacement. For an immediate cutoff, revoke the old credentials before the transition.
+5. Confirm an assigned agent can access a private test repository and an unassigned agent cannot. Later changes to GitHub access take effect without reprovisioning.
+
 ## Antigravity API-key launch removed
 
 Start and restart now verify that the inspected container has the expected read-only

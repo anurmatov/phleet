@@ -2,15 +2,19 @@
 container: fleet-agent-codex-local (resolved fleet-agent-codex-local)
 image: fleet:agent-golden
 memory: 1073741824
-secret network address: (none)
+secret network address: 10.213.96.19
 env:
   CODEX_OSS_BASE_URL=<secret>
   RabbitMq__Host=rabbitmq
   GIT_USER_NAME=synthetic-codex-local
   GIT_USER_EMAIL=fleet-agent-codex-local@users.noreply.github.com
-  GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==
   Whisper__ServiceUrl=http://fleet-whisper:8080
   Tts__ServiceUrl=http://fleet-kokoro-tts:8880
+  GH_TOKEN=<placeholder>
+  GITHUB_TOKEN=<placeholder>
+  NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/fleet-secrets.crt
+  REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+  SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 binds:
   ./workspaces/fleet-agent-codex-local:/workspace
   ./workspaces/fleet-agent-codex-local/.generated/projects:/app/projects:ro
@@ -22,18 +26,24 @@ binds:
   ./workspaces/fleet-agent-codex-local/.generated/roles:/app/roles:ro
   ./workspaces/fleet-agent-codex-local/.generated/codex-root.toml:/app/codex-root.toml:ro
   ./.codex-credentials.json:/root/.codex-host/auth.json:ro
+  ./secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro
 networks:
   fleet-net
+  fleet-secrets-net
 extra hosts:
+  api.github.com:10.213.96.2
+  github.com:10.213.96.2
+  uploads.github.com:10.213.96.2
 diffs:
   container not found — not running
 
 ## result
-ok: container 'fleet-agent-codex-local' created and started (id=0123456789ab, networks=[fleet-net])
+ok: container 'fleet-agent-codex-local' created and started (id=0123456789ab, networks=[fleet-net, fleet-secrets-net])
 
 ## docker calls
 GET /v1.41/containers/fleet-agent-codex-local/json
 POST /v1.41/containers/create
+POST /v1.41/networks/fleet-secrets-net/connect
 POST /v1.41/containers/fleet-agent-codex-local/start
 
 ## create body
@@ -44,9 +54,13 @@ POST /v1.41/containers/fleet-agent-codex-local/start
     "RabbitMq__Host=rabbitmq",
     "GIT_USER_NAME=synthetic-codex-local",
     "GIT_USER_EMAIL=fleet-agent-codex-local@users.noreply.github.com",
-    "GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==",
     "Whisper__ServiceUrl=http://fleet-whisper:8080",
-    "Tts__ServiceUrl=http://fleet-kokoro-tts:8880"
+    "Tts__ServiceUrl=http://fleet-kokoro-tts:8880",
+    "GH_TOKEN=<placeholder>",
+    "GITHUB_TOKEN=<placeholder>",
+    "NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/fleet-secrets.crt",
+    "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt",
+    "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
   ],
   "ExposedPorts": {
     "8080/tcp": {}
@@ -63,12 +77,18 @@ POST /v1.41/containers/fleet-agent-codex-local/start
       "<base>/workspaces/fleet-agent-codex-local/.generated/.mcp.json:/workspace/.mcp.json:ro",
       "<base>/workspaces/fleet-agent-codex-local/.generated/roles:/app/roles:ro",
       "<base>/workspaces/fleet-agent-codex-local/.generated/codex-root.toml:/app/codex-root.toml:ro",
-      "<base>/.codex-credentials.json:/root/.codex-host/auth.json:ro"
+      "<base>/.codex-credentials.json:/root/.codex-host/auth.json:ro",
+      "<base>/secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro"
     ],
     "RestartPolicy": {
       "Name": "unless-stopped"
     },
     "NetworkMode": "fleet-net",
+    "ExtraHosts": [
+      "api.github.com:10.213.96.2",
+      "github.com:10.213.96.2",
+      "uploads.github.com:10.213.96.2"
+    ],
     "PortBindings": {
       "8080/tcp": [
         {
@@ -93,6 +113,7 @@ POST /v1.41/containers/fleet-agent-codex-local/start
 }
 
 ## network connects
+fleet-secrets-net: {"Container":"0123456789abcdef0123","EndpointConfig":{"IPAMConfig":{"IPv4Address":"10.213.96.19"}}}
 
 ## generated files
 --- .mcp.json
@@ -193,3 +214,4 @@ The canonical context.
 [Information] Generated config files for 'agent-codex-local' in <base>/workspaces/fleet-agent-codex-local/.generated
 [Information] Generated project context files for 'agent-codex-local' in <base>/workspaces/fleet-agent-codex-local/.generated/projects (1 project(s))
 [Information] Provisioning 'agent-codex-local' container='fleet-agent-codex-local' image='fleet:agent-golden'
+[Information] SecretProxy state written (current): bindings=2 grants=1

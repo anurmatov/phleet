@@ -18,6 +18,8 @@ Phleet runs a team of AI agents in Docker. Give each one a role and a model. Cha
 
 ## Core concepts
 
+- [**Projects and GitHub integrations**](/docs/projects) — Organize agents and repositories, create or reuse a GitHub App, and handle setup requests from chat.
+
 - [**Agents, Roles & Project Contexts**](/docs/agents) — How agent containers start, versioned role instructions, inline vs. indexed project contexts, MCP grants, and schedules.
 - [**Workflows & Visual Editor**](/docs/workflows) — Seeded UWE workflows, consensus review, human approval gates vs. autonomous mode, and live editing with no redeploy.
 - [**Memory Search**](/docs/memory-search) — Scoped semantic memory backed by Qdrant and local ONNX embeddings.

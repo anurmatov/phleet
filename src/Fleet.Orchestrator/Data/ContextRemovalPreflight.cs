@@ -124,6 +124,9 @@ public static class ContextRemovalPreflight
         IReadOnlyList<string> Mentions,
         IReadOnlyList<Violation> Violations);
 
+    // This read precedes all pending migrations, including the later project description column.
+    private sealed record LegacyContext(string Name, int CurrentVersion, List<ProjectContextVersion> Versions);
+
     private static async Task<Report> ReadAsync(OrchestratorDbContext db, CancellationToken ct)
     {
         var cardAssignments = (await QueryAsync(db, """
@@ -151,15 +154,14 @@ public static class ContextRemovalPreflight
         var endpointRows = await db.AgentMcpEndpoints.AsNoTracking().CountAsync(e => e.McpName == FleetContextServer, ct);
         var toolRows = await db.AgentTools.AsNoTracking().CountAsync(t => t.ToolName == FleetContextGrant, ct);
 
-        var contexts = await db.ProjectContexts
-            .Include(p => p.Versions)
-            .AsNoTracking()
+        var contexts = await db.ProjectContexts.AsNoTracking()
+            .Select(p => new LegacyContext(p.Name, p.CurrentVersion, p.Versions.ToList()))
             .ToListAsync(ct);
 
         // Group by the context each name resolves to (or the name itself when none does), matching
         // names OrdinalIgnoreCase as provisioning does.
         var keyOf = new Dictionary<string, string>(StringComparer.Ordinal);
-        var projects = new List<(string Key, ProjectContext? Context)>();
+        var projects = new List<(string Key, LegacyContext? Context)>();
         foreach (var name in cards.Select(c => c.Project).Concat(cardAssignments.Select(a => a.Project)))
         {
             if (keyOf.ContainsKey(name)) continue;

@@ -2,7 +2,6 @@
 // may send each one to. The orchestrator validates every field; these helpers only shape the form.
 
 export const STATIC_KIND = 'static'
-export const GITHUB_APP_KIND = 'github_app'
 // An SSH private key: never sent anywhere. fleet-secrets signs with it, for the listed hosts only.
 export const SSH_KEY_KIND = 'ssh_key'
 
@@ -43,12 +42,6 @@ export interface SecretBindingForm {
   appIdEnvKey: string
   knownHosts: string
   agentAttachable: boolean
-}
-
-export const GITHUB_APP_DEFAULTS = {
-  hosts: 'api.github.com, github.com, uploads.github.com',
-  exposeAs: 'GH_TOKEN, GITHUB_TOKEN',
-  appIdEnvKey: 'GITHUB_APP_ID',
 }
 
 export function emptyForm(): SecretBindingForm {
@@ -94,31 +87,20 @@ export function bindingBody(form: SecretBindingForm) {
     hosts: splitList(form.hosts).map(host => host.toLowerCase()),
     headerName: form.headerName.trim() || 'Authorization',
     exposeAs: splitList(form.exposeAs),
-    appIdEnvKey: form.kind === GITHUB_APP_KIND ? form.appIdEnvKey.trim() || null : null,
+    appIdEnvKey: null,
     agentAttachable: form.agentAttachable,
   }
 }
 
-/** Switching to a GitHub App fills the usual hosts and token names when those fields are empty. */
 export function withKind(form: SecretBindingForm, kind: string): SecretBindingForm {
-  // An SSH key has no header, no variable and no App id; the other kinds have no host keys.
   if (kind === SSH_KEY_KIND) return { ...form, kind, headerName: 'Authorization', exposeAs: '', appIdEnvKey: '' }
-  if (kind !== GITHUB_APP_KIND) return { ...form, kind, appIdEnvKey: '', knownHosts: '' }
-  return {
-    ...form,
-    kind,
-    headerName: 'Authorization',
-    hosts: form.hosts.trim() || GITHUB_APP_DEFAULTS.hosts,
-    exposeAs: form.exposeAs.trim() || GITHUB_APP_DEFAULTS.exposeAs,
-    appIdEnvKey: form.appIdEnvKey.trim() || GITHUB_APP_DEFAULTS.appIdEnvKey,
-    knownHosts: '',
-  }
+  return { ...form, kind, appIdEnvKey: '', knownHosts: '' }
 }
 
 /** One line on whether placeholders can work at all right now, or null when they can. */
 export function statusProblem(status: SecretBindingsStatus): string | null {
   if (status.fault) return status.fault
-  if (!status.enabled) return 'Secret placeholders are off (FLEET_SECRETS_ENABLED). An agent that references a bound key will not provision until they are on.'
+  if (!status.enabled) return 'The secrets service is unavailable. Check fleet-secrets before provisioning agents.'
   if (!status.caPresent) return 'fleet-secrets has not created its CA yet. Start it before provisioning an agent that references a bound key.'
   return null
 }

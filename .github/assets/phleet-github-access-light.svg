@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 538" width="720" height="538" role="img" aria-labelledby="diagram-title" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+  <title id="diagram-title">How an agent gets GitHub access</title>
+  <defs>
+    <pattern id="dot-grid" x="0" y="0" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#cfd6e0" opacity="0.65"/>
+    </pattern>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#798596"/>
+    </marker>
+    <marker id="arr-mint" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#08734e"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#2563d8"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#7446d8"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#8c5100"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#ae3329"/>
+    </marker>
+  </defs>
+  <rect width="720" height="538" rx="14" fill="#f5f6f8"/>
+  <rect width="720" height="538" rx="14" fill="url(#dot-grid)"/>
+  <rect x="0.75" y="0.75" width="718.5" height="536.5" rx="13.5" fill="none" stroke="#d6dde7" stroke-width="1.5"/>
+<path d="M28 26C42 26 35 35 50 35M28 44C42 44 35 35 50 35M28 35H54" stroke="#08734e" stroke-width="4" stroke-linecap="round" fill="none"/>
+<text x="68" y="44" text-anchor="start" font-size="25" font-weight="700" fill="#151a21">How an agent gets GitHub access</text>
+<text x="28" y="71" text-anchor="start" font-size="16" font-weight="400" fill="#4b5666">One shared project is enough. Here the same repository belongs to two.</text>
+<rect x="216" y="98" width="288" height="76" rx="12" fill="#e7f6f0" stroke="#8fd4ba" stroke-width="1.5"/>
+<text x="360" y="131" text-anchor="middle" font-size="18" font-weight="700" fill="#08734e">Agent</text>
+<text x="360" y="154" text-anchor="middle" font-size="16" font-weight="400" fill="#4b5666">Assigned to both projects</text>
+<path d="M360 174V196H183V218" fill="none" stroke="#7446d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+<path d="M360 174V196H537V218" fill="none" stroke="#2563d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<rect x="28" y="218" width="310" height="76" rx="12" fill="#f2edfd" stroke="#c5b0f3" stroke-width="1.5"/>
+<text x="183" y="251" text-anchor="middle" font-size="18" font-weight="700" fill="#7446d8">Shop project</text>
+<text x="183" y="274" text-anchor="middle" font-size="16" font-weight="400" fill="#4b5666">Links the store repository</text>
+<rect x="382" y="218" width="310" height="76" rx="12" fill="#ecf2fe" stroke="#a9c5f7" stroke-width="1.5"/>
+<text x="537" y="251" text-anchor="middle" font-size="18" font-weight="700" fill="#2563d8">Support project</text>
+<text x="537" y="274" text-anchor="middle" font-size="16" font-weight="400" fill="#4b5666">Links the same repository</text>
+<path d="M183 294V316H282V338" fill="none" stroke="#7446d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+<path d="M537 294V316H438V338" fill="none" stroke="#2563d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<rect x="136" y="338" width="448" height="76" rx="12" fill="#fdf4e4" stroke="#e8c88c" stroke-width="1.5"/>
+<text x="360" y="371" text-anchor="middle" font-size="18" font-weight="700" fill="#8c5100">example/store</text>
+<text x="360" y="394" text-anchor="middle" font-size="16" font-weight="400" fill="#4b5666">Uses the GitHub App selected on import</text>
+<text x="360" y="458" text-anchor="middle" font-size="16" font-weight="400" fill="#4b5666">Remove either assignment and the other still grants access.</text>
+<text x="360" y="490" text-anchor="middle" font-size="18" font-weight="700" fill="#151a21">Remove both and the next request is denied.</text>
+</svg>

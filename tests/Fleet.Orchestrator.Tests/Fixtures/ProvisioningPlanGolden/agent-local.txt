@@ -2,15 +2,19 @@
 container: fleet-agent-local (resolved fleet-agent-local)
 image: fleet:agent-golden
 memory: 536870912
-secret network address: (none)
+secret network address: 10.213.96.18
 env:
   RabbitMq__Host=rabbitmq
   GIT_USER_NAME=tester
   GIT_USER_EMAIL=fleet-agent-local@users.noreply.github.com
-  GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==
   Whisper__ServiceUrl=http://fleet-whisper:8080
   Tts__ServiceUrl=http://fleet-kokoro-tts:8880
   CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
+  GH_TOKEN=<placeholder>
+  GITHUB_TOKEN=<placeholder>
+  NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/fleet-secrets.crt
+  REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
+  SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 binds:
   ./workspaces/fleet-agent-local:/workspace
   ./workspaces/fleet-agent-local/.generated/projects:/app/projects:ro
@@ -20,18 +24,24 @@ binds:
   ./workspaces/fleet-agent-local/codex:/root/.codex
   ./workspaces/fleet-agent-local/.generated/.mcp.json:/workspace/.mcp.json:ro
   ./workspaces/fleet-agent-local/.generated/roles:/app/roles:ro
+  ./secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro
 networks:
   fleet-net
+  fleet-secrets-net
 extra hosts:
+  api.github.com:10.213.96.2
+  github.com:10.213.96.2
+  uploads.github.com:10.213.96.2
 diffs:
   container not found — not running
 
 ## result
-ok: container 'fleet-agent-local' created and started (id=0123456789ab, networks=[fleet-net])
+ok: container 'fleet-agent-local' created and started (id=0123456789ab, networks=[fleet-net, fleet-secrets-net])
 
 ## docker calls
 GET /v1.41/containers/fleet-agent-local/json
 POST /v1.41/containers/create
+POST /v1.41/networks/fleet-secrets-net/connect
 POST /v1.41/containers/fleet-agent-local/start
 
 ## create body
@@ -41,10 +51,14 @@ POST /v1.41/containers/fleet-agent-local/start
     "RabbitMq__Host=rabbitmq",
     "GIT_USER_NAME=tester",
     "GIT_USER_EMAIL=fleet-agent-local@users.noreply.github.com",
-    "GITHUB_APP_PEM=c3ludGhldGljLXBlbQ==",
     "Whisper__ServiceUrl=http://fleet-whisper:8080",
     "Tts__ServiceUrl=http://fleet-kokoro-tts:8880",
-    "CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072"
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072",
+    "GH_TOKEN=<placeholder>",
+    "GITHUB_TOKEN=<placeholder>",
+    "NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/fleet-secrets.crt",
+    "REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt",
+    "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
   ],
   "ExposedPorts": {
     "8080/tcp": {}
@@ -59,12 +73,18 @@ POST /v1.41/containers/fleet-agent-local/start
       "<base>/workspaces/fleet-agent-local/.generated/settings.json:/root/.claude/settings.json:ro",
       "<base>/workspaces/fleet-agent-local/codex:/root/.codex",
       "<base>/workspaces/fleet-agent-local/.generated/.mcp.json:/workspace/.mcp.json:ro",
-      "<base>/workspaces/fleet-agent-local/.generated/roles:/app/roles:ro"
+      "<base>/workspaces/fleet-agent-local/.generated/roles:/app/roles:ro",
+      "<base>/secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro"
     ],
     "RestartPolicy": {
       "Name": "unless-stopped"
     },
     "NetworkMode": "fleet-net",
+    "ExtraHosts": [
+      "api.github.com:10.213.96.2",
+      "github.com:10.213.96.2",
+      "uploads.github.com:10.213.96.2"
+    ],
     "PortBindings": {
       "8080/tcp": [
         {
@@ -89,6 +109,7 @@ POST /v1.41/containers/fleet-agent-local/start
 }
 
 ## network connects
+fleet-secrets-net: {"Container":"0123456789abcdef0123","EndpointConfig":{"IPAMConfig":{"IPv4Address":"10.213.96.18"}}}
 
 ## generated files
 --- .mcp.json
@@ -168,3 +189,4 @@ Base v2: be careful.
 [Information] Generated instruction files for 'agent-local' in <base>/workspaces/fleet-agent-local/.generated/roles (1 instruction(s))
 [Information] No projects configured for 'agent-local' — skipping project context file generation
 [Information] Provisioning 'agent-local' container='fleet-agent-local' image='fleet:agent-golden'
+[Information] SecretProxy state written (current): bindings=2 grants=1

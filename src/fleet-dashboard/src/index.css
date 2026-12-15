@@ -16,5 +16,6 @@
 @import './styles/kit.css';
 @import './styles/fleet.css';
 @import './styles/views.css';
+@import './styles/containers.css';
 @import './styles/chat.css';
 @import './styles/editor.css';

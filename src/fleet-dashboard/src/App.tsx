@@ -54,6 +54,7 @@ import SetupBanner from './components/SetupBanner'
 import ProviderHealthBanner from './components/ProviderHealthBanner'
 import ProviderSummaryCards from './components/ProviderSummaryCards'
 import SetupWizard from './components/SetupWizard'
+import ContainersView from './components/ContainersView'
 import WidgetsView from './components/WidgetsView'
 import { WIZARD_DISMISSED_KEY, shouldShowSetupWizard } from './setupWizard'
 
@@ -547,6 +548,8 @@ export default function App() {
         {activeView === 'wf-definitions' && (
           <WorkflowDefinitionsView state={wfDefs} namespaces={catalog.namespaces} />
         )}
+
+        {activeView === 'containers' && <ContainersView />}
 
         {activeView === 'widgets' && <WidgetsView agentNames={sorted.map(a => a.agentName)} />}
 

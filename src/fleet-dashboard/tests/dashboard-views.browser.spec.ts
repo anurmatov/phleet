@@ -2947,3 +2947,60 @@ for (const outcome of ['broadcast', 'publicationFailed'] as const) {
     )).toBe(false)
   })
 }
+
+test('containers: scoped controls, confirmation, live log search and mobile layout', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  const id = 'a'.repeat(64)
+  const row = { id, name: 'fleet-memory', image: 'example/memory:1.2.3', group: 'Core', state: 'running', health: 'healthy',
+    startedAt: new Date(Date.now() - 7200000).toISOString(), restartCount: 2, cpuPercent: 18.2, memoryBytes: 268435456, actions: ['restart', 'stop'] }
+  const rows = [
+    { ...row, id: 'b'.repeat(64), name: 'fleet-dashboard', image: 'example/dashboard:1.2.3', actions: [], cpuPercent: null },
+    row,
+    { ...row, id: 'c'.repeat(64), name: 'rabbitmq', image: 'rabbitmq:4', group: 'Infrastructure', health: 'unhealthy' },
+    { ...row, id: 'd'.repeat(64), name: 'fleet-agent1', image: 'example/agent:1.2.3', group: 'Agents', state: 'exited', actions: ['start'], startedAt: null, cpuPercent: null, memoryBytes: null },
+  ]
+  await page.route('**/api/containers', route => route.fulfill({ json: rows }))
+  const writes: string[] = []
+  await page.route('**/api/containers/*/*', route => {
+    const request = route.request()
+    writes.push(request.method() + ' ' + new URL(request.url()).pathname + ' ' + request.headers()['x-fleet-request'])
+    return route.fulfill({ status: 204 })
+  })
+  await page.routeWebSocket(`**/ws/containers/${id}/logs`, ws => { fleet.logSocket = ws })
+  await page.goto('/#containers')
+  await expect(page.getByText('1 unhealthy · 1 stopped')).toBeVisible()
+  await expect(page.getByText('36.4%')).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('containers-desktop.png') })
+  await expect(page.getByText('768 MiB')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Stop fleet-dashboard' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Start fleet-agent1' })).toBeVisible()
+  await page.getByLabel('Container state').selectOption('unhealthy')
+  await expect(page.locator('.ct-row')).toHaveCount(1)
+  await page.getByLabel('Container state').selectOption('')
+  await page.getByLabel('Search containers').fill('memory')
+  await page.getByRole('button', { name: 'Restart fleet-memory' }).click()
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click()
+  expect(writes).toEqual([])
+  await page.getByRole('button', { name: 'Restart fleet-memory' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Restart' }).click()
+  await expect(page.getByText('Restart requested for fleet-memory.')).toBeVisible()
+  expect(writes).toEqual([`POST /api/containers/${id}/restart 1`])
+  await page.getByLabel('Search containers').clear()
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expect(page.locator('.ct-row')).toHaveCount(4)
+  await page.screenshot({ path: test.info().outputPath('containers-mobile.png') })
+  expect(await page.locator('.ct-page').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await page.getByRole('button', { name: 'Logs for fleet-memory' }).click()
+  await expect.poll(() => fleet.logSocket).toBeTruthy()
+  fleet.logSocket!.send('info: ready')
+  await expect(page.locator('.log-line')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Pause', exact: true }).click()
+  fleet.logSocket!.send('warn: retry')
+  await page.getByLabel('Search logs').fill('retry')
+  await expect(page.locator('.log-line')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Resume', exact: true }).click()
+  await expect(page.locator('.log-line')).toHaveText('warn: retry')
+  await page.locator('.log-fullscreen-overlay').getByTitle('Close', { exact: true }).click()
+  await expect(page.locator('.log-fullscreen-overlay')).toHaveCount(0)
+})

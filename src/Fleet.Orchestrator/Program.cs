@@ -60,6 +60,8 @@ builder.Services.AddSingleton<AgentRegistry>();
 builder.Services.AddSingleton<WidgetCards>();
 builder.Services.AddSingleton<IWidgetRefreshStarter, TemporalWidgetRefreshStarter>();
 builder.Services.AddSingleton<DockerService>();
+builder.Services.AddMemoryCache();
+builder.Services.AddScoped<ContainerInventory>();
 builder.Services.AddSingleton<ContainerProvisioningService>();
 builder.Services.AddSingleton<JournalTokenService>();
 builder.Services.AddSingleton<Fleet.Orchestrator.Services.McpTools.IMcpToolLister>(
@@ -327,6 +329,7 @@ app.MapWorkflowSignalEndpoints();
 
 // WebSockets: agent state updates and per-agent container logs.
 app.MapLiveSocketEndpoints();
+app.MapContainerEndpoints();
 
 // Workflow definitions: list, detail, create, update, toggle-active — Endpoints/WorkflowDefinitionEndpoints.cs
 app.MapWorkflowDefinitionEndpoints();

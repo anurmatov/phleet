@@ -1,4 +1,4 @@
-import { useRef, useEffect } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import type { LogViewerState } from '../hooks/useLogViewer'
 import Icon from './Icon'
 
@@ -27,9 +27,10 @@ export default function LogViewer({ agentName, log }: LogViewerProps) {
     if (logAutoScroll && logBottomRef.current) {
       logBottomRef.current.scrollIntoView({ behavior: 'instant' })
     }
-  }, [logLines, logAutoScroll])
+  }, [logLines, logAutoScroll, logFilter])
 
-  const filtered = applyLogFilter(logLines)
+  const [query, setQuery] = useState('')
+  const filtered = applyLogFilter(logLines).filter(line => line.toLowerCase().includes(query.toLowerCase()))
 
   return (
     <div className="log-fullscreen-overlay">
@@ -66,6 +67,10 @@ export default function LogViewer({ agentName, log }: LogViewerProps) {
             <Icon name="close" />
           </button>
         </div>
+      </div>
+      <div className="log-search">
+        <input type="search" aria-label="Search logs" placeholder="Search logs" value={query} onChange={e => setQuery(e.target.value)} />
+        <span>{filtered.length} / {logLines.length} lines</span>
       </div>
       <div className="log-body">
         {logLines.length === 0 && (

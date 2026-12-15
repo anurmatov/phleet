@@ -8,7 +8,7 @@
 export const ACTIVE_VIEWS = [
   'agents', 'workflows', 'chat', 'instructions', 'project-contexts', 'output-styles',
   'wf-definitions', 'alerts', 'schedules', 'namespaces', 'repositories', 'credentials',
-  'memory', 'usage', 'widgets',
+  'memory', 'usage', 'widgets', 'containers',
 ] as const
 
 export type ActiveView = (typeof ACTIVE_VIEWS)[number]

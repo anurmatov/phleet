@@ -8,6 +8,8 @@ WORKDIR /app
 COPY src/fleet-dashboard/package.json src/fleet-dashboard/package-lock.json ./
 RUN npm ci
 COPY src/fleet-dashboard/ .
+ARG APP_VERSION=
+ENV APP_VERSION=$APP_VERSION
 RUN npm run build
 
 FROM nginx:1.31.8-alpine

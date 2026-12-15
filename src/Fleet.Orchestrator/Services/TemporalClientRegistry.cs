@@ -9,6 +9,7 @@ using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using System.Text;
 using System.Text.Json;
+using System.Text.Encodings.Web;
 using Fleet.Shared;
 
 namespace Fleet.Orchestrator.Services;
@@ -766,6 +767,11 @@ public sealed class TemporalClientRegistry(
         return joined.Length > 2000 ? joined[..2000] + "…" : joined;
     }
 
+    private static readonly JsonSerializerOptions PayloadSummaryJson = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     /// Decodes a single Temporal payload to string. Returns null for binary or unrecognized encodings.
     private static string? DecodePayload(Temporalio.Api.Common.V1.Payload payload)
     {
@@ -773,7 +779,16 @@ public sealed class TemporalClientRegistry(
         var encoding = System.Text.Encoding.UTF8.GetString(encBytes.ToByteArray());
         if (!encoding.StartsWith("json/", StringComparison.OrdinalIgnoreCase))
             return null;
-        return payload.Data.ToStringUtf8();
+        var raw = payload.Data.ToStringUtf8();
+        try
+        {
+            using var json = JsonDocument.Parse(raw);
+            return JsonSerializer.Serialize(json.RootElement, PayloadSummaryJson);
+        }
+        catch (JsonException)
+        {
+            return raw;
+        }
     }
 
     // ─── Schedule helpers ─────────────────────────────────────────────────────

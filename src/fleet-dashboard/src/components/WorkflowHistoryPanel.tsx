@@ -8,7 +8,7 @@ import { STEP_META, type AnyStep } from './WorkflowEditor/editorTypes.ts'
 import { deserializeStep, getStepAtPath, getStepSummary } from './WorkflowEditor/treeUtils.ts'
 import { computeExecutionOverlay, definitionChangedSinceRun } from './WorkflowEditor/executionOverlay.ts'
 import WorkflowFlowCanvas from './WorkflowEditor/WorkflowFlowCanvas.tsx'
-import { inputText, previewRunStep, readWorkflowStart, runSelection, type RunSelection } from './WorkflowEditor/runInspection.ts'
+import { formatStartDelay, inputText, previewRunStep, readWorkflowStart, runSelection, type RunSelection } from './WorkflowEditor/runInspection.ts'
 import { StepIcon } from './WorkflowEditor/StepIcons.tsx'
 
 type DetailTab = 'graph' | 'timeline'
@@ -361,7 +361,7 @@ function WorkflowHistoryPanelOpen({
   )
 }
 
-function RunInfo({ run, start, loading, error }: {
+export function RunInfo({ run, start, loading, error }: {
   run: WorkflowSummary
   start: ReturnType<typeof readWorkflowStart>
   loading: boolean
@@ -374,7 +374,7 @@ function RunInfo({ run, start, loading, error }: {
     ['Workflow ID', run.workflowId],
     ['Run ID', run.runId],
     ['Started', new Date(start.startedAt).toLocaleString()],
-    ['Start delay', start.delaySeconds ? `${start.delaySeconds}s` : null],
+    ['Start delay', start.delaySeconds ? formatStartDelay(start.delaySeconds) : null],
     ['Scheduled run time', start.scheduledAt?.toLocaleString()],
   ]
   return (
@@ -397,7 +397,7 @@ function RunInfo({ run, start, loading, error }: {
               ))}
             </dl>
           ) : start.raw && !start.inputs ? (
-            <pre className="wf-ev-payload">{start.raw}</pre>
+            <pre className="wf-ev-payload">{decodeUnicode(start.raw)}</pre>
           ) : (
             <div className="wf-insp-empty">{loading ? 'Loading history…' : error ? `History unavailable: ${error}` : 'No inputs recorded.'}</div>
           )}

@@ -19,43 +19,43 @@ public static class ProjectIntegrationEndpoints
         }).AddEndpointFilter(Guard);
 
         app.MapGet("/api/integrations/github", async (GitHubConnections github, CancellationToken ct) =>
-            Results.Ok(await github.ListAsync(ct))).AddEndpointFilter(Owner);
+            Results.Ok(await github.ListAsync(ct))).AddEndpointFilter(RequireGitHubOwner);
         app.MapPost("/api/integrations/github/connect", async (GitHubManualInput input, GitHubConnections github, CancellationToken ct) =>
-            Results.Ok(await github.ConnectAsync(input, ct))).AddEndpointFilter(Owner);
+            Results.Ok(await github.ConnectAsync(input, ct))).AddEndpointFilter(RequireGitHubOwner);
         app.MapPost("/api/integrations/github/manifest", (HttpContext http, GitHubManifestStart input, IntegrationRequests requests) =>
         {
             if (input.Origin != http.Request.Headers.Origin.ToString()) throw new CatalogError("Unexpected dashboard origin.", 403);
             return Results.Ok(requests.Start(input, CallerIdentity.Of(http).CredentialId!));
-        }).AddEndpointFilter(Owner);
+        }).AddEndpointFilter(RequireGitHubOwner);
         app.MapPost("/api/integrations/github/complete", async (HttpContext http, GitHubManifestReturn input,
             IntegrationRequests requests, GitHubConnections github, CancellationToken ct) =>
         {
             requests.Consume(input.State, CallerIdentity.Of(http).CredentialId!, http.Request.Headers.Origin.ToString());
             return Results.Ok(await github.ConvertAsync(input.Code, ct));
-        }).AddEndpointFilter(Owner);
+        }).AddEndpointFilter(RequireGitHubOwner);
         app.MapPost("/api/integrations/github/{id:long}/activate", async (long id, GitHubConnections github, CancellationToken ct) =>
         {
             await github.ActivateAsync(id, ct);
             return Results.NoContent();
-        }).AddEndpointFilter(Owner);
+        }).AddEndpointFilter(RequireGitHubOwner);
         app.MapDelete("/api/integrations/github/{id:long}", async (long id, GitHubConnections github, CancellationToken ct) =>
         {
             await github.DisconnectAsync(id, ct);
             return Results.NoContent();
-        }).AddEndpointFilter(Owner);
+        }).AddEndpointFilter(RequireGitHubOwner);
         app.MapPost("/api/integrations/github/import", async (GitHubImport input, ProjectCatalog catalog,
             GitHubConnections github, CancellationToken ct) => Results.Ok(await github.ImportAsync(catalog, input, ct)))
-            .AddEndpointFilter(Owner);
+            .AddEndpointFilter(RequireGitHubOwner);
         app.MapGet("/api/integrations/requests/{id}", (string id, IntegrationRequests requests) =>
-            Results.Ok(requests.Get(id))).AddEndpointFilter(Owner);
+            Results.Ok(requests.Get(id))).AddEndpointFilter(RequireGitHubOwner);
         app.MapPost("/api/integrations/requests/{id}", async (HttpContext http, string id, IntegrationDecision input,
             IntegrationRequests requests, ProjectCatalog catalog, CancellationToken ct) =>
-            Results.Ok(await requests.FinishAsync(id, input, catalog, http.RequestServices, ct))).AddEndpointFilter(Owner);
+            Results.Ok(await requests.FinishAsync(id, input, catalog, http.RequestServices, ct))).AddEndpointFilter(RequireGitHubOwner);
 
         return app;
     }
 
-    private static ValueTask<object?> Owner(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    internal static ValueTask<object?> RequireGitHubOwner(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
     {
         var http = context.HttpContext;
         http.Response.Headers.CacheControl = "no-store";

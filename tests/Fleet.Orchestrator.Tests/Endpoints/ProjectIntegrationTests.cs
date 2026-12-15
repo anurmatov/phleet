@@ -82,7 +82,17 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
             b.Services.AddSingleton<IAclChangeNotifier, StubSetup>();
             b.Services.AddSingleton<AgentConfigPublisherService>();
             b.Services.AddAgentWrites();
-        }, map: app => app.MapProjectIntegrationEndpoints());
+            b.Services.AddSingleton<ContainerProvisioningService>();
+            b.Services.AddSingleton<ICredentialsReader, EnvFileCredentialsReader>();
+            b.Services.AddSingleton<UsageReadiness>();
+            b.Services.AddSingleton<SetupService>();
+            b.Services.AddSingleton<ConfigService>();
+            b.Services.AddSingleton<TemporalClientRegistry>();
+        }, map: app =>
+        {
+            app.MapProjectIntegrationEndpoints();
+            app.MapSetupEndpoints();
+        });
         _cookie = await _host.SignInBrowserAsync();
     }
 
@@ -126,6 +136,31 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
         Assert.Equal("shop", (await db.AgentProjectAccess.SingleAsync()).Project);
         Assert.Equal(2, await db.ProjectContextVersions.CountAsync());
         Assert.Empty(db.AgentEnvRefs);
+    }
+
+    [Fact]
+    public async Task LegacyGitHubSaveRequiresOwnerSessionAndWriteHeader()
+    {
+        await Connect();
+        (await Post(Hub + "/123456/activate", new { })).EnsureSuccessStatusCode();
+        var previous = await File.ReadAllTextAsync(Settings);
+        const string url = "/api/setup/github/save";
+        var body = new { appId = "654321", privateKeyPem = "synthetic-key" };
+        var (_, _, _, access) = await _host.EnrolledAppAsync();
+        foreach (var bearer in new[] { access, SignInHost.ServiceToken })
+        {
+            var response = await _host.SendAsync(HttpMethod.Post, url, bearer: bearer, body: body, requestHeader: true);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.True(previous == await File.ReadAllTextAsync(Settings));
+        }
+        var missing = await _host.SendAsync(HttpMethod.Post, url, cookie: _cookie, body: body);
+        Assert.Equal(HttpStatusCode.Forbidden, missing.StatusCode);
+        var wrong = SignInHost.Request(HttpMethod.Post, url, cookie: _cookie, body: body);
+        wrong.Headers.Add(OrchestratorAuth.RequestHeader, "0");
+        Assert.Equal(HttpStatusCode.Forbidden, (await _host.Client().SendAsync(wrong)).StatusCode);
+        Assert.True(previous == await File.ReadAllTextAsync(Settings));
+        (await Post(url, body)).EnsureSuccessStatusCode();
+        Assert.Equal(body.appId, EnvFile.Read(Settings)["GITHUB_APP_ID"]);
     }
 
     [Fact]

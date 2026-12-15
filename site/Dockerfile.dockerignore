@@ -3,6 +3,8 @@
 **/bin
 **/obj
 **/.env
+**/github-apps.env
+**/github-apps.env.tmp
 **/*.local
 site/dist
 site/docs

@@ -107,12 +107,12 @@ public static class SetupEndpoints
                 return Results.BadRequest(new { error = result.ErrorCode, detail = result.ErrorDetail });
             await setup.UpdateLastValidatedAsync("github");
             return Results.Ok(new { valid = true, appId = result.AppId, appName = result.AppName, warnings = result.Warnings });
-        });
+        }).AddEndpointFilter(ProjectIntegrationEndpoints.RequireGitHubOwner);
 
         // POST /api/setup/github/save — writes GITHUB_APP_ID + GITHUB_APP_PEM to .env.
         // GITHUB_APP_PEM is on the config-API denylist (prevents general agents from reading it back),
         // so it cannot go through PUT /api/config/values. This dedicated setup endpoint bypasses the
-        // denylist for the two GitHub App keys only. Auth-gated by ORCHESTRATOR_AUTH_TOKEN.
+        // denylist for the two GitHub App keys only. Require the same owner session as Integrations.
         app.MapPost("/api/setup/github/save", async (
             HttpRequest request, SetupService setup, ConfigService configService, CancellationToken ct) =>
         {
@@ -121,19 +121,10 @@ public static class SetupEndpoints
             catch { return Results.BadRequest(new { error = "invalid_json" }); }
             if (req is null) return Results.BadRequest(new { error = "empty_body" });
 
-            try
-            {
-                await setup.SaveGitHubAsync(req.AppId, req.PrivateKeyPem);
-                // Reload to invalidate cache and broadcast config.changed for non-denylisted changes
-                // (GITHUB_APP_ID will be broadcast; GITHUB_APP_PEM is denylisted so it is never broadcast).
-                var changed = await configService.ReloadAsync(ct);
-                return Results.Ok(new { saved = true, changedKeys = changed });
-            }
-            catch (Exception ex)
-            {
-                return Results.Problem($"Save failed: {ex.Message}", statusCode: 500);
-            }
-        });
+            await setup.SaveGitHubAsync(req.AppId, req.PrivateKeyPem);
+            var changed = await configService.ReloadAsync(ct);
+            return Results.Ok(new { saved = true, changedKeys = changed });
+        }).AddEndpointFilter(ProjectIntegrationEndpoints.RequireGitHubOwner);
 
         return app;
     }

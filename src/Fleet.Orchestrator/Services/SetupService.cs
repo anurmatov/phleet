@@ -337,7 +337,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
     /// <summary>
     /// Writes GITHUB_APP_ID and/or GITHUB_APP_PEM to .env directly (bypassing the config API
     /// denylist which intentionally blocks GITHUB_APP_PEM from the general PUT /api/config/values
-    /// endpoint). Called by POST /api/setup/github/save — auth-gated by ORCHESTRATOR_AUTH_TOKEN.
+    /// endpoint). Called by the owner-only POST /api/setup/github/save.
     /// </summary>
     public async Task SaveGitHubAsync(string? appId, string? pem)
     {

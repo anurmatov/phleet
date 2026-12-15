@@ -3121,3 +3121,17 @@ test('integrations: callback clears the temporary query before sending credentia
   expect(new URL(page.url()).search).toBe('')
   expect(request).toEqual({ code: 'sample', state: 'example' })
 })
+
+test('repositories: a reused GitHub name is a conflict even on the same installation', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  const different = structuredClone(projectCatalog)
+  different.repositories[0].gitHubRepositoryId = 999
+  await page.route('**/api/projects', route => route.fulfill({ json: different }))
+  await page.route('**/api/integrations/github', route => route.fulfill({ json: apps }))
+  await page.goto('/#repositories')
+  await page.getByRole('button', { name: 'Import from GitHub' }).click()
+  const row = page.locator('.hub-row').filter({ hasText: 'example/shop' })
+  await expect(row.getByRole('button', { name: 'Name conflict' })).toBeDisabled()
+  await expect(row).not.toContainText('Imported')
+})

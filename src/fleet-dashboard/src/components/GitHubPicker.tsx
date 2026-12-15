@@ -63,15 +63,19 @@ export function GitHubPicker({ apps, project, onImported }: {
     {!matches.length && <p>No accessible repositories match.</p>}
     {matches.slice(0, limit).map(({ key, app, installation, repo }) => {
       const id = key + '/' + repo.id
-      const saved = catalog.data?.repositories.find(r => r.gitHubRepositoryId === repo.id || r.fullName.toLowerCase() === repo.fullName.toLowerCase())
-      const same = saved?.gitHubAppId === app.appId && saved.gitHubInstallationId === installation.id && saved.fullName === repo.fullName
+      const byId = catalog.data?.repositories.find(r => r.gitHubRepositoryId === repo.id)
+      const byName = catalog.data?.repositories.find(r => r.fullName.toLowerCase() === repo.fullName.toLowerCase())
+      const conflict = byName && (byName.gitHubRepositoryId != null ? byName.gitHubRepositoryId !== repo.id : !!byId)
+      const saved = byId ?? byName
+      const same = saved?.gitHubRepositoryId === repo.id && saved.gitHubAppId === app.appId &&
+        saved.gitHubInstallationId === installation.id && saved.fullName === repo.fullName
       const linked = same && (!target || catalog.data?.projects.some(p => p.name === target && p.repositories.includes(saved.name)))
       const switchApp = !!saved?.gitHubAppId && !same
       return <div className="hub-row" key={id}>
         <div><strong>{repo.fullName}</strong><small>{app.name} · {repo.private ? 'Private' : 'Public'} · {repo.defaultBranch}{repo.archived && ' · Archived on GitHub'}</small></div>
-        <button className="btn btn-s" disabled={linked || busy || !catalog.data}
+        <button className="btn btn-s" disabled={conflict || linked || busy || !catalog.data}
           onClick={() => { if (switchApp && pending !== id) setPending(id); else void add(app.appId, installation.id, repo) }}>
-          {linked ? 'Imported' : switchApp ? pending === id ? 'Confirm change' : 'Change connection' : same ? 'Link' : 'Import'}
+          {conflict ? 'Name conflict' : linked ? 'Imported' : switchApp ? pending === id ? 'Confirm change' : 'Change connection' : same ? 'Link' : 'Import'}
         </button>
       </div>
     })}

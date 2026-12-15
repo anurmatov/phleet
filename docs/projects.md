@@ -24,7 +24,7 @@ Open **Fleet → Projects**. Choose **New project**, enter a stable name and opt
 | Context | Write instructions for the agents, compare versions and roll back. |
 | Memory | Browse project memories and open individual entries. |
 
-Assignments update project memory access using the [existing assignment rules](agent-identity.md). Manual memory grants survive unassignment. [Reprovision agents](agents.md#creating-and-reprovisioning-agents) to apply context changes. Archiving retains the history and relationships. It does not revoke credentials.
+Phleet saves project assignments and their [memory grants](agent-identity.md) in the same database transaction. Manual memory grants survive unassignment. [Reprovision agents](agents.md#creating-and-reprovisioning-agents) to apply context changes. Archiving retains the history and relationships. It does not revoke credentials.
 
 ## Connect GitHub
 
@@ -47,7 +47,7 @@ The browser must be able to return to `/github-return.html` on that origin. No i
 
 Open **Settings → Repositories → Import from GitHub**. Filter by installation, search by owner or repository name, and optionally select a project. Phleet [lists the repositories accessible to each installation](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-app-installation) and verifies the selection again before saving. The local alias and archive state survive reimport. **Change connection** selects another app that can see the same repository. You can still register repositories manually.
 
-A lost installation or removed grant leaves the local record intact. An unsuccessful API check shows **Unverified**. For a renamed repository, import it again to update its name. GitHub repository IDs distinguish a rename from a different repository reusing an old name.
+A lost installation or removed grant leaves the local record intact. An unsuccessful API check shows **Unverified**. For a renamed repository, import it again to update its name. If a different repository reuses a saved name, the picker shows **Name conflict** and blocks the import. Check the original repository’s identity and update its saved name before importing the replacement.
 
 ### Agent credentials and disconnecting
 

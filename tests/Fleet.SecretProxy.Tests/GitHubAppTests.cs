@@ -39,6 +39,9 @@ public sealed class GitHubAppTests : IDisposable
 
         proxy.Upstream.Respond = call =>
         {
+            if (call.Method == HttpMethod.Get && call.Uri.AbsolutePath.StartsWith("/app/installations/"))
+                return Json(JsonSerializer.Serialize(new { id = long.Parse(call.Uri.AbsolutePath.Split('/')[3]),
+                    app_id = 424242, permissions = new { contents = "read", members = "read" } }));
             if (call.Uri.AbsolutePath.StartsWith("/app/installations/", StringComparison.Ordinal)
                 && call.Uri.AbsolutePath.EndsWith("/access_tokens", StringComparison.Ordinal))
             {
@@ -47,7 +50,7 @@ public sealed class GitHubAppTests : IDisposable
                 var expected = id == "22" ? 102 : 101;
                 var name = id == "22" ? "acme/widgets" : "solo-dev/notes";
                 Assert.Equal(expected, JsonSerializer.Deserialize<JsonElement>(call.BodyText).GetProperty("repository_ids")[0].GetInt32());
-                return Json($$"""{"token":"ghs_synthetic_{{id}}_{{n}}","expires_at":"{{proxy.Time.GetUtcNow().AddHours(1):yyyy-MM-ddTHH:mm:ssZ}}","repositories":[{"id":{{expected}},"full_name":"{{name}}"}]}""",
+                return Json($$"""{"token":"ghs_synthetic_{{id}}_{{n}}","expires_at":"{{proxy.Time.GetUtcNow().AddHours(1):yyyy-MM-ddTHH:mm:ssZ}}","permissions":{"contents":"read"},"repositories":[{"id":{{expected}},"full_name":"{{name}}"}]}""",
                     HttpStatusCode.Created);
             }
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("github-ok") };
@@ -122,10 +125,12 @@ public sealed class GitHubAppTests : IDisposable
         using var response = await client.SendAsync(Get($"https://{Api}/repos/acme/widgets", "Bearer " + proxy.PlaceholderA));
 
         var minting = Minting(proxy);
-        Assert.Single(minting);
+        Assert.Equal(2, minting.Length);
+        Assert.Equal(HttpMethod.Get, minting[0].Method);
+        Assert.Equal("/app/installations/22", minting[0].Uri.AbsolutePath);
         Assert.All(minting, call => Assert.Equal("https://api.github.com", call.Uri.GetLeftPart(UriPartial.Authority)));
-        Assert.Equal(HttpMethod.Post, minting[0].Method);
-        Assert.Equal("/app/installations/22/access_tokens", minting[0].Uri.AbsolutePath);
+        Assert.Equal(HttpMethod.Post, minting[1].Method);
+        Assert.Equal("/app/installations/22/access_tokens", minting[1].Uri.AbsolutePath);
 
         foreach (var call in minting)
         {
@@ -200,7 +205,7 @@ public sealed class GitHubAppTests : IDisposable
         using var second = await client.SendAsync(Get($"https://{Api}/repos/acme/widgets", "Bearer " + proxy.PlaceholderA));
 
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
-        Assert.Equal(before + 1, Minting(proxy).Length);
+        Assert.Equal(before + 2, Minting(proxy).Length);
         Assert.NotEqual(Targets(proxy)[0].Header("Authorization"), Targets(proxy)[1].Header("Authorization"));
     }
 

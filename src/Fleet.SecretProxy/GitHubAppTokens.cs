@@ -38,9 +38,7 @@ internal sealed class GitHubAppTokens(
             if (app.Token is { } cached && cached.ExpiresAt - now > TokenRenewBefore)
                 return (cached.Token, null);
 
-            var binding = new SecretProxyBinding(GitHubRoutes.Grant, SecretBindingRules.KindGitHubApp,
-                GitHubRoutes.Hosts.Split(','), SecretBindingRules.DefaultHeader, key, route.AppId.ToString());
-            var (token, expiresAt, fault) = await MintAsync(binding, route.InstallationId, ct, route);
+            var (token, expiresAt, fault) = await MintAsync(route, key, ct);
             if (token is null) return Fail(app, now, fault!);
             app.Token = (token, expiresAt);
             return (token, null);
@@ -55,26 +53,79 @@ internal sealed class GitHubAppTokens(
         return (null, reason);
     }
 
-    private async Task<(string? Token, DateTimeOffset ExpiresAt, string? Fault)> MintAsync(
-        SecretProxyBinding binding, long installationId, CancellationToken ct, GitHubRoute route)
+    // A repository ID does not restrict the installation's organization permissions. At mint
+    // time intersect the current installation grants with the repository permissions Phleet uses.
+    private async Task<Dictionary<string, string>?> RepositoryPermissionsAsync(
+        GitHubRoute route, string jwt, CancellationToken ct)
     {
-        if (CreateJwt(binding) is not { } jwt)
+        using var request = Request(HttpMethod.Get, $"/app/installations/{route.InstallationId}", jwt);
+        using var response = await http.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode) return null;
+
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct),
+            new JsonDocumentOptions { AllowDuplicateProperties = false });
+        var installation = document.RootElement;
+        if (!installation.TryGetProperty("id", out var id) || !id.TryGetInt64(out var installationId) ||
+            installationId != route.InstallationId ||
+            !installation.TryGetProperty("app_id", out var app) || !app.TryGetInt64(out var appId) || appId != route.AppId ||
+            installation.TryGetProperty("suspended_at", out var suspended) && suspended.ValueKind != JsonValueKind.Null ||
+            !installation.TryGetProperty("permissions", out var granted) || granted.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var requested = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var permission in granted.EnumerateObject())
+        {
+            var ceiling = permission.Name == "metadata" ? "read" :
+                GitHubRoutes.RepositoryPermissions.GetValueOrDefault(permission.Name);
+            if (ceiling is null) continue;
+            var level = permission.Value.GetString();
+            if (level is "read" or "write")
+                requested[permission.Name] = level == "read" ? "read" : ceiling;
+        }
+        // Never send an empty permissions object or retry without a restriction.
+        return requested.Count == 0 ? null : requested;
+    }
+
+    private static bool PermissionsMatch(JsonElement response, Dictionary<string, string> requested)
+    {
+        if (!response.TryGetProperty("permissions", out var granted) || granted.ValueKind != JsonValueKind.Object ||
+            granted.GetPropertyCount() == 0)
+            return false;
+        foreach (var permission in granted.EnumerateObject())
+        {
+            if (!requested.TryGetValue(permission.Name, out var limit)) return false;
+            var level = permission.Value.GetString();
+            if (level != "read" && !(level == "write" && limit == "write")) return false;
+        }
+        return true;
+    }
+
+    private async Task<(string? Token, DateTimeOffset ExpiresAt, string? Fault)> MintAsync(
+        GitHubRoute route, string key, CancellationToken ct)
+    {
+        if (CreateJwt(route.AppId, key) is not { } jwt)
             return (null, default, "github_app_key_invalid");
 
-        using var request = Request(HttpMethod.Post, $"/app/installations/{installationId}/access_tokens", jwt);
-        request.Content = new StringContent(JsonSerializer.Serialize(new { repository_ids = new[] { route.RepositoryId } }),
-            Encoding.UTF8, "application/json");
         try
         {
+            var permissions = await RepositoryPermissionsAsync(route, jwt, ct);
+            if (permissions is null) return (null, default, "github_installation_unverified");
+
+            using var request = Request(HttpMethod.Post, $"/app/installations/{route.InstallationId}/access_tokens", jwt);
+            request.Content = new StringContent(JsonSerializer.Serialize(new { repository_ids = new[] { route.RepositoryId }, permissions }),
+                Encoding.UTF8, "application/json");
             using var response = await http.SendAsync(request, ct);
             if (!response.IsSuccessStatusCode)
             {
                 logger.LogWarning("SecretProxy GitHub App {Key}: minting a token returned {Status}",
-                    binding.Key, (int)response.StatusCode);
+                    GitHubRoutes.Grant, (int)response.StatusCode);
                 return (null, default, "github_app_rejected");
             }
 
-            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct),
+                new JsonDocumentOptions { AllowDuplicateProperties = false });
+            if (!PermissionsMatch(document.RootElement, permissions))
+                return (null, default, "github_permissions_unverified");
             if (!document.RootElement.TryGetProperty("repositories", out var repos) ||
                  repos.ValueKind != JsonValueKind.Array || repos.GetArrayLength() != 1 ||
                  !repos[0].TryGetProperty("id", out var id) || !id.TryGetInt64(out var returnedId) || returnedId != route.RepositoryId ||
@@ -87,7 +138,7 @@ internal sealed class GitHubAppTokens(
                 && document.RootElement.TryGetProperty("expires_at", out var expires)
                 && expires.TryGetDateTimeOffset(out var expiresAt))
             {
-                logger.LogInformation("SecretProxy GitHub App {Key}: minted an installation token", binding.Key);
+                logger.LogInformation("SecretProxy GitHub App {Key}: minted an installation token", GitHubRoutes.Grant);
                 return (value, expiresAt, null);
             }
             return (null, default, "github_app_response_invalid");
@@ -96,7 +147,7 @@ internal sealed class GitHubAppTokens(
                                    || (ex is OperationCanceledException && !ct.IsCancellationRequested))
         {
             logger.LogWarning("SecretProxy GitHub App {Key}: minting a token failed ({Error})",
-                binding.Key, ex.GetBaseException().GetType().Name);
+                GitHubRoutes.Grant, ex.GetBaseException().GetType().Name);
             return (null, default, "github_app_unreachable");
         }
     }
@@ -113,13 +164,13 @@ internal sealed class GitHubAppTokens(
 
     /// <summary>
     /// An RS256 App JWT: issued 60 s ago for clock skew, valid 9 minutes. Null when the stored key is
-    /// not a usable RSA key. <c>.env</c> holds the PEM base64-encoded; a bare PEM is accepted too.
+    /// not a usable RSA key. The integration store holds the PEM base64-encoded; a bare PEM is accepted too.
     /// </summary>
-    private string? CreateJwt(SecretProxyBinding binding)
+    private string? CreateJwt(long appId, string key)
     {
         try
         {
-            var stored = binding.Value!.Trim();
+            var stored = key.Trim();
             var pem = stored.Contains("-----BEGIN", StringComparison.Ordinal)
                 ? stored
                 : Encoding.UTF8.GetString(Convert.FromBase64String(stored));
@@ -130,7 +181,7 @@ internal sealed class GitHubAppTokens(
             var now = _time.GetUtcNow().ToUnixTimeSeconds();
             var header = Base64Url("""{"alg":"RS256","typ":"JWT"}"""u8);
             var payload = Base64Url(JsonSerializer.SerializeToUtf8Bytes(
-                new Dictionary<string, object> { ["iat"] = now - 60, ["exp"] = now + 540, ["iss"] = binding.AppId!.Trim() }));
+                new Dictionary<string, object> { ["iat"] = now - 60, ["exp"] = now + 540, ["iss"] = appId.ToString(System.Globalization.CultureInfo.InvariantCulture) }));
             var signature = rsa.SignData(
                 Encoding.ASCII.GetBytes(header + "." + payload), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             return header + "." + payload + "." + Base64Url(signature);

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.RegularExpressions;
 
 namespace Fleet.Shared;
@@ -5,6 +6,13 @@ namespace Fleet.Shared;
 /// <summary>Part of the private proxy snapshot. Never sent to an agent or logged.</summary>
 public sealed record GitHubRoutes(IReadOnlyDictionary<long, string> Keys, IReadOnlyList<GitHubRoute> Repositories)
 {
+    // The app manifest and the proxy share the same ceiling. GitHub also grants metadata read.
+    public static readonly FrozenDictionary<string, string> RepositoryPermissions = new Dictionary<string, string>
+    {
+        ["contents"] = "write", ["issues"] = "write", ["pull_requests"] = "write",
+        ["checks"] = "read", ["statuses"] = "read", ["actions"] = "read",
+    }.ToFrozenDictionary(StringComparer.Ordinal);
+
     public const string Grant = "PHLEET_GITHUB_ROUTING";
     public const string Hosts = "api.github.com,github.com,uploads.github.com";
     public static bool IsRepository(string? name) => name is not null &&

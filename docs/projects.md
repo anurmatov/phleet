@@ -35,7 +35,9 @@ The first-run wizard and **Settings → Integrations** use the same GitHub.com s
 3. **Install on GitHub** and choose the repositories the app should see. Some organizations require administrator approval. Return to Phleet and select **Sync**. Registration alone does not give the app repository access.
 4. Choose **Import from GitHub**. Select a project and check its members. The lead belongs to `fleet` by default. Choose **No project** to register a repository without granting access.
 
-The generated private app requests write access to contents, issues and pull requests and read access to checks, statuses and Actions. It does not request repository administration access. A lead already authorized to create repositories can do so with its GitHub tools. Otherwise it can send a request with a link to GitHub’s new repository form. Check visibility and ownership there before creating it.
+Phleet requests write access to repository contents, issues and pull requests, plus read access to checks, commit statuses and Actions. When you reuse an app, Phleet limits agent tokens to those permissions and read access to repository metadata. It respects narrower installation permissions. For example, an app with read-only access to contents cannot give an agent permission to push. Organization and repository administration permissions are excluded.
+
+To create a repository, the lead can send an owner request with a link to GitHub’s new repository form. Check visibility and ownership before creating it.
 
 ### Local and remote dashboards
 
@@ -63,7 +65,7 @@ A lost installation or removed grant leaves the local record intact. An unsucces
 
 1. Import a verified repository from GitHub. A manually registered name alone cannot grant access.
 2. Open **Projects**, choose an active project, then link the repository under **Repositories** and assign the agent under **Agents**. Check the other members first. Every enabled member gets access to the active repositories in this project.
-3. Try `gh issue list -R example/shop`. Phleet selects the repository’s app and installation. The GitHub App determines the operations available there.
+3. Try `gh issue list -R example/shop`. Phleet selects the repository’s app and installation. The installation’s grants and the [limits above](#connect-github) determine which operations are available.
 
 Every provisioned agent receives a [GitHub placeholder](secret-placeholders.md#github-project-routing). A placeholder alone grants no access. Assignments, links and connection changes take effect without restarting agents. Reprovision separately for updated instructions. Manual memory grants and wildcard memory access never count as membership.
 

@@ -110,8 +110,9 @@ Every provisioned agent receives one placeholder as both `GH_TOKEN` and `GITHUB_
 The agent never receives the App key or installation token. During upgrades, update
 `fleet-secrets` before reprovisioning. Older proxies reject the new private routing data.
 
-The orchestrator publishes the active agent → project → repository relationships and relevant App keys
-to the private proxy state on changes. It also refreshes the file every 10 seconds. On each request
+The orchestrator reads enabled agent grants, project memberships and active repository links in
+one database query. This keeps concurrent changes from combining an old membership with a new link.
+The orchestrator publishes the resulting access list and relevant App keys on changes. It also refreshes the file every 10 seconds. On each request
 the proxy checks the source address, placeholder and current repository membership locally. It reuses
 the parsed state while the bytes match. No request to the orchestrator is needed. Missing, invalid or
 stale state stops access (120 seconds by default).
@@ -120,8 +121,12 @@ stale state stops access (120 seconds by default).
   wrapper supplies the full repository from `-R owner/repo`, `GH_REPO` or the origin remote.
 - Missing, conflicting and unauthorized targets return 403 `github_repository_denied`. Account-wide
   commands without a repository are unavailable in this mode. There is no fallback installation.
-- After authorization, the proxy requests a [single-repository installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
-  and verifies the returned repository ID and full name. Cached tokens stay inside the proxy. Changing
+- On a cache miss or renewal, the proxy checks the installation’s current permissions with GitHub.
+  It requests only [supported repository permissions](projects.md#connect-github) within those grants.
+  It never requests organization permissions or retries with unrestricted permissions.
+- The proxy requests a [single-repository installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
+  and verifies the returned repository ID, full name and permissions before forwarding or caching.
+  Missing, empty or broader permissions cause a refusal. Cached tokens stay inside the proxy. Changing
   the app, key, installation or repository identity prevents reuse of the previous token.
   GitHub enforces the token scope, including for GraphQL, whose request body the proxy does not parse.
 

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Fleet.Orchestrator.Application;
 using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Data;
+using Fleet.Shared;
 using Microsoft.EntityFrameworkCore;
 
 namespace Fleet.Orchestrator.Services;
@@ -55,8 +56,7 @@ public sealed class IntegrationRequests(IConfiguration configuration, TimeProvid
                 url = "https://phleet.org", @public = false,
                 redirect_url = origin + "/github-return.html",
                 hook_attributes = new { active = false },
-                default_permissions = new { contents = "write", issues = "write", pull_requests = "write",
-                    checks = "read", statuses = "read", actions = "read" },
+                default_permissions = GitHubRoutes.RepositoryPermissions,
             },
         };
     }

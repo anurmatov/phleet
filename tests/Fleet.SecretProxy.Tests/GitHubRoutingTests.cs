@@ -28,15 +28,36 @@ public sealed class GitHubRoutingTests
         };
     }
 
+    private static bool IsInstallation(UpstreamCall call) => call.Method == HttpMethod.Get &&
+        call.Uri.AbsolutePath.StartsWith("/app/installations/", StringComparison.Ordinal);
+
+    private static HttpResponseMessage Installation(UpstreamCall call)
+    {
+        var id = long.Parse(call.Uri.AbsolutePath.Split('/')[3]);
+        return new(HttpStatusCode.OK) { Content = JsonContent.Create(new
+        {
+            id, app_id = id == 11 ? 1 : 2,
+            permissions = new { metadata = "read", contents = "read", issues = "write", checks = "write",
+                members = "read", administration = "write", organization_projects = "write" },
+        }) };
+    }
+
     private static HttpResponseMessage Answer(UpstreamCall call, ProxyHarness proxy)
     {
+        if (IsInstallation(call)) return Installation(call);
         if (!call.Uri.AbsolutePath.EndsWith("/access_tokens")) return new HttpResponseMessage(HttpStatusCode.OK);
-        var ids = JsonSerializer.Deserialize<JsonElement>(call.BodyText).GetProperty("repository_ids");
+        var request = JsonSerializer.Deserialize<JsonElement>(call.BodyText);
+        var expected = JsonSerializer.SerializeToElement(new
+        {
+            metadata = "read", contents = "read", issues = "write", checks = "read",
+        });
+        Assert.True(JsonElement.DeepEquals(expected, request.GetProperty("permissions")));
+        var ids = request.GetProperty("repository_ids");
         var id = Assert.Single(ids.EnumerateArray()).GetInt64();
         var name = id switch { 101 => "example/shop", 102 => "example/web", _ => "example/other" };
         return new(HttpStatusCode.Created) { Content = JsonContent.Create(new
         {
-            token = "synthetic-" + id, expires_at = proxy.Time.GetUtcNow().AddHours(1),
+            permissions = expected, token = "synthetic-" + id, expires_at = proxy.Time.GetUtcNow().AddHours(1),
             repositories = new[] { new { id, full_name = name } },
         }) };
     }
@@ -55,7 +76,8 @@ public sealed class GitHubRoutingTests
         using var c = await client.SendAsync(Get("https://github.com/example/shop.git/info/refs", "Basic " + basic));
         using var d = await client.SendAsync(Get("https://uploads.github.com/repos/example/other/releases/1/assets", auth));
         Assert.All(new[] { a, b, c, d }, r => Assert.Equal(HttpStatusCode.OK, r.StatusCode));
-        var calls = proxy.Upstream.Calls.ToArray();
+        Assert.Equal(3, proxy.Upstream.Calls.Count(IsInstallation));
+        var calls = proxy.Upstream.Calls.Where(c => !IsInstallation(c)).ToArray();
         Assert.Equal(7, calls.Length);
         Assert.Equal("/app/installations/11/access_tokens", calls[0].Uri.AbsolutePath);
         Assert.Equal("Bearer synthetic-101", calls[1].Header("Authorization"));
@@ -101,11 +123,11 @@ public sealed class GitHubRoutingTests
         proxy.WriteState(original with { GitHub = original.GitHub! with { Repositories = [First with { AppId = 2, InstallationId = 22 }] } });
         using var after = await Request();
         Assert.Equal(HttpStatusCode.OK, after.StatusCode);
-        Assert.Equal("/app/installations/22/access_tokens", proxy.Upstream.Calls.ToArray()[2].Uri.AbsolutePath);
+        Assert.Equal("/app/installations/22/access_tokens", proxy.Upstream.Calls.ToArray()[4].Uri.AbsolutePath);
         proxy.WriteState(original with { GitHub = original.GitHub! with { Repositories = [] } });
         using var denied = await Request();
         Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
-        Assert.Equal(4, proxy.Upstream.Calls.Count);
+        Assert.Equal(6, proxy.Upstream.Calls.Count);
     }
 
     [Theory]
@@ -116,14 +138,77 @@ public sealed class GitHubRoutingTests
     {
         await using var proxy = await StartAsync(writeState: false);
         proxy.WriteState(State(proxy, First));
-        proxy.Upstream.Respond = _ => new(HttpStatusCode.Created) { Content = JsonContent.Create(new
+        proxy.Upstream.Respond = call => IsInstallation(call) ? Installation(call) : new(HttpStatusCode.Created) { Content = JsonContent.Create(new
         {
-            token = "synthetic-broad", expires_at = proxy.Time.GetUtcNow().AddHours(1),
+            permissions = new { contents = "read" }, token = "synthetic-broad", expires_at = proxy.Time.GetUtcNow().AddHours(1),
             repositories = name is null ? null : new[] { new { id, full_name = name } },
         }) };
         using var client = proxy.CreateClient();
         using var response = await client.SendAsync(Get("https://api.github.com/repos/example/shop", "Bearer " + proxy.PlaceholderA));
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
-        Assert.EndsWith("/access_tokens", Assert.Single(proxy.Upstream.Calls).Uri.AbsolutePath);
+        Assert.EndsWith("/access_tokens", Assert.Single(proxy.Upstream.Calls, c => !IsInstallation(c)).Uri.AbsolutePath);
+    }
+
+    [Theory]
+    [InlineData("members", "read")]
+    [InlineData("organization_projects", "write")]
+    [InlineData("administration", "write")]
+    [InlineData("contents", "write")]
+    [InlineData("checks", "write")]
+    [InlineData("contents", "admin")]
+    [InlineData(null, null)]
+    public async Task GraphQlNeverReceivesOrCachesAnOverprivilegedOrUnverifiedToken(string? permission, string? level)
+    {
+        await using var proxy = await StartAsync(writeState: false);
+        proxy.WriteState(State(proxy, First));
+        proxy.Upstream.Respond = call => IsInstallation(call) ? Installation(call) :
+            new(HttpStatusCode.Created) { Content = JsonContent.Create(new
+            {
+                token = "synthetic-unverified", expires_at = proxy.Time.GetUtcNow().AddHours(1),
+                repositories = new[] { new { id = 101, full_name = First.FullName } },
+                permissions = permission is null ? null : new Dictionary<string, string?>
+                {
+                    ["metadata"] = "read", [permission] = level,
+                },
+            }) };
+        using var client = proxy.CreateClient();
+        async Task<HttpResponseMessage> Request()
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.github.com/graphql")
+            {
+                Content = JsonContent.Create(new { query = "{ viewer { login } }" }),
+            };
+            request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + proxy.PlaceholderA + ".example/shop");
+            return await client.SendAsync(request);
+        }
+        using var refused = await Request();
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+        Assert.Equal(2, proxy.Upstream.Calls.Count);
+        Assert.All(proxy.Upstream.Calls, c => Assert.StartsWith("/app/installations/", c.Uri.AbsolutePath));
+
+        // Once the failure backoff expires, a new, reduced token must be minted before forwarding.
+        proxy.Time.Advance(TimeSpan.FromSeconds(16));
+        proxy.Upstream.Respond = call => Answer(call, proxy);
+        using var accepted = await Request();
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        var target = Assert.Single(proxy.Upstream.Calls, c => c.Uri.AbsolutePath == "/graphql");
+        Assert.Equal("Bearer synthetic-101", target.Header("Authorization"));
+        Assert.DoesNotContain("synthetic-unverified", proxy.Logs.All);
+    }
+
+    [Fact]
+    public async Task OrganizationPermissionsAloneNeverTriggerTokenMinting()
+    {
+        await using var proxy = await StartAsync(writeState: false);
+        proxy.WriteState(State(proxy, First));
+        proxy.Upstream.Respond = _ => new(HttpStatusCode.OK) { Content = JsonContent.Create(new
+        {
+            id = 11, app_id = 1, permissions = new { members = "read" },
+        }) };
+        using var client = proxy.CreateClient();
+        using var response = await client.SendAsync(Get("https://api.github.com/graphql",
+            "Bearer " + proxy.PlaceholderA + ".example/shop"));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.True(IsInstallation(Assert.Single(proxy.Upstream.Calls)));
     }
 }

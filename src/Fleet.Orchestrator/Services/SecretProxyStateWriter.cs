@@ -168,39 +168,45 @@ public sealed class SecretProxyStateWriter(
             .ToListAsync(ct);
 
         held.RemoveAll(g => SecretGrantPlanner.GitHubCredential(g.EnvKeyName));
-        var routed = await db.Agents.AsNoTracking()
-            .Where(a => a.IsEnabled && a.GitHubGrantHash != null)
-            .Select(a => new HeldGrant(a.Id, a.Name, GitHubRoutes.Grant, a.GitHubGrantHash!))
-            .ToListAsync(ct);
-        GitHubRoutes? routes = null;
-        if (routed.Count != 0)
-        {
+        var routes = await AddGitHubGrantsAsync(db, held, EnvFile.PathFrom(config), ct);
+        if (routes is not null)
             bindings.Add(SecretGrantPlanner.GitHubBinding());
-            held.AddRange(routed);
-            routes = await BuildRoutesAsync(db, EnvFile.PathFrom(config), ct);
-        }
         Replace(path, Build(bindings, held, env, settings, logger) with { GitHub = routes }, "current");
         return null;
     }
 
-    // Project membership is the authority here. Manual memory ACLs (including *) do not grant GitHub.
-    private static async Task<GitHubRoutes> BuildRoutesAsync(OrchestratorDbContext db,
-        string path, CancellationToken ct)
+    // One SELECT gives grants, memberships and links the same database snapshot. The writer gate
+    // alone cannot prevent concurrent commits. Keep agents with no links so their placeholders
+    // work as soon as a project is assigned. Memory ACLs never authorize GitHub.
+    private static async Task<GitHubRoutes?> AddGitHubGrantsAsync(OrchestratorDbContext db,
+        List<HeldGrant> held, string path, CancellationToken ct)
     {
-        var assignments = await db.AgentProjects
-            .Where(a => a.Agent.IsEnabled && a.Agent.GitHubGrantHash != null)
-            .Select(a => new { a.ProjectName, a.Agent.Name }).ToArrayAsync(ct);
-        var members = assignments.ToLookup(a => a.ProjectName, a => a.Name, StringComparer.OrdinalIgnoreCase);
-        var links = await db.ProjectRepositories
-            .Where(l => l.Project.IsActive && l.Repository.IsActive && l.Repository.GitHubAppId != null &&
-                l.Repository.GitHubRepositoryId != null && l.Repository.GitHubInstallationId != null)
-            .Select(l => new { Project = l.Project.Name, l.Repository.FullName, App = l.Repository.GitHubAppId!.Value,
-                Installation = l.Repository.GitHubInstallationId!.Value, Repo = l.Repository.GitHubRepositoryId!.Value })
+        var links = from link in db.ProjectRepositories
+                    where link.Project.IsActive && link.Repository.IsActive && link.Repository.GitHubAppId != null
+                        && link.Repository.GitHubRepositoryId != null && link.Repository.GitHubInstallationId != null
+                    select new { Project = link.Project.Name, link.Repository.FullName, link.Repository.GitHubAppId,
+                        link.Repository.GitHubInstallationId, link.Repository.GitHubRepositoryId };
+
+        var rows = await (from agent in db.Agents
+                          where agent.IsEnabled && agent.GitHubGrantHash != null
+                          from membership in agent.Projects.DefaultIfEmpty()
+                          join link in links on membership.ProjectName.ToLower() equals link.Project.ToLower() into matches
+                          from link in matches.DefaultIfEmpty()
+                          select new { agent.Id, agent.Name, agent.GitHubGrantHash, membership.ProjectName,
+                              link.Project, link.FullName, link.GitHubAppId, link.GitHubInstallationId, link.GitHubRepositoryId })
             .ToListAsync(ct);
-        var routes = links.GroupBy(l => new { l.FullName, l.App, l.Installation, l.Repo })
-            .Select(g => new GitHubRoute(g.Key.FullName, g.Key.Repo, g.Key.Installation, g.Key.App,
-                g.SelectMany(l => members[l.Project]).Distinct().Order(StringComparer.Ordinal).ToArray()))
-            .Where(r => r.Agents.Count > 0).OrderBy(r => r.FullName, StringComparer.Ordinal).ToArray();
+        if (rows.Count == 0) return null;
+
+        held.AddRange(rows.DistinctBy(r => r.Id)
+            .Select(r => new HeldGrant(r.Id, r.Name, GitHubRoutes.Grant, r.GitHubGrantHash!)));
+        // A database collation can match more than the project's case-insensitive name.
+        var routes = rows.Where(r => r.GitHubRepositoryId.HasValue &&
+                string.Equals(r.ProjectName, r.Project, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(r => new { r.FullName, r.GitHubAppId, r.GitHubInstallationId, r.GitHubRepositoryId })
+            .Select(g => new GitHubRoute(g.Key.FullName, g.Key.GitHubRepositoryId!.Value,
+                g.Key.GitHubInstallationId!.Value, g.Key.GitHubAppId!.Value,
+                g.Select(r => r.Name).Distinct().Order(StringComparer.Ordinal).ToArray()))
+            .OrderBy(r => r.FullName, StringComparer.Ordinal).ToArray();
         var keys = GitHubConnections.RoutedKeys(path, routes.Select(r => r.AppId).ToHashSet());
         return new(keys, routes.Where(r => keys.ContainsKey(r.AppId)).ToArray());
     }

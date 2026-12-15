@@ -87,6 +87,13 @@ public sealed class AddProjectRepositoriesMigrationTests : IAsyncLifetime
         Assert.Equal("agent1", await ScalarAsync<string>("SELECT Name FROM agents"));
     }
 
+    [Fact]
+    public async Task UnassignThenLinkDuringRefreshNeverPublishesAccessOnMySql()
+    {
+        await MigrateAsync("20261215133235_AddAgentGitHubRouting");
+        await Services.GitHubSnapshotTests.VerifyRefreshAsync(_connectionString);
+    }
+
     private OrchestratorDbContext NewContext() =>
         new(new DbContextOptionsBuilder<OrchestratorDbContext>()
             .UseMySql(_connectionString, new MySqlServerVersion(new Version(8, 0, 0)))

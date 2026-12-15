@@ -813,6 +813,10 @@ namespace Fleet.Orchestrator.Migrations
                     b.Property<int>("CurrentVersion")
                         .HasColumnType("int");
 
+                    b.Property<string>("Description")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("tinyint(1)");
 
@@ -871,6 +875,21 @@ namespace Fleet.Orchestrator.Migrations
                     b.ToTable("project_context_versions", (string)null);
                 });
 
+            modelBuilder.Entity("Fleet.Orchestrator.Data.ProjectRepository", b =>
+                {
+                    b.Property<int>("ProjectId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("RepositoryId")
+                        .HasColumnType("int");
+
+                    b.HasKey("ProjectId", "RepositoryId");
+
+                    b.HasIndex("RepositoryId");
+
+                    b.ToTable("project_repositories", (string)null);
+                });
+
             modelBuilder.Entity("Fleet.Orchestrator.Data.PushDevice", b =>
                 {
                     b.Property<int>("Id")
@@ -924,6 +943,15 @@ namespace Fleet.Orchestrator.Migrations
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("varchar(200)");
+
+                    b.Property<long?>("GitHubAppId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("GitHubInstallationId")
+                        .HasColumnType("bigint");
+
+                    b.Property<long?>("GitHubRepositoryId")
+                        .HasColumnType("bigint");
 
                     b.Property<bool>("IsActive")
                         .ValueGeneratedOnAdd()
@@ -1317,6 +1345,25 @@ namespace Fleet.Orchestrator.Migrations
                         .IsRequired();
 
                     b.Navigation("ProjectContext");
+                });
+
+            modelBuilder.Entity("Fleet.Orchestrator.Data.ProjectRepository", b =>
+                {
+                    b.HasOne("Fleet.Orchestrator.Data.ProjectContext", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Fleet.Orchestrator.Data.Repository", "Repository")
+                        .WithMany()
+                        .HasForeignKey("RepositoryId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Project");
+
+                    b.Navigation("Repository");
                 });
 
             modelBuilder.Entity("Fleet.Orchestrator.Data.WorkflowDefinitionVersion", b =>

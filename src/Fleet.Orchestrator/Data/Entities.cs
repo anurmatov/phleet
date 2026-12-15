@@ -335,8 +335,10 @@ public class SecretBinding
 
 // ─── Project Contexts ─────────────────────────────────────────────────────────
 
+// A project retains its original context identity, history and name-based agent assignments.
 public class ProjectContext
 {
+    public string? Description { get; set; }
     public int Id { get; set; }
     public required string Name { get; set; }
     public int CurrentVersion { get; set; } = 1;
@@ -362,9 +364,29 @@ public class ProjectContextVersion
 
 // ─── Repositories ─────────────────────────────────────────────────────────────
 
-/// <summary>A managed GitHub repository used as a picker source in workflow start forms.</summary>
+/// <summary>Projects and locally registered repositories have a many-to-many relationship.</summary>
+public class ProjectRepository
+{
+    public int ProjectId { get; set; }
+    public int RepositoryId { get; set; }
+    public ProjectContext Project { get; set; } = null!;
+    public Repository Repository { get; set; } = null!;
+}
+
 public class Repository
 {
+    // A repository selection is metadata. It grants no agent a credential.
+    public long? GitHubAppId { get; set; }
+    public long? GitHubInstallationId { get; set; }
+    public long? GitHubRepositoryId { get; set; }
+
+    public void ChangeFullName(string fullName)
+    {
+        if (!FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase))
+            GitHubAppId = GitHubInstallationId = GitHubRepositoryId = null;
+        FullName = fullName;
+    }
+
     public int Id { get; set; }
 
     /// <summary>Short name used as a key (e.g. "fleet").</summary>

@@ -98,6 +98,7 @@ public sealed record AgentConfigPatch
 
     public IReadOnlyList<string>? Tools { get; init; }
     public IReadOnlyList<string>? Projects { get; init; }
+    internal (string Project, bool Add)? Membership { get; init; }
     public IReadOnlyList<McpEndpointSpec>? McpEndpoints { get; init; }
     public IReadOnlyList<string>? Networks { get; init; }
     /// <summary>Operator only when it attaches a bound secret; see <see cref="AgentConfigWriter.AddEnvRefAsync"/>.</summary>
@@ -463,6 +464,21 @@ public sealed class AgentConfigWriter(
             changes.Add($"- tools replaced ({names.Count} tools)");
         }
 
+        if (patch.Membership is { } membership)
+        {
+            var match = agent.Projects.FirstOrDefault(p => p.ProjectName.Equals(membership.Project, StringComparison.OrdinalIgnoreCase));
+            if (membership.Add && match is null)
+            {
+                agent.Projects.Add(new AgentProject { AgentId = agent.Id, ProjectName = membership.Project });
+                changes.Add($"- joined project {membership.Project}");
+            }
+            else if (!membership.Add && match is not null)
+            {
+                agent.Projects.Remove(match);
+                db.AgentProjects.Remove(match);
+                changes.Add($"- left project {membership.Project}");
+            }
+        }
         if (patch.Projects is not null)
         {
             var names = Clean(patch.Projects);
@@ -626,7 +642,7 @@ public sealed class AgentConfigWriter(
 
         // Project assignment IS the memory-ACL grant. Sync after the save so the hook sees the
         // committed assignment list, and only when the caller actually touched projects.
-        if (patch.Projects is not null)
+        if (patch.Projects is not null || patch.Membership is not null)
             await AgentProjectAccessSync.SyncAndBroadcastAsync(
                 db, aclNotifier, agent.Name, agent.Projects.Select(p => p.ProjectName), ct);
 

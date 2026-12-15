@@ -65,7 +65,7 @@ public sealed class RepositoryTools(IServiceScopeFactory scopeFactory)
             case "update":
                 var repo = await db.Repositories.FirstOrDefaultAsync(r => r.Name == name);
                 if (repo is null) return $"Repository '{name}' not found.";
-                if (!string.IsNullOrWhiteSpace(full_name)) repo.FullName = full_name.Trim();
+                if (!string.IsNullOrWhiteSpace(full_name)) repo.ChangeFullName(full_name.Trim());
                 repo.UpdatedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync();
                 return $"Updated repository '{name}' → {repo.FullName}.";

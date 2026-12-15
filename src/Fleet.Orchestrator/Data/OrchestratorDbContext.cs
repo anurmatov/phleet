@@ -31,6 +31,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
     public DbSet<ProjectContextVersion> ProjectContextVersions => Set<ProjectContextVersion>();
 
     // Repositories
+    public DbSet<ProjectRepository> ProjectRepositories => Set<ProjectRepository>();
     public DbSet<Repository> Repositories => Set<Repository>();
 
     // Universal Workflow Engine
@@ -298,6 +299,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         modelBuilder.Entity<ProjectContext>(e =>
         {
             e.ToTable("project_contexts");
+            e.Property(p => p.Description).HasMaxLength(500);
             e.HasKey(x => x.Id);
             e.Property(x => x.Name).HasMaxLength(100).IsRequired();
             e.HasIndex(x => x.Name).IsUnique();
@@ -316,6 +318,14 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
              .WithMany(p => p.Versions)
              .HasForeignKey(x => x.ProjectContextId)
              .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProjectRepository>(e =>
+        {
+            e.ToTable("project_repositories");
+            e.HasKey(r => new { r.ProjectId, r.RepositoryId });
+            e.HasOne(r => r.Project).WithMany().HasForeignKey(r => r.ProjectId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(r => r.Repository).WithMany().HasForeignKey(r => r.RepositoryId).OnDelete(DeleteBehavior.Cascade);
         });
 
         // Repositories table

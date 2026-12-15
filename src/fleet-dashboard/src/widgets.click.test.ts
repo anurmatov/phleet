@@ -100,6 +100,13 @@ test('the Widgets page pins, moves, refreshes and deletes only after confirmatio
     ['PATCH', '/api/widgets/build', { dashboardOrder: 1 }],
   ])
 
+  page.render({ agentNames: ['agent1'] }); page.flush(); await settle() // the re-reads the writes asked for
+  const gets = calls.filter(c => c.method === 'GET').length
+  button(page.render({ agentNames: ['agent1'] }), 'Reload widgets')!.props.onClick!()
+  page.render({ agentNames: ['agent1'] }); page.flush(); await settle()
+  assert.equal(calls.filter(c => c.method === 'GET').length, gets + 1, 'Reload re-reads the list')
+  assert.equal(calls.filter(c => c.url.endsWith('/refresh')).length, 0, 'and starts no refresh')
+
   tree = page.render({ agentNames: ['agent1'] })
   elements(tree).find(e => e.props.card?.id === 'build' && e.props.onRefresh)!.props.onRefresh!(); await settle()
   tree = page.render({ agentNames: ['agent1'] })
@@ -163,6 +170,13 @@ test('the pinned strip shows nothing until a card is pinned, then the pinned one
   const tree = some.render({})
   assert.deepEqual(elements(tree).filter(e => e.props.card).map(e => e.props.card!.id), ['a', 'b'])
   assert.ok(elements(tree).some(e => e.type === 'a' && (e.props as { href?: string }).href === '#widgets'))
+
+  // Reload re-reads the list and starts nothing.
+  widgets = [card('a', { pinnedOnDashboard: true, payload: { value: '9' } })]
+  button(tree, 'Reload widgets')!.props.onClick!()
+  some.render({}); some.flush(); await settle()
+  const reloaded = some.render({})
+  assert.deepEqual(elements(reloaded).filter(e => e.props.card).map(e => e.props.card!.payload.value), ['9'])
 })
 
 test('an answer that is not a widget list leaves the strip away instead of breaking the page', async () => {

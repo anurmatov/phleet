@@ -83,6 +83,10 @@ export default function WidgetsView({ agentNames }: { agentNames: readonly strin
           Widgets
           {cards && <span className="section-count">{cards.length}</span>}
         </h1>
+        {/* Re-reads the cards, e.g. after a refresh was accepted: starts no workflow. */}
+        <button className="icon-btn" onClick={reload} title="Reload widgets" aria-label="Reload widgets">
+          <Icon name="refresh" />
+        </button>
         <button className="btn btn-primary" onClick={() => open(emptyWidgetForm(), true)}>
           <Icon name="plus" size={16} />New widget
         </button>

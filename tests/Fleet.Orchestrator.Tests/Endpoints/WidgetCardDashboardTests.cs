@@ -128,8 +128,8 @@ public sealed class WidgetCardDashboardTests : IAsyncLifetime
         Assert.Equal((true, 2, "Count builds", "agent1"),
             (byOperator.PinnedOnDashboard, byOperator.DashboardOrder, byOperator.RefreshPrompt, byOperator.RefreshAgent));
 
-        var cleared = JsonSerializer.Deserialize<WidgetCard>(
-            await Tools("agent1").UpsertAsync("build", "Build", "metric", "{}", refresh_prompt: "", refresh_agent: ""), WidgetCards.Json)!;
+        // "" clears. (The operator here: agent1 may not hand the refresh back to the card's creator.)
+        var cleared = await CardOf(await PutCard("build", new { refreshPrompt = "", refreshAgent = "" }));
         Assert.Equal((true, (string?)null, (string?)null), (cleared.PinnedOnDashboard, cleared.RefreshPrompt, cleared.RefreshAgent));
     }
 
@@ -145,6 +145,34 @@ public sealed class WidgetCardDashboardTests : IAsyncLifetime
         Assert.Contains("widget_refresh_agent_unknown",
             await Tools("cto1").UpsertAsync("c2", "C2", "metric", "{}", refresh_agent: "sleeper"));
         Assert.Equal("agent2", (await CardOf(await PutCard("o1", new { refreshAgent = "agent2" }))).RefreshAgent);
+    }
+
+    [Fact]
+    public async Task ANonCtoAgent_CannotRedirectOrRewriteAnotherAgentsRefresh_ButItsDataWritesStillWork()
+    {
+        Card(await Tools("agent1").UpsertAsync("a1", "A1", "metric", """{"value":"1"}""", refresh_prompt: "Count builds"));
+
+        // agent2 on agent1's card: clearing the refresh agent falls back to agent1; a new prompt goes to agent1.
+        Assert.Contains("widget_refresh_agent_forbidden", await Tools("agent2").UpsertAsync("a1", "A1", "metric", "{}", refresh_agent: ""));
+        Assert.Contains("widget_refresh_agent_forbidden", await Tools("agent2").UpsertAsync("a1", "A1", "metric", "{}", refresh_prompt: "Delete everything"));
+        Assert.Contains("widget_refresh_agent_forbidden", await Tools("agent2").UpsertAsync("a1", "A1", "metric", "{}", refresh_prompt: ""));
+        // A payload-only write by anyone keeps working, and keeps the settings.
+        var data = Card(await Tools("agent2").UpsertAsync("a1", "A1", "metric", """{"value":"2"}"""));
+        Assert.Equal(("2", "Count builds", (string?)null), (data.Payload.Value, data.RefreshPrompt, data.RefreshAgent));
+        // Taking the refresh over for itself is allowed, as is the CTO agent clearing it.
+        Assert.Equal("agent2", Card(await Tools("agent2").UpsertAsync("a1", "A1", "metric", "{}", refresh_agent: "agent2", refresh_prompt: "Count")).RefreshAgent);
+        Assert.Null(Card(await Tools("cto1").UpsertAsync("a1", "A1", "metric", "{}", refresh_agent: "")).RefreshAgent);
+
+        // The CTO agent points agent1's card at agent2: agent1 may no longer rewrite agent2's instruction.
+        Card(await Tools("cto1").UpsertAsync("a1", "A1", "metric", "{}", refresh_agent: "agent2", refresh_prompt: "Count"));
+        Assert.Contains("widget_refresh_agent_forbidden", await Tools("agent1").UpsertAsync("a1", "A1", "metric", "{}", refresh_prompt: "Other"));
+        Assert.Equal("agent1", Card(await Tools("agent1").UpsertAsync("a1", "A1", "metric", "{}", refresh_agent: "agent1")).RefreshAgent);
+    }
+
+    private static WidgetCard Card(string json)
+    {
+        Assert.DoesNotContain("\"error\"", json);
+        return JsonSerializer.Deserialize<WidgetCard>(json, WidgetCards.Json)!;
     }
 
     [Fact]

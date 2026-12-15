@@ -147,8 +147,10 @@ Declarative cards (`metric`, `list` or `progress`) written over `PUT /api/widget
 #771 adds dashboard and refresh settings to each stored card: `pinnedOnDashboard`, `dashboardOrder`,
 `refreshPrompt` (at most 500 characters) and `refreshAgent` (an existing enabled agent; empty means the
 creator). A write that leaves them out keeps what the card has, so an agent's routine update never
-unpins a card; `""` clears the prompt or the agent. Only the operator and the CTO agent may name another
-agent as `refreshAgent` (403 otherwise).
+unpins a card; `""` clears the prompt or the agent. Only the operator and the CTO agent may change a
+card's refresh so that another agent ends up refreshing it: any other agent that sends `refreshAgent`
+or `refreshPrompt` must be the card's resulting refresh agent (the one it names, else the stored one,
+else the creator), or the write is refused (403). A write that sends neither is not checked.
 
 - `PATCH /api/widgets/{id}` changes only those settings; the payload and `updatedAt` stay.
 - `POST /api/widgets/{id}/refresh` starts a `FireAndForgetTaskWorkflow` (`fleet`, title

@@ -103,6 +103,7 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
             if (db is null) return new(503, "widget_storage_unavailable");
             if (await RefreshAgentFaultAsync(db, settings.RefreshAgent, ct) is { } agentFault) return agentFault;
             var row = await db.WidgetCards.FindAsync([id], ct);
+            if (!mayRefreshOthers && RefreshTargetFault(row, settings, creator) is { } targetFault) return targetFault;
             if (row is null)
             {
                 if (await db.WidgetCards.CountAsync(ct) >= Capacity) return new(409, "widget_capacity_reached");
@@ -208,6 +209,20 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
                 return new(403, "widget_refresh_agent_forbidden");
         }
         return null;
+    }
+
+    /// <summary>
+    /// A caller who is not the operator or the CTO agent may change refresh settings only when the
+    /// agent that would then refresh the card is itself: what the write leaves, not just what it names.
+    /// Clearing the refresh agent falls back to the creator, and a new prompt goes to whoever refreshes,
+    /// so both are checked against the merged result. A payload-only write (neither sent) is not.
+    /// </summary>
+    private static WidgetWriteResult? RefreshTargetFault(WidgetCardEntity? row, WidgetPatch settings, string caller)
+    {
+        if (settings.RefreshAgent is null && settings.RefreshPrompt is null) return null;
+        var agent = settings.RefreshAgent is { } named ? (named.Trim().Length == 0 ? null : named.Trim()) : row?.RefreshAgent;
+        var target = agent ?? row?.CreatedByAgent ?? caller;
+        return string.Equals(target, caller, StringComparison.Ordinal) ? null : new(403, "widget_refresh_agent_forbidden");
     }
 
     private static async Task<WidgetWriteResult?> RefreshAgentFaultAsync(

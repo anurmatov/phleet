@@ -59,7 +59,7 @@ export const StepFlowNode = memo(function StepFlowNode({ data }: NodeProps<Workf
     icon: 'noop' as const,
   }
   const title = d.step.name?.trim() || meta.label
-  const summary = getStepSummary(d.step)
+  const summary = d.previewSummary ?? getStepSummary(d.step)
   const execStatus = d.execution?.status
 
   const cls = [
@@ -196,7 +196,7 @@ export const GroupFrameNode = memo(function GroupFrameNode({ data }: NodeProps<W
   const d = data as GroupFrameNodeData
   const actions = useFlowActions()
   const meta = STEP_META[d.step.type] ?? { label: d.step.type, color: 'var(--purple)', icon: 'sequence' as const }
-  const summary = getStepSummary(d.step)
+  const summary = d.previewSummary ?? getStepSummary(d.step)
   const title = d.step.name?.trim() || meta.label
   const execStatus = d.execution?.status
 
@@ -279,24 +279,35 @@ export const GroupFrameNode = memo(function GroupFrameNode({ data }: NodeProps<W
 
 export const TerminalFlowNode = memo(function TerminalFlowNode({ data }: NodeProps<WorkflowFlowNode>) {
   const d = data as TerminalNodeData
+  const { onSelectStart } = useFlowActions()
   const execStatus = d.execution?.status
   const cls = [
     'wff-terminal',
     `wff-terminal-${d.terminalKind}`,
+    d.inspectable ? 'is-inspectable nodrag nopan' : '',
+    d.selected ? 'is-selected' : '',
     execStatus ? `is-exec-${execStatus}` : '',
   ]
     .filter(Boolean)
     .join(' ')
 
-  return (
-    <div className={cls}>
+  const contents = (
+    <>
       <AllHandles />
       <span className="wff-terminal-icon">
         <Icon name={d.terminalKind === 'start' ? 'play' : execStatus === 'failed' ? 'cancel' : 'check'} size={13} />
       </span>
       <span className="wff-terminal-label">{d.label}</span>
-    </div>
+    </>
   )
+  return d.inspectable ? (
+    <button type="button" className={cls} aria-pressed={d.selected} onClick={e => {
+      e.stopPropagation()
+      onSelectStart?.()
+    }}>
+      {contents}
+    </button>
+  ) : <div className={cls}>{contents}</div>
 })
 
 export const JoinFlowNode = memo(function JoinFlowNode({ data }: NodeProps<WorkflowFlowNode>) {

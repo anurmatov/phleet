@@ -4,10 +4,11 @@ import type { WorkflowDefinitionDetail, WorkflowSummary } from '../types.ts'
 import { apiGet, decodeUnicode } from '../utils'
 import Modal from './Modal.tsx'
 import Icon from './Icon.tsx'
-import { STEP_META, type AnyStep, type StepPath } from './WorkflowEditor/editorTypes.ts'
+import { STEP_META, type AnyStep } from './WorkflowEditor/editorTypes.ts'
 import { deserializeStep, getStepAtPath, getStepSummary } from './WorkflowEditor/treeUtils.ts'
 import { computeExecutionOverlay, definitionChangedSinceRun } from './WorkflowEditor/executionOverlay.ts'
 import WorkflowFlowCanvas from './WorkflowEditor/WorkflowFlowCanvas.tsx'
+import { inputText, previewRunStep, readWorkflowStart, runSelection, type RunSelection } from './WorkflowEditor/runInspection.ts'
 import { StepIcon } from './WorkflowEditor/StepIcons.tsx'
 
 type DetailTab = 'graph' | 'timeline'
@@ -27,6 +28,7 @@ export default function WorkflowHistoryPanel({ actions, onEditDefinition }: Work
   if (!actions.selectedWf) return null
   return (
     <WorkflowHistoryPanelOpen
+      key={`${actions.selectedWf.namespace}/${actions.selectedWf.workflowId}/${actions.selectedWf.runId}`}
       actions={actions}
       selectedWf={actions.selectedWf}
       onEditDefinition={onEditDefinition}
@@ -42,7 +44,7 @@ function WorkflowHistoryPanelOpen({
   const { history, historyLoading, historyError, expandedEvents, toggleEvent, closeDetail, refreshDetail } = actions
   const [loadedDef, setLoadedDef] = useState<{ workflowType: string; root: AnyStep; updatedAt?: string } | null>(null)
   const [preferredTab, setPreferredTab] = useState<DetailTab | null>(null)
-  const [selectedPath, setSelectedPath] = useState<StepPath>([])
+  const [selection, setSelection] = useState<RunSelection | null>(null)
 
   const wfType = selectedWf.workflowType
 
@@ -80,10 +82,13 @@ function WorkflowHistoryPanelOpen({
   const definitionChanged = Boolean(activeDef) && definitionChangedSinceRun(loadedDef?.updatedAt, selectedWf.startTime)
   const showGraph = Boolean(activeDef) && (preferredTab ?? (definitionChanged ? 'timeline' : 'graph')) === 'graph'
 
-  // Resolve which step is currently inspected in the Graph side drawer
-  const inspectedPath = selectedPath.length > 0 ? selectedPath : (overlay?.focusPath ?? [])
-  const inspectedStep = activeDef && inspectedPath.length > 0 ? getStepAtPath(activeDef, inspectedPath) : null
+  const start = useMemo(() => readWorkflowStart(history, selectedWf.startTime), [history, selectedWf.startTime])
+  const inspected = runSelection(selection, overlay?.focusPath)
+  const inspectStart = inspected === 'start'
+  const inspectedStep = activeDef && inspected !== 'start' ? getStepAtPath(activeDef, inspected) : null
   const inspectedExec = inspectedStep?._id ? overlay?.byNodeId.get(inspectedStep._id) : undefined
+  const preview = inspectedStep && (inspectedExec?.status ?? 'pending') === 'pending'
+    ? previewRunStep(inspectedStep, start.inputs) : inspectedStep
 
   // A completion event carries no agent; it is the one its activity was scheduled for.
   const agentByActivityType = new Map<string, string>()
@@ -97,7 +102,7 @@ function WorkflowHistoryPanelOpen({
       overlayClassName="wf-detail-overlay"
       className={`wf-detail-modal${showGraph ? ' wf-detail-modal--graph' : ''}`}
       onClose={() => {
-        setSelectedPath([])
+        setSelection(null)
         closeDetail()
       }}
     >
@@ -110,6 +115,7 @@ function WorkflowHistoryPanelOpen({
             </span>
             {selectedWf.phase && <span className="pill wf-detail-phase">{selectedWf.phase}</span>}
           </span>
+          {selectedWf.title && <span className="wf-detail-run-title">{selectedWf.title}</span>}
           <span className="wf-detail-id">{selectedWf.workflowId}</span>
         </span>
         <div className="wf-detail-header-actions">
@@ -156,7 +162,7 @@ function WorkflowHistoryPanelOpen({
           <button
             className="icon-btn wf-detail-close"
             onClick={() => {
-              setSelectedPath([])
+              setSelection(null)
               closeDetail()
             }}
             title="Close"
@@ -172,14 +178,18 @@ function WorkflowHistoryPanelOpen({
           <div className="wf-detail-graph-canvas">
             <WorkflowFlowCanvas
               root={activeDef}
-              selectedPath={inspectedPath}
-              onSelect={setSelectedPath}
+              selectedPath={inspected === 'start' ? [] : inspected}
+              onSelect={setSelection}
+              onSelectStart={() => setSelection('start')}
+              startSelected={inspectStart}
+              runInputs={start.inputs}
               readonly
               execution={overlay}
               workflowKey={`${selectedWf.namespace}/${selectedWf.workflowId}:${selectedWf.workflowType}`}
             />
           </div>
-          {inspectedStep && (
+          {inspectStart && <RunInfo run={selectedWf} start={start} loading={historyLoading} error={historyError} />}
+          {inspectedStep && preview && (
             <aside className="wf-detail-inspector" aria-label="Step inspection">
               <div className="wf-detail-insp-head">
                 <div className="wf-detail-insp-title">
@@ -199,7 +209,7 @@ function WorkflowHistoryPanelOpen({
                 <button
                   type="button"
                   className="icon-btn"
-                  onClick={() => setSelectedPath([])}
+                  onClick={() => setSelection(null)}
                   title="Close step inspector"
                   aria-label="Close step inspector"
                 >
@@ -225,21 +235,27 @@ function WorkflowHistoryPanelOpen({
                 {/* Step summary */}
                 <div className="wf-insp-section">
                   <div className="wf-ev-section-label">Configuration</div>
-                  <div className="wf-insp-summary">{getStepSummary(inspectedStep) || inspectedStep.type}</div>
+                  <div className="wf-insp-summary">{getStepSummary(preview) || inspectedStep.type}</div>
                   {inspectedStep.target && (
-                    <div className="wf-insp-kv"><span>Target</span><code>{inspectedStep.target}</code></div>
+                    <div className="wf-insp-kv"><span>Target</span><code>{preview.target}</code></div>
                   )}
                   {inspectedStep.signalName && (
-                    <div className="wf-insp-kv"><span>Signal</span><code>{inspectedStep.signalName}</code></div>
+                    <div className="wf-insp-kv"><span>Signal</span><code>{preview.signalName}</code></div>
                   )}
                   {inspectedStep.phase && (
-                    <div className="wf-insp-kv"><span>Phase</span><code>{inspectedStep.phase}</code></div>
+                    <div className="wf-insp-kv"><span>Phase</span><code>{preview.phase}</code></div>
                   )}
                   {inspectedStep.workflowType && (
-                    <div className="wf-insp-kv"><span>Workflow</span><code>{inspectedStep.workflowType}</code></div>
+                    <div className="wf-insp-kv"><span>Workflow</span><code>{preview.workflowType}</code></div>
                   )}
                   {inspectedStep.on && (
-                    <div className="wf-insp-kv"><span>Switch on</span><code>{inspectedStep.on}</code></div>
+                    <div className="wf-insp-kv"><span>Switch on</span><code>{preview.on}</code></div>
+                  )}
+                  {preview.instruction && preview.instruction !== inspectedStep.instruction && (
+                    <div>
+                      <div className="wf-ev-section-label">Instruction preview</div>
+                      <pre className="wf-ev-payload">{preview.instruction}</pre>
+                    </div>
                   )}
                   {inspectedStep.instruction && (
                     <details className="wf-insp-details">
@@ -342,5 +358,51 @@ function WorkflowHistoryPanelOpen({
         </div>
       )}
     </Modal>
+  )
+}
+
+function RunInfo({ run, start, loading, error }: {
+  run: WorkflowSummary
+  start: ReturnType<typeof readWorkflowStart>
+  loading: boolean
+  error: string | null
+}) {
+  const rows = [
+    ['Status', run.status],
+    ['Title', run.title],
+    ['Namespace', run.namespace],
+    ['Workflow ID', run.workflowId],
+    ['Run ID', run.runId],
+    ['Started', new Date(start.startedAt).toLocaleString()],
+    ['Start delay', start.delaySeconds ? `${start.delaySeconds}s` : null],
+    ['Scheduled run time', start.scheduledAt?.toLocaleString()],
+  ]
+  return (
+    <aside className="wf-detail-inspector" aria-label="Run info">
+      <div className="wf-detail-insp-head">
+        <div className="wf-detail-insp-name">Run info</div>
+      </div>
+      <div className="wf-detail-insp-body">
+        <dl className="wf-insp-section wf-run-info">
+          {rows.map(([label, value]) => value && (
+            <div key={label} className="wf-insp-kv"><dt>{label}</dt><dd>{value}</dd></div>
+          ))}
+        </dl>
+        <div className="wf-insp-section">
+          <div className="wf-ev-section-label">Workflow inputs</div>
+          {start.inputs && Object.keys(start.inputs).length > 0 ? (
+            <dl className="wf-run-inputs">
+              {Object.entries(start.inputs).map(([key, value]) => (
+                <div key={key}><dt>{key}</dt><dd><pre className="wf-ev-payload">{inputText(value)}</pre></dd></div>
+              ))}
+            </dl>
+          ) : start.raw && !start.inputs ? (
+            <pre className="wf-ev-payload">{start.raw}</pre>
+          ) : (
+            <div className="wf-insp-empty">{loading ? 'Loading history…' : error ? `History unavailable: ${error}` : 'No inputs recorded.'}</div>
+          )}
+        </div>
+      </div>
+    </aside>
   )
 }

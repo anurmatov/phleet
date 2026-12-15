@@ -4,6 +4,7 @@ import type { InsertTarget } from './treeToFlow.ts'
 
 export interface FlowActionsContextValue {
   onSelectPath: (path: StepPath) => void
+  onSelectStart?: () => void
   onToggleCollapse: (nodeId: string) => void
   onOpenInsert: (target: InsertTarget, anchor: { x: number; y: number }) => void
   onDeletePath: (path: StepPath) => void

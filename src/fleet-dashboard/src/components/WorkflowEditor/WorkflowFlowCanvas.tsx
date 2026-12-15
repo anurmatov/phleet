@@ -42,6 +42,7 @@ import {
   wrapStepInContainer,
 } from './treeUtils.ts'
 import { makeStep } from './stepDefaults.ts'
+import type { RunInput } from './runInspection.ts'
 import { FLOW_NODE_TYPES } from './FlowNodes.tsx'
 import { FLOW_EDGE_TYPES } from './InsertableEdge.tsx'
 import { FlowActionsContext, type FlowActionsContextValue } from './FlowContext.tsx'
@@ -55,6 +56,9 @@ export interface WorkflowFlowCanvasProps {
   root: AnyStep
   selectedPath: StepPath
   onSelect: (path: StepPath) => void
+  onSelectStart?: () => void
+  startSelected?: boolean
+  runInputs?: RunInput | null
   onChange?: (newRoot: AnyStep) => void
   errors?: ValidationError[]
   readonly?: boolean
@@ -79,6 +83,9 @@ function WorkflowFlowCanvasInner({
   root,
   selectedPath,
   onSelect,
+  onSelectStart,
+  startSelected,
+  runInputs,
   onChange,
   errors = [],
   readonly = false,
@@ -131,8 +138,11 @@ function WorkflowFlowCanvasInner({
         searchQuery,
         readonly,
         execution,
+        inspectStart: readonly && Boolean(onSelectStart),
+        startSelected,
+        runInputs,
       }),
-    [root, direction, selectedPath, effectiveCollapsedIds, errors, searchQuery, readonly, execution],
+    [root, direction, selectedPath, effectiveCollapsedIds, errors, searchQuery, readonly, execution, onSelectStart, startSelected, runInputs],
   )
 
   const edgesWithMarkers = useMemo(
@@ -354,6 +364,7 @@ function WorkflowFlowCanvasInner({
   const flowActions = useMemo<FlowActionsContextValue>(
     () => ({
       onSelectPath: onSelect,
+      onSelectStart,
       onToggleCollapse: handleToggleCollapse,
       onOpenInsert: (target, anchor) => {
         if (!readonly) setInsertPopover({ target, anchor })
@@ -365,6 +376,7 @@ function WorkflowFlowCanvasInner({
     }),
     [
       onSelect,
+      onSelectStart,
       handleToggleCollapse,
       readonly,
       handleDeletePath,

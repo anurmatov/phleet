@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Fleet.Orchestrator.Models;
 
 /// <summary>
@@ -12,5 +14,6 @@ public sealed record WorkflowEventSummary(
     string? InputSummary,   // decoded JSON payload, truncated to 2000 chars
     string? OutputSummary,  // decoded JSON payload for completed events, truncated to 2000 chars
     string? SignalName,     // for SignalReceived
-    string? FailureMessage  // for WorkflowFailed / ActivityFailed
+    string? FailureMessage, // for WorkflowFailed / ActivityFailed
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? StartDelaySeconds = null
 );

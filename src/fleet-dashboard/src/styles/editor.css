@@ -1572,6 +1572,8 @@
   background: var(--danger-soft);
   color: var(--danger);
 }
+.wff-terminal.is-inspectable { cursor: pointer; }
+.wff-terminal.is-inspectable.is-selected { outline: 2px solid var(--accent); outline-offset: 2px; }
 .wff-terminal-icon { display: inline-flex; }
 
 .wff-join {

@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { renderMermaidSVG } from 'beautiful-mermaid'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -107,7 +108,7 @@ export function escapeVueHazardsInLine(line) {
 /**
  * Transforms a repo Markdown file for VitePress without mutating the source file.
  */
-export function transformMarkdown(content, sourceRelPath, publishedRepoPaths, repoRoot = REPO_ROOT) {
+export function transformMarkdown(content, sourceRelPath, publishedRepoPaths, repoRoot = REPO_ROOT, mediaDir) {
   const lines = content.split(/\r?\n/)
   const out = []
   let activeFence = null
@@ -149,34 +150,42 @@ export function transformMarkdown(content, sourceRelPath, publishedRepoPaths, re
     out.push(escapeVueHazardsInLine(rewritten))
   }
 
-  return rewriteThemePicturesOutsideFences(out.join('\n'))
+  return renderDiagrams(out.join('\n'), sourceRelPath, mediaDir)
 }
 
-/**
- * Converts GitHub theme-aware `<picture>` blocks (dark + light `prefers-color-scheme` sources)
- * into dual `<img>` elements controlled by VitePress's `.dark` class so the navbar theme toggle
- * switches architectural diagrams immediately on phleet.org.
- */
-function rewriteThemePicturesOutsideFences(markdown) {
+// Keep Mermaid in the repository for GitHub. Publish ordinary SVG files so the site
+// needs neither a browser-side graph library nor an external rendering service.
+function renderDiagrams(markdown, source, mediaDir) {
   const parts = markdown.split(/(^[ \t]*(?:`{3,}|~{3,})[\s\S]*?^[ \t]*(?:`{3,}|~{3,})[ \t]*$)/gm)
-  return parts
-    .map((part, idx) => {
-      if (idx % 2 === 1) return part
-      return part.replace(/<picture>\s*([\s\S]*?)\s*<\/picture>/gi, (full, inner) => {
-        const darkMatch = /<source\b[^>]*prefers-color-scheme:\s*dark[^>]*\bsrcset=["']([^"']+)["'][^>]*>/i.exec(inner)
-        const lightMatch = /<source\b[^>]*prefers-color-scheme:\s*light[^>]*\bsrcset=["']([^"']+)["'][^>]*>/i.exec(inner)
-        const imgMatch = /<img\b([^>]*)>/i.exec(inner)
-        if (!darkMatch || !lightMatch || !imgMatch) return full
-        const altMatch = /\balt=(["'][^"']*["'])/i.exec(imgMatch[1])
-        const widthMatch = /\bwidth=(["'][^"']*["'])/i.exec(imgMatch[1])
-        const attrs = [altMatch ? `alt=${altMatch[1]}` : '', widthMatch ? `width=${widthMatch[1]}` : '']
-          .filter(Boolean)
-          .join(' ')
-        const extra = attrs ? ` ${attrs}` : ''
-        return `<img class="ph-theme-dark" src="${darkMatch[1]}"${extra}>\n  <img class="ph-theme-light" src="${lightMatch[1]}"${extra}>`
-      })
+  let index = 0
+  return parts.map((part, idx) => {
+    if (idx % 2 === 1) {
+      const fence = mediaDir && /^```mermaid\n([\s\S]*?)\n```$/.exec(part)
+      if (!fence) return part
+      const base = source.replace(/\.md$/, '').replaceAll('/', '-') + '-' + (++index)
+      const heading = parts[idx - 1].match(/^#+ .+$/gm)?.at(-1)?.replace(/^#+ /, '') || 'Sequence'
+      const alt = heading.replaceAll('&', '&amp;').replaceAll('"', '&quot;')
+      for (const [mode, colors] of Object.entries({
+        dark: { bg: '#13161b', fg: '#e8ebf0', muted: '#c9d0da', accent: '#3ecf8e' },
+        light: { bg: '#ffffff', fg: '#151a21', muted: '#354153', accent: '#08734e' },
+      })) {
+        const svg = renderMermaidSVG(fence[1], { font: 'Arial', ...colors })
+          // Use system fonts and keep labels legible over dashed lifelines.
+          .replace(/@import [^\n]+/g, '')
+          .replace('<style>', '<style>text { paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }')
+        fs.writeFileSync(path.join(mediaDir, `${base}-${mode}.svg`), svg)
+      }
+      return `<DiagramView dark="/media/${base}-dark.svg" light="/media/${base}-light.svg" alt="${alt} sequence diagram" />\n\n::: details Read the sequence as text\n${part.replace('```mermaid', '```text')}\n:::`
+    }
+    // Replace the surrounding paragraph too. A dialog cannot be a child of a paragraph.
+    return part.replace(/<p align="center">\s*<picture>\s*([\s\S]*?)\s*<\/picture>\s*<\/p>/gi, (full, inner) => {
+      const dark = /<source\b[^>]*prefers-color-scheme:\s*dark[^>]*\bsrcset=["']([^"']+)["']/i.exec(inner)
+      const light = /<source\b[^>]*prefers-color-scheme:\s*light[^>]*\bsrcset=["']([^"']+)["']/i.exec(inner)
+      const alt = /<img\b[^>]*\balt="([^"]*)"/i.exec(inner)
+      if (!dark || !light || !alt) return full
+      return `<DiagramView dark="${dark[1]}" light="${light[1]}" alt="${alt[1]}" />`
     })
-    .join('')
+  }).join('')
 }
 
 export function collectPublishedDocs(repoRoot = REPO_ROOT) {
@@ -246,7 +255,7 @@ export function syncSite(repoRoot = REPO_ROOT, siteDir = SITE_DIR) {
     const absDest = path.join(siteDir, destRel)
     fs.mkdirSync(path.dirname(absDest), { recursive: true })
     const raw = fs.readFileSync(absSrc, 'utf8')
-    const transformed = transformMarkdown(raw, sourceRel, publishedSet, repoRoot)
+    const transformed = transformMarkdown(raw, sourceRel, publishedSet, repoRoot, outMediaDir)
     fs.writeFileSync(absDest, transformed, 'utf8')
 
     if (!INTERNAL_ONLY_DOCS.has(sourceRel)) {

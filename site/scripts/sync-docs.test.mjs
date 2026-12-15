@@ -106,8 +106,8 @@ test('transformMarkdown leaves fenced code blocks untouched and converts theme-a
   ].join('\n')
 
   const output = transformMarkdown(input, 'docs/architecture.md', PUBLISHED)
-  assert.match(output, /class="ph-theme-dark" src="\/media\/phleet-task-flow-dark\.svg" alt="flow" width="960"/)
-  assert.match(output, /class="ph-theme-light" src="\/media\/phleet-task-flow-light\.svg" alt="flow" width="960"/)
+  assert.ok(output.includes('<DiagramView dark="/media/phleet-task-flow-dark.svg" light="/media/phleet-task-flow-light.svg" alt="flow" />'))
+  assert.ok(!output.includes('<p align="center">'))
   assert.match(output, /echo "<agent>" && cat \.\.\/README\.md/)
   assert.match(output, /\[setup\]\(\/docs\/setup#share-store\) and &lt;model&gt;\./)
 })
@@ -128,7 +128,7 @@ test('syncSite copies single-source brand assets and generates docs cleanly', ()
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'favicon.svg')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', 'phleet-logo-dark.svg')))
   assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', 'phleet-logo-light.svg')))
-  for (const base of ['phleet-architecture', 'phleet-task-flow', 'phleet-consensus-review', 'phleet-network-isolation']) {
+  for (const base of ['phleet-roles', 'phleet-roles-mobile', 'phleet-architecture', 'phleet-task-flow', 'phleet-consensus-review', 'phleet-network-isolation']) {
     assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', `${base}-dark.svg`)), `missing ${base}-dark.svg`)
     assert.ok(fs.existsSync(path.join(SITE_DIR, 'public', 'media', `${base}-light.svg`)), `missing ${base}-light.svg`)
   }

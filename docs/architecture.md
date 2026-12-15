@@ -1,10 +1,12 @@
 # Architecture
 
+You can talk to a single agent directly. When a task needs more than one agent, a workflow can coordinate their work. [Try planning a weekend trip](https://phleet.org/#collaboration) or follow the messages in [the delegation diagram](#how-a-task-flows).
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-architecture-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-architecture-light.svg">
-    <img src="../.github/assets/phleet-architecture-light.svg" alt="Phleet architecture: clients, edge control plane, RabbitMQ message bus, multi-provider agent containers, signed MCP tools, and isolated Temporal, Qdrant, and secret-proxy networks" width="960">
+    <img src="../.github/assets/phleet-architecture-light.svg" alt="Web Chat and iOS reach agents through Comms and RabbitMQ. Telegram bots receive messages directly. Agents can use memory, workflows and file storage." width="720">
   </picture>
 </p>
 
@@ -41,7 +43,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-network-isolation-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-network-isolation-light.svg">
-    <img src="../.github/assets/phleet-network-isolation-light.svg" alt="Phleet network and identity isolation: fleet-net for agents and services, isolated fleet-memory-net for Qdrant, fleet-temporal-net for Temporal, and fleet-secrets-net for bound secret substitution" width="960">
+    <img src="../.github/assets/phleet-network-isolation-light.svg" alt="Agents use the memory service and Temporal bridge to reach isolated data networks. Agents with secret bindings also join the proxy network." width="720">
   </picture>
 </p>
 
@@ -57,11 +59,13 @@ Agent containers do not mount the socket by default. **Mount Docker socket** is 
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-task-flow-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-task-flow-light.svg">
-    <img src="../.github/assets/phleet-task-flow-light.svg" alt="Sequence diagram showing how a task flows from chat through the co-CTO, RabbitMQ, Temporal, and a worker agent, then back" width="960">
+    <img src="../.github/assets/phleet-task-flow-light.svg" alt="The lead delegates a cabin comparison through the Temporal bridge and RabbitMQ. A researcher returns the options and the lead summarizes them." width="720">
   </picture>
 </p>
 
-You message the co-CTO in built-in Web Chat, Telegram, or the iOS app. It starts a Temporal workflow via `fleet-temporal-bridge`. The workflow publishes a task directive into RabbitMQ; the worker agent picks it up from its queue, does the work (reading memory, editing code, opening a PR), and publishes the result back through RabbitMQ. The workflow resumes, notifies the co-CTO, and you get a reply with the outcome. Model Context Protocol (MCP) tool calls (start workflow, read memory, manage agents) go directly from the agent to the MCP server using its signed `fa1` identity; inter-agent work flows through RabbitMQ.
+Suppose you ask the lead agent to compare two cabins. It starts `TaskDelegationWorkflow` through the Temporal bridge. The bridge queues a task for the researcher via RabbitMQ. The researcher returns its findings through the broker. The workflow then sends the result to the lead agent, which replies to you.
+
+The blue arrows show the task going out and the purple arrows show the result coming back. Dashed vertical lines track each participant over time. Agents call authorized MCP tools directly, for example to search shared memory. A direct chat with an agent needs no delegation workflow.
 
 ## Consensus review
 
@@ -69,11 +73,11 @@ You message the co-CTO in built-in Web Chat, Telegram, or the iOS app. It starts
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-consensus-review-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-consensus-review-light.svg">
-    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel; unanimous approved or any needs_human_review skips synthesis, while mixed verdicts go to a synthesizer and loop on changes_requested" width="960">
+    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="A request for human review escalates immediately. Unanimous approval advances. Otherwise a synthesizer can approve, request changes or ask a human." width="720">
   </picture>
 </p>
 
-Used inside the design, PR-implementation, and memory-store workflows. Multiple reviewer agents — usually different models — evaluate the subject in parallel. Unanimous `approved` advances without synthesis, and any `needs_human_review` escalates directly to a human. Only mixed verdicts go to the synthesizer, whose consolidated verdict follows the same paths (`changes_requested` loops back to the author for revision and re-review).
+Used inside the design, PR-implementation, and memory-store workflows. Multiple reviewer agents — usually different models — evaluate the subject in parallel. Unanimous `approved` advances without synthesis, and any `needs_human_review` escalates directly to a human. Otherwise the synthesizer combines the findings, even if every reviewer requested changes. It can approve, request a revision or escalate. The dashed arrow shows the revision loop. Delivery workflows still check that independent reviewers approved the exact revision before it can advance.
 
 ## Visual Workflow Editor
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { withBase } from 'vitepress'
+import TripWorkflow from './TripWorkflow.vue'
 import AgentExamples from './AgentExamples.vue'
 
 const installSnippet =
@@ -108,8 +109,47 @@ async function copyInstall() {
       </div>
     </section>
 
+    <section id="architecture" class="ph-section">
+      <div class="ph-container">
+        <div class="ph-section-head">
+          <span class="ph-eyebrow">Meet your fleet</span>
+          <h2 class="ph-h2">A different role for each agent.</h2>
+          <p class="ph-section-sub">
+            Talk to any chat-enabled agent directly. Choose its instructions and model, then
+            grant the tools it needs. Here’s one way to set up four agents.
+          </p>
+        </div>
+
+        <div class="ph-diagram-frame">
+          <picture v-for="mode in ['dark', 'light']" :key="mode" :class="'ph-theme-' + mode">
+            <source media="(max-width: 680px)" width="360" height="546" :srcset="withBase('/media/phleet-roles-mobile-' + mode + '.svg')">
+            <img
+              width="960" height="410"
+              :src="withBase('/media/phleet-roles-' + mode + '.svg')"
+              alt="Reach a budget helper, quiz host, researcher or developer by Web Chat, Telegram or iOS. You choose each agent’s tools, memory and schedules."
+              loading="lazy"
+            />
+          </picture>
+        </div>
+
+        <div class="ph-center-link">
+          <a :href="withBase('/docs/architecture.html')">Explore the system architecture →</a>
+        </div>
+
+        <div id="collaboration" class="ph-section-head">
+          <span class="ph-eyebrow">Interactive example</span>
+          <h2 class="ph-h2">One trip, three agents.</h2>
+          <p class="ph-section-sub">
+            Each agent builds on the previous result. Change the group budget to see how the
+            plan changes. The sample prices are fictional.
+          </p>
+        </div>
+        <TripWorkflow />
+      </div>
+    </section>
+
     <!-- Dashboard preview -->
-    <section class="ph-section">
+    <section class="ph-section ph-band">
       <div class="ph-container">
         <div class="ph-section-head">
           <span class="ph-eyebrow">Dashboard</span>
@@ -139,14 +179,14 @@ async function copyInstall() {
       </div>
     </section>
 
-    <section class="ph-section ph-band">
+    <section class="ph-section">
       <div class="ph-container">
         <div class="ph-section-head">
           <span class="ph-eyebrow">Providers</span>
           <h2 class="ph-h2">Choose a model for each job.</h2>
           <p class="ph-section-sub">
             Use a local model for your budget helper and a cloud model for your quiz host,
-            or run several agents on the same provider.
+            or run several agents on the same provider. Cloud agents send prompts and context to their provider.
           </p>
         </div>
         <div class="ph-models">
@@ -167,40 +207,6 @@ async function copyInstall() {
             </p>
             <a class="ph-text-link" :href="withBase('/docs/providers/local-models.html')">Local model setup →</a>
           </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Architecture -->
-    <section id="architecture" class="ph-section">
-      <div class="ph-container">
-        <div class="ph-section-head">
-          <span class="ph-eyebrow">Architecture</span>
-          <h2 class="ph-h2">What runs on your machine?</h2>
-          <p class="ph-section-sub">
-            Each agent has its own container and tools. RabbitMQ delivers tasks, Temporal
-            keeps workflows running across restarts, and Qdrant stores shared memory.
-            Cloud agents send prompts and context to their provider.
-          </p>
-        </div>
-
-        <div class="ph-diagram-frame">
-          <img
-            class="ph-theme-dark"
-            :src="withBase('/media/phleet-architecture-dark.svg')"
-            alt="Phleet architecture diagram: clients, edge control plane, RabbitMQ message bus, multi-provider agent containers, signed MCP tools, and isolated Temporal, Qdrant, and secret-proxy networks"
-            loading="lazy"
-          />
-          <img
-            class="ph-theme-light"
-            :src="withBase('/media/phleet-architecture-light.svg')"
-            alt="Phleet architecture diagram: clients, edge control plane, RabbitMQ message bus, multi-provider agent containers, signed MCP tools, and isolated Temporal, Qdrant, and secret-proxy networks"
-            loading="lazy"
-          />
-        </div>
-
-        <div class="ph-center-link">
-          <a :href="withBase('/docs/architecture.html')">Explore full architecture &amp; consensus review docs →</a>
         </div>
       </div>
     </section>
@@ -532,6 +538,8 @@ async function copyInstall() {
   font-weight: 650;
 }
 
+#collaboration { margin-top: 64px; scroll-margin-top: 90px; }
+
 .ph-diagram-frame {
   border-radius: 14px;
   overflow: hidden;
@@ -539,6 +547,7 @@ async function copyInstall() {
 }
 
 .ph-diagram-frame img {
+  display: block;
   width: 100%;
   height: auto;
 }

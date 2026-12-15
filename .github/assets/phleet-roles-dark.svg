@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 410" width="960" height="410" role="img" aria-labelledby="diagram-title" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+  <title id="diagram-title">Meet your fleet</title>
+  <defs>
+    <pattern id="dot-grid" x="0" y="0" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#242932" opacity="0.65"/>
+    </pattern>
+    <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#8190a5"/>
+    </marker>
+    <marker id="arr-mint" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#3ecf8e"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#6ea8ff"/>
+    </marker>
+    <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#b193ff"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#f2b544"/>
+    </marker>
+    <marker id="arr-coral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#f47067"/>
+    </marker>
+  </defs>
+  <rect width="960" height="410" rx="14" fill="#0b0d10"/>
+  <rect width="960" height="410" rx="14" fill="url(#dot-grid)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="408.5" rx="13.5" fill="none" stroke="#28303b" stroke-width="1.5"/>
+<text x="480" y="40" text-anchor="middle" font-size="22" font-weight="700" fill="#e8ebf0">You</text>
+<text x="480" y="66" text-anchor="middle" font-size="17" font-weight="400" fill="#a4adba">Web Chat   ·   Telegram   ·   iOS</text>
+<path d="M480 136V150M132 150H828M132 150V318M364 150V318M596 150V318M828 150V318" fill="none" stroke="#8190a5" stroke-width="2" stroke-linejoin="round"/>
+<rect x="396" y="82" width="168" height="54" rx="12" fill="#10261e" stroke="#235e45" stroke-width="1.5"/>
+<text x="480" y="115" text-anchor="middle" font-size="18" font-weight="700" fill="#3ecf8e">Phleet</text>
+<rect x="26" y="164" width="212" height="118" rx="12" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+<circle cx="132" cy="197" r="21" fill="#10261e"/>
+<path transform="translate(120 185)" d="M3 7V5a2 2 0 0 1 2-2h13v4M3 7h18v14H5a2 2 0 0 1-2-2ZM21 12h-6v4h6" fill="none" stroke="#3ecf8e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="132" y="242" text-anchor="middle" font-size="20" font-weight="700" fill="#e8ebf0">Budget helper</text>
+<text x="132" y="265" text-anchor="middle" font-size="17" font-weight="400" fill="#a4adba">Compare spending</text>
+<rect x="258" y="164" width="212" height="118" rx="12" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+<circle cx="364" cy="197" r="21" fill="#122036"/>
+<path transform="translate(352 185)" d="M4 4h16v13H9l-5 4ZM9 9a3 3 0 1 1 4 3l-1 1M12 15h.1" fill="none" stroke="#6ea8ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="364" y="242" text-anchor="middle" font-size="20" font-weight="700" fill="#e8ebf0">Quiz host</text>
+<text x="364" y="265" text-anchor="middle" font-size="17" font-weight="400" fill="#a4adba">Play in a group</text>
+<rect x="490" y="164" width="212" height="118" rx="12" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+<circle cx="596" cy="197" r="21" fill="#1e1733"/>
+<path transform="translate(584 185)" d="M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6" fill="none" stroke="#b193ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="596" y="242" text-anchor="middle" font-size="20" font-weight="700" fill="#e8ebf0">Researcher</text>
+<text x="596" y="265" text-anchor="middle" font-size="17" font-weight="400" fill="#a4adba">Find options</text>
+<rect x="722" y="164" width="212" height="118" rx="12" fill="#13161b" stroke="#3a4454" stroke-width="1.5"/>
+<circle cx="828" cy="197" r="21" fill="#2a2010"/>
+<path transform="translate(816 185)" d="M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16" fill="none" stroke="#f2b544" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="828" y="242" text-anchor="middle" font-size="20" font-weight="700" fill="#e8ebf0">Developer</text>
+<text x="828" y="265" text-anchor="middle" font-size="17" font-weight="400" fill="#a4adba">Build a feature</text>
+<rect x="14" y="318" width="932" height="72" rx="12" fill="#10261e" stroke="#235e45" stroke-width="1.5"/>
+<text x="480" y="347" text-anchor="middle" font-size="18" font-weight="700" fill="#3ecf8e">You choose what each agent can use</text>
+<text x="480" y="371" text-anchor="middle" font-size="16" font-weight="400" fill="#e8ebf0">Tools   ·   Memory   ·   Schedules</text>
+</svg>

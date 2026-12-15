@@ -2,7 +2,7 @@
 
 Phleet runs durable multi-agent workflows on **Temporal** via `fleet-temporal-bridge`. Workflows survive container restarts, track parent-child execution trees, coordinate parallel consensus reviews, and pause cleanly at human approval gates.
 
-[Walk through a first pull request](first-workflow.md) to see where to review a design, request a change and approve a commit.
+[Follow three agents planning a trip](https://phleet.org/#collaboration) to see how one agent’s result becomes the next agent’s input. For a coding example, [walk through a pull request](first-workflow.md) to review a design, request a change and approve a commit.
 
 ## Universal Workflow Engine (UWE)
 
@@ -38,7 +38,7 @@ Compiled built-in workflows also include `ConsensusReviewWorkflow` (parallel mul
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../.github/assets/phleet-consensus-review-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="../.github/assets/phleet-consensus-review-light.svg">
-    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="Consensus review flow: multiple reviewer agents evaluate a subject in parallel; unanimous approved or any needs_human_review skips synthesis, while mixed verdicts go to a synthesizer and loop on changes_requested" width="960">
+    <img src="../.github/assets/phleet-consensus-review-light.svg" alt="A request for human review escalates immediately. Unanimous approval advances. Otherwise a synthesizer can approve, request changes or ask a human." width="720">
   </picture>
 </p>
 
@@ -46,7 +46,7 @@ Delivery workflows fan out to multiple reviewer agents in parallel — typically
 
 - **Unanimous `approved`** skips synthesis and advances to the next stage (or human gate).
 - **Any `needs_human_review`** skips synthesis and escalates directly to a human.
-- **Mixed verdicts** go to a synthesizer for one consolidated verdict, with **`changes_requested`** looping back to the author agent with concrete review findings and re-running review.
+- **All other review results** go to a synthesizer, including cases where all reviewers request changes. The synthesizer can approve, escalate to a human or request changes. The dashed arrow shows the author revising the work for another review. A synthesized approval alone cannot satisfy the independent review requirement for a PR commit.
 
 ## Human approval gates vs. autonomous mode
 

@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 780" width="1200" height="780" role="img" aria-labelledby="diagram-title" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
-  <title id="diagram-title">How one Phleet task flows</title>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 746" width="720" height="746" role="img" aria-labelledby="diagram-title" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+  <title id="diagram-title">Delegating a research task</title>
   <defs>
     <pattern id="dot-grid" x="0" y="0" width="24" height="24" patternUnits="userSpaceOnUse">
       <circle cx="12" cy="12" r="1" fill="#cfd6e0" opacity="0.65"/>
@@ -8,7 +8,7 @@
       <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#798596"/>
     </marker>
     <marker id="arr-mint" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#0c8f62"/>
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#08734e"/>
     </marker>
     <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#2563d8"/>
@@ -17,189 +17,56 @@
       <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#7446d8"/>
     </marker>
     <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#a86400"/>
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#8c5100"/>
     </marker>
     <marker id="arr-coral" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#c7382c"/>
+      <path d="M1 1.5 L8.5 5 L1 8.5 z" fill="#ae3329"/>
     </marker>
   </defs>
-  <rect width="1200" height="780" rx="14" fill="#f5f6f8"/>
-  <rect width="1200" height="780" rx="14" fill="url(#dot-grid)"/>
-  <rect x="0.75" y="0.75" width="1198.5" height="778.5" rx="13.5" fill="none" stroke="#d6dde7" stroke-width="1.5"/>
-
-  <!-- Header -->
-  <g transform="translate(40 30)">
-    <rect width="28" height="28" rx="7" fill="#0c8f62"/>
-    <g transform="translate(14 14) scale(.34) translate(-31.75 -32)" fill="#ffffff">
-      <path d="M10 14C23 14 23 28 36 28M10 50C23 50 23 36 36 36M10 32H36" fill="none" stroke="#ffffff" stroke-width="4.5"/>
-      <path d="M34 32H54" fill="none" stroke="#ffffff" stroke-width="12" stroke-linecap="round"/>
-      <circle cx="10" cy="14" r="6.5"/>
-      <circle cx="10" cy="32" r="6.5"/>
-      <circle cx="10" cy="50" r="6.5"/>
-    </g>
-    <text x="40" y="12" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10.5" font-weight="700" letter-spacing="1.2" fill="#0c8f62">PHLEET · TASK FLOW</text>
-    <text x="40" y="34" font-size="21" font-weight="700" letter-spacing="-0.4" fill="#151a21">How one task flows</text>
-    <text x="40" y="53" font-size="12.5" fill="#4b5666">From a single chat message to durable Temporal orchestration, isolated agent work, consensus review, and reply.</text>
-  </g>
-
-  <!-- Actors -->
-  <g>
-    <rect x="34" y="108" width="172" height="54" rx="10" fill="#ffffff" stroke="#b8c2d1" stroke-width="1.4"/>
-    <text x="120" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#151a21">You</text>
-    <text x="120" y="149" text-anchor="middle" font-size="11" fill="#4b5666">Web Chat · Telegram · iOS</text>
-  </g>
-  <g>
-    <rect x="264" y="108" width="172" height="54" rx="10" fill="#e7f6f0" stroke="#0c8f62" stroke-width="1.8"/>
-    <rect x="265" y="116" width="4" height="38" rx="2" fill="#0c8f62"/>
-    <text x="350" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#151a21">co-CTO agent</text>
-    <text x="350" y="149" text-anchor="middle" font-size="11" fill="#4b5666">lead container · LLM</text>
-  </g>
-  <g>
-    <rect x="494" y="108" width="172" height="54" rx="10" fill="#eef1f6" stroke="#b8c2d1" stroke-width="1.4"/>
-    <text x="580" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#151a21">RabbitMQ</text>
-    <text x="580" y="149" text-anchor="middle" font-size="11" fill="#4b5666">message bus</text>
-  </g>
-  <g>
-    <rect x="724" y="108" width="172" height="54" rx="10" fill="#ecf2fe" stroke="#a9c5f7" stroke-width="1.8"/>
-    <rect x="725" y="116" width="4" height="38" rx="2" fill="#2563d8"/>
-    <text x="810" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#151a21">Temporal</text>
-    <text x="810" y="149" text-anchor="middle" font-size="11" fill="#4b5666">workflow engine</text>
-  </g>
-  <g>
-    <rect x="964" y="108" width="172" height="54" rx="10" fill="#ffffff" stroke="#b8c2d1" stroke-width="1.4"/>
-    <text x="1050" y="132" text-anchor="middle" font-size="14" font-weight="700" fill="#151a21">Worker agent</text>
-    <text x="1050" y="149" text-anchor="middle" font-size="11" fill="#4b5666">e.g. developer · LLM</text>
-  </g>
-
-  <!-- Lifelines -->
-  <line x1="120" y1="164" x2="120" y2="716" stroke="#b8c2d1" stroke-width="1.2" stroke-dasharray="4,5"/>
-  <line x1="350" y1="164" x2="350" y2="716" stroke="#b8c2d1" stroke-width="1.2" stroke-dasharray="4,5"/>
-  <line x1="580" y1="164" x2="580" y2="716" stroke="#b8c2d1" stroke-width="1.2" stroke-dasharray="4,5"/>
-  <line x1="810" y1="164" x2="810" y2="716" stroke="#b8c2d1" stroke-width="1.2" stroke-dasharray="4,5"/>
-  <line x1="1050" y1="164" x2="1050" y2="716" stroke="#b8c2d1" stroke-width="1.2" stroke-dasharray="4,5"/>
-
-  <!-- Activation bars -->
-  <rect x="344" y="196" width="12" height="76" rx="4" fill="#e7f6f0" stroke="#0c8f62" stroke-width="1.2"/>
-  <rect x="344" y="622" width="12" height="72" rx="4" fill="#e7f6f0" stroke="#0c8f62" stroke-width="1.2"/>
-  <rect x="804" y="250" width="12" height="394" rx="4" fill="#ecf2fe" stroke="#2563d8" stroke-width="1.2"/>
-  <rect x="1044" y="348" width="12" height="162" rx="4" fill="#eef1f6" stroke="#b8c2d1" stroke-width="1.2"/>
-
-  <!-- 1. You -> co-CTO -->
-  <g>
-    <line x1="120" y1="206" x2="342" y2="206" stroke="#0c8f62" stroke-width="1.6" marker-end="url(#arr-mint)"/>
-    <g>
-      <circle cx="144" cy="206" r="10" fill="#f5f6f8" stroke="#0c8f62" stroke-width="1.2"/>
-      <text x="144" y="209.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#0c8f62">1</text>
-    </g>
-    <rect x="150.60000000000002" y="181" width="160.79999999999998" height="19" rx="5" fill="#f5f6f8"/>
-    <text x="231" y="195" text-anchor="middle" font-size="11.5" font-weight="600" fill="#151a21">&quot;Implement issue #42&quot;</text>
-    <text x="231" y="224" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#6f7b8c">Web Chat · Telegram · iOS</text>
-  </g>
-
-  <!-- 2. co-CTO -> Temporal -->
-  <g>
-    <line x1="356" y1="260" x2="802" y2="260" stroke="#7446d8" stroke-width="1.6" marker-end="url(#arr-purple)"/>
-    <g>
-      <circle cx="380" cy="260" r="10" fill="#f5f6f8" stroke="#7446d8" stroke-width="1.2"/>
-      <text x="380" y="263.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#7446d8">2</text>
-    </g>
-    <rect x="457.8" y="235" width="242.4" height="19" rx="5" fill="#f5f6f8"/>
-    <text x="579" y="249" text-anchor="middle" font-size="11.5" font-weight="600" fill="#151a21">start UwePrImplementationWorkflow</text>
-    <text x="579" y="278" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#6f7b8c">signed fa1 MCP call via fleet-temporal-bridge</text>
-  </g>
-
-  <!-- 3. Temporal -> RabbitMQ -->
-  <g>
-    <line x1="804" y1="314" x2="584" y2="314" stroke="#2563d8" stroke-width="1.6" marker-end="url(#arr-blue)"/>
-    <g>
-      <circle cx="780" cy="314" r="10" fill="#f5f6f8" stroke="#2563d8" stroke-width="1.2"/>
-      <text x="780" y="317.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#2563d8">3</text>
-    </g>
-    <rect x="606.8" y="289" width="174.4" height="19" rx="5" fill="#f5f6f8"/>
-    <text x="694" y="303" text-anchor="middle" font-size="11.5" font-weight="600" fill="#151a21">DelegateToAgentActivity</text>
-    <text x="694" y="332" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#6f7b8c">durable task directive</text>
-  </g>
-
-  <!-- 4. RabbitMQ -> Worker -->
-  <g>
-    <line x1="580" y1="360" x2="1042" y2="360" stroke="#798596" stroke-width="1.6" marker-end="url(#arr)"/>
-    <g>
-      <circle cx="604" cy="360" r="10" fill="#f5f6f8" stroke="#798596" stroke-width="1.2"/>
-      <text x="604" y="363.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#151a21">4</text>
-    </g>
-    <rect x="706.8" y="335" width="208.4" height="19" rx="5" fill="#f5f6f8"/>
-    <text x="811" y="349" text-anchor="middle" font-size="11.5" font-weight="600" fill="#151a21">Deliver task to worker queue</text>
-    <text x="811" y="378" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#6f7b8c">isolated per-agent RabbitMQ queue</text>
-  </g>
-
-  <!-- 5. Worker self-work card (centered cleanly on Worker lifeline, no right-edge overflow) -->
-  <g>
-    <rect x="932" y="390" width="236" height="86" rx="10" fill="#ffffff" stroke="#c5b0f3" stroke-width="1.4"/>
-    <g>
-      <circle cx="950" cy="408" r="10" fill="#f2edfd" stroke="#c5b0f3" stroke-width="1.2"/>
-      <text x="950" y="411.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#7446d8">5</text>
-    </g>
-    <text x="970" y="412" font-size="12" font-weight="700" fill="#151a21">Executes inside container</text>
-    <text x="946" y="434" font-size="10.5" fill="#4b5666">• Searches fleet-memory (Qdrant)</text>
-    <text x="946" y="450" font-size="10.5" fill="#4b5666">• Edits code &amp; runs tests</text>
-    <text x="946" y="466" font-size="10.5" fill="#4b5666">• Pushes branch &amp; opens PR</text>
-  </g>
-
-  <!-- 6. Worker -> RabbitMQ -->
-  <g>
-    <line x1="1044" y1="504" x2="584" y2="504" stroke="#798596" stroke-width="1.6" marker-end="url(#arr)"/>
-    <g>
-      <circle cx="1020" cy="504" r="10" fill="#f5f6f8" stroke="#798596" stroke-width="1.2"/>
-      <text x="1020" y="507.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#151a21">6</text>
-    </g>
-    <rect x="699.6" y="479" width="228.79999999999998" height="19" rx="5" fill="#f5f6f8"/>
-    <text x="814" y="493" text-anchor="middle" font-size="11.5" font-weight="600" fill="#151a21">Publish task result (PR opened)</text>
-    <text x="814" y="522" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#6f7b8c">durable delegation receipt</text>
-  </g>
-
-  <!-- 7. RabbitMQ -> Temporal -->
-  <g>
-    <line x1="580" y1="548" x2="802" y2="548" stroke="#2563d8" stroke-width="1.6" marker-end="url(#arr-blue)"/>
-    <g>
-      <circle cx="604" cy="548" r="10" fill="#f5f6f8" stroke="#2563d8" stroke-width="1.2"/>
-      <text x="604" y="551.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#2563d8">7</text>
-    </g>
-    <rect x="627.6" y="523" width="126.8" height="19" rx="5" fill="#f5f6f8"/>
-    <text x="691" y="537" text-anchor="middle" font-size="11.5" font-weight="600" fill="#151a21">Workflow resumes</text>
-    
-  </g>
-
-  <!-- Consensus Review & Gate milestone centered on Temporal -->
-  <g>
-    <rect x="668" y="568" width="284" height="44" rx="10" fill="#ecf2fe" stroke="#2563d8" stroke-width="1.4"/>
-    <text x="810" y="587" text-anchor="middle" font-size="11.5" font-weight="700" fill="#151a21">Consensus review + CI + gate</text>
-    <text x="810" y="603" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#2563d8">human approval or Autonomous: true</text>
-  </g>
-
-  <!-- 8. Temporal -> co-CTO via RabbitMQ -->
-  <g>
-    <line x1="804" y1="638" x2="358" y2="638" stroke="#2563d8" stroke-width="1.6" marker-end="url(#arr-blue)"/>
-    <g>
-      <circle cx="780" cy="638" r="10" fill="#f5f6f8" stroke="#2563d8" stroke-width="1.2"/>
-      <text x="780" y="641.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#2563d8">8</text>
-    </g>
-    <rect x="480.2" y="613" width="201.6" height="19" rx="5" fill="#f5f6f8"/>
-    <text x="581" y="627" text-anchor="middle" font-size="11.5" font-weight="600" fill="#151a21">Notify co-CTO of completion</text>
-    <text x="581" y="656" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#6f7b8c">relayed via RabbitMQ</text>
-  </g>
-
-  <!-- 9. co-CTO -> You -->
-  <g>
-    <line x1="342" y1="684" x2="124" y2="684" stroke="#0c8f62" stroke-width="1.6" marker-end="url(#arr-mint)"/>
-    <g>
-      <circle cx="318" cy="684" r="10" fill="#f5f6f8" stroke="#0c8f62" stroke-width="1.2"/>
-      <text x="318" y="687.5" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="10" font-weight="700" fill="#0c8f62">9</text>
-    </g>
-    <rect x="133" y="659" width="200" height="19" rx="5" fill="#f5f6f8"/>
-    <text x="233" y="673" text-anchor="middle" font-size="11.5" font-weight="600" fill="#151a21">&quot;Done — PR ready (or merged)&quot;</text>
-    <text x="233" y="702" text-anchor="middle" font-family="ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace" font-size="9.5" fill="#6f7b8c">streams reply to chat</text>
-  </g>
-
-  <!-- Footer -->
-  <text x="600" y="752" text-anchor="middle" font-size="11" fill="#6f7b8c">Task dispatch and results flow through RabbitMQ · MCP tool calls go directly to MCP servers with signed fa1 agent tokens</text>
+  <rect width="720" height="746" rx="14" fill="#f5f6f8"/>
+  <rect width="720" height="746" rx="14" fill="url(#dot-grid)"/>
+  <rect x="0.75" y="0.75" width="718.5" height="744.5" rx="13.5" fill="none" stroke="#d6dde7" stroke-width="1.5"/>
+<path d="M28 26C42 26 35 35 50 35M28 44C42 44 35 35 50 35M28 35H54" stroke="#08734e" stroke-width="4" stroke-linecap="round" fill="none"/>
+<text x="68" y="44" text-anchor="start" font-size="25" font-weight="700" fill="#151a21">Delegating a research task</text>
+<text x="28" y="71" text-anchor="start" font-size="16" font-weight="400" fill="#4b5666">The lead asks another agent for help. Read from top to bottom.</text>
+<path d="M76 143V664" fill="none" stroke="#b8c2d1" stroke-width="2" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<text x="76" y="125" text-anchor="middle" font-size="17" font-weight="700" fill="#151a21">You</text>
+<path d="M214 143V664" fill="none" stroke="#b8c2d1" stroke-width="2" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<text x="214" y="125" text-anchor="middle" font-size="17" font-weight="700" fill="#151a21">Lead</text>
+<path d="M352 143V664" fill="none" stroke="#b8c2d1" stroke-width="2" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<text x="352" y="125" text-anchor="middle" font-size="17" font-weight="700" fill="#151a21">Bridge</text>
+<path d="M490 143V664" fill="none" stroke="#b8c2d1" stroke-width="2" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<text x="490" y="125" text-anchor="middle" font-size="17" font-weight="700" fill="#151a21">RabbitMQ</text>
+<path d="M636 143V664" fill="none" stroke="#b8c2d1" stroke-width="2" stroke-linejoin="round" stroke-dasharray="6 5"/>
+<text x="636" y="125" text-anchor="middle" font-size="17" font-weight="700" fill="#151a21">Researcher</text>
+<path d="M76 194H214" fill="none" stroke="#08734e" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-mint)"/>
+<rect x="59" y="161" width="172" height="26" rx="6" fill="#f5f6f8"/>
+<text x="145" y="180" text-anchor="middle" font-size="16" font-weight="600" fill="#08734e">Compare two cabins</text>
+<path d="M214 258H352" fill="none" stroke="#2563d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<rect x="197" y="225" width="172" height="26" rx="6" fill="#f5f6f8"/>
+<text x="283" y="244" text-anchor="middle" font-size="16" font-weight="600" fill="#2563d8">Start delegation</text>
+<path d="M352 322H490" fill="none" stroke="#2563d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<rect x="335" y="289" width="172" height="26" rx="6" fill="#f5f6f8"/>
+<text x="421" y="308" text-anchor="middle" font-size="16" font-weight="600" fill="#2563d8">Queue the task</text>
+<path d="M490 386H636" fill="none" stroke="#2563d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<rect x="477" y="353" width="172" height="26" rx="6" fill="#f5f6f8"/>
+<text x="563" y="372" text-anchor="middle" font-size="16" font-weight="600" fill="#2563d8">Deliver task</text>
+<path d="M636 450H490" fill="none" stroke="#7446d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+<rect x="477" y="417" width="172" height="26" rx="6" fill="#f5f6f8"/>
+<text x="563" y="436" text-anchor="middle" font-size="16" font-weight="600" fill="#7446d8">Return options</text>
+<path d="M490 514H352" fill="none" stroke="#7446d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+<rect x="335" y="481" width="172" height="26" rx="6" fill="#f5f6f8"/>
+<text x="421" y="500" text-anchor="middle" font-size="16" font-weight="600" fill="#7446d8">Deliver result</text>
+<path d="M352 578H214" fill="none" stroke="#7446d8" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+<rect x="197" y="545" width="172" height="26" rx="6" fill="#f5f6f8"/>
+<text x="283" y="564" text-anchor="middle" font-size="16" font-weight="600" fill="#7446d8">Notify via queue</text>
+<path d="M214 642H76" fill="none" stroke="#08734e" stroke-width="2" stroke-linejoin="round" marker-end="url(#arr-mint)"/>
+<rect x="59" y="609" width="172" height="26" rx="6" fill="#f5f6f8"/>
+<text x="145" y="628" text-anchor="middle" font-size="16" font-weight="600" fill="#08734e">Summarize</text>
+<rect x="30" y="340" width="358" height="98" rx="12" fill="#ecf2fe" stroke="#a9c5f7" stroke-width="1.5"/>
+<text x="209" y="373" text-anchor="middle" font-size="18" font-weight="700" fill="#2563d8">Temporal bridge</text>
+<text x="209" y="396" text-anchor="middle" font-size="16" font-weight="400" fill="#4b5666">Runs the workflow and waits</text>
+<text x="209" y="418" text-anchor="middle" font-size="16" font-weight="400" fill="#4b5666">for the researcher’s result</text>
+<text x="360" y="702" text-anchor="middle" font-size="16" font-weight="400" fill="#4b5666">The bridge sends the result to the lead through RabbitMQ.</text>
+<text x="360" y="725" text-anchor="middle" font-size="16" font-weight="400" fill="#4b5666">A direct chat with one agent can skip delegation entirely.</text>
 </svg>

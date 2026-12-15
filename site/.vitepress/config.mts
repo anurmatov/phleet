@@ -99,6 +99,7 @@ export default defineConfig({
         {
           text: 'Core Concepts',
           items: [
+            { text: 'Projects & GitHub', link: '/docs/projects' },
             { text: 'Agents, Roles & Contexts', link: '/docs/agents' },
             { text: 'Workflows & Visual Editor', link: '/docs/workflows' },
             { text: 'Coding Walkthrough', link: '/docs/first-workflow' },

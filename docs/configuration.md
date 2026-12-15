@@ -12,6 +12,8 @@ Runtime state lives under `~/.phleet/` by default (auto-detecting `./fleet/` whe
 | `~/.phleet/workspaces/` | Per-agent git workspaces and persisted CLI session homes |
 | `~/.phleet/memories/` | Per-agent memory files |
 | `~/.phleet/.claude-credentials.json`, `.codex-credentials.json`, `.gemini-credentials.json` | AI provider OAuth credentials (`chmod 600`, written by `phleet auth`) |
+| `github-apps.env` beside the deployment’s `.env` | Owner-only GitHub integration credentials for additional apps. See [Projects](projects.md). |
+| `GitHub__DashboardOrigin` | Dashboard origin for GitHub callbacks and agent requests, HTTPS or loopback. |
 | `GITHUB_APP_PEM` (in `~/.phleet/.env`) | GitHub App private key, base64-encoded; decoded inside containers at runtime (or held in `fleet-secrets` when secret bindings are used) |
 | `src/Fleet.Orchestrator/appsettings.json` | Orchestrator defaults |
 | `src/Fleet.Agent/appsettings.json` | Agent image defaults |

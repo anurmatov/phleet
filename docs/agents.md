@@ -49,7 +49,7 @@ System prompts are composed from versioned instruction records stored in MySQL (
 
 ## Project contexts
 
-Project contexts (`Project Contexts` view) give agents shared background for a repository or product (stack, conventions, build commands, traps, pointers to docs or memory):
+Project contexts ([Projects → Context](projects.md)) give agents shared background for a repository or product (stack, conventions, build commands, traps, pointers to docs or memory):
 
 - Every assigned project mounts its `context.md` read-only at `/app/projects/<name>/context.md`. Unassigned project directories are cleaned up automatically on reprovision.
 - **Inline vs. index assembly (`PromptSizePolicy`):** `PromptBuilder` inlines project contexts directly into the system prompt when an agent has one project, has no file-read tools (`Read`/`Bash`), or has combined contexts ≤ 8 KiB. Multi-project agents with file-read tools above 8 KiB receive a compact `## Assigned Projects` index with each mounted path and read `context.md` on demand.
@@ -58,7 +58,7 @@ Project contexts (`Project Contexts` view) give agents shared background for a r
 ## Tools, MCP grants & secrets
 
 - **Built-in & MCP tools:** Each agent holds an explicit tool list. Fleet MCP servers (`fleet-memory`, `fleet-temporal`, `fleet-telegram`) verify the caller's signed `fa1` identity token and enforce per-agent grants server-side. The upstream Playwright MCP server does not enforce Phleet identity checks or grants. See [Agent Identity](agent-identity.md).
-- **Env Refs & Secret Bindings:** Use **Env Refs** to pass selected `.env` values to an agent. One exception is the GitHub App private key: if `GITHUB_APP_PEM` is configured and unbound, it is injected into every agent even without an Env Ref. To keep the key out of agent containers, bind it using the `secrets` profile and grant it only to agents that need it. Those agents receive a placeholder that `fleet-secrets` swaps on approved outbound hosts. See [Secret Placeholders](secret-placeholders.md).
+- **Env Refs & Secret Bindings:** Use **Env Refs** to pass selected `.env` values to an agent. New GitHub defaults selected in [Integrations](projects.md) require explicit references. Legacy deployments still inject the unbound GitHub App private key into every agent. To keep the key out of agent containers, bind it using the `secrets` profile and grant it only to agents that need it. Those agents receive a placeholder that `fleet-secrets` swaps on approved outbound hosts. See [Secret Placeholders](secret-placeholders.md).
 - **Harness defaults & `harnessExtra`:** Provider-specific options (thinking/effort level, context window, extra flags) follow deterministic per-mode defaults documented in [Harness Defaults](providers/harness-defaults.md).
 - **Output styles:** Control how an agent formats replies for chat vs. structured reports. See [Output Styles](output-styles.md).
 

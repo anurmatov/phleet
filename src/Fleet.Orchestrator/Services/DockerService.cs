@@ -311,44 +311,36 @@ public sealed partial class DockerService : IDisposable
             using (stream)
             {
                 var header = new byte[8];
+                // A fragmented stdout record must be filtered as a whole even when stderr
+                // arrives in between. Never forward a truncated prefix or an oversized tail.
+                var lines = new[] { new MemoryStream(), new MemoryStream() };
                 while (!ct.IsCancellationRequested)
                 {
-                    // Read 8-byte frame header
-                    int read = 0;
+                    byte[] payload;
                     try
                     {
-                        while (read < 8)
-                        {
-                            int n = await stream.ReadAsync(header.AsMemory(read, 8 - read), ct);
-                            if (n == 0) yield break;
-                            read += n;
-                        }
+                        await stream.ReadExactlyAsync(header, ct);
+                        var length = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4));
+                        if (length is < 0 or > 1024 * 1024 || header[0] is not (1 or 2)) yield break;
+                        payload = new byte[length];
+                        await stream.ReadExactlyAsync(payload, ct);
                     }
-                    catch (OperationCanceledException) { yield break; }
-                    catch { yield break; }
+                    catch (Exception e) when (e is IOException or OperationCanceledException) { yield break; }
 
-                    // Parse frame length from bytes 4-7 (big-endian uint32)
-                    int frameLen = (header[4] << 24) | (header[5] << 16) | (header[6] << 8) | header[7];
-                    if (frameLen == 0) continue;
-                    if (frameLen > 1024 * 1024) yield break; // 1MB sanity limit
-
-                    var payload = new byte[frameLen];
-                    read = 0;
-                    try
+                    var line = lines[header[0] - 1];
+                    for (var start = 0; start < payload.Length;)
                     {
-                        while (read < frameLen)
-                        {
-                            int n = await stream.ReadAsync(payload.AsMemory(read, frameLen - read), ct);
-                            if (n == 0) yield break;
-                            read += n;
-                        }
+                        var end = Array.IndexOf(payload, (byte)'\n', start);
+                        var count = (end < 0 ? payload.Length : end) - start;
+                        if (line.Length <= 8192)
+                            line.Write(payload, start, Math.Min(count, 8193 - (int)line.Length));
+                        if (end < 0) break;
+                        start = end + 1;
+                        if (line.Length != 0)
+                            yield return line.Length > 8192 ? "[oversized log entry hidden]" :
+                                System.Text.Encoding.UTF8.GetString(line.GetBuffer(), 0, (int)line.Length).TrimEnd('\r');
+                        line.SetLength(0);
                     }
-                    catch (OperationCanceledException) { yield break; }
-                    catch { yield break; }
-
-                    var text = System.Text.Encoding.UTF8.GetString(payload).TrimEnd('\n', '\r');
-                    if (!string.IsNullOrEmpty(text))
-                        yield return text;
                 }
             }
         }

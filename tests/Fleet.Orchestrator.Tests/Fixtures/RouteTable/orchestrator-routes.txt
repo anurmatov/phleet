@@ -29,6 +29,7 @@ Get /api/chat/agents
 Get /api/comms/journal/status
 Get /api/config/all
 Get /api/config/values
+Get /api/containers
 Get /api/credential-files
 Get /api/credential-files/{id:int}/download
 Get /api/credentials/connections
@@ -69,6 +70,7 @@ Get /api/workflows/{ns}/history/{**id}
 Get /health
 Get /internal/agent-mcp-grants
 Get /internal/agent-project-access
+Get /ws/containers/{id}/logs
 Mcp /mcp
 Patch /api/widgets/{id}
 Post /api/agents
@@ -92,6 +94,7 @@ Post /api/auth/devices/{deviceId}/revoke
 Post /api/auth/enrollments
 Post /api/auth/token
 Post /api/config/reload
+Post /api/containers/{id}/{action}
 Post /api/credential-files
 Post /api/credential-files/{id:int}/mount
 Post /api/instructions

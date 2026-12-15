@@ -37,6 +37,7 @@ Phleet runs a team of AI agents in Docker. Give each one a role and a model. Cha
 ## Security & operations
 
 - [**Sign-in**](/docs/sign-in), [**Agent Identity**](/docs/agent-identity), [**Secret Placeholders**](/docs/secret-placeholders), and [**Datastore Client Auth**](/docs/datastore-client-auth).
+- [**Manage Containers**](/docs/containers) — Check resource use, follow logs and restart a service.
 - [**Upgrading**](/docs/upgrading/), [**Troubleshooting**](/docs/troubleshooting), [**Releases**](/docs/releases), and [**Changelog**](/docs/changelog).
 
 These docs come from [the Phleet repository](https://github.com/anurmatov/phleet). A [machine-readable index](/llms.txt) is also available.

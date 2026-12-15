@@ -59,6 +59,8 @@ Core services (`rabbitmq`, `qdrant`, `fleet-mysql`, `temporal-postgresql`, `temp
 | `secrets` | `fleet-secrets` | `phleet enable secrets` |
 | `temporal-ui` | `temporal-ui` | `phleet enable temporal-ui` |
 
+Use [Fleet → Containers](containers.md) to check resource usage, read logs and restart individual services.
+
 After enabling or disabling a profile, run `phleet up` to apply. Use `phleet status` and `phleet doctor` to inspect running containers, provider tokens, and Qdrant version compatibility.
 
 ## 5. Share store

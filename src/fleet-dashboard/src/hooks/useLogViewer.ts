@@ -20,7 +20,7 @@ export interface LogViewerState {
   toggleAutoScroll: () => void
 }
 
-export function useLogViewer(): LogViewerState {
+export function useLogViewer(kind: 'agent' | 'container' = 'agent'): LogViewerState {
   const [agent, setAgent] = useState<string | null>(null)
   const [lines, setLines] = useState<string[]>([])
   const [autoScroll, setAutoScroll] = useState(true)
@@ -29,22 +29,31 @@ export function useLogViewer(): LogViewerState {
   const socket = useRef<WebSocket | null>(null)
   // Read by the socket's handler, which outlives the render that created it.
   const pausedRef = useRef(false)
+  const pending = useRef<string[]>([])
 
   useEffect(() => {
     if (socket.current) {
       socket.current.close()
       socket.current = null
     }
+    pending.current = []
     if (!agent) return
     setLines([])
     setPaused(false)
     pausedRef.current = false
     const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-    const ws = new WebSocket(`${proto}://${location.host}/ws/logs/${encodeURIComponent(agent)}`)
+    const id = encodeURIComponent(agent)
+    const path = kind === 'agent' ? `/ws/logs/${id}` : `/ws/containers/${id}/logs`
+    const ws = new WebSocket(`${proto}://${location.host}${path}`)
     socket.current = ws
     ws.onmessage = (event) => {
-      if (pausedRef.current) return
+      if (ws !== socket.current) return
       const line = event.data as string
+      if (pausedRef.current) {
+        pending.current.push(line)
+        if (pending.current.length > 2000) pending.current.shift()
+        return
+      }
       setLines(prev => {
         const next = [...prev, line]
         return next.length > 2000 ? next.slice(-2000) : next
@@ -57,10 +66,14 @@ export function useLogViewer(): LogViewerState {
     let closedHere = false
     ws.onclose = () => {
       if (closedHere) return
-      setLines(prev => [...prev, '── log stream ended; close and reopen the viewer to follow again ──'])
+      const buffered = pending.current
+      pending.current = []
+      setLines(prev => [...prev, ...buffered, '── Log stream ended. Reopen to follow again. ──'].slice(-2000))
+      pausedRef.current = false
+      setPaused(false)
     }
     return () => { closedHere = true; ws.close(); socket.current = null }
-  }, [agent])
+  }, [agent, kind])
 
   function applyFilter(all: string[]): string[] {
     if (filter === 'all') return all
@@ -77,11 +90,16 @@ export function useLogViewer(): LogViewerState {
     agent,
     toggle: agentName => setAgent(current => current === agentName ? null : agentName),
     close: () => setAgent(null),
-    lines, clear: () => setLines([]),
+    lines, clear: () => { pending.current = []; setLines([]) },
     filter, setFilter, applyFilter,
     paused,
     togglePause: () => {
       const next = !paused
+      if (!next) {
+        const buffered = pending.current
+        pending.current = []
+        setLines(prev => [...prev, ...buffered].slice(-2000))
+      }
       setPaused(next)
       pausedRef.current = next
     },

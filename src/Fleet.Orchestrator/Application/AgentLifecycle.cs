@@ -43,14 +43,14 @@ public sealed class AgentLifecycle(
     /// Stops the agent's container. A stop someone asked for is not an agent going down, so it is
     /// recorded for the push notifier whichever surface asked.
     /// </summary>
-    public async Task<WriteOutcome<ContainerAction>> StopAsync(string agentName)
+    public async Task<WriteOutcome<ContainerAction>> StopAsync(string agentName, string? verifiedId = null)
     {
         var agent = registry.Get(agentName);
         if (agent is null)
             return WriteFaults.NotFound("agent_not_registered", $"Agent '{agentName}' not found in registry");
 
         var containerName = agent.ContainerName ?? agentName;
-        if (!await docker.StopContainerAsync(containerName))
+        if (!await docker.StopContainerAsync(verifiedId ?? containerName))
             return WriteFaults.Failed("docker_failed", $"Failed to stop container '{containerName}' — check orchestrator logs");
 
         operatorStops.MarkStopped(agentName);
@@ -58,20 +58,20 @@ public sealed class AgentLifecycle(
         return WriteOutcome<ContainerAction>.Ok(new ContainerAction(containerName));
     }
 
-    public async Task<WriteOutcome<ContainerAction>> StartAsync(string agentName)
+    public async Task<WriteOutcome<ContainerAction>> StartAsync(string agentName, string? expectedId = null)
     {
         var agent = registry.Get(agentName);
         if (agent is null)
             return WriteFaults.NotFound("agent_not_registered", $"Agent '{agentName}' not found in registry");
 
-        return await ResumeContainerAsync(agentName, restart: false);
+        return await ResumeContainerAsync(agentName, restart: false, expectedId);
     }
 
     /// <summary>Restart only the registered container whose applied provider still matches storage.</summary>
-    public Task<WriteOutcome<ContainerAction>> RestartAsync(string agentName) =>
-        ResumeContainerAsync(agentName, restart: true);
+    public Task<WriteOutcome<ContainerAction>> RestartAsync(string agentName, string? expectedId = null) =>
+        ResumeContainerAsync(agentName, restart: true, expectedId);
 
-    private async Task<WriteOutcome<ContainerAction>> ResumeContainerAsync(string agentName, bool restart)
+    private async Task<WriteOutcome<ContainerAction>> ResumeContainerAsync(string agentName, bool restart, string? expectedId)
     {
         var stored = await ReadStoredAgentAsync(agentName);
         if (stored is null)
@@ -80,6 +80,8 @@ public sealed class AgentLifecycle(
         // Neither the mutable agent row nor a heartbeat proves what the stopped container will run.
         var containerName = stored.ContainerName;
         var (id, appliedProvider) = await ReadAppliedProviderAsync(containerName);
+        if (id is not null && expectedId is not null && expectedId != id)
+            return WriteFaults.Conflict("container_changed", "Agent container changed. Refresh the list.");
         if (id is null || appliedProvider != AgentProviders.Normalize(stored.Provider))
             return WriteFaults.Invalid("applied_provider_unverified",
                 "The container's applied provider could not be verified against its saved provider; reprovision before starting it.");

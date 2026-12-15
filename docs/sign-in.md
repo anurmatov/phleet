@@ -44,6 +44,8 @@ With `ORCHESTRATOR_AUTH_TOKEN` empty the ordinary API stays open, and the sign-i
 browser session without asking so chat still has a credential to present; that open-mode cookie
 never substitutes for `ORCHESTRATOR_CONFIG_TOKEN`, and HumanInput still requires configured auth.
 
+[Container management](containers.md) requires configured authentication and an owner browser session for `/api/containers`, its action routes and `/ws/containers/{id}/logs`, including direct internal requests.
+
 Control and log WebSockets recheck their original credential independently of traffic every
 20 seconds, with a five-second lookup deadline, and abort on expiry, revocation or unavailable
 auth; browser upgrades also require the same Origin, using the edge's forwarded scheme.

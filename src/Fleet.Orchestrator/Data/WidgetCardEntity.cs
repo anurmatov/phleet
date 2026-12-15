@@ -11,4 +11,10 @@ public sealed class WidgetCardEntity
     public string Layout { get; set; } = "";
     public string PayloadJson { get; set; } = "";
     public DateTime UpdatedAt { get; set; }
+
+    // Dashboard and refresh settings (#771): never touched by a payload update that omits them.
+    public bool PinnedOnDashboard { get; set; }
+    public int DashboardOrder { get; set; }
+    public string? RefreshPrompt { get; set; }
+    public string? RefreshAgent { get; set; }
 }

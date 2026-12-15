@@ -1027,6 +1027,11 @@ namespace Fleet.Orchestrator.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("varchar(100)");
 
+                    b.Property<int>("DashboardOrder")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(0);
+
                     b.Property<string>("Icon")
                         .HasMaxLength(40)
                         .HasColumnType("varchar(40)");
@@ -1039,6 +1044,19 @@ namespace Fleet.Orchestrator.Migrations
                     b.Property<string>("PayloadJson")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<bool>("PinnedOnDashboard")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("tinyint(1)")
+                        .HasDefaultValue(false);
+
+                    b.Property<string>("RefreshAgent")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<string>("RefreshPrompt")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
 
                     b.Property<string>("Subtitle")
                         .HasMaxLength(80)

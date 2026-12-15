@@ -11,6 +11,7 @@ import { isScheduledRun } from '../scheduledRuns'
 import WorkflowHistoryPanel from './WorkflowHistoryPanel'
 import CommsJournalPanel from './CommsJournalPanel'
 import DecisionSent from './DecisionSent'
+import PinnedWidgets from './PinnedWidgets'
 
 interface AgentsViewProps {
   sorted: AgentState[]
@@ -137,6 +138,8 @@ export default function AgentsView({
     <div className="view-page">
       {header}
       {banner}
+      {/* Pinned widget cards (#771): nothing while none is pinned. */}
+      <PinnedWidgets />
       {/* ── Agent list ── */}
       <div className="agent-list">
         {sorted.map(agent => (

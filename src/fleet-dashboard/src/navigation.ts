@@ -26,6 +26,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
       { view: 'workflows', label: 'Workflows', icon: 'workflows' },
       { view: 'chat', label: 'Chat', icon: 'chat' },
       { view: 'usage', label: 'Usage', icon: 'bolt' },
+      { view: 'widgets', label: 'Widgets', icon: 'widgets' },
     ],
   },
   {

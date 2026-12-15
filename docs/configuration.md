@@ -140,6 +140,29 @@ Always on, nothing to configure. Each executor keeps the latest subscription rat
 
 **MUST NOT:** poll a provider for this (no `/api/oauth/usage`, no extra model turns); persist it.
 
+## Widget cards
+
+Declarative cards (`metric`, `list` or `progress`) written over `PUT /api/widgets/{id}` or the
+`upsert_widget_card` tool, at most 50, plus the live built-in `provider-quotas` card (read-only).
+#771 adds dashboard and refresh settings to each stored card: `pinnedOnDashboard`, `dashboardOrder`,
+`refreshPrompt` (at most 500 characters) and `refreshAgent` (an existing enabled agent; empty means the
+creator). A write that leaves them out keeps what the card has, so an agent's routine update never
+unpins a card; `""` clears the prompt or the agent. Only the operator and the CTO agent may change a
+card's refresh so that another agent ends up refreshing it: any other agent that sends `refreshAgent`
+or `refreshPrompt` must be the card's resulting refresh agent (the one it names, else the stored one,
+else the creator), or the write is refused (403). A write that sends neither is not checked.
+
+- `PATCH /api/widgets/{id}` changes only those settings; the payload and `updatedAt` stay.
+- `POST /api/widgets/{id}/refresh` starts a `FireAndForgetTaskWorkflow` (`fleet`, title
+  `Refresh widget: <id>`) asking the refresh agent to fetch fresh data and call `upsert_widget_card`:
+  202 with `workflowId` and `targetAgent`; 400 without a prompt or with a missing or disabled agent; 503
+  without Temporal; 429 with `Retry-After` within 60 seconds of the card's last refresh. For
+  `provider-quotas` it returns the live card (200).
+- `set_widget_card_pin(id, pinned_on_dashboard, dashboard_order?)` pins a card without touching its
+  data. It is never granted by default.
+- In the dashboard, pinned cards show on the Agents page, and the **Widgets** page creates, edits, pins,
+  orders, refreshes and deletes them.
+
 ## Run links
 
 Each `WorkflowSummary` (`/api/workflows`, dashboard socket, iOS app) includes `parentWorkflowId`/`parentRunId` (from Temporal list) and `waiterWorkflowId` (from the run's first history event via `WorkflowWaiterIndex`, cached once per run with a 3 s budget per snapshot and 1-minute backoff after empty/failed reads; single in-flight history read, unknown links omitted rather than blocking). **MUST NOT** log or retain any other part of workflow input. The dashboard renders the tree in `workflowTree.ts`.

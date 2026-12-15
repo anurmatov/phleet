@@ -27,6 +27,13 @@ export function readWorkflowStart(history: readonly WorkflowEvent[], fallbackSta
   return { inputs, raw, startedAt, delaySeconds, scheduledAt: delaySeconds && Number.isFinite(fire.getTime()) ? fire : null }
 }
 
+export function formatStartDelay(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`
+  const minutes = Math.floor(seconds / 60)
+  const units = [Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24, minutes % 60]
+  return units.map((value, index) => value ? `${value}${'dhm'[index]}` : '').filter(Boolean).join(' ')
+}
+
 export function inputText(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? ''
 }

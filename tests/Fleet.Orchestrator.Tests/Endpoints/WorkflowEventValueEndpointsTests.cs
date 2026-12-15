@@ -52,6 +52,37 @@ public sealed class WorkflowEventValueEndpointsTests
     }
 
     [Theory]
+    [InlineData(500)]
+    [InlineData(2200)]
+    public async Task HistorySummaryDecodesUnicodeBeforeApplyingLimit(int length)
+    {
+        var description = new string('Ж', length) + "\n漢字 \"quoted\" \\";
+        var escaped = JsonSerializer.Serialize(new { TargetAgent = "agent1", TaskDescription = description });
+        Assert.True(escaped.Length > 2000);
+        await using var host = await Host.Start([Started(1, P("json/plain", escaped))]);
+
+        using var response = await host.Client.GetAsync("/api/workflows/alpha/history/wf?runId=run-one");
+        response.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var summary = doc.RootElement[0].GetProperty("inputSummary").GetString()!;
+        if (length < 2000)
+        {
+            Assert.Contains("Ж", summary);
+            using var inputs = JsonDocument.Parse(summary);
+            Assert.Equal("agent1", inputs.RootElement.GetProperty("TargetAgent").GetString());
+            Assert.Equal(description, inputs.RootElement.GetProperty("TaskDescription").GetString());
+        }
+        else
+        {
+            const string prefix = "{\"TargetAgent\":\"agent1\",\"TaskDescription\":\"";
+            Assert.Equal(prefix + new string('Ж', 2000 - prefix.Length) + "…", summary);
+        }
+
+        var exact = await host.Value();
+        Assert.Equal(escaped, exact.GetProperty("values")[0].GetProperty("text").GetString());
+    }
+
+    [Theory]
     [InlineData("json/plain")]
     [InlineData("json/protobuf")]
     [InlineData("text/plain")]

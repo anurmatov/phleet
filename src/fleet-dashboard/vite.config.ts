@@ -5,7 +5,7 @@ import pkg from './package.json'
 export default defineConfig({
   plugins: [react()],
   define: {
-    __APP_VERSION__: JSON.stringify(pkg.version),
+    __APP_VERSION__: JSON.stringify(process.env.APP_VERSION?.trim().replace(/^v/i, '') || pkg.version),
   },
   server: {
     proxy: {

@@ -77,6 +77,7 @@ jobs:
           args=()
           if [[ "$component" == memory ]]; then phleet_model .; fi
           if [[ "$component" == agent ]]; then args+=(--build-arg "GIT_COMMIT=$revision"); fi
+          if [[ "$component" == dashboard ]]; then args+=(--build-arg "APP_VERSION=$TAG"); fi
           docker buildx build --platform "linux/$ARCH" -f "$dockerfile" \
             --label "org.opencontainers.image.version=$TAG" \
             --label "org.opencontainers.image.revision=$revision" \

@@ -58,11 +58,14 @@ Run `phleet open` to reopen the dashboard, `phleet doctor` to check the installa
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/phleet-architecture-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset=".github/assets/phleet-architecture-light.svg">
-    <img src=".github/assets/phleet-architecture-light.svg" alt="Phleet architecture: clients, edge control plane, RabbitMQ message bus, multi-provider agent containers, signed MCP tools, and isolated Temporal, Qdrant, and secret-proxy networks" width="960">
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset=".github/assets/phleet-roles-mobile-dark.svg">
+    <source media="(max-width: 600px)" srcset=".github/assets/phleet-roles-mobile-light.svg">
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/phleet-roles-dark.svg">
+    <img src=".github/assets/phleet-roles-light.svg" alt="Talk to a budget helper, quiz host, researcher or developer through Web Chat, Telegram or iOS. Choose tools, memory and schedules for each agent." width="960">
   </picture>
 </p>
+
+Chat with one agent directly or have several work together. [Follow a weekend trip from request to itinerary](https://phleet.org/#collaboration) or [explore the services behind Phleet](docs/architecture.md).
 
 Each agent runs in its own container with a persistent provider session and [tools you grant](docs/agent-identity.md). RabbitMQ delivers tasks. Temporal keeps the workflow state across restarts, including decisions waiting for you. Agents can share [searchable memory](docs/memory-search.md) across sessions.
 

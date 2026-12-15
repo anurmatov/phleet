@@ -136,3 +136,38 @@ test('both footer layouts link to the builder with a decorative icon', () => {
     assert.equal((html.match(/href="https:\/\/anvarlab\.com"/g) ?? []).length, 1)
   }
 })
+
+test('the README and homepage use responsive role diagrams and link to the trip example', () => {
+  const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
+  const home = read('index.html')
+  const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+  for (const variant of ['dark', 'light', 'mobile-dark', 'mobile-light']) {
+    const name = `phleet-roles-${variant}.svg`
+    assert.ok(readme.includes(`.github/assets/${name}`))
+    assert.ok(home.includes(`/media/${name}`))
+    assert.match(read('media/' + name), /<title[^>]*>Meet your fleet<\/title>/)
+  }
+  assert.ok(home.includes('id="collaboration"'))
+  assert.ok(readme.includes('https://phleet.org/#collaboration'))
+  for (const page of ['architecture', 'workflows']) {
+    assert.ok(read(`docs/${page}.html`).includes('href="/#collaboration"'))
+  }
+})
+
+test('technical guides publish expandable figures and render API sequences locally', () => {
+  const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
+  for (const [page, count] of [['architecture', 4], ['workflows', 1], ['agent-identity', 1], ['first-party-api', 4]]) {
+    const html = read(`docs/${page}.html`)
+    assert.equal((html.match(/<dialog\b[^>]*aria-label="Expanded diagram"/g) ?? []).length, count, page)
+    assert.doesNotMatch(html, /language-mermaid|<DiagramView/)
+  }
+  const api = read('docs/first-party-api.html')
+  const sequences = new Set(Array.from(api.matchAll(/src="\/media\/(docs-first-party-api-\d+-(?:light|dark)\.svg)"/g), m => m[1]))
+  assert.equal(sequences.size, 8)
+  for (const name of sequences) {
+    const svg = read('media/' + name)
+    assert.match(svg, /class="lifeline"/)
+    assert.match(svg, /class="message"/)
+    assert.doesNotMatch(svg, /@import|https:\/\//)
+  }
+})

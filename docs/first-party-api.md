@@ -887,6 +887,8 @@ shared session, not a bug to paper over.**
 
 ### 15.1 Connect, submit, stream
 
+The client already has an access token from the orchestrator (`POST /api/auth/token`). It opens a conversation with `agent` and `externalRef`, presents the Authorization header on the stream and submits with `submissionId` and `idempotencyKey`. A `turn.started` event can arrive before `submission.accepted`. The client acknowledges delivery with `deliveredSeq`.
+
 ```mermaid
 sequenceDiagram
     participant C as Client
@@ -894,27 +896,28 @@ sequenceDiagram
     participant S as Store
     participant A as Agent runtime
 
-    Note over C: access token from the orchestrator (POST /api/auth/token)
-    C->>N: POST /v1/conversations (agent, externalRef)
+    C->>N: POST /v1/conversations
     N->>S: open or resume
     S-->>N: conversationId, nextSeq, retainedFloorSeq
     N-->>C: 200 conversationId
-    C->>N: GET /v1/conversations/{id}/stream (Authorization header)
+    C->>N: GET /v1/conversations/{id}/stream
     N-->>C: hello (nextSeq, retainedFloorSeq, limits)
-    C->>N: POST /v1/conversations/{id}/submissions (submissionId, idempotencyKey)
+    C->>N: POST /v1/conversations/{id}/submissions
     N->>S: durable append (TX1a)
     S-->>N: acceptedSeq
     N-->>C: 201 acceptedSeq
     N->>A: dispatch
     A-->>N: turn.started
     N-->>C: event turn.started
-    N-->>C: event submission.accepted (may follow turn.started)
+    N-->>C: event submission.accepted
     A-->>N: turn.final
     N-->>C: event turn.final
-    C->>N: POST /v1/conversations/{id}/cursor (deliveredSeq)
+    C->>N: POST /v1/conversations/{id}/cursor
 ```
 
 ### 15.2 Disconnect and resume
+
+If the socket drops mid-turn, back off from one second, doubling up to 30 seconds with full jitter. Read the stored events after the last durable sequence number. Here that number is 40. A gap signals that earlier history expired.
 
 ```mermaid
 sequenceDiagram
@@ -922,8 +925,7 @@ sequenceDiagram
     participant N as North boundary
     participant S as Store
 
-    Note over C,N: socket drops mid-turn
-    C->>C: backoff 1s, doubling, cap 30s, full jitter
+    C->>C: Reconnect with backoff
     C->>N: GET /v1/conversations/{id}/events?afterSeq=40
     N->>S: read suffix
     alt history expired beneath the cursor
@@ -940,25 +942,28 @@ sequenceDiagram
 
 ### 15.3 Cancel
 
+For `scope: current`, check `hadRunningTask` in the acknowledgement. If the turn already ended, the acknowledgement reports false and there is no further terminal event.
+
 ```mermaid
 sequenceDiagram
     participant C as Client
     participant N as North boundary
     participant A as Agent runtime
 
-    C->>N: POST /v1/conversations/{id}:cancel (scope current)
+    C->>N: POST /v1/conversations/{id}:cancel
     N->>A: cancel, userId 0
     N-->>C: event control.ack (accepted, hadRunningTask)
     alt hadRunningTask true
         A-->>N: turn.canceled
         N-->>C: event turn.canceled
     else hadRunningTask false
-        Note over C,N: no terminal follows; the ack is the whole story
+        C->>C: Stop after acknowledgement
     end
-    Note over C,A: a cancel arriving after a terminal yields hadRunningTask false
 ```
 
 ### 15.4 Restart recovery
+
+A restart closes in-flight sockets with code `4503`. Reconnect with backoff and pass the last durable sequence number as `afterSeq`. The store assigns sequence numbers at durable append, so the client can recover the missing events before resuming the stream.
 
 ```mermaid
 sequenceDiagram
@@ -966,13 +971,11 @@ sequenceDiagram
     participant N as North boundary
     participant S as Store
 
-    Note over N: process restart; in-flight sockets close with 4503
     C->>C: reconnect with backoff
-    C->>N: GET /v1/conversations/{id}/events?afterSeq=<last durable seq>
+    C->>N: GET /v1/conversations/{id}/events?afterSeq=…
     N->>S: read suffix
-    S-->>N: events appended before and during the restart
+    S-->>N: events stored across restart
     N-->>C: suffix
-    Note over C,S: nothing durable is lost, because seq is allocated at durable append
     C->>N: GET /v1/conversations/{id}/stream
     N-->>C: hello, then live events
 ```
@@ -993,6 +996,8 @@ sequenceDiagram
 | Client device secure store | device secret | Lost (reinstall, restore to a new device) ⇒ the device cannot authenticate. Recovery is **revoke-and-re-enroll, never a silent re-issue** |
 
 ---
+
+<a id="proposed-amendments-to-274276277"></a>
 
 ## 17. Proposed amendments to #274/#276/#277
 

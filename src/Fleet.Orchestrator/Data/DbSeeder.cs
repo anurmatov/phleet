@@ -166,14 +166,10 @@ public static class DbSeeder
             foreach (var groupId in def.TelegramGroups)
                 db.AgentTelegramGroups.Add(new AgentTelegramGroup { AgentId = agent.Id, GroupId = groupId });
 
+            // Seeding runs before requests are served. Commit the grants with their assignments.
+            await AgentProjectAccessSync.StageAssignmentsAsync(db, agent.Name, def.Projects);
             await db.SaveChangesAsync();
             await LinkInstructionsAsync(db, agent, def.Role, logger);
-
-            // Grant memory read access for the seeded assignments. No config.changed broadcast
-            // here: seeding runs before any agent or fleet-memory consumer exists, and each of
-            // them reads the table on its own startup.
-            if (await AgentProjectAccessSync.StageAssignmentsAsync(db, agent.Name, def.Projects))
-                await db.SaveChangesAsync();
 
             logger?.LogInformation("Seeded agent '{Name}'", def.Name);
         }

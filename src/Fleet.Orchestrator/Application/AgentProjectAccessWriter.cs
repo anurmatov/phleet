@@ -51,6 +51,7 @@ public sealed class AgentProjectAccessWriter(IServiceScopeFactory scopes, Config
         var agent = NormalizeAgent(agentName);
         var normalized = projects.Select(NormalizeProject).Distinct().ToList();
 
+        using var gate = await AgentProjectAccessSync.EnterAsync(agent, ct);
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
 
@@ -65,6 +66,7 @@ public sealed class AgentProjectAccessWriter(IServiceScopeFactory scopes, Config
             Source = AgentProjectAccessSource.Manual,
         }));
         await db.SaveChangesAsync(ct);
+        gate.Dispose();
 
         return WriteOutcome<ProjectAccess>.Ok(new ProjectAccess(agent, normalized, Changed: true),
             await TellMemoryAsync($"the project access of agent '{agent}'", ct));
@@ -78,6 +80,7 @@ public sealed class AgentProjectAccessWriter(IServiceScopeFactory scopes, Config
         if (name.Length == 0)
             return WriteFaults.Invalid("project_empty", "project must not be empty");
 
+        using var gate = await AgentProjectAccessSync.EnterAsync(agent, ct);
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
 
@@ -91,6 +94,7 @@ public sealed class AgentProjectAccessWriter(IServiceScopeFactory scopes, Config
             Source = AgentProjectAccessSource.Manual,
         });
         await db.SaveChangesAsync(ct);
+        gate.Dispose();
 
         var notDelivered = await TellMemoryAsync(
             name == Wildcard ? $"wildcard access for agent '{agent}'" : $"access to project '{name}' for agent '{agent}'", ct);
@@ -105,6 +109,7 @@ public sealed class AgentProjectAccessWriter(IServiceScopeFactory scopes, Config
         if (name.Length == 0)
             return WriteFaults.Invalid("project_empty", "project must not be empty");
 
+        using var gate = await AgentProjectAccessSync.EnterAsync(agent, ct);
         await using var scope = scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
 
@@ -114,6 +119,7 @@ public sealed class AgentProjectAccessWriter(IServiceScopeFactory scopes, Config
 
         db.AgentProjectAccess.Remove(row);
         await db.SaveChangesAsync(ct);
+        gate.Dispose();
 
         var notDelivered = await TellMemoryAsync(
             name == Wildcard ? $"the removal of wildcard access from agent '{agent}'" : $"the removal of project '{name}' from agent '{agent}'", ct);

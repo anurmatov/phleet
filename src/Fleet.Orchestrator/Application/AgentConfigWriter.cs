@@ -129,7 +129,7 @@ public enum EnvRefChange
 /// <remarks>
 /// Every rule is checked against the agent's RESULTING state and a refusal saves nothing. The write
 /// is one <c>SaveChanges</c>, so the agent row and its related rows commit together or not at all.
-/// What follows the commit (the memory-ACL sync and the live Telegram allowlist broadcast) is
+/// What follows the commit (the memory-ACL notification and the live Telegram allowlist broadcast) is
 /// reported through <see cref="WriteOutcome{T}.NotDelivered"/> when it could not be delivered.
 /// </remarks>
 public sealed class AgentConfigWriter(
@@ -154,6 +154,8 @@ public sealed class AgentConfigWriter(
         // create, from before it reads which ports are taken until its save has committed. Any
         // other update never waits on it.
         using var hostPortGate = patch.HostPort is null ? null : await hostPorts.EnterAsync(ct);
+        using var membershipGate = patch.Projects is null && patch.Membership is null
+            ? null : await AgentProjectAccessSync.EnterAsync(agentName, ct);
 
         var agent = await db.Agents
             .Include(a => a.Tools)
@@ -629,8 +631,10 @@ public sealed class AgentConfigWriter(
         if (agent.LocalBaseUrl != previousBaseUrl)
             changes.Add($"- local_base_url: {previousBaseUrl ?? "(none)"} → {agent.LocalBaseUrl ?? "(none)"}");
 
+        var grantsChanged = membershipGate is not null && await AgentProjectAccessSync.StageAssignmentsAsync(
+            db, agent.Name, agent.Projects.Select(p => p.ProjectName), ct);
         await db.SaveChangesAsync(ct);
-        // Committed. The broadcasts below read no port, so they run outside the gate.
+        membershipGate?.Dispose();
         hostPortGate?.Dispose();
 
         if (oldCrossChat != agent.JournalCrossChatEnabled)
@@ -640,11 +644,7 @@ public sealed class AgentConfigWriter(
             logger.LogInformation("Agent config changed: agent={name} field=manage_all_schedules old={old} new={new} via={via}",
                 agent.Name, oldManageAllSchedules, agent.ManageAllSchedules, caller.Tag);
 
-        // Project assignment IS the memory-ACL grant. Sync after the save so the hook sees the
-        // committed assignment list, and only when the caller actually touched projects.
-        if (patch.Projects is not null || patch.Membership is not null)
-            await AgentProjectAccessSync.SyncAndBroadcastAsync(
-                db, aclNotifier, agent.Name, agent.Projects.Select(p => p.ProjectName), ct);
+        if (grantsChanged) await aclNotifier.PublishAclChangedAsync(ct);
 
         // Tell the running agent what changed on its allowlist, so it applies without a reprovision.
         var newUserIds = new HashSet<long>(agent.TelegramUsers.Select(u => u.UserId));

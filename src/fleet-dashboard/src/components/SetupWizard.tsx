@@ -3,8 +3,8 @@ import { PROVIDER_DEFAULT_MODEL, PROVIDER_MODELS } from '../constants'
 import { CODEX_LOCAL_SERVERS, localModelSuggestions, v1PathHint } from '../localModel'
 import {
   CLOUD_PROVIDERS,
-  activeProjectNames,
   buildFirstAgentRequest,
+  catalogProjectNames,
   defaultWizardProvider,
   firstAgentProjects,
   isCtoTemplate,
@@ -13,6 +13,7 @@ import {
   validateProviderSelection,
   type CtoTemplateShape,
   type LocalHarness,
+  type ProjectNames,
   type SetupStatus,
   type WizardProviderChoice,
   type WizardProviderSelection,
@@ -36,8 +37,8 @@ interface SetupWizardProps {
 type Step = 1 | 2 | 3
 type BootStage = 'idle' | 'creating' | 'starting' | 'ready' | 'error'
 
-/** The active project names (#791), or null when they cannot be read: the template default then stands. */
-const readActiveProjects = () => apiGet<unknown>('/api/projects').then(activeProjectNames, () => null)
+/** The active and archived project names (#791), or null when they cannot be read: the template default then stands. */
+const readProjectNames = () => apiGet<unknown>('/api/projects').then(catalogProjectNames, () => null)
 
 export default function SetupWizard({
   status,
@@ -72,7 +73,9 @@ export default function SetupWizard({
   const [bootError, setBootError] = useState('')
   const [savedWithBootError, setSavedWithBootError] = useState(false)
   const [launchedAgent, setLaunchedAgent] = useState<string | null>(null)
-  const [activeProjects, setActiveProjects] = useState<string[] | null>(null)
+  const [projectNames, setProjectNames] = useState<ProjectNames | null>(null)
+  // The one read of this Step 3 visit: the summary shows its answer and Launch awaits it, so both agree.
+  const projectsRead = useRef<Promise<ProjectNames | null> | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Preload the co-cto template so Step 3 wires up the right tools, MCPs, and instructions.
@@ -92,9 +95,11 @@ export default function SetupWizard({
   useEffect(() => {
     if (step !== 3) return
     let current = true
-    void readActiveProjects().then(names => { if (current) setActiveProjects(names) })
-    // Leaving Step 3 (Back to import more) forgets them, so Launch reads them again if need be.
-    return () => { current = false; setActiveProjects(null) }
+    const read = readProjectNames()
+    projectsRead.current = read
+    void read.then(names => { if (current) setProjectNames(names) })
+    // Leaving Step 3 (Back to import more) forgets them; coming back reads them again.
+    return () => { current = false; projectsRead.current = null; setProjectNames(null) }
   }, [step])
 
   // Poll for newly stored credentials while the user is on Step 1.
@@ -158,7 +163,10 @@ export default function SetupWizard({
   const suggestions = localModelSuggestions(selection.localHarness)
 
   async function handleLaunch() {
-    const projects = activeProjects ?? await readActiveProjects()
+    // Busy (the form and Launch gone) before waiting for the projects, so one click creates one agent.
+    setBootStage('creating')
+    setBootError('')
+    const names = await (projectsRead.current ?? readProjectNames())
     const built = buildFirstAgentRequest({
       name: agentName,
       displayName,
@@ -166,16 +174,14 @@ export default function SetupWizard({
       providerSelection: selection,
       template,
       setupStatus: status,
-      activeProjects: projects ?? undefined,
+      activeProjects: names?.active,
+      archivedProjects: names?.archived,
     })
     if (!built.ok) {
       setBootStage('error')
       setBootError(built.error)
       return
     }
-
-    setBootStage('creating')
-    setBootError('')
     setLaunchedAgent(built.agentName)
 
     try {
@@ -503,7 +509,7 @@ export default function SetupWizard({
                   {telegramOk && <span className="wizard-badge wizard-badge--ok">Telegram</span>}
                   {githubOk && <span className="wizard-badge wizard-badge--ok">GitHub</span>}
                   <span className="wizard-badge wizard-badge--ok">
-                    Projects: {firstAgentProjects(template, activeProjects ?? undefined).join(', ')}
+                    Projects: {firstAgentProjects(template, projectNames?.active, projectNames?.archived).join(', ') || 'none'}
                   </span>
                 </div>
 

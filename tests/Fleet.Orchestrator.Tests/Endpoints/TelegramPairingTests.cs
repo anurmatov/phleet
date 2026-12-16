@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -182,6 +184,58 @@ public sealed class TelegramPairingTests : IAsyncLifetime
         Assert.DoesNotContain(Token, await response.Content.ReadAsStringAsync());
         Assert.Equal(HttpStatusCode.NotFound, (await Poll(id)).StatusCode);
         Assert.Equal(ack ? 2 : 1, _bot.Polls.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfiguringTheBotBetweenPollsStopsPairing(bool group)
+    {
+        var start = await Start();
+        var id = Field(start, "id");
+        if (group) Message(1, "/start " + Payload(start, "privateUrl"));
+        await Read(await Poll(id));
+        var previousCalls = _bot.Polls.Count;
+        Assert.Equal(group ? 2 : 1, previousCalls);
+        await File.WriteAllTextAsync(Env, $"TELEGRAM_CTO_BOT_TOKEN={Token}\n");
+
+        using var response = await Poll(id, group ? "group" : "private");
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Contains("bot_in_use", await response.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.NotFound, (await Poll(id)).StatusCode);
+        Assert.Equal(previousCalls, _bot.Polls.Count);
+    }
+
+    [Fact]
+    public async Task TelegramClientsDoNotTraceTheTokenInRequestUrls()
+    {
+        var captured = new ConcurrentQueue<string>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "System.Net.Http",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                foreach (var tag in activity.TagObjects) captured.Enqueue($"{tag.Key}={tag.Value}");
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var url = $"http://127.0.0.1:{((IPEndPoint)probe.LocalEndpoint).Port}/bot{Token}";
+        probe.Stop();
+        using (var plain = new HttpClient(new SocketsHttpHandler { UseProxy = false }))
+            await Assert.ThrowsAnyAsync<HttpRequestException>(() => plain.GetAsync(url + "/getMe"));
+        Assert.Contains(captured, tag => tag.Contains(Token, StringComparison.Ordinal));
+        captured.Clear();
+
+        using var validation = new HttpClient(SetupService.CreateTelegramHandler());
+        using var pairing = new TelegramPairing(TimeProvider.System);
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => validation.GetAsync(url + "/getMe"));
+        using var body = JsonContent.Create(new { offset = 1, timeout = 0 });
+        await Assert.ThrowsAnyAsync<HttpRequestException>(() => pairing.Http.PostAsync(url + "/getUpdates", body));
+        Assert.DoesNotContain(captured, tag => tag.Contains(Token, StringComparison.Ordinal));
     }
 
     [Fact]

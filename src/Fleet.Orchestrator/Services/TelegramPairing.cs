@@ -13,7 +13,7 @@ internal sealed class TelegramPairing : IDisposable
     private readonly HttpClient _http;
     private readonly TimeProvider _time;
 
-    public TelegramPairing(TimeProvider time) : this(time, new SocketsHttpHandler { AllowAutoRedirect = false }) { }
+    public TelegramPairing(TimeProvider time) : this(time, SetupService.CreateTelegramHandler()) { }
 
     internal TelegramPairing(TimeProvider time, HttpMessageHandler handler)
     {
@@ -39,7 +39,6 @@ internal sealed class TelegramPairing : IDisposable
         public long? UserId;
         public object? PrivateResult;
         public object? GroupResult;
-        public bool CheckedBot;
 
         public void Dispose()
         {
@@ -90,15 +89,8 @@ internal sealed class TelegramPairing : IDisposable
                 return Results.Ok(completed);
 
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct, attempt.Lifetime.Token);
-            if (!attempt.CheckedBot)
-            {
-                if (await setup.IsConfiguredTelegramBotAsync(attempt.Bot.Id, stop.Token))
-                {
-                    Clear();
-                    return Error(409, "bot_in_use");
-                }
-                attempt.CheckedBot = true;
-            }
+            if (await setup.IsConfiguredTelegramBotAsync(attempt.Bot.Id, stop.Token))
+                return StopForConfiguredBot();
             using var updates = await UpdatesAsync(token, attempt.Offset, 4, stop.Token);
             var latest = attempt.Offset;
             foreach (var update in updates.RootElement.GetProperty("result").EnumerateArray())
@@ -109,6 +101,8 @@ internal sealed class TelegramPairing : IDisposable
                 if (!TryMatch(attempt, update, group, out var chatId, out var name)) continue;
 
                 // Confirm only through the matching command; never process or advance over the ACK response.
+                if (await setup.IsConfiguredTelegramBotAsync(attempt.Bot.Id, stop.Token))
+                    return StopForConfiguredBot();
                 using var ack = await UpdatesAsync(token, next, 0, stop.Token);
                 stop.Token.ThrowIfCancellationRequested();
                 attempt.Offset = next;
@@ -159,6 +153,12 @@ internal sealed class TelegramPairing : IDisposable
 
     private Attempt? Find(string owner, string id) =>
         _attempt is { } a && a.Owner == owner && a.Id == id && !Expired(a) ? a : null;
+
+    private IResult StopForConfiguredBot()
+    {
+        Clear();
+        return Error(409, "bot_in_use");
+    }
 
     private void Clear()
     {

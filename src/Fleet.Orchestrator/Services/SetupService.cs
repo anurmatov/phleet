@@ -283,7 +283,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 
     public async Task<TelegramValidateResult> ValidateTelegramAsync(TelegramSetupRequest req, CancellationToken ct)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var http = new HttpClient(CreateTelegramHandler()) { Timeout = TimeSpan.FromSeconds(5) };
         return await ValidateTelegramAsync(req, http, ct);
     }
 
@@ -363,6 +363,12 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         var agents = await db.Agents.AsNoTracking().Include(a => a.EnvRefs).ToListAsync(ct);
         return agents.Any(a => Matches(JournalGrants.ResolveBotToken(a, env)));
     }
+
+    // The token is in the URL. A direct client has no factory loggers; disable HTTP request activities too.
+    internal static SocketsHttpHandler CreateTelegramHandler() => new()
+    {
+        ActivityHeadersPropagator = null, AllowAutoRedirect = false, UseCookies = false,
+    };
 
     internal static bool IsBotTokenFormat(string token) =>
         Regex.IsMatch(token, @"^\d{5,}:[A-Za-z0-9_-]{35,}$");

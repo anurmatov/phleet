@@ -1523,6 +1523,36 @@ test('first-run: retry template fetch, then recover a saved agent without creati
   expect(fleet.writes('POST', '/api/agents')).toHaveLength(1)
 })
 
+test('first-run: the Co-CTO is assigned the active projects imported in Step 2, or the default when they cannot be read', async ({ page }) => {
+  const { fleet } = await openFirstRun(page, true)
+  fleet.refuse['GET /api/projects'] = { status: 200, json: {
+    projects: [
+      { name: 'web-app', description: null, currentVersion: 1, isActive: true, agents: [], repositories: ['acme/web-app'] },
+      { name: 'old-site', description: null, currentVersion: 1, isActive: false, agents: [], repositories: [] },
+    ],
+    repositories: [], agents: [],
+  } }
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await expect(page.locator('.wizard-summary-pills')).toContainText('Projects: fleet, web-app')
+  await page.getByRole('button', { name: 'Launch agent' }).click()
+  await expect.poll(() => fleet.writes('POST', '/api/agents').length).toBe(1)
+  expect(fleet.writes('POST', '/api/agents')[0].body).toMatchObject({ projects: ['fleet', 'web-app'] })
+})
+
+test('first-run: a failed project read does not block launch and keeps the default project', async ({ page }) => {
+  const { fleet } = await openFirstRun(page, true)
+  fleet.refuse['GET /api/projects'] = { status: 503, json: { error: 'Unavailable' } }
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await expect(page.locator('.wizard-summary-pills')).toContainText('Projects: fleet')
+  await page.getByRole('button', { name: 'Launch agent' }).click()
+  await expect.poll(() => fleet.writes('POST', '/api/agents').length).toBe(1)
+  expect(fleet.writes('POST', '/api/agents')[0].body).toMatchObject({ projects: ['fleet'] })
+})
+
 test('first-run: unknown Web Chat availability does not allow skipping Telegram', async ({ page }) => {
   await openFirstRun(page)
   await page.goto('/')

@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  activeProjectNames,
   buildFirstAgentRequest,
   CLOUD_PROVIDERS,
   connectedCloudProviders,
@@ -188,4 +189,41 @@ test('cloud onboarding lists the shipped Phleet auth commands', () => {
   assert.deepEqual(CLOUD_PROVIDERS.map(provider => provider.authCommand), [
     'phleet auth claude', 'phleet auth codex', 'phleet auth gemini',
   ])
+})
+
+// #791: the Co-CTO is assigned the projects imported in Step 2.
+const launch = (activeProjects?: readonly string[], template: CtoTemplateShape = sampleTemplate) => {
+  const built = buildFirstAgentRequest({
+    name: 'cto', displayName: 'CTO', model: 'sonnet', providerSelection: baseSelection,
+    template, setupStatus: disconnected, activeProjects,
+  })
+  assert.equal(built.ok, true)
+  return built.ok ? built.body.projects : null
+}
+
+test('launch assigns the template projects and every active project, each once and in order', () => {
+  assert.deepEqual(launch(['web-app', ' Fleet ', '', 'api', 'web-app', 'WEB-APP']), ['fleet', 'web-app', 'api'])
+})
+
+test('archived projects and answers that are not a project list assign nothing', () => {
+  const catalog = {
+    projects: [
+      { name: 'web-app', isActive: true },
+      { name: 'old-site', isActive: false },
+      { name: 'api', isActive: true },
+    ],
+    repositories: [], agents: [],
+  }
+  assert.deepEqual(activeProjectNames(catalog), ['web-app', 'api'])
+  assert.deepEqual(launch(activeProjectNames(catalog) ?? undefined), ['fleet', 'web-app', 'api'])
+  assert.equal(activeProjectNames([]), null)
+  assert.equal(activeProjectNames(null), null)
+  assert.equal(activeProjectNames({ error: 'Unavailable' }), null)
+})
+
+test('without active projects (none read, or the read failed) the template default stands', () => {
+  assert.deepEqual(launch(), ['fleet'])
+  assert.deepEqual(launch([]), ['fleet'])
+  assert.deepEqual(launch(undefined, { ...sampleTemplate, projects: undefined }), ['fleet'])
+  assert.deepEqual(launch(['web-app'], { ...sampleTemplate, projects: ['ops'] }), ['ops', 'web-app'])
 })

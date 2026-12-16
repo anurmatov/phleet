@@ -165,6 +165,33 @@ export interface FirstAgentInput {
   providerSelection: WizardProviderSelection
   template: CtoTemplateShape | null
   setupStatus: SetupStatus | null
+  /** The active projects, e.g. those imported in Step 2; the Co-CTO is assigned each of them (#791). */
+  activeProjects?: readonly string[]
+}
+
+/**
+ * The Co-CTO's projects (#791): the template's (or <code>fleet</code>), then every active project, each
+ * once. Names are compared trimmed and case-insensitively, as the orchestrator stores them.
+ */
+export function firstAgentProjects(template: CtoTemplateShape | null, activeProjects: readonly string[] = []): string[] {
+  const seen = new Set<string>()
+  const projects: string[] = []
+  for (const raw of [...(template?.projects ?? ['fleet']), ...activeProjects]) {
+    const name = raw.trim()
+    if (!name || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase())
+    projects.push(name)
+  }
+  return projects
+}
+
+/** The active (not archived) project names in a <code>GET /api/projects</code> answer; null for any other answer. */
+export function activeProjectNames(answer: unknown): string[] | null {
+  const projects = (answer as { projects?: unknown } | null)?.projects
+  if (!Array.isArray(projects)) return null
+  return projects
+    .filter((p): p is { name: string } => p?.isActive === true && typeof p.name === 'string')
+    .map(p => p.name)
 }
 
 export type FirstAgentBuild =
@@ -261,7 +288,7 @@ export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild 
     telegramSendOnly: t?.telegramSendOnly ?? false,
     autoMemoryEnabled: t?.autoMemoryEnabled ?? true,
     tools,
-    projects: t?.projects ?? ['fleet'],
+    projects: firstAgentProjects(t, input.activeProjects),
     networks: t?.networks ?? ['fleet-net'],
     envRefs,
     mcpEndpoints,

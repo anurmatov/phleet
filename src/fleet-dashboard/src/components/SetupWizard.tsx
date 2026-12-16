@@ -3,8 +3,10 @@ import { PROVIDER_DEFAULT_MODEL, PROVIDER_MODELS } from '../constants'
 import { CODEX_LOCAL_SERVERS, localModelSuggestions, v1PathHint } from '../localModel'
 import {
   CLOUD_PROVIDERS,
+  activeProjectNames,
   buildFirstAgentRequest,
   defaultWizardProvider,
+  firstAgentProjects,
   isCtoTemplate,
   launchFirstAgent,
   providerAuthOf,
@@ -33,6 +35,9 @@ interface SetupWizardProps {
 
 type Step = 1 | 2 | 3
 type BootStage = 'idle' | 'creating' | 'starting' | 'ready' | 'error'
+
+/** The active project names (#791), or null when they cannot be read: the template default then stands. */
+const readActiveProjects = () => apiGet<unknown>('/api/projects').then(activeProjectNames, () => null)
 
 export default function SetupWizard({
   status,
@@ -67,6 +72,7 @@ export default function SetupWizard({
   const [bootError, setBootError] = useState('')
   const [savedWithBootError, setSavedWithBootError] = useState(false)
   const [launchedAgent, setLaunchedAgent] = useState<string | null>(null)
+  const [activeProjects, setActiveProjects] = useState<string[] | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Preload the co-cto template so Step 3 wires up the right tools, MCPs, and instructions.
@@ -81,6 +87,15 @@ export default function SetupWizard({
       .catch(() => { if (current) setTemplateError('Could not load the Co-CTO template.') })
     return () => { current = false }
   }, [templateAttempt])
+
+  // The Co-CTO is assigned the projects imported in Step 2 (#791): read them each time Step 3 opens.
+  useEffect(() => {
+    if (step !== 3) return
+    let current = true
+    void readActiveProjects().then(names => { if (current) setActiveProjects(names) })
+    // Leaving Step 3 (Back to import more) forgets them, so Launch reads them again if need be.
+    return () => { current = false; setActiveProjects(null) }
+  }, [step])
 
   // Poll for newly stored credentials while the user is on Step 1.
   useEffect(() => {
@@ -143,6 +158,7 @@ export default function SetupWizard({
   const suggestions = localModelSuggestions(selection.localHarness)
 
   async function handleLaunch() {
+    const projects = activeProjects ?? await readActiveProjects()
     const built = buildFirstAgentRequest({
       name: agentName,
       displayName,
@@ -150,6 +166,7 @@ export default function SetupWizard({
       providerSelection: selection,
       template,
       setupStatus: status,
+      activeProjects: projects ?? undefined,
     })
     if (!built.ok) {
       setBootStage('error')
@@ -485,6 +502,9 @@ export default function SetupWizard({
                   {chatAvailable && <span className="wizard-badge wizard-badge--ok">Web Chat</span>}
                   {telegramOk && <span className="wizard-badge wizard-badge--ok">Telegram</span>}
                   {githubOk && <span className="wizard-badge wizard-badge--ok">GitHub</span>}
+                  <span className="wizard-badge wizard-badge--ok">
+                    Projects: {firstAgentProjects(template, activeProjects ?? undefined).join(', ')}
+                  </span>
                 </div>
 
                 <div className="wizard-field-grid">

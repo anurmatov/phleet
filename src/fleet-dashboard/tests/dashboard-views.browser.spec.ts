@@ -149,6 +149,57 @@ test('Telegram save stays disabled while Co-CTO check is pending and does not re
   expect(fleet.calls.filter(call => call.path.startsWith('/api/agents/'))).toHaveLength(0)
 })
 
+for (const conflict of [false, true]) {
+  test(`Telegram pairing confirms unused bots and ${conflict ? 'falls back to manual on conflict' : 'fills IDs without saving'}`, async ({ page }) => {
+    const fleet = await open(page, 'credentials')
+    const requests: unknown[] = []
+    await page.route('**/api/setup/telegram/pairing', async route => {
+      requests.push(route.request().postDataJSON())
+      await route.fulfill({ json: { id: 'sample', botUsername: 'example_bot', privateUrl: 'https://t.me/example_bot?start=pair_example' } })
+    })
+    await page.route('**/api/setup/telegram/pairing/sample/poll', async route => {
+      const body = route.request().postDataJSON()
+      requests.push(body)
+      if (conflict) await route.fulfill({ status: 409, json: { error: 'bot_in_use' } })
+      else await route.fulfill({ json: body.stage === 'private'
+        ? { userId: '1234', displayName: 'Example owner', groupUrl: 'https://t.me/example_bot?startgroup=pair_group' }
+        : { groupChatId: '-1001234', title: 'Example group' } })
+    })
+    await page.route('**/api/setup/telegram/pairing/sample', route => route.fulfill({ status: 204 }))
+    await page.context().route('https://t.me/**', route => route.abort())
+    const card = page.locator('.cred-card', { has: page.getByText('Telegram', { exact: true }) })
+    await card.getByRole('button', { name: 'Update' }).click()
+    const modal = page.locator('.config-modal')
+    await modal.getByText('Advanced / manual setup', { exact: true }).click()
+    const token = 'synthetic-bot-token'
+    await modal.getByPlaceholder('Keep current •••abcd').fill(token)
+    const verify = modal.getByRole('button', { name: 'Verify bot token' })
+    await expect(verify).toBeDisabled()
+    expect(requests).toEqual([])
+    await modal.getByRole('checkbox', { name: 'I just created this bot and it is not in use.' }).check()
+    await verify.click()
+    await modal.getByRole('link', { name: /Open @example_bot/ }).click()
+    if (conflict) {
+      await expect(modal.getByRole('alert')).toContainText('This bot is already receiving updates')
+      await expect(modal.getByPlaceholder('123456789', { exact: true })).toBeVisible()
+      expect(requests).toEqual([{ ctoBotToken: token, confirmUnusedBot: true }, { stage: 'private' }])
+    } else {
+      await expect(modal.getByText('Example owner', { exact: true })).toBeVisible()
+      await modal.getByText('Pair a group (optional)', { exact: true }).click()
+      await modal.getByRole('link', { name: 'Choose a group in Telegram' }).click()
+      await expect(modal.getByText('Example group', { exact: true })).toBeVisible()
+      expect(requests).toEqual([{ ctoBotToken: token, confirmUnusedBot: true }, { stage: 'private' }, { stage: 'group' }])
+      expect(fleet.writes('POST', '/api/setup/telegram/save')).toHaveLength(0)
+      await modal.getByRole('button', { name: 'Test connection' }).click()
+      await modal.getByRole('button', { name: 'Save changes' }).click()
+      await expect(modal).toHaveCount(0)
+      expect(fleet.writes('POST', '/api/setup/telegram/save').map(w => w.body)).toEqual([
+        { ctoBotToken: token, groupChatId: '-1001234', userId: '1234' },
+      ])
+    }
+  })
+}
+
 // ── Agents ──────────────────────────────────────────────────────────────────────────────────────
 
 test('agents: expanding a row loads its task history', async ({ page }) => {

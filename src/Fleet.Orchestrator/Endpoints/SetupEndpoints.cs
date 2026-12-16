@@ -40,8 +40,8 @@ public static class SetupEndpoints
         app.MapPost("/api/setup/providers/relogin", async (HttpContext ctx, [FromServices] ProviderRelogin login,
             [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
         {
-            if (await ReloginSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
-            var request = await ReadReloginBodyAsync<ReloginStart>(ctx, ct);
+            if (await OwnerSetupSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
+            var request = await ReadSetupBodyAsync<ReloginStart>(ctx, ct);
             if (request?.Provider is not ("claude" or "codex" or "gemini")) return Results.BadRequest();
             return login.Start(session, request.Provider) is { } status
                 ? Results.Ok(status) : Results.Conflict(new { error = "relogin_unavailable_or_busy" });
@@ -49,21 +49,45 @@ public static class SetupEndpoints
         app.MapGet("/api/setup/providers/relogin/{id}", async (string id, HttpContext ctx, [FromServices] ProviderRelogin login,
             [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
         {
-            if (await ReloginSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
+            if (await OwnerSetupSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
             return login.Status(session, id) is { } status ? Results.Ok(status) : Results.NotFound();
         });
         app.MapPost("/api/setup/providers/relogin/{id}/code", async (string id, HttpContext ctx, [FromServices] ProviderRelogin login,
             [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
         {
-            if (await ReloginSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
-            var request = await ReadReloginBodyAsync<ReloginCode>(ctx, ct);
+            if (await OwnerSetupSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
+            var request = await ReadSetupBodyAsync<ReloginCode>(ctx, ct);
             return login.Submit(session, id, request?.Code) ? Results.NoContent() : Results.BadRequest();
         });
         app.MapDelete("/api/setup/providers/relogin/{id}", async (string id, HttpContext ctx, [FromServices] ProviderRelogin login,
             [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
         {
-            if (await ReloginSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
+            if (await OwnerSetupSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
             return login.Cancel(session, id) ? Results.NoContent() : Results.NotFound();
+        });
+
+        app.MapPost("/api/setup/telegram/pairing", async (HttpContext ctx, [FromServices] TelegramPairing service,
+            [FromServices] SetupService setup, [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
+        {
+            if (await PairingSessionAsync(ctx, auth, ct) is not { } owner) return Results.StatusCode(403);
+            var input = await ReadSetupBodyAsync<PairingStart>(ctx, ct);
+            if (input is not { ConfirmUnusedBot: true, CtoBotToken: not null })
+                return Results.BadRequest(new { error = "confirm_unused_bot" });
+            return await service.StartAsync(owner, input.CtoBotToken.Trim(), setup, ct);
+        });
+        app.MapPost("/api/setup/telegram/pairing/{id}/poll", async (string id, HttpContext ctx, [FromServices] TelegramPairing service,
+            [FromServices] SetupService setup, [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
+        {
+            if (await PairingSessionAsync(ctx, auth, ct) is not { } owner) return Results.StatusCode(403);
+            var input = await ReadSetupBodyAsync<PairingPoll>(ctx, ct);
+            if (input?.Stage is not ("private" or "group")) return Results.BadRequest();
+            return await service.PollAsync(owner, id, input.Stage, setup, ct);
+        });
+        app.MapDelete("/api/setup/telegram/pairing/{id}", async (string id, HttpContext ctx, [FromServices] TelegramPairing service,
+            [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
+        {
+            if (await PairingSessionAsync(ctx, auth, ct) is not { } owner) return Results.StatusCode(403);
+            return await service.CancelAsync(owner, id, ct) ? Results.NoContent() : Results.NotFound();
         });
 
         app.MapPost("/api/setup/telegram/validate", async (
@@ -97,10 +121,20 @@ public static class SetupEndpoints
         return app;
     }
 
+    private sealed record PairingStart(string? CtoBotToken, bool ConfirmUnusedBot);
+    private sealed record PairingPoll(string? Stage);
+
+    private static Task<string?> PairingSessionAsync(HttpContext ctx, CallerAuthenticator auth, CancellationToken ct)
+    {
+        ctx.Response.Headers.CacheControl = "no-store";
+        return ctx.Request.Headers.ContainsKey("Authorization")
+            ? Task.FromResult<string?>(null) : OwnerSetupSessionAsync(ctx, auth, ct);
+    }
+
     private sealed record ReloginStart(string Provider);
     private sealed record ReloginCode(string Code);
 
-    private static async Task<T?> ReadReloginBodyAsync<T>(HttpContext ctx, CancellationToken ct) where T : class
+    private static async Task<T?> ReadSetupBodyAsync<T>(HttpContext ctx, CancellationToken ct) where T : class
     {
         // Bound body bytes before deserializing, even if an operator's browser is compromised.
         if (!ctx.Request.HasJsonContentType() || ctx.Request.ContentLength > 8192) return null;
@@ -114,7 +148,7 @@ public static class SetupEndpoints
         finally { Array.Clear(buffer); }
     }
 
-    private static async Task<string?> ReloginSessionAsync(HttpContext ctx, CallerAuthenticator auth, CancellationToken ct)
+    private static async Task<string?> OwnerSetupSessionAsync(HttpContext ctx, CallerAuthenticator auth, CancellationToken ct)
     {
         ctx.Response.Headers.CacheControl = "no-store";
         if (!auth.IsRequired || !HttpMethods.IsGet(ctx.Request.Method)

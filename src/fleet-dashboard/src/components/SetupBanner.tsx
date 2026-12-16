@@ -1,5 +1,5 @@
 import { ConnectGitHubModal } from './GitHubIntegration'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { ApiError, apiFetch, apiGet, apiSend, errorMessage } from '../utils'
 import type { AgentState, AgentTemplateSummary } from '../types'
 import { coCtoTelegramOffer, coCtoTelegramPatch, findCoCto, type RichTelegramStatus, type TelegramAgentConfig } from '../telegramSetup'
@@ -59,11 +59,35 @@ async function loadCoCto(configuredName: string | null) {
   return { name, path, config }
 }
 
+const pairingPath = '/api/setup/telegram/pairing'
+type PairingLink = { id: string; botUsername: string; privateUrl: string }
+type PairingPoll = { pending: true } | { userId: string; displayName: string; groupUrl: string }
+  | { groupChatId: string; title: string }
+type PairingAttempt = { controller: AbortController; id?: string }
+
+async function cancelPairing(attempt: PairingAttempt | null) {
+  attempt?.controller.abort()
+  if (!attempt?.id) return
+  try {
+    await apiSend(`${pairingPath}/${encodeURIComponent(attempt.id)}`, 'DELETE')
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 404)) throw error
+  }
+}
+
 function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalProps & { current: RichTelegramStatus }) {
   const [ctoBotToken, setCtoBotToken] = useState('')
   const [notifierBotToken, setNotifierBotToken] = useState('')
   const [groupChatId, setGroupChatId] = useState(current.groupChatId === '0' ? '' : current.groupChatId ?? '')
   const [userId, setUserId] = useState(current.userId ?? '')
+  const [manual, setManual] = useState(current.configured)
+  const [confirmUnusedBot, setConfirmUnusedBot] = useState(false)
+  const [pairLink, setPairLink] = useState<PairingLink | null>(null)
+  const [matchedUser, setMatchedUser] = useState<{ displayName: string; groupUrl: string } | null>(null)
+  const [matchedGroup, setMatchedGroup] = useState<string | null>(null)
+  const [pairBusy, setPairBusy] = useState(false)
+  const [pairError, setPairError] = useState('')
+  const pairing = useRef<PairingAttempt | null>(null)
   const [testState, setTestState] = useState<'idle' | 'testing' | 'ok' | 'error'>('idle')
   const [testMsg, setTestMsg] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, boolean>>({})
@@ -88,6 +112,99 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
       .finally(() => { if (active) setCheckingAgent(false) })
     return () => { active = false }
   }, [current.ctoAgent])
+
+  useEffect(() => () => {
+    void cancelPairing(pairing.current).catch(() => { /* server expiry is the fallback */ })
+    pairing.current = null
+  }, [])
+
+  async function stopPairing() {
+    const attempt = pairing.current
+    await cancelPairing(attempt)
+    if (pairing.current === attempt) pairing.current = null
+  }
+
+  function clearLinks() {
+    void stopPairing().catch(() => { /* server expiry is the fallback */ })
+    setPairBusy(false)
+    setPairLink(null)
+  }
+
+  function pairingFailed(error: unknown) {
+    setPairError(error instanceof ApiError && error.message === 'bot_in_use'
+      ? 'This bot is already receiving updates. Use manual setup or a new bot.'
+      : error instanceof ApiError && error.message === 'invalid_token'
+        ? 'Telegram could not verify this bot token.'
+        : 'Could not complete pairing. Try again or enter the IDs manually.')
+    clearLinks()
+    setManual(true)
+  }
+
+  async function beginPairing() {
+    if (!confirmUnusedBot || pairBusy || !ctoBotToken.trim()) return
+    const attempt: PairingAttempt = { controller: new AbortController() }
+    const previous = pairing.current
+    pairing.current = attempt
+    setPairBusy(true)
+    setPairError('')
+    setPairLink(null)
+    if (matchedUser) setUserId(current.userId ?? '')
+    if (matchedGroup !== null) setGroupChatId(current.groupChatId === '0' ? '' : current.groupChatId ?? '')
+    setMatchedUser(null)
+    setMatchedGroup(null)
+    resetFeedback()
+    try {
+      await cancelPairing(previous)
+      if (attempt.controller.signal.aborted) return
+      const link = await apiGet<PairingLink>(pairingPath, {
+        method: 'POST', signal: attempt.controller.signal, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ctoBotToken: ctoBotToken.trim(), confirmUnusedBot }),
+      })
+      attempt.id = link.id
+      if (attempt.controller.signal.aborted) {
+        await cancelPairing(attempt)
+        return
+      }
+      setPairLink(link)
+    } catch (error) {
+      if (!attempt.controller.signal.aborted) pairingFailed(error)
+    } finally {
+      if (!attempt.controller.signal.aborted) setPairBusy(false)
+    }
+  }
+
+  async function pollPairing(stage: 'private' | 'group') {
+    const attempt = pairing.current
+    if (!attempt?.id || pairBusy) return
+    const signal = attempt.controller.signal
+    setPairBusy(true)
+    try {
+      while (!signal.aborted) {
+        const result = await apiGet<PairingPoll>(`${pairingPath}/${encodeURIComponent(attempt.id)}/poll`, {
+          method: 'POST', signal, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ stage }),
+        })
+        if (signal.aborted) return
+        if ('pending' in result) {
+          await new Promise(resolve => setTimeout(resolve, 600))
+          continue
+        }
+        if ('userId' in result) {
+          setUserId(result.userId)
+          setMatchedUser(result)
+        } else {
+          setGroupChatId(result.groupChatId)
+          setMatchedGroup(result.title)
+        }
+        resetFeedback()
+        return
+      }
+    } catch (error) {
+      if (!signal.aborted) pairingFailed(error)
+    } finally {
+      if (!signal.aborted) setPairBusy(false)
+    }
+  }
 
   function resetFeedback() {
     setTestState('idle')
@@ -155,6 +272,7 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
     setSaveMsg('')
     let settingsSaved = false
     try {
+      await stopPairing()
       await apiSend('/api/setup/telegram/save', 'POST', buildPayload())
       settingsSaved = true
       if (!checkingAgent && wireCoCto && offerWiring && coCto) {
@@ -213,7 +331,17 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
               placeholder={current.maskedCtoBotToken ? `Keep current ${current.maskedCtoBotToken}` : 'Paste your bot token'}
               readOnly={formBusy}
               value={ctoBotToken}
-              onChange={e => { setCtoBotToken(e.target.value); resetFeedback() }}
+              onChange={e => {
+                clearLinks()
+                if (matchedUser) setUserId(current.userId ?? '')
+                if (matchedGroup !== null) setGroupChatId(current.groupChatId === '0' ? '' : current.groupChatId ?? '')
+                setMatchedUser(null)
+                setMatchedGroup(null)
+                setConfirmUnusedBot(false)
+                setPairError('')
+                setCtoBotToken(e.target.value)
+                resetFeedback()
+              }}
             />
             <div className="setup-field-hint">
               <a
@@ -226,71 +354,113 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
             </div>
           </div>
 
-          {/* Notifier bot token */}
-          <div className="config-row">
-            <label className="config-label">
-              Notifier bot token{' '}
-              <span style={{ color: 'var(--text-2)', fontWeight: 400 }}>(optional)</span>
-            </label>
-            <input
-              className={`config-input${fieldErrors.notifierToken ? ' input--error' : ''}`}
-              type="password"
-              placeholder={current.maskedNotifierBotToken ? `Keep current ${current.maskedNotifierBotToken}` : 'Defaults to the CTO bot'}
-              readOnly={formBusy}
-              value={notifierBotToken}
-              onChange={e => { setNotifierBotToken(e.target.value); resetFeedback() }}
-            />
-            <div className="setup-field-hint">
-              CTO and Notifier can be the same token — one bot per role is just a convention.
+          {pairError && <p role="alert">{pairError}</p>}
+          {matchedUser && <p>Matched Telegram account: <strong>{matchedUser.displayName}</strong>. Check that this is you before saving.</p>}
+          {matchedGroup !== null && <p>Matched group: <strong>{matchedGroup}</strong></p>}
+          {!manual && (
+            <div className="config-row">
+              {!pairLink && (
+                <>
+                  <label>
+                    <input type="checkbox" checked={confirmUnusedBot} disabled={formBusy || pairBusy}
+                      onChange={e => setConfirmUnusedBot(e.target.checked)} />
+                    {' '}I just created this bot and it is not in use.
+                  </label>
+                  <button type="button" className="wfd-cancel-btn"
+                    disabled={!confirmUnusedBot || !ctoBotToken.trim() || formBusy || pairBusy}
+                    onClick={() => void beginPairing()}>Verify bot token</button>
+                </>
+              )}
+              {pairLink && !matchedUser && (
+                <a href={pairLink.privateUrl} target="_blank" rel="noopener noreferrer"
+                  className="setup-helper-link" onClick={() => void pollPairing('private')}>
+                  Open @{pairLink.botUsername} in Telegram and tap Start
+                </a>
+              )}
+              {pairLink && matchedUser && matchedGroup === null && (
+                <details>
+                  <summary>Pair a group (optional)</summary>
+                  <a href={matchedUser.groupUrl} target="_blank" rel="noopener noreferrer"
+                    className="setup-helper-link" onClick={() => void pollPairing('group')}>Choose a group in Telegram</a>
+                </details>
+              )}
+              {pairBusy && <p role="status">Waiting for Telegram…</p>}
             </div>
-          </div>
+          )}
+          <details open={manual} onToggle={e => {
+            const open = e.currentTarget.open
+            if (open && !manual) clearLinks()
+            setManual(open)
+          }}>
+            <summary>Advanced / manual setup</summary>
+            <p>Use manual IDs if the bot is already in use or you are unsure.</p>
+            {/* Notifier bot token */}
+            <div className="config-row">
+              <label className="config-label">
+                Notifier bot token{' '}
+                <span style={{ color: 'var(--text-2)', fontWeight: 400 }}>(optional)</span>
+              </label>
+              <input
+                className={`config-input${fieldErrors.notifierToken ? ' input--error' : ''}`}
+                type="password"
+                placeholder={current.maskedNotifierBotToken ? `Keep current ${current.maskedNotifierBotToken}` : 'Defaults to the CTO bot'}
+                readOnly={formBusy}
+                value={notifierBotToken}
+                onChange={e => { setNotifierBotToken(e.target.value); resetFeedback() }}
+              />
+              <div className="setup-field-hint">
+                CTO and Notifier can be the same token — one bot per role is just a convention.
+              </div>
+            </div>
 
-          {/* Group chat ID */}
-          <div className="config-row">
-            <label className="config-label">
-              Group chat ID{' '}
-              <span style={{ color: 'var(--text-2)', fontWeight: 400 }}>(optional)</span>
-            </label>
-            <input
-              className={`config-input${fieldErrors.groupChat ? ' input--error' : ''}`}
-              placeholder="-1001234567890"
-              readOnly={formBusy}
-              value={groupChatId}
-              onChange={e => { setGroupChatId(e.target.value); resetFeedback() }}
-            />
-            <div className="setup-field-hint">
-              <a
-                href="https://t.me/userinfobot"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="setup-helper-link"
-              >→ Get your ID (t.me/userinfobot)</a>
-              {' '}· add the bot to a group, forward a message from that group to @userinfobot, or use /getchatid
+            {/* Group chat ID */}
+            <div className="config-row">
+              <label className="config-label">
+                Group chat ID{' '}
+                <span style={{ color: 'var(--text-2)', fontWeight: 400 }}>(optional)</span>
+              </label>
+              <input
+                className={`config-input${fieldErrors.groupChat ? ' input--error' : ''}`}
+                placeholder="-1001234567890"
+                readOnly={formBusy}
+                value={groupChatId}
+                onChange={e => { setGroupChatId(e.target.value); setMatchedGroup(null); resetFeedback() }}
+              />
+              <div className="setup-field-hint">
+                <a
+                  href="https://t.me/userinfobot"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="setup-helper-link"
+                >→ Get your ID (t.me/userinfobot)</a>
+                {' '}· add the bot to a group, forward a message from that group to @userinfobot, or use /getchatid
+              </div>
             </div>
-          </div>
 
-          {/* Your Telegram user ID */}
-          <div className="config-row">
-            <label className="config-label">
-              Your Telegram user ID <span style={{ color: 'var(--danger)' }}>*</span>
-            </label>
-            <input
-              className="config-input"
-              placeholder="123456789"
-              readOnly={formBusy}
-              value={userId}
-              onChange={e => setUserId(e.target.value.replace(/\D/g, ''))}
-            />
-            <div className="setup-field-hint">
-              <a
-                href="https://t.me/userinfobot"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="setup-helper-link"
-              >→ Get your ID (t.me/userinfobot)</a>
-              {' '}· send it any message — it replies with your numeric ID. Agents auto-add this ID so you can DM them immediately.
+            {/* Your Telegram user ID */}
+            <div className="config-row">
+              <label className="config-label">
+                Your Telegram user ID <span style={{ color: 'var(--danger)' }}>*</span>
+              </label>
+              <input
+                className="config-input"
+                placeholder="123456789"
+                readOnly={formBusy}
+                value={userId}
+                onChange={e => { setUserId(e.target.value.replace(/\D/g, '')); setMatchedUser(null); resetFeedback() }}
+              />
+              <div className="setup-field-hint">
+                <a
+                  href="https://t.me/userinfobot"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="setup-helper-link"
+                >→ Get your ID (t.me/userinfobot)</a>
+                {' '}· send it any message — it replies with your numeric ID. Agents auto-add this ID so you can DM them immediately.
+              </div>
             </div>
-          </div>
+
+          </details>
 
           {offerWiring && coCto && (
             <label className="setup-modal-footer-note">
@@ -314,14 +484,14 @@ function TelegramSettingsForm({ current, onClose, onConnected }: TelegramModalPr
           <div style={{ display: 'flex', gap: 8, marginTop: 4, alignItems: 'center', flexWrap: 'wrap' }}>
             <button
               className="wfd-cancel-btn"
-              disabled={!hasCtoToken || formBusy}
+              disabled={!hasCtoToken || formBusy || pairBusy || (!manual && !matchedUser)}
               onClick={handleTest}
             >
               {testState === 'testing' ? 'Testing…' : testState === 'ok' ? 'Re-test' : 'Test connection'}
             </button>
             <button
               className="config-save-btn"
-              disabled={!hasCtoToken || checkingAgent || testState !== 'ok' || saveState === 'saving'}
+              disabled={!hasCtoToken || checkingAgent || testState !== 'ok' || saveState === 'saving' || pairBusy || (!manual && !matchedUser)}
               onClick={handleSave}
             >
               {saveState === 'saving'

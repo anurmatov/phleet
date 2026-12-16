@@ -283,7 +283,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 
     public async Task<TelegramValidateResult> ValidateTelegramAsync(TelegramSetupRequest req, CancellationToken ct)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+        using var http = new HttpClient(CreateTelegramHandler()) { Timeout = TimeSpan.FromSeconds(5) };
         return await ValidateTelegramAsync(req, http, ct);
     }
 
@@ -343,15 +343,42 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 
     // ── Telegram API helpers ──────────────────────────────────────────────────
 
-    private static bool IsBotTokenFormat(string token) =>
+    internal async Task<bool> IsConfiguredTelegramBotAsync(long botId, CancellationToken ct)
+    {
+        var env = EnvFile.ReadOrThrow(_envFilePath);
+        bool Matches(string? token)
+        {
+            if (string.IsNullOrWhiteSpace(token)) return false;
+            var value = token.AsSpan().Trim();
+            var colon = value.IndexOf(':');
+            return colon > 0 && long.TryParse(value[..colon], out var id) && id == botId;
+        }
+
+        if (Matches(env.GetValueOrDefault(CtoTokenKey)) || Matches(env.GetValueOrDefault(NotifierTokenKey))
+            || Matches(_credentialsReader.Get(CtoTokenKey)) || Matches(_credentialsReader.Get(NotifierTokenKey)))
+            return true;
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
+        if (db is null) return false;
+        var agents = await db.Agents.AsNoTracking().Include(a => a.EnvRefs).ToListAsync(ct);
+        return agents.Any(a => Matches(JournalGrants.ResolveBotToken(a, env)));
+    }
+
+    // The token is in the URL. A direct client has no factory loggers; disable HTTP request activities too.
+    internal static SocketsHttpHandler CreateTelegramHandler() => new()
+    {
+        ActivityHeadersPropagator = null, AllowAutoRedirect = false, UseCookies = false,
+    };
+
+    internal static bool IsBotTokenFormat(string token) =>
         Regex.IsMatch(token, @"^\d{5,}:[A-Za-z0-9_-]{35,}$");
 
-    private static async Task<(bool ok, Bot? info, string? error)> CallTelegramGetMeAsync(
+    internal static async Task<(bool ok, Bot? info, string? error)> CallTelegramGetMeAsync(
         HttpClient http, string token, CancellationToken ct)
     {
         try
         {
-            var resp = await http.GetAsync($"https://api.telegram.org/bot{token}/getMe", ct);
+            using var resp = await http.GetAsync($"https://api.telegram.org/bot{token}/getMe", ct);
             if (!resp.IsSuccessStatusCode)
                 return (false, null, $"Telegram returned {(int)resp.StatusCode}");
 

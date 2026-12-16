@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { pinnedWidgets, type WidgetCard } from '../widgets'
 import { listWidgets, refreshWidget } from '../widgetsApi'
+import { useWidgetRefreshPolling } from '../hooks/useWidgetRefreshPolling'
 import Icon from './Icon'
 import WidgetCardTile from './WidgetCardTile'
 
@@ -13,19 +14,24 @@ export default function PinnedWidgets() {
   const [busy, setBusy] = useState<string | null>(null)
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [revision, setRevision] = useState(0)
+  // #787: an accepted refresh is waited for, and the card updates when the agent has written it.
+  const { track, observe, isPending } = useWidgetRefreshPolling(setCards, (id, note) => setNotes(n => ({ ...n, [id]: note })))
 
   useEffect(() => {
     let cancelled = false
-    listWidgets().then(list => { if (!cancelled) setCards(list) }).catch(() => { /* the strip stays away */ })
+    listWidgets()
+      .then(list => { if (!cancelled) { setCards(list); observe(list) } })
+      .catch(() => { /* the strip stays away */ })
     return () => { cancelled = true }
-  }, [revision])
+  }, [revision, observe])
 
-  async function refresh(id: string) {
-    setBusy(id)
-    const result = await refreshWidget(id)
+  async function refresh(card: WidgetCard) {
+    setBusy(card.id)
+    const result = await refreshWidget(card.id)
     setBusy(null)
-    setNotes(n => ({ ...n, [id]: result.message }))
-    if (result.card) setCards(list => list.map(c => (c.id === id ? result.card! : c)))
+    setNotes(n => ({ ...n, [card.id]: result.message }))
+    if (result.card) setCards(list => list.map(c => (c.id === card.id ? result.card! : c)))
+    if (result.accepted) track(card.id, card.updatedAt)
   }
 
   const pinned = pinnedWidgets(cards)
@@ -42,8 +48,8 @@ export default function PinnedWidgets() {
       </div>
       <div className="widget-grid">
         {pinned.map(card => (
-          <WidgetCardTile key={card.id} card={card} refreshing={busy === card.id} note={notes[card.id]}
-            onRefresh={() => void refresh(card.id)} />
+          <WidgetCardTile key={card.id} card={card} refreshing={busy === card.id || isPending(card.id)} note={notes[card.id]}
+            onRefresh={() => void refresh(card)} />
         ))}
       </div>
     </section>

@@ -5,6 +5,7 @@ import {
   type WidgetCard, type WidgetForm,
 } from '../widgets'
 import { deleteWidget, listWidgets, patchWidget, refreshWidget, saveWidget } from '../widgetsApi'
+import { useWidgetRefreshPolling } from '../hooks/useWidgetRefreshPolling'
 import Icon from './Icon'
 import Modal from './Modal'
 import WidgetCardTile from './WidgetCardTile'
@@ -25,13 +26,16 @@ export default function WidgetsView({ agentNames }: { agentNames: readonly strin
   const [saving, setSaving] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
 
+  // #787: an accepted refresh is waited for, and the card updates when the agent has written it.
+  const { track, observe, isPending } = useWidgetRefreshPolling(setCards, (id, note) => setNotes(n => ({ ...n, [id]: note })))
+
   useEffect(() => {
     let cancelled = false
     listWidgets()
-      .then(list => { if (!cancelled) { setCards(list); setLoadError('') } })
+      .then(list => { if (!cancelled) { setCards(list); setLoadError(''); observe(list) } })
       .catch(e => { if (!cancelled) setLoadError(errorMessage(e, 'Could not load widgets')) })
     return () => { cancelled = true }
-  }, [revision])
+  }, [revision, observe])
   const reload = () => setRevision(r => r + 1)
 
   async function act(id: string, write: () => Promise<unknown>) {
@@ -53,6 +57,7 @@ export default function WidgetsView({ agentNames }: { agentNames: readonly strin
     setBusy(null)
     setNotes(n => ({ ...n, [card.id]: result.message }))
     if (result.card) setCards(list => list?.map(c => (c.id === card.id ? result.card! : c)) ?? list)
+    if (result.accepted) track(card.id, card.updatedAt)
   }
 
   async function save() {
@@ -98,7 +103,7 @@ export default function WidgetsView({ agentNames }: { agentNames: readonly strin
         <div className="widget-manage-list">
           {cards.map(card => (
             <div key={card.id} className="widget-manage-row">
-              <WidgetCardTile card={card} refreshing={busy === card.id} note={notes[card.id]} onRefresh={() => void refresh(card)} />
+              <WidgetCardTile card={card} refreshing={busy === card.id || isPending(card.id)} note={notes[card.id]} onRefresh={() => void refresh(card)} />
               <div className="widget-manage-side">
                 <div className="widget-manage-meta">
                   <span className="mono">{card.id}</span>

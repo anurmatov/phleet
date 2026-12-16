@@ -71,3 +71,18 @@ test('the tile says how old a card is', () => {
   assert.equal(updatedAgo('2026-12-15T05:00:00Z', now), '5h ago')
   assert.equal(updatedAgo('2026-12-12T10:00:00Z', now), '3d ago')
 })
+
+test('a fresh read settles a card whose updatedAt moved or that is gone; a wait past 90 s times out', async () => {
+  const { REFRESH_POLL_LIMIT_MS, settleRefreshes } = await import('./widgets.ts')
+  const pending = {
+    moved: { baseline: '2026-12-15T10:00:00Z', startedAt: 0 },
+    gone: { baseline: '2026-12-15T10:00:00Z', startedAt: 0 },
+    same: { baseline: '2026-12-15T10:00:00Z', startedAt: 0 },
+  }
+  const list = [card('moved', { updatedAt: '2026-12-15T10:01:00Z' }), card('same', { updatedAt: '2026-12-15T10:00:00Z' })]
+  assert.deepEqual(settleRefreshes(pending, list, 3000), { done: ['moved', 'gone'], timedOut: [] })
+  assert.deepEqual(settleRefreshes(pending, list, REFRESH_POLL_LIMIT_MS), { done: ['moved', 'gone'], timedOut: ['same'] })
+  // A failed read settles nothing but timeouts.
+  assert.deepEqual(settleRefreshes(pending, null, 3000), { done: [], timedOut: [] })
+  assert.deepEqual(settleRefreshes(pending, null, REFRESH_POLL_LIMIT_MS), { done: [], timedOut: ['moved', 'gone', 'same'] })
+})

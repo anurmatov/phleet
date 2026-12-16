@@ -127,3 +127,31 @@ export function updatedAgo(iso: string, now = Date.now()): string {
   if (hours < 24) return `${hours}h ago`
   return `${Math.floor(hours / 24)}d ago`
 }
+
+// ── Waiting for an accepted refresh (#787) ───────────────────────────────────
+
+/** How often the cards are read again while a refresh is running. */
+export const REFRESH_POLL_MS = 3000
+/** How long one card is waited for before the page stops reading for it. */
+export const REFRESH_POLL_LIMIT_MS = 90_000
+export const REFRESH_STILL_RUNNING = 'Still refreshing in the background. Reload later to see the new values.'
+
+/** A card whose refresh was accepted: its updatedAt then, and when the wait began. */
+export interface PendingRefresh { baseline: string; startedAt: number }
+
+/**
+ * What a fresh read settles: a card whose updatedAt moved, or that is gone, is done; one waited for
+ * longer than the limit has timed out. A failed read (<code>list</code> null) settles only timeouts.
+ */
+export function settleRefreshes(
+  pending: Readonly<Record<string, PendingRefresh>>, list: readonly WidgetCard[] | null, now: number,
+): { done: string[]; timedOut: string[] } {
+  const done: string[] = []
+  const timedOut: string[] = []
+  for (const [id, wait] of Object.entries(pending)) {
+    const card = list?.find(c => c.id === id)
+    if (list && (!card || card.updatedAt !== wait.baseline)) done.push(id)
+    else if (now - wait.startedAt >= REFRESH_POLL_LIMIT_MS) timedOut.push(id)
+  }
+  return { done, timedOut }
+}

@@ -15,18 +15,22 @@ export const patchWidget = (id: string, patch: { pinnedOnDashboard?: boolean; da
 
 export const deleteWidget = (id: string) => apiSend(`/api/widgets/${encodeURIComponent(id)}`, 'DELETE')
 
-/** A refresh, with what to say about it and the live card when one came back (the built-in). */
-export async function refreshWidget(id: string): Promise<{ ok: boolean; message: string; card: WidgetCard | null }> {
+/**
+ * A refresh, with what to say about it and the live card when one came back (the built-in).
+ * <code>accepted</code>: 202, an agent is refreshing it now, and the card changes later (#787).
+ */
+export async function refreshWidget(id: string): Promise<{ ok: boolean; accepted: boolean; message: string; card: WidgetCard | null }> {
   try {
     const response = await apiFetch(`/api/widgets/${encodeURIComponent(id)}/refresh`, { method: 'POST' })
     let body: Record<string, unknown> | null = null
     try { body = await response.json() } catch { /* no body */ }
     return {
       ok: response.status === 200 || response.status === 202,
+      accepted: response.status === 202,
       message: refreshOutcome(response.status, body as { targetAgent?: string; error?: string } | null, response.headers.get('Retry-After')),
       card: response.status === 200 ? body as unknown as WidgetCard : null,
     }
   } catch {
-    return { ok: false, message: 'Refresh failed: the orchestrator did not answer.', card: null }
+    return { ok: false, accepted: false, message: 'Refresh failed: the orchestrator did not answer.', card: null }
   }
 }

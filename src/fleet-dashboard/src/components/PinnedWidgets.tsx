@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { pinnedWidgets, type WidgetCard } from '../widgets'
-import { listWidgets, refreshWidget } from '../widgetsApi'
+import { refreshWidget } from '../widgetsApi'
 import { useWidgetRefreshPolling } from '../hooks/useWidgetRefreshPolling'
 import Icon from './Icon'
 import WidgetCardTile from './WidgetCardTile'
@@ -15,15 +15,15 @@ export default function PinnedWidgets() {
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [revision, setRevision] = useState(0)
   // #787: an accepted refresh is waited for, and the card updates when the agent has written it.
-  const { track, observe, isPending } = useWidgetRefreshPolling(setCards, (id, note) => setNotes(n => ({ ...n, [id]: note })))
+  const { track, observe, isPending, read } = useWidgetRefreshPolling(setCards, (id, note) => setNotes(n => ({ ...n, [id]: note })))
 
   useEffect(() => {
     let cancelled = false
-    listWidgets()
-      .then(list => { if (!cancelled) { setCards(list); observe(list) } })
+    read()
+      .then(list => { if (!cancelled && list) { setCards(list); observe(list) } })
       .catch(() => { /* the strip stays away */ })
     return () => { cancelled = true }
-  }, [revision, observe])
+  }, [revision, observe, read])
 
   async function refresh(card: WidgetCard) {
     setBusy(card.id)

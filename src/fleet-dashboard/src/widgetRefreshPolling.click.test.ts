@@ -82,13 +82,21 @@ const card = (id: string, over: Partial<WidgetCard> = {}): WidgetCard => ({
 })
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-/** The orchestrator: the cards it holds now, what a refresh answers, and every request. */
+/**
+ * The orchestrator: the cards it holds now, what a refresh answers, and every request. With
+ * <code>holdNext</code> the next read takes the cards as they are then but answers only on <code>release</code>.
+ */
 function widgetServer(refresh: () => Response = () => json({ status: 'refreshing', workflowId: 'w', targetAgent: 'agent1' }, 202)) {
-  const state = { cards: [card('build')], failNext: false, gets: 0 }
+  const state = { cards: [card('build')], failNext: false, holdNext: false, gets: 0, release: () => {} }
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if ((init?.method ?? 'GET') === 'GET') {
       state.gets++
       if (state.failNext) { state.failNext = false; return json({ error: 'unavailable' }, 503) }
+      if (state.holdNext) {
+        state.holdNext = false
+        const answer = json({ widgets: state.cards })
+        return new Promise<Response>(resolve => { state.release = () => resolve(answer) })
+      }
       return json({ widgets: state.cards })
     }
     if (url.endsWith('/refresh')) return refresh()
@@ -178,7 +186,7 @@ test('after 90 s the wait ends with a note, and no read follows; a failed read i
   assert.equal(tile(tree, 'build').props.refreshing, false)
   assert.equal(tile(tree, 'build').props.note, 'Still refreshing in the background. Reload later to see the new values.')
   const gets = orchestrator.gets
-  assert.equal(gets, 1 + 30)
+  assert.equal(gets, 1 + 29, 'reads at 3 s to 87 s; the deadline settles it at 90 s')
 
   mock.timers.tick(30_000)
   await cycle(strip, {})
@@ -220,5 +228,63 @@ test('Reload settles a card the agent has already written, and then nothing is r
   mock.timers.tick(30_000)
   await cycle(page, { agentNames: [] })
   assert.equal(orchestrator.gets, gets)
+  page.unmount()
+})
+
+test('a read that hangs does not hold the card past 90 s, and its late answer does not bring the wait back', async () => {
+  const { default: PinnedWidgets } = await load('/src/components/PinnedWidgets.tsx')
+  const orchestrator = widgetServer()
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  const strip = mount(PinnedWidgets)
+  let tree = await cycle(strip, {})
+  tile(tree, 'build').props.onRefresh!()
+  await cycle(strip, {})
+
+  orchestrator.holdNext = true
+  mock.timers.tick(3000)
+  await cycle(strip, {})
+  assert.equal(orchestrator.gets, 2, 'the read is out and hangs')
+  mock.timers.tick(84_000)
+  tree = await cycle(strip, {})
+  assert.equal(tile(tree, 'build').props.refreshing, true, 'at 87 s it is still awaited')
+  assert.equal(orchestrator.gets, 2, 'no second read while one hangs')
+
+  mock.timers.tick(3000)
+  tree = await cycle(strip, {})
+  assert.equal(tile(tree, 'build').props.refreshing, false, 'at 90 s Refresh works again')
+  assert.equal(tile(tree, 'build').props.note, 'Still refreshing in the background. Reload later to see the new values.')
+
+  orchestrator.release()
+  tree = await cycle(strip, {})
+  assert.equal(tile(tree, 'build').props.refreshing, false)
+  assert.equal(tile(tree, 'build').props.note, 'Still refreshing in the background. Reload later to see the new values.')
+  mock.timers.tick(30_000)
+  await cycle(strip, {})
+  assert.equal(orchestrator.gets, 2)
+  strip.unmount()
+})
+
+test('a slow Reload answering after a newer poll does not bring back the old values', async () => {
+  const { default: WidgetsView } = await load('/src/components/WidgetsView.tsx')
+  const orchestrator = widgetServer()
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  const page = mount(WidgetsView)
+  let tree = await cycle(page, { agentNames: [] })
+  tile(tree, 'build').props.onRefresh!()
+  tree = await cycle(page, { agentNames: [] })
+
+  orchestrator.holdNext = true // Reload reads the old card, and its answer is slow
+  elements(tree).find(e => e.type === 'button' && e.props['aria-label'] === 'Reload widgets')!.props.onClick!()
+  await cycle(page, { agentNames: [] })
+  orchestrator.cards = [card('build', { updatedAt: '2026-12-15T10:01:00Z', payload: { value: '9' } })]
+  mock.timers.tick(3000)
+  tree = await cycle(page, { agentNames: [] })
+  assert.equal(orchestrator.gets, 3)
+  assert.equal(tile(tree, 'build').props.card!.payload.value, '9')
+
+  orchestrator.release()
+  tree = await cycle(page, { agentNames: [] })
+  assert.equal(tile(tree, 'build').props.card!.payload.value, '9', 'the older answer is dropped')
+  assert.equal(tile(tree, 'build').props.refreshing, false)
   page.unmount()
 })

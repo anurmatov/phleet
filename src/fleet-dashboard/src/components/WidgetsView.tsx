@@ -4,7 +4,7 @@ import {
   ACCENTS, LAYOUTS, emptyWidgetForm, widgetFormFor, widgetSaveBody,
   type WidgetCard, type WidgetForm,
 } from '../widgets'
-import { deleteWidget, listWidgets, patchWidget, refreshWidget, saveWidget } from '../widgetsApi'
+import { deleteWidget, patchWidget, refreshWidget, saveWidget } from '../widgetsApi'
 import { useWidgetRefreshPolling } from '../hooks/useWidgetRefreshPolling'
 import Icon from './Icon'
 import Modal from './Modal'
@@ -27,15 +27,15 @@ export default function WidgetsView({ agentNames }: { agentNames: readonly strin
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
 
   // #787: an accepted refresh is waited for, and the card updates when the agent has written it.
-  const { track, observe, isPending } = useWidgetRefreshPolling(setCards, (id, note) => setNotes(n => ({ ...n, [id]: note })))
+  const { track, observe, isPending, read } = useWidgetRefreshPolling(setCards, (id, note) => setNotes(n => ({ ...n, [id]: note })))
 
   useEffect(() => {
     let cancelled = false
-    listWidgets()
-      .then(list => { if (!cancelled) { setCards(list); setLoadError(''); observe(list) } })
+    read()
+      .then(list => { if (!cancelled && list) { setCards(list); setLoadError(''); observe(list) } })
       .catch(e => { if (!cancelled) setLoadError(errorMessage(e, 'Could not load widgets')) })
     return () => { cancelled = true }
-  }, [revision, observe])
+  }, [revision, observe, read])
   const reload = () => setRevision(r => r + 1)
 
   async function act(id: string, write: () => Promise<unknown>) {

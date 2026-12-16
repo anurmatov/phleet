@@ -66,8 +66,7 @@ public static class SetupEndpoints
             return login.Cancel(session, id) ? Results.NoContent() : Results.NotFound();
         });
 
-        var pairing = app.MapGroup("/api/setup/telegram/pairing");
-        pairing.MapPost("", async (HttpContext ctx, [FromServices] TelegramPairing service,
+        app.MapPost("/api/setup/telegram/pairing", async (HttpContext ctx, [FromServices] TelegramPairing service,
             [FromServices] SetupService setup, [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
         {
             if (await PairingSessionAsync(ctx, auth, ct) is not { } owner) return Results.StatusCode(403);
@@ -76,7 +75,7 @@ public static class SetupEndpoints
                 return Results.BadRequest(new { error = "confirm_unused_bot" });
             return await service.StartAsync(owner, input.CtoBotToken.Trim(), setup, ct);
         });
-        pairing.MapPost("/{id}/poll", async (string id, HttpContext ctx, [FromServices] TelegramPairing service,
+        app.MapPost("/api/setup/telegram/pairing/{id}/poll", async (string id, HttpContext ctx, [FromServices] TelegramPairing service,
             [FromServices] SetupService setup, [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
         {
             if (await PairingSessionAsync(ctx, auth, ct) is not { } owner) return Results.StatusCode(403);
@@ -84,7 +83,7 @@ public static class SetupEndpoints
             if (input?.Stage is not ("private" or "group")) return Results.BadRequest();
             return await service.PollAsync(owner, id, input.Stage, setup, ct);
         });
-        pairing.MapDelete("/{id}", async (string id, HttpContext ctx, [FromServices] TelegramPairing service,
+        app.MapDelete("/api/setup/telegram/pairing/{id}", async (string id, HttpContext ctx, [FromServices] TelegramPairing service,
             [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
         {
             if (await PairingSessionAsync(ctx, auth, ct) is not { } owner) return Results.StatusCode(403);

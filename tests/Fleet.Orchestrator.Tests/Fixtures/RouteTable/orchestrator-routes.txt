@@ -14,6 +14,7 @@ Delete /api/repositories/{name}
 Delete /api/schedules/{ns}/{**id}
 Delete /api/secret-bindings/{key}
 Delete /api/setup/providers/relogin/{id}
+Delete /api/setup/telegram/pairing/{id}
 Delete /api/widgets/{id}
 Get /api/agent-templates
 Get /api/agent-templates/{name}
@@ -119,6 +120,8 @@ Post /api/secret-intake/request-code
 Post /api/services/restart
 Post /api/setup/providers/relogin
 Post /api/setup/providers/relogin/{id}/code
+Post /api/setup/telegram/pairing
+Post /api/setup/telegram/pairing/{id}/poll
 Post /api/setup/telegram/save
 Post /api/setup/telegram/validate
 Post /api/widgets/{id}/refresh

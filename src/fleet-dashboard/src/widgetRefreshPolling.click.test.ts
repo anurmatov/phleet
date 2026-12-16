@@ -84,22 +84,24 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 /**
  * The orchestrator: the cards it holds now, what a refresh answers, and every request. With
- * <code>holdNext</code> the next read takes the cards as they are then but answers only on <code>release</code>.
+ * <code>holdNext</code> the next read takes the cards as they are then but answers only on <code>release</code>,
+ * even when aborted (<code>aborted</code> records that), as an answer already on its way would.
  */
-function widgetServer(refresh: () => Response = () => json({ status: 'refreshing', workflowId: 'w', targetAgent: 'agent1' }, 202)) {
-  const state = { cards: [card('build')], failNext: false, holdNext: false, gets: 0, release: () => {} }
+function widgetServer(refresh: (url: string) => Response = () => json({ status: 'refreshing', workflowId: 'w', targetAgent: 'agent1' }, 202)) {
+  const state = { cards: [card('build')], failNext: false, holdNext: false, aborted: false, gets: 0, release: () => {} }
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     if ((init?.method ?? 'GET') === 'GET') {
       state.gets++
       if (state.failNext) { state.failNext = false; return json({ error: 'unavailable' }, 503) }
       if (state.holdNext) {
         state.holdNext = false
+        init?.signal?.addEventListener('abort', () => { state.aborted = true })
         const answer = json({ widgets: state.cards })
         return new Promise<Response>(resolve => { state.release = () => resolve(answer) })
       }
       return json({ widgets: state.cards })
     }
-    if (url.endsWith('/refresh')) return refresh()
+    if (url.endsWith('/refresh')) return refresh(url)
     return json({})
   }) as typeof fetch
   return state
@@ -285,6 +287,62 @@ test('a slow Reload answering after a newer poll does not bring back the old val
   orchestrator.release()
   tree = await cycle(page, { agentNames: [] })
   assert.equal(tile(tree, 'build').props.card!.payload.value, '9', 'the older answer is dropped')
+  assert.equal(tile(tree, 'build').props.refreshing, false)
+  page.unmount()
+})
+
+test('after a read that hung is aborted at 90 s, the next accepted refresh reads again and updates the card', async () => {
+  const { default: PinnedWidgets } = await load('/src/components/PinnedWidgets.tsx')
+  const orchestrator = widgetServer()
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  const strip = mount(PinnedWidgets)
+  let tree = await cycle(strip, {})
+  tile(tree, 'build').props.onRefresh!()
+  await cycle(strip, {})
+  orchestrator.holdNext = true
+  mock.timers.tick(3000)
+  await cycle(strip, {})
+  mock.timers.tick(87_000)
+  tree = await cycle(strip, {})
+  assert.equal(tile(tree, 'build').props.refreshing, false)
+  assert.equal(orchestrator.aborted, true, 'the wait ended, so its read was aborted')
+
+  tile(tree, 'build').props.onRefresh!()
+  await cycle(strip, {})
+  orchestrator.cards = [card('build', { updatedAt: '2026-12-15T10:05:00Z', payload: { value: '8' } })]
+  mock.timers.tick(3000)
+  tree = await cycle(strip, {})
+  assert.equal(orchestrator.gets, 3, 'the hung read does not block this one')
+  assert.equal(tile(tree, 'build').props.card!.payload.value, '8')
+  assert.equal(tile(tree, 'build').props.refreshing, false)
+  strip.unmount()
+})
+
+test('the late answer of an aborted read does not overwrite a card updated since by a 200', async () => {
+  const { default: WidgetsView } = await load('/src/components/WidgetsView.tsx')
+  const quotas = (value: string) => card('provider-quotas', { readOnly: true, refreshPrompt: null, pinnedOnDashboard: false, payload: { value } })
+  const orchestrator = widgetServer(url => (url.includes('provider-quotas')
+    ? json(quotas('fresh'))
+    : json({ status: 'refreshing', workflowId: 'w', targetAgent: 'agent1' }, 202)))
+  orchestrator.cards = [card('build'), quotas('old')]
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 0 })
+  const page = mount(WidgetsView)
+  let tree = await cycle(page, { agentNames: [] })
+  tile(tree, 'build').props.onRefresh!()
+  await cycle(page, { agentNames: [] })
+  orchestrator.holdNext = true // this read holds the old quotas
+  mock.timers.tick(3000)
+  await cycle(page, { agentNames: [] })
+  mock.timers.tick(87_000)
+  tree = await cycle(page, { agentNames: [] })
+  assert.equal(orchestrator.aborted, true)
+
+  tile(tree, 'provider-quotas').props.onRefresh!()
+  tree = await cycle(page, { agentNames: [] })
+  assert.equal(tile(tree, 'provider-quotas').props.card!.payload.value, 'fresh')
+  orchestrator.release()
+  tree = await cycle(page, { agentNames: [] })
+  assert.equal(tile(tree, 'provider-quotas').props.card!.payload.value, 'fresh', 'the aborted read is not shown')
   assert.equal(tile(tree, 'build').props.refreshing, false)
   page.unmount()
 })

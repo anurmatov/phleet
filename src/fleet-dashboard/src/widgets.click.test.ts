@@ -21,10 +21,21 @@ function mount<P>(component: (props: P) => ReactElement | null) {
         if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
         return [slots[i], (next: unknown) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
       },
-      useEffect: (effect: () => void, deps: unknown[]) => {
+      useEffect: (effect: () => void, deps?: unknown[]) => {
         const i = cursor++
         const old = slots[i] as unknown[] | undefined
-        if (!old || deps.some((d, k) => d !== old[k])) { slots[i] = deps; effects.push(effect) }
+        if (!old || !deps || deps.some((d, k) => d !== old[k])) { slots[i] = deps; effects.push(effect) }
+      },
+      // The refresh polling hook (#787); its timer only runs after a 202, which these tests do not wait for.
+      useRef: (value: unknown) => {
+        const i = cursor++
+        if (!(i in slots)) slots[i] = { current: value }
+        return slots[i]
+      },
+      useCallback: (fn: unknown) => {
+        const i = cursor++
+        if (!(i in slots)) slots[i] = fn
+        return slots[i]
       },
     }
     try { return component(props) } finally { internals.current = previous }

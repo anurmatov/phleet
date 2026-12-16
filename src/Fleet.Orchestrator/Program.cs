@@ -72,6 +72,7 @@ builder.Services.AddSingleton<CommsJournalStatusProxy>();
 builder.Services.AddSingleton<SetupService>();
 GitHubConnections.AddTo(builder.Services);
 builder.Services.AddSingleton<ProviderRelogin>();
+builder.Services.AddSingleton<TelegramPairing>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<ProviderRelogin>());
 builder.Services.AddSingleton<ICredentialsReader, EnvFileCredentialsReader>();
 builder.Services.AddSingleton<ConfigService>();

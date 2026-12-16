@@ -10,7 +10,7 @@ The short version is in the [README](../README.md#quickstart). This page is the 
   - Cloud subscriptions (**Claude**, **Codex**, or **Gemini / Antigravity**) — authenticated via `phleet auth <provider>` inside the pinned agent image (no host CLI install required).
   - Or a **local model server** (Ollama / LM Studio) configured directly in the browser wizard.
 - **Optional integrations** (skip during first run if you want to start in built-in Web Chat):
-  - **Telegram bots** via [@BotFather](https://t.me/BotFather) (a CTO bot + notifier bot, plus an optional group chat ID) — enable with `phleet enable telegram` and connect in the wizard or **Credentials**.
+  - **Telegram bots** via [@BotFather](https://t.me/BotFather) (one bot token, with optional group pairing and a separate notifier) — enable with `phleet enable telegram` and connect in the wizard or **Credentials**.
   - **GitHub App** ([create or reuse one](projects.md#connect-github)) so agents can clone private repos, push branches, and open PRs.
 
 ## 2. Install `phleet` and initialize the stack
@@ -35,6 +35,8 @@ On desktop machines, `phleet init` waits for the dashboard and automatically ope
 When no agents exist yet, the **3-step First-Run Setup Wizard** guides you through:
 1. **AI Provider** — run `phleet auth claude`, `phleet auth codex`, or `phleet auth gemini` in your terminal (the page detects credentials automatically and registers the 30-minute OAuth refresh schedule), or choose a local Ollama / LM Studio server. A later `phleet auth <provider>` also sends the fresh credentials to running agents at once. **Credentials → AI Providers** shows each token's state and its latest refresh, with the sign-in command and **Check & sync**; the agents page warns while a configured provider's token is expired or its refresh failed.
 2. **Optional Integrations** — connect Telegram and/or GitHub App now so your first agent wires them on initial provision, or click **Skip for now** to use built-in Web Chat.
+
+   For a newly created, unused Telegram bot, paste its token, confirm it is unused, then open the bot in Telegram and tap **Start**. Check the matched account before saving. You can also pair a group. For an existing bot, or if you are unsure whether it is in use, open **Advanced / manual setup** and enter the IDs without pairing. A separate notifier token is optional.
 3. **Launch First Agent** — starts your Co-CTO agent and opens built-in Web Chat with an automatic greeting.
 
 For GitHub, install the app on the repositories you choose and import them into a project. The lead belongs to `fleet` by default. See [Projects and GitHub integrations](projects.md) for remote dashboard links and credential handling.

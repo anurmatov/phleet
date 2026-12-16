@@ -165,6 +165,42 @@ export interface FirstAgentInput {
   providerSelection: WizardProviderSelection
   template: CtoTemplateShape | null
   setupStatus: SetupStatus | null
+  /** The active projects, e.g. those imported in Step 2; the Co-CTO is assigned each of them (#791). */
+  activeProjects?: readonly string[]
+  /** The archived projects: never assigned, not even as a template default. */
+  archivedProjects?: readonly string[]
+}
+
+/**
+ * The Co-CTO's projects (#791): the template's (or <code>fleet</code>), then every active project, each
+ * once, without the archived ones. Names are compared trimmed and case-insensitively, as the
+ * orchestrator stores them.
+ */
+export function firstAgentProjects(
+  template: CtoTemplateShape | null, activeProjects: readonly string[] = [], archivedProjects: readonly string[] = [],
+): string[] {
+  const seen = new Set(archivedProjects.map(name => name.trim().toLowerCase()))
+  const projects: string[] = []
+  for (const raw of [...(template?.projects ?? ['fleet']), ...activeProjects]) {
+    const name = raw.trim()
+    if (!name || seen.has(name.toLowerCase())) continue
+    seen.add(name.toLowerCase())
+    projects.push(name)
+  }
+  return projects
+}
+
+export interface ProjectNames { active: string[]; archived: string[] }
+
+/** The active and the archived project names in a <code>GET /api/projects</code> answer; null for any other answer. */
+export function catalogProjectNames(answer: unknown): ProjectNames | null {
+  const projects = (answer as { projects?: unknown } | null)?.projects
+  if (!Array.isArray(projects)) return null
+  const named = projects.filter((p): p is { name: string; isActive?: unknown } => typeof p?.name === 'string')
+  return {
+    active: named.filter(p => p.isActive === true).map(p => p.name),
+    archived: named.filter(p => p.isActive === false).map(p => p.name),
+  }
 }
 
 export type FirstAgentBuild =
@@ -261,7 +297,7 @@ export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild 
     telegramSendOnly: t?.telegramSendOnly ?? false,
     autoMemoryEnabled: t?.autoMemoryEnabled ?? true,
     tools,
-    projects: t?.projects ?? ['fleet'],
+    projects: firstAgentProjects(t, input.activeProjects, input.archivedProjects),
     networks: t?.networks ?? ['fleet-net'],
     envRefs,
     mcpEndpoints,

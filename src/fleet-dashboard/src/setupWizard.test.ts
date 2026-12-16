@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildFirstAgentRequest,
+  catalogProjectNames,
   CLOUD_PROVIDERS,
   connectedCloudProviders,
   defaultWizardProvider,
@@ -188,4 +189,46 @@ test('cloud onboarding lists the shipped Phleet auth commands', () => {
   assert.deepEqual(CLOUD_PROVIDERS.map(provider => provider.authCommand), [
     'phleet auth claude', 'phleet auth codex', 'phleet auth gemini',
   ])
+})
+
+// #791: the Co-CTO is assigned the projects imported in Step 2.
+const launch = (names?: { active?: readonly string[]; archived?: readonly string[] } | null, template: CtoTemplateShape = sampleTemplate) => {
+  const built = buildFirstAgentRequest({
+    name: 'cto', displayName: 'CTO', model: 'sonnet', providerSelection: baseSelection,
+    template, setupStatus: disconnected, activeProjects: names?.active, archivedProjects: names?.archived,
+  })
+  assert.equal(built.ok, true)
+  return built.ok ? built.body.projects : null
+}
+
+test('launch assigns the template projects and every active project, each once and in order', () => {
+  assert.deepEqual(launch({ active: ['web-app', ' Fleet ', '', 'api', 'web-app', 'WEB-APP'] }), ['fleet', 'web-app', 'api'])
+})
+
+test('archived projects are never assigned, not even the template default; other answers are no list', () => {
+  const catalog = {
+    projects: [
+      { name: 'web-app', isActive: true },
+      { name: 'old-site', isActive: false },
+      { name: 'api', isActive: true },
+    ],
+    repositories: [], agents: [],
+  }
+  assert.deepEqual(catalogProjectNames(catalog), { active: ['web-app', 'api'], archived: ['old-site'] })
+  assert.deepEqual(launch(catalogProjectNames(catalog)), ['fleet', 'web-app', 'api'])
+  // The catalog marks the template's default archived: it is left out.
+  const fleetArchived = catalogProjectNames({ projects: [{ name: 'fleet', isActive: false }, { name: 'web-app', isActive: true }] })
+  assert.deepEqual(launch(fleetArchived), ['web-app'])
+  assert.deepEqual(launch(catalogProjectNames({ projects: [{ name: 'Fleet', isActive: false }] })), [])
+  assert.equal(catalogProjectNames([]), null)
+  assert.equal(catalogProjectNames(null), null)
+  assert.equal(catalogProjectNames({ error: 'Unavailable' }), null)
+})
+
+test('without a catalog (none read, or the read failed) the template default stands', () => {
+  assert.deepEqual(launch(), ['fleet'])
+  assert.deepEqual(launch(null), ['fleet'])
+  assert.deepEqual(launch({ active: [] }), ['fleet'])
+  assert.deepEqual(launch(undefined, { ...sampleTemplate, projects: undefined }), ['fleet'])
+  assert.deepEqual(launch({ active: ['web-app'] }, { ...sampleTemplate, projects: ['ops'] }), ['ops', 'web-app'])
 })

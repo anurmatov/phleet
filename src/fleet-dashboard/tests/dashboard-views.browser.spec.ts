@@ -1523,6 +1523,83 @@ test('first-run: retry template fetch, then recover a saved agent without creati
   expect(fleet.writes('POST', '/api/agents')).toHaveLength(1)
 })
 
+test('first-run: the Co-CTO is assigned the active projects imported in Step 2, or the default when they cannot be read', async ({ page }) => {
+  const { fleet } = await openFirstRun(page, true)
+  fleet.refuse['GET /api/projects'] = { status: 200, json: {
+    projects: [
+      { name: 'web-app', description: null, currentVersion: 1, isActive: true, agents: [], repositories: ['acme/web-app'] },
+      { name: 'old-site', description: null, currentVersion: 1, isActive: false, agents: [], repositories: [] },
+    ],
+    repositories: [], agents: [],
+  } }
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await expect(page.locator('.wizard-summary-pills')).toContainText('Projects: fleet, web-app')
+  await page.getByRole('button', { name: 'Launch agent' }).click()
+  await expect.poll(() => fleet.writes('POST', '/api/agents').length).toBe(1)
+  expect(fleet.writes('POST', '/api/agents')[0].body).toMatchObject({ projects: ['fleet', 'web-app'] })
+})
+
+test('first-run: a failed project read does not block launch and keeps the default project', async ({ page }) => {
+  const { fleet } = await openFirstRun(page, true)
+  fleet.refuse['GET /api/projects'] = { status: 503, json: { error: 'Unavailable' } }
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await expect(page.locator('.wizard-summary-pills')).toContainText('Projects: fleet')
+  await page.getByRole('button', { name: 'Launch agent' }).click()
+  await expect.poll(() => fleet.writes('POST', '/api/agents').length).toBe(1)
+  expect(fleet.writes('POST', '/api/agents')[0].body).toMatchObject({ projects: ['fleet'] })
+})
+
+// Holds GET /api/projects until released, counting reads (#791).
+async function slowProjects(page: Page, json: unknown) {
+  let release = () => {}
+  const released = new Promise<void>(resolve => { release = resolve })
+  const state = { reads: 0, release }
+  await page.route('**/api/projects', async route => {
+    state.reads++
+    await released
+    await route.fulfill({ json })
+  })
+  return state
+}
+
+test('first-run: Launch during a slow project read waits for that same read, and sends what it answered', async ({ page }) => {
+  const { fleet } = await openFirstRun(page, true)
+  const projects = await slowProjects(page, { projects: [
+    { name: 'fleet', description: null, currentVersion: 1, isActive: false, agents: [], repositories: [] },
+    { name: 'web-app', description: null, currentVersion: 1, isActive: true, agents: [], repositories: ['acme/web-app'] },
+  ], repositories: [], agents: [] })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await expect(page.locator('.wizard-summary-pills')).toContainText('Projects: fleet')
+  await page.getByRole('button', { name: 'Launch agent' }).click()
+  expect(fleet.writes('POST', '/api/agents')).toHaveLength(0)
+  projects.release()
+  await expect.poll(() => fleet.writes('POST', '/api/agents').length).toBe(1)
+  expect(fleet.writes('POST', '/api/agents')[0].body).toMatchObject({ projects: ['web-app'] })
+  expect(projects.reads).toBe(1)
+})
+
+test('first-run: while Launch waits for the projects the form is gone, so a double click creates one agent', async ({ page }) => {
+  const { fleet } = await openFirstRun(page, true)
+  const projects = await slowProjects(page, { projects: [], repositories: [], agents: [] })
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await page.getByRole('button', { name: 'Launch agent' }).dblclick()
+  await expect(page.getByRole('button', { name: 'Launch agent' })).toHaveCount(0)
+  await expect(page.locator('#wizard-agent-name')).toHaveCount(0)
+  projects.release()
+  await expect.poll(() => fleet.writes('POST', '/api/agents').length).toBe(1)
+  await expect(page.getByText('Waiting for first heartbeat…')).toBeVisible()
+  expect(fleet.writes('POST', '/api/agents')).toHaveLength(1)
+  expect(fleet.writes('POST', '/api/agents')[0].body).toMatchObject({ name: 'cto', projects: ['fleet'] })
+})
+
 test('first-run: unknown Web Chat availability does not allow skipping Telegram', async ({ page }) => {
   await openFirstRun(page)
   await page.goto('/')

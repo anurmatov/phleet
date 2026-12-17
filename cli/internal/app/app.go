@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anurmatov/phleet"
 	"github.com/anurmatov/phleet/cli/internal/auth"
 	"github.com/anurmatov/phleet/cli/internal/browser"
 	"github.com/anurmatov/phleet/cli/internal/creds"
@@ -80,6 +81,8 @@ func (a *App) Run(args []string) int {
 	case "version", "--version", "-v":
 		fmt.Fprintf(a.Stdout, "phleet %s\n", a.Version)
 		return 0
+	case "license":
+		_, err = io.WriteString(a.Stdout, phleet.License)
 	case "init":
 		err = a.cmdInit(rest)
 	case "open":
@@ -131,6 +134,7 @@ Usage:
   phleet disable <profile> [--dir PATH]
   phleet upgrade [vX.Y.Z] [--build] [--source DIR] [--dir PATH] [--skip-restart]
   phleet version
+  phleet license
 
 Profiles:
   comms (default ON), comms-media, telegram, voice, browser, temporal-ui

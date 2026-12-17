@@ -50,6 +50,15 @@ The orchestrator removes `workspaces/<container>/.fleet/session.json` after the 
 - **Missing or expired OAuth token:** Run `phleet auth gemini` (uses `agy login --no-browser` inside the pinned agent image) and verify status in **Credentials → AI Providers**.
 - **API keys ignored by design:** `GeminiExecutor` strips `GEMINI_API_KEY` and `GOOGLE_API_KEY` and sets `useAiCredits: false` / `useG1Credits: false` so turns stay on your Google AI subscription rather than metered API billing. See [Antigravity provider](providers/gemini.md).
 
+## A Claude or Gemini agent stops at startup: provider CLI not fetched
+
+The images do not include Claude Code or the Antigravity CLI (`agy`). The first time a container runs one, it downloads the exact release pinned in `provider-cli-pins.env` (Claude Code is about 172 MB) and checks its SHA-256. A Claude or Gemini agent does this at startup, `phleet auth claude|gemini` at login, and the Temporal bridge on its first Gemini token refresh. Codex never downloads either.
+
+- **`ERROR: the pinned claude CLI could not be fetched or run`** (or `agy`): the container could not reach `registry.npmjs.org` (Claude Code) or `github.com` (`agy`). Allow outbound HTTPS to that host, then restart or reprovision the agent. Air-gapped hosts need this access once per container.
+- **`does not match the pinned SHA-256`**: something between the host and the publisher changed the download. Nothing was kept or run. Check for an intercepting proxy.
+- **`refusing the cache`**: the cache (`/var/cache/phleet-cli` for root, `~/.cache/phleet-cli` otherwise) must be a directory owned by the caller with mode `0700`. Do not mount a shared or world-writable directory there.
+- A recreated container downloads again; the cache lives in the container.
+
 ## Telegram returns 409 Conflict at startup
 
 Telegram allows only one long-poller per bot token. If two or more agents share a bot token and more than one tries to poll, Telegram rejects them all with `409`.

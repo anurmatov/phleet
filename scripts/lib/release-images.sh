@@ -9,7 +9,7 @@ bridge src/Fleet.Bridge/Dockerfile .
 memory src/Fleet.Memory/Dockerfile .
 temporal-bridge Dockerfile.temporal .
 telegram src/Fleet.Telegram/Dockerfile .
-whisper whisper/Dockerfile whisper
+whisper whisper/Dockerfile .
 dashboard src/fleet-dashboard/Dockerfile .
 comms src/Fleet.Comms/Dockerfile .
 secrets src/Fleet.SecretProxy/Dockerfile .

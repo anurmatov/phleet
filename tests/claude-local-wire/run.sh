@@ -2,7 +2,7 @@
 # Wire-capture harness for #349: run the pinned Claude Code CLI against a stub Anthropic endpoint
 # and assert what it sends in `thinking` and `output_config.effort` for every local-mode effort row.
 #
-# Two ways to supply the CLI, both checked against the Dockerfile pin before any row runs:
+# Two ways to supply the CLI, both checked against the pin (provider-cli-pins.env) before any row runs:
 #   docker (default)  AGENT_IMAGE=fleet:agent — the CLI inside the built agent image. One
 #                     $RUN-prefixed network, throwaway containers, no published ports; cleanup
 #                     removes only what this run created.
@@ -18,7 +18,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 STUB="$REPO_ROOT/tests/claude-local-wire/stub.mjs"
-PIN="$(sed -n 's/^ARG CLAUDE_CODE_VERSION=//p' "$REPO_ROOT/Dockerfile" | head -1)"
+PIN="$(sed -n 's/^CLAUDE_CODE_VERSION=//p' "$REPO_ROOT/provider-cli-pins.env" | tail -n 1)"
 RUN="clwire-$(date +%s)-$$"
 WORK="$(mktemp -d "/tmp/$RUN.XXXX")"
 CAPTURE="$WORK/capture.txt"
@@ -37,6 +37,7 @@ cleanup() {
   if [ "$MODE" = "docker" ]; then
     docker rm -f "$RUN-cli" "$RUN-stub" >/dev/null 2>&1 || true
     docker network rm "$RUN-net" >/dev/null 2>&1 || true
+    docker volume rm "$RUN-cache" >/dev/null 2>&1 || true
   elif [ -n "$STUB_PID" ]; then
     kill "$STUB_PID" >/dev/null 2>&1 || true
   fi
@@ -76,13 +77,15 @@ ROWS=(
 # rows:end
 
 # ── infrastructure ─────────────────────────────────────────────────────────────
-[ -n "$PIN" ] || fail_infra "could not read ARG CLAUDE_CODE_VERSION from the Dockerfile"
+[ -n "$PIN" ] || fail_infra "could not read CLAUDE_CODE_VERSION from provider-cli-pins.env"
 
 if [ "$MODE" = "docker" ]; then
   PHASE="docker"
   command -v docker >/dev/null || fail_infra "docker is required (or set CLAUDE_BIN for host mode)"
   docker image inspect "$AGENT_IMAGE" >/dev/null 2>&1 || fail_infra "agent image $AGENT_IMAGE not built"
-  VERSION="$(docker run --rm --entrypoint claude "$AGENT_IMAGE" --version 2>/dev/null || true)"
+  # The image's claude is the launcher (#800): one cache volume, so the pinned release is fetched once.
+  docker volume create "$RUN-cache" >/dev/null || fail_infra "volume create"
+  VERSION="$(docker run --rm -v "$RUN-cache:/var/cache/phleet-cli" --entrypoint claude "$AGENT_IMAGE" --version 2>/dev/null || true)"
   docker network create "$RUN-net" >/dev/null || fail_infra "network create"
   docker run -d --name "$RUN-stub" --network "$RUN-net" \
     -v "$STUB:/stub.mjs:ro" -v "$WORK:/record" \
@@ -100,8 +103,8 @@ fi
 
 PHASE="pin"
 case "$VERSION" in
-  "$PIN "*) pass "claude $VERSION ($MODE mode) matches the Dockerfile pin $PIN" ;;
-  *) fail_infra "claude reports '$VERSION'; the Dockerfile pins $PIN — the wire shapes are version-specific" ;;
+  "$PIN "*) pass "claude $VERSION ($MODE mode) matches the pin $PIN" ;;
+  *) fail_infra "claude reports '$VERSION'; provider-cli-pins.env pins $PIN — the wire shapes are version-specific" ;;
 esac
 
 PHASE="stub"
@@ -125,7 +128,7 @@ run_cli() {
   else
     local envs=() pair
     for pair in "ANTHROPIC_BASE_URL=$BASE_URL" "${LOCAL_ENV[@]}" "$@"; do envs+=(-e "$pair"); done
-    docker run --rm --name "$RUN-cli" --network "$RUN-net" "${envs[@]}" --entrypoint claude "$AGENT_IMAGE" \
+    docker run --rm --name "$RUN-cli" --network "$RUN-net" -v "$RUN-cache:/var/cache/phleet-cli" "${envs[@]}" --entrypoint claude "$AGENT_IMAGE" \
       -p --model stub --output-format stream-json --verbose "${effort_args[@]}" 'say ok' \
       </dev/null >/dev/null 2>&1 || true
   fi

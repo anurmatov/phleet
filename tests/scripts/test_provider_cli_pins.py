@@ -1,54 +1,113 @@
-"""Keep the image, live CI install and native fixture on the reviewed CLI versions."""
+"""Keep the images, live CI installs and harnesses on the reviewed CLI versions.
+
+Claude Code and the Antigravity CLI (agy) are not redistributed in the images (#800): the launcher
+fetches the archive pinned in provider-cli-pins.env, the one place that holds their versions and
+checksums. Codex is still baked into the agent image, pinned in the Dockerfile.
+"""
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+PINS_FILE = ROOT / 'provider-cli-pins.env'
+NOTICE_COPY = 'COPY THIRD-PARTY-NOTICES.md /usr/share/doc/phleet/THIRD-PARTY-NOTICES.md'
+
+
+def pins():
+    return dict(re.findall(r'(?m)^([A-Z0-9_]+)=(\S+)$', PINS_FILE.read_text()))
 
 
 class ProviderCliPinsTests(unittest.TestCase):
-    def test_image_and_native_fixture_use_exact_target_versions(self):
+    def test_the_pin_file_holds_both_arches_for_both_clis(self):
+        values = pins()
+        self.assertEqual('2.1.327', values['CLAUDE_CODE_VERSION'])
+        self.assertEqual('1.5.28', values['AGY_CLI_VERSION'])
+        self.assertEqual('package/claude', values['CLAUDE_CODE_MEMBER'])
+        self.assertEqual('antigravity', values['AGY_CLI_MEMBER'])
+        for prefix in ('CLAUDE_CODE', 'AGY_CLI'):
+            version = values[prefix + '_VERSION']
+            hashes = {arch: values['%s_SHA256_%s' % (prefix, arch)] for arch in ('AMD64', 'ARM64')}
+            for arch, digest in hashes.items():
+                self.assertRegex(digest, r'^[0-9a-f]{64}$')
+                url = values['%s_URL_%s' % (prefix, arch)]
+                self.assertTrue(url.startswith('https://'), url)
+                self.assertIn(version, url, 'the URL names the pinned version')
+                self.assertNotIn('latest', url)
+            self.assertNotEqual(hashes['AMD64'], hashes['ARM64'])
+
+    def test_no_other_tracked_file_holds_these_checksums(self):
+        values = pins()
+        digests = [v for k, v in values.items() if '_SHA256_' in k]
+        tracked = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True, check=True).stdout
+        for name in tracked.decode().split('\0'):
+            path = ROOT / name
+            if not name or name == 'provider-cli-pins.env' or not path.is_file():
+                continue
+            text = path.read_bytes().decode(errors='ignore')
+            for digest in digests:
+                self.assertNotIn(digest, text, '%s repeats a pinned checksum' % name)
+
+    def test_images_ship_the_launcher_not_the_binaries(self):
+        for name, tools in (('Dockerfile', ('claude', 'agy')), ('Dockerfile.temporal', ('agy',))):
+            docker = (ROOT / name).read_text()
+            self.assertNotIn('@anthropic-ai/claude-code', docker, name)
+            self.assertNotIn('antigravity-cli/releases', docker, name)
+            self.assertNotRegex(docker, r'(?m)^ARG (CLAUDE_CODE|AGY_CLI)_VERSION', name)
+            self.assertIn('COPY provider-cli-pins.env /usr/local/lib/phleet/provider-cli-pins.env', docker)
+            self.assertIn('COPY scripts/provider-cli.sh /usr/local/lib/phleet/provider-cli.sh', docker)
+            for tool in tools:
+                self.assertIn('ln -s /usr/local/lib/phleet/provider-cli.sh /usr/local/bin/%s' % tool, docker)
+                # Running either name at build time would bake the binary back into the image.
+                self.assertNotRegex(docker, r'(?m)^RUN .*\b%s (--|-p|auth|login|usage)' % tool, name)
+            self.assertIn('install -d -m 0700 /var/cache/phleet-cli', docker)
+            self.assertRegex(docker, r'(?m)^ENV AGY_CLI_DISABLE_AUTO_UPDATE=true$', name)
+
+    def test_codex_stays_baked_and_matches_the_native_fixture(self):
         docker = (ROOT / 'Dockerfile').read_text()
         fixture = (ROOT / 'tests/secret-proxy/mcp-headers.sh').read_text()
-        for image_arg, fixture_var, version in (
-            ('CLAUDE_CODE_VERSION', 'CLAUDE_PIN', '2.1.327'),
-            ('CODEX_CLI_VERSION', 'CODEX_PIN', '0.177.4'),
-        ):
-            self.assertRegex(docker, rf'(?m)^ARG {image_arg}={re.escape(version)}$')
-            self.assertRegex(fixture, rf'(?m)^{fixture_var}={re.escape(version)}$')
-        # A gemini agent runs the Antigravity CLI: a release binary, pinned with its checksums.
-        self.assertIn('ARG AGY_CLI_VERSION=1.5.28', docker)
+        self.assertRegex(docker, r'(?m)^ARG CODEX_CLI_VERSION=0\.177\.4$')
+        self.assertRegex(fixture, r'(?m)^CODEX_PIN=0\.177\.4$')
         self.assertNotIn('@google/gemini-cli', docker)
-        temporal = (ROOT / 'Dockerfile.temporal').read_text()
-        self.assertIn('ARG AGY_CLI_VERSION=1.5.28', temporal)
 
-    def test_the_antigravity_cli_is_pinned_by_checksum_and_cannot_update_itself(self):
-        docker = (ROOT / 'Dockerfile').read_text()
-        pinned = dict(re.findall(r'(amd64|arm64)\) AGY_ASSET=agy_cli_linux_\w+\.tar\.gz; AGY_SHA256=([0-9a-f]{64}) ;;', docker))
-        self.assertEqual({'amd64', 'arm64'}, set(pinned))
-        self.assertNotEqual(pinned['amd64'], pinned['arm64'])
-        self.assertIn('sha256sum -c -', docker)
-        self.assertRegex(docker, r'(?m)^ENV AGY_CLI_DISABLE_AUTO_UPDATE=true$')
-        self.assertIn('[ "$ACTUAL_AGY_VERSION" = "$AGY_CLI_VERSION" ]', docker)
-        # Dockerfile.temporal uses the exact same pin and checksums for native OAuth refresh.
-        temporal = (ROOT / 'Dockerfile.temporal').read_text()
-        temporal_pinned = dict(re.findall(r'(amd64|arm64)\) AGY_ASSET=agy_cli_linux_\w+\.tar\.gz; AGY_SHA256=([0-9a-f]{64}) ;;', temporal))
-        self.assertEqual(pinned, temporal_pinned)
-        self.assertRegex(temporal, r'(?m)^ENV AGY_CLI_DISABLE_AUTO_UPDATE=true$')
-        # The harness that checks the binary's behaviour reads its pin from the Dockerfile.
-        harness = (ROOT / 'tests/antigravity-cli/run.sh').read_text()
-        self.assertIn("sed -n 's/^ARG AGY_CLI_VERSION=//p'", harness)
-        self.assertNotRegex(harness, r'[0-9a-f]{64}')
+    def test_harnesses_read_the_pin_file(self):
+        for harness in ('tests/antigravity-cli/run.sh', 'tests/claude-local-wire/run.sh', 'tests/secret-proxy/mcp-headers.sh'):
+            text = (ROOT / harness).read_text()
+            self.assertIn('provider-cli-pins.env', text, harness)
+            self.assertNotRegex(text, r'[0-9a-f]{64}', harness)
+            self.assertNotIn('ARG CLAUDE_CODE_VERSION', text, harness)
+            self.assertNotIn('ARG AGY_CLI_VERSION', text, harness)
+        # Image runs with no network mount a cache the harness warmed with network first.
+        for harness in ('tests/antigravity-cli/run.sh', 'tests/secret-proxy/mcp-headers.sh', 'tests/claude-local-wire/run.sh'):
+            self.assertIn(':/var/cache/phleet-cli', (ROOT / harness).read_text(), harness)
 
-    def test_active_workflow_installs_match_image_pins(self):
+    def test_active_workflow_installs_match_the_pins(self):
         docker = (ROOT / 'Dockerfile').read_text()
-        pins = {
-            '@anthropic-ai/claude-code': re.search(r'ARG CLAUDE_CODE_VERSION=(\S+)', docker)[1],
+        versions = {
+            '@anthropic-ai/claude-code': pins()['CLAUDE_CODE_VERSION'],
             '@openai/codex': re.search(r'ARG CODEX_CLI_VERSION=(\S+)', docker)[1],
         }
         installs = []
         for workflow in (ROOT / '.github/workflows').glob('*.y*ml'):
             for package, version in re.findall(r'(@anthropic-ai/claude-code|@openai/codex)@([\d.]+)', workflow.read_text()):
                 installs.append(package)
-                self.assertEqual(pins[package], version, str(workflow))
+                self.assertEqual(versions[package], version, str(workflow))
         self.assertIn('@openai/codex', installs)
+
+    def test_every_published_image_ships_the_notice(self):
+        listing = (ROOT / 'scripts/lib/release-images.sh').read_text()
+        images = re.findall(r'(?m)^([a-z-]+) (\S*Dockerfile\S*) \.$', listing)
+        self.assertEqual(10, len(images), 'every image builds from the repository root')
+        self.assertTrue((ROOT / 'THIRD-PARTY-NOTICES.md').is_file())
+        for component, dockerfile in images:
+            text = (ROOT / dockerfile).read_text()
+            final_stage = text[text.rindex('\nFROM ') if '\nFROM ' in text else 0:]
+            self.assertIn(NOTICE_COPY, final_stage, '%s (%s)' % (component, dockerfile))
+        for dockerfile in ('Dockerfile', 'whisper/Dockerfile'):
+            text = (ROOT / dockerfile).read_text()
+            self.assertIn('/usr/share/doc/phleet/ffmpeg-packages.txt', text, dockerfile)
+            self.assertIn('${source:Package} ${source:Version}', text, dockerfile)
+
+
+if __name__ == '__main__':
+    unittest.main()

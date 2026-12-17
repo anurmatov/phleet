@@ -14,7 +14,7 @@ Inside a source checkout, you can run the CLI directly with `go run ./cli/cmd/ph
 
 ## State directory resolution
 
-Every command resolves your deployment state directory in this order:
+Commands that use deployment state resolve its directory in this order:
 
 1. `--dir PATH` flag
 2. `PHLEET_DIR` environment variable
@@ -39,6 +39,7 @@ Tracked repositories stay clean — `.env`, `docker-compose.yml`, `seed.json`, c
 | `phleet disable <profile>` | Disable an optional Compose profile in `.env` |
 | `phleet upgrade [vX.Y.Z]` | Pull images and check Qdrant compatibility before stopping the stack |
 | `phleet version` | Print the installed CLI version |
+| `phleet license` | Print the embedded MIT license notice |
 
 ### `phleet init`
 

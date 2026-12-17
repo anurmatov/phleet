@@ -9,7 +9,9 @@
 set -euo pipefail
 
 MODELS_DIR="$(cd "$(dirname "$0")/.." && pwd)/models/fleet-memory"
-HF_BASE="https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main"
+# A fixed revision, named in THIRD-PARTY-NOTICES.md (#800); a new one is a deliberate change there too.
+HF_REVISION=1110a243fdf4706b3f48f1d95db1a4f5529b4d41
+HF_BASE="https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/${HF_REVISION}"
 
 mkdir -p "$MODELS_DIR"
 

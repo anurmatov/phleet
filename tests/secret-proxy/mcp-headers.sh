@@ -29,7 +29,7 @@ UPSTREAM_IP="$EGRESS.10"; PROXY_IP="$SECRETS.2"; AGENT_IP="$SECRETS.20"
 MCP_HOST=mcp.example.test
 KEY_SECRET="synthetic-mcp-key-4a1f7c"
 SECRET_SECRET="synthetic-mcp-secret-9e03b2"
-CLAUDE_PIN=2.1.327
+CLAUDE_PIN="$(sed -n 's/^CLAUDE_CODE_VERSION=//p' "$REPO_ROOT/provider-cli-pins.env" | tail -n 1)"
 CODEX_PIN=0.177.4
 WORK="$(mktemp -d)"
 chmod 755 "$WORK"
@@ -38,6 +38,7 @@ mkdir -p "$WORK/state" "$WORK/ca" "$WORK/fixture" "$WORK/log" "$WORK/client"
 cleanup() {
     if [ -n "${KEEP:-}" ]; then echo "kept: $ID ($WORK)" >&2; return; fi
     timeout 60 docker rm -f "$ID-agent" "$ID-proxy" "$ID-upstream" > /dev/null 2>&1 || true
+    timeout 30 docker volume rm "$ID-cache" > /dev/null 2>&1 || true
     timeout 30 docker network rm "$ID-secrets" "$ID-egress" > /dev/null 2>&1 || true
     timeout 60 docker run --rm --network none -v "$WORK:/work" "$TOOL_IMAGE" sh -c 'rm -rf /work/*' > /dev/null 2>&1 || true
     rm -rf "$WORK"
@@ -128,8 +129,26 @@ pass "forwarder up with the unchanged image: CA created, state loaded"
 # The agent as provisioning starts it: placeholders in its environment, the bound host steered to
 # the forwarder, the forwarder's CA, the internal network only. Its entrypoint is not run, so no
 # credential is copied in; HOME is empty.
+# Nothing of Claude Code is in the image (#800): `claude` is the launcher, root's cache starts empty,
+# and the image carries the third-party notices and the FFmpeg packages its build recorded.
+timeout 60 docker run --rm --network none --entrypoint sh "$AGENT_IMAGE" -c '
+    [ ! -e /usr/lib/node_modules/@anthropic-ai/claude-code ] &&
+    [ "$(readlink -f /usr/local/bin/claude)" = /usr/local/lib/phleet/provider-cli.sh ] &&
+    [ "$(stat -c "%u %a" /var/cache/phleet-cli)" = "0 700" ] && [ -z "$(ls -A /var/cache/phleet-cli)" ] &&
+    test -s /usr/share/doc/phleet/THIRD-PARTY-NOTICES.md && grep -q "^ffmpeg " /usr/share/doc/phleet/ffmpeg-packages.txt' \
+    || fail_assert "the image carries Claude Code itself, or lacks its notices"
+pass "the image carries no Claude Code, only the launcher, and its third-party notices"
+# The launcher fetches the pinned release on first use. Do that once, with network, into a temporary
+# volume; the agent container below mounts it and has no route out.
+timeout 60 docker volume create "$ID-cache" > /dev/null || fail_infra "could not create the cache volume"
+timeout 600 docker run --rm -v "$ID-cache:/var/cache/phleet-cli" --entrypoint claude "$AGENT_IMAGE" --version > /dev/null \
+    || fail_infra "the image's claude launcher could not fetch the pinned release"
+# PromptBuilder.WriteSystemPromptFile needs --append-system-prompt-file (E2BIG otherwise). The flag
+# appears inside --bare's description, so the broader pattern is matched.
+timeout 120 docker run --rm --network none -v "$ID-cache:/var/cache/phleet-cli" --entrypoint claude "$AGENT_IMAGE" --help 2>&1 \
+    | grep -q 'append-system-prompt' || fail_assert "the pinned Claude CLI does not support --append-system-prompt"
 timeout 60 docker create --name "$ID-agent" --network "$ID-secrets" --ip "$AGENT_IP" --add-host "$MCP_HOST:$PROXY_IP" \
-    --entrypoint sleep -e HOME=/tmp/home -e "EXAMPLE_KEY=$PH_KEY" -e "EXAMPLE_SECRET=$PH_SECRET" \
+    -v "$ID-cache:/var/cache/phleet-cli" --entrypoint sleep -e HOME=/tmp/home -e "EXAMPLE_KEY=$PH_KEY" -e "EXAMPLE_SECRET=$PH_SECRET" \
     -e NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/fleet-secrets.crt \
     -e REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     -v "$WORK/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro" -v "$WORK/client:/client:ro" \

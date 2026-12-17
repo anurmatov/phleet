@@ -22,6 +22,7 @@ RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/* \
   && chmod +x /usr/local/bin/docker-compose
 
 COPY --from=build /app .
+COPY THIRD-PARTY-NOTICES.md /usr/share/doc/phleet/THIRD-PARTY-NOTICES.md
 COPY src/Fleet.Orchestrator/projects /app/projects
 COPY src/Fleet.Orchestrator/roles /app/roles
 

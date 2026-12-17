@@ -19,7 +19,8 @@ export interface ProvidersStatus {
 }
 
 export interface SetupStatus {
-  telegram: { configured: boolean; groupChatEnabled: boolean }
+  /** serviceRunning: whether fleet-telegram answers, once its tokens are saved (#804). */
+  telegram: { configured: boolean; groupChatEnabled: boolean; serviceRunning?: boolean | null }
   gitHub: { configured: boolean }
   chatAvailable?: boolean
   usageEnabled?: boolean

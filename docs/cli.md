@@ -91,7 +91,7 @@ Available profiles:
 |---------|----------|---------|
 | `comms` | `fleet-comms`, `comms-mysql` (built-in Web Chat & iOS API) | **ON** |
 | `comms-media` | `comms-seaweedfs` (or legacy MinIO) for journal attachments | off |
-| `telegram` | `fleet-telegram` (Telegram bots & MCP send tools) | off |
+| `telegram` | `fleet-telegram` (Telegram bots & MCP send tools) | **ON** for new installs |
 | `voice` | `fleet-whisper`, `fleet-kokoro-tts` (STT & TTS) | off |
 | `browser` | `fleet-playwright` (browser automation MCP server) | off |
 | `secrets` | `fleet-secrets` (secret placeholder & SSH forwarder) | off |

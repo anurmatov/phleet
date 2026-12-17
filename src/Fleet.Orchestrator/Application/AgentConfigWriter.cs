@@ -788,4 +788,10 @@ public interface ITelegramSetup
 
     /// <summary>The operator's own Telegram user id, when known. It is never removed from an allowlist.</summary>
     long? OwnerUserId { get; }
+
+    /// <summary>
+    /// fleet-telegram itself answers (#804): saved tokens do not mean the service runs. Only the
+    /// setup service probes it; anything else is treated as running, as before.
+    /// </summary>
+    Task<bool> IsServiceRunningAsync(CancellationToken ct) => Task.FromResult(true);
 }

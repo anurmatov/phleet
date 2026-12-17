@@ -133,7 +133,7 @@ public static class AgentTemplateRegistry
                 GroupDebounceSeconds: 15,
                 ShowStats: false,
                 PrefixMessages: false,
-                FormattingMode: Fleet.Shared.FormattingMode.PlainText,
+                FormattingMode: Fleet.Shared.FormattingMode.Rich, // falls back to LegacyHtml, then PlainText (#804)
                 SuppressToolMessages: false,
                 TelegramSendOnly: false,
                 AutoMemoryEnabled: true,

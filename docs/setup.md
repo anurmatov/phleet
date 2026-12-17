@@ -10,7 +10,7 @@ The short version is in the [README](../README.md#quickstart). This page is the 
   - Cloud subscriptions (**Claude**, **Codex**, or **Gemini / Antigravity**) — authenticated via `phleet auth <provider>` inside the pinned agent image (no host CLI install required).
   - Or a **local model server** (Ollama / LM Studio) configured directly in the browser wizard.
 - **Optional integrations** (skip during first run if you want to start in built-in Web Chat):
-  - **Telegram bots** via [@BotFather](https://t.me/BotFather) (one bot token, with optional group pairing and a separate notifier) — enable with `phleet enable telegram` and connect in the wizard or **Credentials**.
+  - **Telegram bots** via [@BotFather](https://t.me/BotFather) (one bot token, with optional group pairing and a separate notifier) — `fleet-telegram` runs by default on new installs (`phleet enable telegram` on older ones); connect in the wizard or **Credentials**.
   - **GitHub App** ([create or reuse one](projects.md#connect-github)) so agents can clone private repos, push branches, and open PRs.
 
 ## 2. Install `phleet` and initialize the stack
@@ -57,7 +57,7 @@ Core services (`fleet-secrets`, `rabbitmq`, `qdrant`, `fleet-mysql`, `temporal-p
 |---|---|---|
 | `comms` | `fleet-comms`, `comms-mysql` (default ON) | `phleet enable comms` |
 | `comms-media` | `comms-seaweedfs` (or legacy MinIO) | `phleet enable comms-media` |
-| `telegram` | `fleet-telegram` | `phleet enable telegram` |
+| `telegram` | `fleet-telegram` (default ON for new installs) | `phleet enable telegram` |
 | `voice` | `fleet-whisper`, `fleet-kokoro-tts` | `phleet enable voice` |
 | `browser` | `fleet-playwright` | `phleet enable browser` |
 | `temporal-ui` | `temporal-ui` | `phleet enable temporal-ui` |

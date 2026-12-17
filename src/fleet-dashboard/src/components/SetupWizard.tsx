@@ -153,6 +153,8 @@ export default function SetupWizard({
 
   const providerValidation = validateProviderSelection(selection, status)
   const telegramOk = status?.telegram.configured === true
+  // #804: tokens saved, but fleet-telegram is not running (its profile is off).
+  const telegramStopped = telegramOk && status?.telegram.serviceRunning === false
   const githubOk = status?.gitHub.configured === true
   const chatAvailable = status?.chatAvailable === true
   const canProceedFromIntegrations = chatAvailable || telegramOk
@@ -418,11 +420,16 @@ export default function SetupWizard({
                 <div className="setup-card-body">
                   <div className="wizard-option-title">
                     Telegram{' '}
-                    <span className={`wizard-badge ${telegramOk ? 'wizard-badge--ok' : chatAvailable ? 'wizard-badge--muted' : 'wizard-badge--warn'}`}>
-                      {telegramOk ? '✓ Connected' : chatAvailable ? 'Optional' : 'Required'}
+                    <span className={`wizard-badge ${telegramStopped ? 'wizard-badge--warn' : telegramOk ? 'wizard-badge--ok' : chatAvailable ? 'wizard-badge--muted' : 'wizard-badge--warn'}`}>
+                      {telegramStopped ? 'Not running' : telegramOk ? '✓ Connected' : chatAvailable ? 'Optional' : 'Required'}
                     </span>
                   </div>
                   <div className="wizard-option-desc">Chat with your agents from Telegram DMs and group chats.</div>
+                  {telegramStopped && (
+                    <div className="wizard-field-hint wizard-field-hint--warn" role="status">
+                      The tokens are saved, but fleet-telegram is not running. Run <code>phleet enable telegram</code>, then <code>phleet up</code>.
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -597,7 +604,7 @@ export default function SetupWizard({
 
                 <div className="wizard-footer">
                   <span className="wizard-poll-note">
-                    {bootStage === 'ready' ? 'Your agent is live.' : 'Container boot usually takes 5–15 seconds.'}
+                    {bootStage === 'ready' ? 'Your agent is live.' : 'The first container boot downloads the provider CLI and usually takes 15–60 seconds.'}
                   </span>
                   {launchedAgent && bootStage === 'ready' && (
                     <button

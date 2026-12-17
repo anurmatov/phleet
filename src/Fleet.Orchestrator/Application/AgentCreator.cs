@@ -345,14 +345,17 @@ public sealed class AgentCreator(
     private async Task SendWelcomeAsync(OrchestratorDbContext db, Agent agent)
     {
         var ownerId = telegram.OwnerUserId;
-        if (!WelcomeDmHelper.ShouldTrigger(agent, true, ownerId))
+        if (!await WelcomeDmHelper.ShouldTriggerAsync(agent, true, ownerId,
+                () => telegram.IsServiceRunningAsync(CancellationToken.None)))
         {
             if (agent.WelcomeSentAt is null)
             {
-                if (telegram.IsConfigured)
+                if (!telegram.IsConfigured)
+                    logger.LogDebug("Welcome DM skipped: Telegram is not configured.");
+                else if (ownerId is null)
                     logger.LogWarning("Welcome DM skipped: CEO Telegram user ID not configured.");
                 else
-                    logger.LogDebug("Welcome DM skipped: Telegram is not configured.");
+                    logger.LogWarning("Welcome DM skipped: fleet-telegram is not running (phleet enable telegram, then phleet up).");
             }
             return;
         }

@@ -13,8 +13,8 @@ public static class SetupEndpoints
 {
     public static IEndpointRouteBuilder MapSetupEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/setup/status", (SetupService setup) =>
-            Results.Ok(setup.GetStatus()));
+        app.MapGet("/api/setup/status", async (SetupService setup, CancellationToken ct) =>
+            Results.Ok(await setup.GetStatusAsync(ct)));
 
         // #700: each provider's latest token refresh, so a revoked refresh token shows instead of
         // failing silently. Empty when Temporal is not configured or cannot be read.

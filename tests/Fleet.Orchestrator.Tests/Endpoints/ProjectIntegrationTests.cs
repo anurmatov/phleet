@@ -172,6 +172,11 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
         var hook = result.GetProperty("manifest").GetProperty("hook_attributes");
         Assert.False(hook.GetProperty("active").GetBoolean());
         Assert.Equal("https://phleet.org", hook.GetProperty("url").GetString());
+        // The manifest requests exactly the proxy's ceiling: workflow files included, administration never.
+        var permissions = result.GetProperty("manifest").GetProperty("default_permissions");
+        Assert.Equal("write", permissions.GetProperty("workflows").GetString());
+        Assert.Equal(GitHubRoutes.RepositoryPermissions.Count, permissions.EnumerateObject().Count());
+        Assert.False(permissions.TryGetProperty("administration", out _));
         var input = new { code = "registration", state = result.GetProperty("state").GetString() };
         Assert.Equal(HttpStatusCode.Forbidden, (await Post(Hub + "/complete", input, await _host.SignInBrowserAsync())).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await Post(Hub + "/complete", input, origin: "https://example.invalid")).StatusCode);

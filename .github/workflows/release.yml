@@ -188,8 +188,10 @@ jobs:
             [[ "$TAG" != "$newest" ]] || flags=(--latest)
           fi
           # The release first: :latest moves only once the installer can select this version.
+          # THIRD-PARTY-NOTICES.md rides along outside SHA256SUMS (#800): the installer's asset names and
+          # checksum lines stay as they are.
           gh release create "$TAG" --verify-tag "${flags[@]}" --title "$TAG" --notes-file release-notes.md \
-            "${assets[@]}" SHA256SUMS image-digests.txt
+            "${assets[@]}" SHA256SUMS image-digests.txt THIRD-PARTY-NOTICES.md
 
   # Separate so a failed promotion can be re-run alone ("Re-run failed jobs") without rebuilding or
   # republishing: it moves :latest to the digests the published release records, and only while

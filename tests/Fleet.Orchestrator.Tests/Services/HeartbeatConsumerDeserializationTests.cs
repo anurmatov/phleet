@@ -33,10 +33,10 @@ public class HeartbeatConsumerDeserializationTests
     private const string SampleJson = """
         {
             "request_id": "req-abc123",
-            "target_agent": "acanary-codex",
-            "user_id": 265403247,
-            "username": "gg_sa",
-            "first_name": "Anvar",
+            "target_agent": "agent1",
+            "user_id": 123456789,
+            "username": "alice",
+            "first_name": "Alice",
             "message_text": "I'd like access to this bot"
         }
         """;
@@ -48,10 +48,10 @@ public class HeartbeatConsumerDeserializationTests
 
         Assert.NotNull(payload);
         Assert.Equal("req-abc123", payload.RequestId);
-        Assert.Equal("acanary-codex", payload.TargetAgent);
-        Assert.Equal(265403247L, payload.UserId);
-        Assert.Equal("gg_sa", payload.Username);
-        Assert.Equal("Anvar", payload.FirstName);
+        Assert.Equal("agent1", payload.TargetAgent);
+        Assert.Equal(123456789L, payload.UserId);
+        Assert.Equal("alice", payload.Username);
+        Assert.Equal("Alice", payload.FirstName);
         Assert.Equal("I'd like access to this bot", payload.MessageText);
     }
 
@@ -91,7 +91,7 @@ public class HeartbeatConsumerDeserializationTests
 
         Assert.NotNull(payload);
         // username is all-lowercase, so it binds even without SnakeCaseLower
-        Assert.Equal("gg_sa", payload.Username);
+        Assert.Equal("alice", payload.Username);
         // These snake_case fields do NOT bind with case-insensitive-only — they default
         Assert.Equal("", payload.RequestId);
         Assert.Equal("", payload.TargetAgent);

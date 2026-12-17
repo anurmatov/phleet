@@ -7,6 +7,14 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-17
+
+- **Upgrade (breaking):** GitHub access now follows project membership. App credentials in `.env`, agent GitHub Env Refs, overrides, and GitHub App bindings no longer grant access, and `fleet-secrets` runs on every installation (`FLEET_SECRETS_ENABLED` is ignored). After `phleet upgrade`, connect a GitHub App in **Settings → Integrations**, import repositories and link them to projects, then reprovision all agents. See [Upgrading](docs/upgrading/README.md#github-access-through-projects).
+- **Projects and GitHub:** **Fleet → Projects** manages each project's description, agents, repositories, versioned context, and memories; archiving keeps the history and removes the project from GitHub routing. The first-run wizard and **Settings → Integrations** create a GitHub App or reuse an existing one, and **Import from GitHub** verifies each repository before saving. Agents receive repository-scoped tokens, limited to the app's supported permissions, only for repositories that share an active project with them. The lead agent can manage projects from chat and send the owner a direct link when GitHub needs their approval.
+- **First run:** The wizard assigns the first Co-CTO every active project, including repositories imported in the integrations step, and lists them before launch. A new, unused Telegram bot pairs your account, and optionally a group, through a bot link; existing bots keep the manual setup.
+- **Widget cards:** After an accepted refresh, cards on **Widgets** and the dashboard update on their own once the agent writes the new values, for up to 90 seconds.
+- **Fixes:** GitHub App creation supplies the webhook URL that GitHub's manifest requires; webhooks stay disabled.
+
 ## [0.2.0] - 2026-12-15
 
 - **Containers and live logs:** **Fleet → Containers** discovers services by Compose labels and shows health, CPU, and memory. Owners can start, stop, or restart eligible containers; the dashboard, orchestrator, its database, and setup jobs are read only. Container and agent logs share a live viewer with search, level filters, and credential filtering.

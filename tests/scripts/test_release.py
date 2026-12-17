@@ -121,6 +121,9 @@ class ReleaseAssets(unittest.TestCase):
             self.assertEqual(len(names), len(set(names)))
         self.assertIn('sha256sum "${assets[@]}" > SHA256SUMS', workflow)
         self.assertIn('"${assets[@]}" SHA256SUMS image-digests.txt', workflow)
+        # The third-party notices ride along (#800), outside the checksummed assets the installer reads.
+        self.assertIn('"${assets[@]}" SHA256SUMS image-digests.txt THIRD-PARTY-NOTICES.md', workflow)
+        self.assertNotIn('THIRD-PARTY-NOTICES.md', expansion)
 
 
 class ReleaseNotes(unittest.TestCase):

@@ -15,11 +15,12 @@
 # CLI cutting what is over its own), the model list, and that the pinned binary neither reaches
 # its updater nor changes.
 #
-#   AGENT_IMAGE    run the checks in this agent image instead: its own /usr/local/bin/agy, its own
-#                  `prepare config` writing the MCP file. Default: the release named in the
-#                  Dockerfile, downloaded for this machine's architecture and checked against the
-#                  Dockerfile's sha256, in RUNTIME_IMAGE, with the MCP file written by the agent
-#                  build on this machine (dotnet build src/Fleet.Agent -c Release, or AGENT_DLL).
+#   AGENT_IMAGE    run the checks in this agent image instead: its own /usr/local/bin/agy (the
+#                  launcher, which fetches the pinned release once, with network, into a temporary
+#                  cache volume), its own `prepare config` writing the MCP file. Default: the release
+#                  named in provider-cli-pins.env, downloaded for this machine's architecture and
+#                  checked against its sha256 there, in RUNTIME_IMAGE, with the MCP file written by
+#                  the agent build on this machine (dotnet build src/Fleet.Agent -c Release, or AGENT_DLL).
 #   RUNTIME_IMAGE  image of the default run; needs python3 and bash (default python:3.12-slim)
 #   AGY_TARBALL    a release archive already on disk, instead of downloading it (still checked)
 #   PLATFORM       linux/amd64 or linux/arm64: the other architecture's release, under emulation
@@ -37,10 +38,11 @@ fail_infra() { echo "INFRA $*" >&2; exit 2; }
 command -v docker > /dev/null || fail_infra "missing docker"
 docker version --format '{{.Server.Version}}' > /dev/null || fail_infra "Docker daemon unavailable"
 
-# The pin is the Dockerfile's: one place holds the version and the two checksums.
-VERSION="$(sed -n 's/^ARG AGY_CLI_VERSION=//p' "$REPO_ROOT/Dockerfile")"
-[ -n "$VERSION" ] || fail_infra "no ARG AGY_CLI_VERSION in the Dockerfile"
-pinned() { sed -n "s/^ *$1) AGY_ASSET=\([^;]*\); AGY_SHA256=\([0-9a-f]\{64\}\) ;;.*/\\$2/p" "$REPO_ROOT/Dockerfile"; }
+# The pin is provider-cli-pins.env's (#800): one place holds the version, the URLs and the checksums.
+PINS="$REPO_ROOT/provider-cli-pins.env"
+pin() { sed -n "s/^$1=//p" "$PINS" | tail -n 1; }
+VERSION="$(pin AGY_CLI_VERSION)"
+[ -n "$VERSION" ] || fail_infra "no AGY_CLI_VERSION in provider-cli-pins.env"
 
 ID="fleet-agy-$$"
 LOOPBACK_FIXTURE="${ID}-loopback"
@@ -50,6 +52,7 @@ mkdir -p "$WORK/in" "$WORK/out"
 RUNTIME_IMAGE="${RUNTIME_IMAGE:-python:3.12-slim}"
 cleanup() {
     docker rm -f "$ID" "$LOOPBACK_FIXTURE" > /dev/null 2>&1 || true
+    docker volume rm "$ID-cache" > /dev/null 2>&1 || true
     if [ -n "${KEEP:-}" ]; then echo "kept: $WORK" >&2; return; fi
     # Files the container created are root-owned on Linux.
     if [ "${NATIVE_POLICY_ONLY:-0}" != 1 ]; then
@@ -71,8 +74,19 @@ if [ -n "${AGENT_IMAGE:-}" ]; then
     # The image must carry the switch itself: a shell in the container runs agy too.
     [ "$(docker run --rm --network none --entrypoint sh "$AGENT_IMAGE" -c 'printf %s "${AGY_CLI_DISABLE_AUTO_UPDATE:-}"')" = true ] \
         || fail_assert "the image does not set AGY_CLI_DISABLE_AUTO_UPDATE=true"
+    # Nothing of agy is in the image (#800): `agy` is the launcher and root's cache starts empty.
+    docker run --rm --network none --entrypoint sh "$AGENT_IMAGE" -c '
+        [ "$(readlink -f /usr/local/bin/agy)" = /usr/local/lib/phleet/provider-cli.sh ] &&
+        [ "$(stat -c "%u %a" /var/cache/phleet-cli)" = "0 700" ] && [ -z "$(ls -A /var/cache/phleet-cli)" ]' \
+        || fail_assert "the image carries agy itself, or its cache is not an empty root-only directory"
+    # The image's agy is the launcher (#800): it fetches the pinned release on first use. Do that once,
+    # with network, into a temporary volume; the checks below then run on that cache with none.
+    docker volume create "$ID-cache" > /dev/null || fail_infra "could not create the cache volume"
+    warmed="$(docker run --rm -v "$ID-cache:/var/cache/phleet-cli" --entrypoint agy "$AGENT_IMAGE" --version)" \
+        || fail_infra "the image's agy launcher could not fetch the pinned release"
+    [ "$warmed" = "$VERSION" ] || fail_assert "the image's agy reports '$warmed', the pin is $VERSION"
     RC=0
-    docker run --rm --network none --name "$ID" --entrypoint sh \
+    docker run --rm --network none --name "$ID" --entrypoint sh -v "$ID-cache:/var/cache/phleet-cli" \
         -e HOME=/root -e HARNESS_PREPARE=image -e AGY_EXPECTED_VERSION="$VERSION" \
         -v "$HERE:/harness:ro" -v "$WORK/out:/out" \
         -v "$HERE/fixtures/appsettings.json:/app/appsettings.json:ro" -v "$HERE/fixtures/mcp.json:/workspace/.mcp.json:ro" \
@@ -83,16 +97,16 @@ else
         arm64 | aarch64 | linux/arm64) ARCH=arm64 ;;
         *) fail_infra "no pinned release for this architecture" ;;
     esac
-    ASSET="$(pinned "$ARCH" 1)"; SHA256="$(pinned "$ARCH" 2)"
-    [ -n "$ASSET" ] && [ -n "$SHA256" ] || fail_infra "the Dockerfile names no agy asset and sha256 for $ARCH"
+    URL="$(pin "AGY_CLI_URL_${ARCH^^}")"; SHA256="$(pin "AGY_CLI_SHA256_${ARCH^^}")"; MEMBER="$(pin AGY_CLI_MEMBER)"
+    [ -n "$URL" ] && [ -n "$SHA256" ] && [ -n "$MEMBER" ] || fail_infra "provider-cli-pins.env names no agy archive for $ARCH"
+    ASSET="${URL##*/}"
     TARBALL="${AGY_TARBALL:-$WORK/$ASSET}"
     if [ -z "${AGY_TARBALL:-}" ]; then
-        curl -fsSL "https://github.com/google-antigravity/antigravity-cli/releases/download/$VERSION/$ASSET" -o "$TARBALL" \
-            || fail_infra "could not download $ASSET $VERSION"
+        curl -fsSL "$URL" -o "$TARBALL" || fail_infra "could not download $ASSET $VERSION"
     fi
     actual="$( (sha256sum "$TARBALL" 2> /dev/null || shasum -a 256 "$TARBALL") | cut -d' ' -f1)"
-    [ "$actual" = "$SHA256" ] || fail_assert "$ASSET is not the pinned release (sha256 $actual, the Dockerfile says $SHA256)"
-    tar xzf "$TARBALL" -C "$WORK/in" antigravity || fail_infra "the archive holds no file named antigravity"
+    [ "$actual" = "$SHA256" ] || fail_assert "$ASSET is not the pinned release (sha256 $actual, the pin is $SHA256)"
+    tar xzf "$TARBALL" -C "$WORK/in" "$MEMBER" || fail_infra "the archive holds no file named $MEMBER"
     echo "Checks run in: $RUNTIME_IMAGE with agy $VERSION ($ASSET, sha256 verified)"
 
     start_private_listener() {

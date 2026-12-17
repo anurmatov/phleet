@@ -39,5 +39,6 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app .
+COPY THIRD-PARTY-NOTICES.md /usr/share/doc/phleet/THIRD-PARTY-NOTICES.md
 
 ENTRYPOINT ["dotnet", "Fleet.Comms.dll"]

@@ -17,10 +17,9 @@ RUN dotnet publish src/Fleet.Agent/Fleet.Agent.csproj -c Release -o /app
 FROM mcr.microsoft.com/dotnet/sdk:10.0
 WORKDIR /app
 
-ARG CLAUDE_CODE_VERSION=2.1.327
 ARG CODEX_CLI_VERSION=0.177.4
-ARG AGY_CLI_VERSION=1.5.28
 ARG MC_VERSION=RELEASE.2025-08-13T08-35-41Z
+ARG GH_VERSION=2.108.0
 
 # ffmpeg/ffprobe let agents look inside video attachments (#361). DejaVu and fontconfig let
 # diagrams agents render show their text, Latin and Cyrillic (#371); ffmpeg pulls both in today,
@@ -30,30 +29,39 @@ RUN apt-get update && apt-get install -y curl git jq rsync cron openssh-client p
     apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fontconfig && rm -rf /var/lib/apt/lists/*
 RUN ffmpeg -version >/dev/null && ffprobe -version >/dev/null || \
     (echo "ERROR: ffmpeg/ffprobe not runnable in the agent image" && exit 1)
+# The FFmpeg packages this build installed, with their source package and version, for
+# THIRD-PARTY-NOTICES.md (#800): recorded here, since the distribution's patch versions move.
+RUN mkdir -p /usr/share/doc/phleet && \
+    dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package} ${Version} ${source:Package} ${source:Version}\n' | \
+      awk '$1 == "ii" && $4 == "ffmpeg" { print $2, $3, $4, $5 }' > /usr/share/doc/phleet/ffmpeg-packages.txt && \
+    grep -q '^ffmpeg ' /usr/share/doc/phleet/ffmpeg-packages.txt
 RUN fc-list | grep -qi dejavu || (echo "ERROR: no DejaVu font in the agent image" && exit 1)
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
     apt-get install -y nodejs && \
-    npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} @openai/codex@${CODEX_CLI_VERSION}
-# Fail the build if npm resolved a different Claude CLI than the verified pin.
-RUN ACTUAL_CLAUDE_VERSION="$(claude --version | awk '{print $1}')" && \
-    echo "Installed claude ${ACTUAL_CLAUDE_VERSION}" && \
-    [ "$ACTUAL_CLAUDE_VERSION" = "$CLAUDE_CODE_VERSION" ] || \
-    (echo "ERROR: expected claude ${CLAUDE_CODE_VERSION}, got ${ACTUAL_CLAUDE_VERSION}" && exit 1)
-# Fail the build early if the installed claude version does not support --append-system-prompt-file.
-# This flag is required by PromptBuilder.WriteSystemPromptFile() to avoid E2BIG failures.
-# The flag isn't listed as a standalone help entry — it appears inside --bare's description,
-# so we grep for the broader 'append-system-prompt' pattern.
-RUN claude --help 2>&1 | grep -q 'append-system-prompt' || \
-    (echo "ERROR: installed claude version does not support --append-system-prompt" && exit 1)
+    npm install -g @openai/codex@${CODEX_CLI_VERSION}
 RUN ACTUAL_CODEX_VERSION="$(codex --version | awk '{print $2}')" && \
     echo "Installed codex ${ACTUAL_CODEX_VERSION}" && \
     [ "$ACTUAL_CODEX_VERSION" = "$CODEX_CLI_VERSION" ] || \
     (echo "ERROR: expected codex ${CODEX_CLI_VERSION}, got ${ACTUAL_CODEX_VERSION}" && exit 1)
 RUN codex app-server --help > /dev/null 2>&1 || \
     (echo "ERROR: installed codex version does not support app-server" && exit 1)
-RUN (curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg | dd of=/usr/share/keyrings/githubcli-archive-keyring.gpg) && \
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" | tee /etc/apt/sources.list.d/github-cli.list > /dev/null && \
-    apt-get update && apt-get install -y gh && rm -rf /var/lib/apt/lists/*
+# GitHub CLI from its pinned release (#800): GitHub's apt repository keeps only the newest version, so
+# an apt pin would stop building at the next release. The sha256 values live here, never fetched
+# from the same release at build time; a new GH_VERSION needs both values replaced with it.
+RUN ARCH="$(dpkg --print-architecture)" && \
+    case "$ARCH" in \
+      amd64) GH_SHA256=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e ;; \
+      arm64) GH_SHA256=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02 ;; \
+      *) echo "ERROR: no pinned gh sha256 for architecture ${ARCH}" && exit 1 ;; \
+    esac && \
+    curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${ARCH}.tar.gz" \
+      -o /tmp/gh.tar.gz && \
+    echo "${GH_SHA256}  /tmp/gh.tar.gz" | sha256sum -c - && \
+    tar xzf /tmp/gh.tar.gz -C /tmp "gh_${GH_VERSION}_linux_${ARCH}/bin/gh" && \
+    install -m 0755 "/tmp/gh_${GH_VERSION}_linux_${ARCH}/bin/gh" /usr/local/bin/gh && \
+    rm -rf /tmp/gh.tar.gz "/tmp/gh_${GH_VERSION}_linux_${ARCH}"
+RUN gh --version | grep -q "^gh version ${GH_VERSION} " || \
+    (echo "ERROR: expected gh ${GH_VERSION}" && gh --version && exit 1)
 
 # Docker CLI (client only — daemon runs on the host)
 RUN curl -fsSL https://download.docker.com/linux/static/stable/$(uname -m)/docker-27.5.1.tgz \
@@ -81,30 +89,21 @@ ENV FLEET_BUILD_COMMIT=$GIT_COMMIT
 
 COPY --from=build /app .
 
-# Pinned Antigravity CLI (agy) for Gemini subscription agents (ACP). A closed binary from the
-# pinned GitHub release. The sha256 values of the two release archives live here, never fetched
-# from the same release at build time; a new AGY_CLI_VERSION needs both values replaced with it,
-# and `bash tests/antigravity-cli/run.sh` (which reads the version and the two values from here)
-# run against it: that harness is what says whether the fleet's assumptions about the CLI still hold.
-RUN ARCH="$(dpkg --print-architecture)" && \
-    case "$ARCH" in \
-      amd64) AGY_ASSET=agy_cli_linux_x64.tar.gz; AGY_SHA256=b648a39bbab6d15c9b8516395cc59a14e39ae6c3ead23dc7f9d98cfe37371613 ;; \
-      arm64) AGY_ASSET=agy_cli_linux_arm64.tar.gz; AGY_SHA256=5080e164544c0fd2f94bb2734e8a510d93793f0d7f0a58e62e5b9542540d7479 ;; \
-      *) echo "ERROR: no pinned agy sha256 for architecture ${ARCH}" && exit 1 ;; \
-    esac && \
-    curl -fsSL "https://github.com/google-antigravity/antigravity-cli/releases/download/${AGY_CLI_VERSION}/${AGY_ASSET}" \
-      -o /tmp/agy.tar.gz && \
-    echo "${AGY_SHA256}  /tmp/agy.tar.gz" | sha256sum -c - && \
-    tar xzf /tmp/agy.tar.gz -C /tmp antigravity && \
-    install -m 0755 /tmp/antigravity /usr/local/bin/agy && \
-    rm -f /tmp/agy.tar.gz /tmp/antigravity
-# The CLI replaces itself in the background when a newer release is out, and root can always write
-# /usr/local/bin. This is its own switch (only the value "true" works).
+# Claude Code and the Antigravity CLI (agy) are not redistributed in this image (#800). The launcher
+# installed under both names downloads the exact archive pinned in provider-cli-pins.env on first
+# use, checks its SHA-256 and runs it from a private cache (root: /var/cache/phleet-cli, created
+# 0700 here and empty). Never run either name during the build: that would bake the binary back in.
+COPY provider-cli-pins.env /usr/local/lib/phleet/provider-cli-pins.env
+COPY scripts/provider-cli.sh /usr/local/lib/phleet/provider-cli.sh
+RUN chmod 0755 /usr/local/lib/phleet/provider-cli.sh && \
+    ln -s /usr/local/lib/phleet/provider-cli.sh /usr/local/bin/claude && \
+    ln -s /usr/local/lib/phleet/provider-cli.sh /usr/local/bin/agy && \
+    install -d -m 0700 /var/cache/phleet-cli
+# agy replaces itself in the background when a newer release is out. This is its own switch (only
+# the value "true" works); the launcher sets it as well.
 ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
-RUN ACTUAL_AGY_VERSION="$(agy --version)" && \
-    echo "Installed agy ${ACTUAL_AGY_VERSION}" && \
-    [ "$ACTUAL_AGY_VERSION" = "$AGY_CLI_VERSION" ] || \
-    (echo "ERROR: expected agy ${AGY_CLI_VERSION}, got ${ACTUAL_AGY_VERSION}" && exit 1)
+
+COPY THIRD-PARTY-NOTICES.md /usr/share/doc/phleet/THIRD-PARTY-NOTICES.md
 
 RUN mkdir -p /workspace /root/.claude
 

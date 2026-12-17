@@ -66,16 +66,16 @@ jobs:
 
           has() { echo "$files" | grep -Eq "$1" && echo "true" || echo "false"; }
 
-          echo "dotnet=$(has '^(src/Fleet\.|tests/Fleet\.|tests/entrypoint-|tests/scripts/|tests/gh-auth-wrapper/|scripts/|cli/|go\.mod|assets\.go|Dockerfile|entrypoint\.sh|docker-compose\.example\.yml|\.env\.example|install\.sh)')" >> "$GITHUB_OUTPUT"
+          echo "dotnet=$(has '^(src/Fleet\.|tests/Fleet\.|tests/entrypoint-|tests/scripts/|tests/gh-auth-wrapper/|scripts/|cli/|go\.mod|assets\.go|Dockerfile|entrypoint\.sh|docker-compose\.example\.yml|\.env\.example|install\.sh|provider-cli-pins\.env|THIRD-PARTY-NOTICES\.md)')" >> "$GITHUB_OUTPUT"
           echo "dashboard=$(has '^src/fleet-dashboard/')" >> "$GITHUB_OUTPUT"
           echo "dashboard_proxy=$(has '^(src/fleet-dashboard/(nginx\.conf|Dockerfile)|tests/dashboard-proxy/)')" >> "$GITHUB_OUTPUT"
           echo "comms=$(has '^(src/Fleet\.(Comms|Conversations|Journal\.Client|Protocol|Shared|Contracts)|deploy/comms-|scripts/.*comms|cli/|docker-compose\.example\.yml|\.env\.example|tests/Fleet\.(Comms|Conversations)\.Tests/)')" >> "$GITHUB_OUTPUT"
           echo "orchestrator_migrations=$(has '^(src/Fleet\.Orchestrator/(Migrations|Data)/|tests/Fleet\.Orchestrator\.Tests/Migrations/)')" >> "$GITHUB_OUTPUT"
           echo "memory=$(has '^(src/Fleet\.(Memory|Shared|Contracts)|tests/Fleet\.Memory\.Tests/|tests/memory-qdrant/|docker-compose\.example\.yml)')" >> "$GITHUB_OUTPUT"
-          echo "whisper=$(has '^whisper/')" >> "$GITHUB_OUTPUT"
-          echo "antigravity_cli=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.Agent/(Prepare/|Services/Gemini)|tests/antigravity-cli/)')" >> "$GITHUB_OUTPUT"
+          echo "whisper=$(has '^(whisper/|THIRD-PARTY-NOTICES\.md|scripts/lib/release-images\.sh)')" >> "$GITHUB_OUTPUT"
+          echo "antigravity_cli=$(has '^(Dockerfile|entrypoint\.sh|provider-cli-pins\.env|scripts/provider-cli\.sh|src/Fleet\.Agent/(Prepare/|Services/Gemini)|tests/antigravity-cli/)')" >> "$GITHUB_OUTPUT"
           echo "codex_schema=$(has '^(Dockerfile|src/Fleet\.Agent/Services/Codex|src/Fleet\.Shared/Harness|tests/codex-harness-keys/)')" >> "$GITHUB_OUTPUT"
-          echo "agent_image=$(has '^(Dockerfile|entrypoint\.sh|src/Fleet\.(Agent|Shared|Contracts|Protocol|Journal\.Client|Conversations\.Contracts|SecretProxy)|tests/(secret-proxy|antigravity-cli)/)')" >> "$GITHUB_OUTPUT"
+          echo "agent_image=$(has '^(Dockerfile|entrypoint\.sh|provider-cli-pins\.env|scripts/provider-cli\.sh|THIRD-PARTY-NOTICES\.md|src/Fleet\.(Agent|Shared|Contracts|Protocol|Journal\.Client|Conversations\.Contracts|SecretProxy)|tests/(secret-proxy|antigravity-cli)/)')" >> "$GITHUB_OUTPUT"
           echo "minio_init=$(has '^(deploy/comms-minio-init/|scripts/check-minio-init-deps\.sh)')" >> "$GITHUB_OUTPUT"
           echo "share=$(has '^(deploy/fleet-share/|scripts/(smoke-share-store|check-minio-init-deps)\.sh|cli/|assets\.go|docker-compose\.example\.yml|\.env\.example|Dockerfile)')" >> "$GITHUB_OUTPUT"
           echo "site=$(has '^(site/|docs/|CHANGELOG\.md|\.github/assets/|src/fleet-dashboard/public/favicon\.svg)')" >> "$GITHUB_OUTPUT"
@@ -853,6 +853,18 @@ jobs:
       - name: Test
         run: pytest whisper/tests -v
 
+      # Built from the repository root, as the release builds it, for THIRD-PARTY-NOTICES.md (#800).
+      - name: Build the image
+        run: docker build -f whisper/Dockerfile -t fleet:whisper-ci .
+
+      - name: The image carries the notices, its FFmpeg packages and the pinned PyAV
+        run: |
+          docker run --rm --entrypoint sh fleet:whisper-ci -c '
+            set -eu
+            test -s /usr/share/doc/phleet/THIRD-PARTY-NOTICES.md
+            grep "^ffmpeg " /usr/share/doc/phleet/ffmpeg-packages.txt
+            python3 -c "import av; assert av.__version__ == \"18.1.1\", av.__version__; print(\"av\", av.__version__, \"bundled ffmpeg\", av.ffmpeg_version_info)"'
+
   codex-schema-drift:
     name: Codex app-server schema drift (G10)
     needs: [changes]
@@ -1049,6 +1061,19 @@ jobs:
       - name: Build the image
         run: docker build -f "${{ matrix.dockerfile }}" -t "fleet:${{ matrix.image }}-ci" .
 
+      - name: The image carries the third-party notices
+        run: docker run --rm --entrypoint test "fleet:${{ matrix.image }}-ci" -s /usr/share/doc/phleet/THIRD-PARTY-NOTICES.md
+
+      # agy is not in the image (#800): the launcher fetches the pinned release on first use.
+      - name: agy is fetched on first use, not baked in
+        if: matrix.image == 'temporal-bridge'
+        run: |
+          set -euo pipefail
+          image=fleet:temporal-bridge-ci
+          [ "$(docker run --rm --entrypoint readlink "$image" -f /usr/local/bin/agy)" = /usr/local/lib/phleet/provider-cli.sh ]
+          [ -z "$(docker run --rm --entrypoint ls "$image" -A /var/cache/phleet-cli)" ]
+          [ "$(docker run --rm --entrypoint agy "$image" --version)" = "$(sed -n 's/^AGY_CLI_VERSION=//p' provider-cli-pins.env)" ]
+
   agent-image:
     name: Agent image build
     needs: [changes]
@@ -1076,6 +1101,9 @@ jobs:
 
       - name: mc runs and reports the pinned release
         run: docker run --rm --entrypoint mc fleet:agent-ci --version
+
+      - name: gh runs and reports the pinned release
+        run: docker run --rm --entrypoint gh fleet:agent-ci --version
 
       - name: ffmpeg and ffprobe run in the image
         run: |

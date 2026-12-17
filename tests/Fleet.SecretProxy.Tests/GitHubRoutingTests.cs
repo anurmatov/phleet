@@ -196,6 +196,43 @@ public sealed class GitHubRoutingTests
         Assert.DoesNotContain("synthetic-unverified", proxy.Logs.All);
     }
 
+    [Theory]
+    [InlineData("write", "write")]
+    [InlineData("read", "read")]
+    [InlineData(null, null)]
+    public async Task WorkflowsFollowTheInstallationUpToWrite(string? granted, string? requested)
+    {
+        await using var proxy = await StartAsync(writeState: false);
+        proxy.WriteState(State(proxy, First));
+        JsonElement? sent = null;
+        proxy.Upstream.Respond = call =>
+        {
+            if (IsInstallation(call))
+            {
+                var permissions = new Dictionary<string, string> { ["metadata"] = "read", ["contents"] = "write" };
+                if (granted is not null) permissions["workflows"] = granted;
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { id = 11, app_id = 1, permissions }) };
+            }
+            if (!call.Uri.AbsolutePath.EndsWith("/access_tokens")) return new HttpResponseMessage(HttpStatusCode.OK);
+            sent = JsonSerializer.Deserialize<JsonElement>(call.BodyText).GetProperty("permissions").Clone();
+            return new(HttpStatusCode.Created) { Content = JsonContent.Create(new
+            {
+                permissions = sent, token = "synthetic-101", expires_at = proxy.Time.GetUtcNow().AddHours(1),
+                repositories = new[] { new { id = 101, full_name = First.FullName } },
+            }) };
+        };
+        using var client = proxy.CreateClient();
+        using var response = await client.SendAsync(Get(
+            "https://api.github.com/repos/example/shop/contents/.github/workflows/ci.yml", "Bearer " + proxy.PlaceholderA));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var permissions = Assert.NotNull(sent);
+        Assert.Equal("write", permissions.GetProperty("contents").GetString());
+        if (requested is null) Assert.False(permissions.TryGetProperty("workflows", out _));
+        else Assert.Equal(requested, permissions.GetProperty("workflows").GetString());
+        Assert.Equal("Bearer synthetic-101", Assert.Single(proxy.Upstream.Calls, c => c.Uri.AbsolutePath.StartsWith("/repos/")).Header("Authorization"));
+    }
+
     [Fact]
     public async Task OrganizationPermissionsAloneNeverTriggerTokenMinting()
     {

@@ -9,6 +9,7 @@ Conventional Commits in the tagged history.
 
 - **Provider CLIs fetched on first use:** The published images no longer contain Claude Code or the Antigravity CLI (`agy`). The first time a container runs one, it downloads the exact release pinned in `provider-cli-pins.env` and checks its SHA-256 (Claude Code is about 172 MB): a Claude or Gemini agent at startup, `phleet auth claude|gemini` at login, the Temporal bridge on its first Gemini token refresh. Codex agents download neither. Hosts need outbound HTTPS to `registry.npmjs.org` (Claude Code) or `github.com` (`agy`) for that first use; a recreated container downloads again. See [Troubleshooting](docs/troubleshooting.md#a-claude-or-gemini-agent-stops-at-startup-provider-cli-not-fetched).
 - **Third-party notices:** `THIRD-PARTY-NOTICES.md` lists the bundled open-source components with versions, licenses and source links. Every image carries it at `/usr/share/doc/phleet/`, and each GitHub Release attaches it. `gh` now comes from its pinned release, and the whisper image pins PyAV.
+- **GitHub workflow files:** Agents can push branches that change `.github/workflows/` when the GitHub App grants **Workflows: Read and write**. New apps request it. For an existing app, add it in the app's settings on GitHub and accept it on each installation; until then agents keep every other permission. See [Projects and GitHub integrations](docs/projects.md#connect-github).
 
 ## [0.2.0] - 2026-12-15
 

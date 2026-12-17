@@ -63,7 +63,7 @@ function ConnectForm({ replace, connected, close }: {
       <label key="organization">Organization login (optional)<input value={org} placeholder="Leave blank for a personal account" onChange={e => {
         setRegistration(undefined); setOrg(e.target.value)
       }} /></label>
-      <p className="hub-muted">Requests write access to contents, issues and pull requests, plus read access to checks, commit statuses and Actions.</p>
+      <p className="hub-muted">Requests write access to contents, issues, pull requests and workflow files, plus read access to checks, commit statuses and Actions.</p>
     </>}
     {fault && <p className="hub-error" role="alert">{fault}</p>}
     {registration && !manual ? <>

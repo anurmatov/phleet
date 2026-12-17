@@ -7,6 +7,12 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+## [0.3.1] - 2026-12-17
+
+- **Telegram on new installs:** `phleet init` now runs `fleet-telegram` alongside built-in Web Chat, so a Telegram bot connected in the setup wizard works at once. An existing profile list in `.env` is kept, and `phleet disable telegram` still turns it off.
+- **Welcome DM and wizard:** The first Co-CTO's welcome DM is sent only when `fleet-telegram` answers its health check. When Telegram tokens are saved but `fleet-telegram` is not running, the setup wizard shows **Not running** and says to run `phleet enable telegram`, then `phleet up`.
+- **First run:** The welcome directive no longer says provider tokens were copied from the host's CLI. The wizard's boot note allows for the first provider CLI download (usually 15–60 seconds). New Co-CTOs use Rich message formatting, and their role instructions point to [phleet.org/llms.txt](https://phleet.org/llms.txt) and the source on GitHub.
+
 ## [0.3.0] - 2026-12-17
 
 - **Upgrade (breaking):** GitHub access now follows project membership. App credentials in `.env`, agent GitHub Env Refs, overrides, and GitHub App bindings no longer grant access, and `fleet-secrets` runs on every installation (`FLEET_SECRETS_ENABLED` is ignored). After `phleet upgrade`, connect a GitHub App in **Settings → Integrations**, import repositories and link them to projects, then reprovision all agents. See [Upgrading](docs/upgrading/README.md#github-access-through-projects).

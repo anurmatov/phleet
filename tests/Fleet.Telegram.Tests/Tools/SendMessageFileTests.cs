@@ -24,7 +24,7 @@ public sealed class SendMessageFileTests
     private static MinioFileFetcher CreateFetcher(
         Func<HttpRequestMessage, HttpResponseMessage> handler,
         string endpoint = "http://fleet-minio:9000",
-        string? publicUrl = "https://share.anvarlab.com",
+        string? publicUrl = "https://share.example.com",
         string defaultBucket = "share")
     {
         var http = new HttpClient(new StubHttpHandler(handler));
@@ -70,12 +70,12 @@ public sealed class SendMessageFileTests
     // ── URL resolution & SSRF / path-traversal guards ────────────────────────
 
     [Theory]
-    [InlineData("share/acto/chart.png", "http://fleet-minio:9000/share/acto/chart.png", "chart.png")]
-    [InlineData("fleet/share/acto/chart.png", "http://fleet-minio:9000/share/acto/chart.png", "chart.png")]
-    [InlineData("/share/acto/chart.png", "http://fleet-minio:9000/share/acto/chart.png", "chart.png")]
-    [InlineData("http://fleet-minio:9000/share/acto/chart.png", "http://fleet-minio:9000/share/acto/chart.png", "chart.png")]
-    [InlineData("https://share.anvarlab.com/acto/chart.png", "http://fleet-minio:9000/share/acto/chart.png", "chart.png")]
-    [InlineData("https://share.anvarlab.com/share/acto/chart.png", "http://fleet-minio:9000/share/acto/chart.png", "chart.png")]
+    [InlineData("share/agent1/chart.png", "http://fleet-minio:9000/share/agent1/chart.png", "chart.png")]
+    [InlineData("fleet/share/agent1/chart.png", "http://fleet-minio:9000/share/agent1/chart.png", "chart.png")]
+    [InlineData("/share/agent1/chart.png", "http://fleet-minio:9000/share/agent1/chart.png", "chart.png")]
+    [InlineData("http://fleet-minio:9000/share/agent1/chart.png", "http://fleet-minio:9000/share/agent1/chart.png", "chart.png")]
+    [InlineData("https://share.example.com/agent1/chart.png", "http://fleet-minio:9000/share/agent1/chart.png", "chart.png")]
+    [InlineData("https://share.example.com/share/agent1/chart.png", "http://fleet-minio:9000/share/agent1/chart.png", "chart.png")]
     public void TryResolve_AcceptsInternalMinioForms(string input, string expectedUri, string expectedFileName)
     {
         var fetcher = CreateFetcher(_ => new HttpResponseMessage(HttpStatusCode.OK));
@@ -92,11 +92,11 @@ public sealed class SendMessageFileTests
     [InlineData("file:///etc/passwd")]
     [InlineData("share/../private-artifacts/secret.txt")]
     [InlineData("http://fleet-minio:9000/share/../private-artifacts/secret.txt")]
-    [InlineData("https://share.anvarlab.com/../private-artifacts/secret.txt")]
+    [InlineData("https://share.example.com/../private-artifacts/secret.txt")]
     [InlineData("share/%2e%2e/private-artifacts/secret.txt")]
-    [InlineData("share/acto/a\\b.png")]
-    [InlineData("share/acto/chart.png?X-Amz-Signature=abc")]
-    [InlineData("share/acto/chart.png#frag")]
+    [InlineData("share/agent1/a\\b.png")]
+    [InlineData("share/agent1/chart.png?X-Amz-Signature=abc")]
+    [InlineData("share/agent1/chart.png#frag")]
     [InlineData("share")]
     [InlineData("http://fleet-minio:9000/share")]
     [InlineData("http://user:pass@fleet-minio:9000/share/a.png")]
@@ -131,12 +131,12 @@ public sealed class SendMessageFileTests
         });
 
         var tool = CreateTool(bot, minio);
-        var json = await tool.SendAsync("123", "**Metrics** ready", reply_to_message_id: 7, file_url: "fleet/share/acto/chart.png");
+        var json = await tool.SendAsync("123", "**Metrics** ready", reply_to_message_id: 7, file_url: "fleet/share/agent1/chart.png");
         var doc = JsonDocument.Parse(json).RootElement;
 
         Assert.True(doc.GetProperty("ok").GetBoolean());
         Assert.Equal(42, doc.GetProperty("message_id").GetInt32());
-        Assert.Equal("http://fleet-minio:9000/share/acto/chart.png", fetchedUri!.AbsoluteUri);
+        Assert.Equal("http://fleet-minio:9000/share/agent1/chart.png", fetchedUri!.AbsoluteUri);
 
         var photoReq = Assert.IsType<SendPhotoRequest>(Assert.Single(requests));
         Assert.Equal("<b>Metrics</b> ready", photoReq.Caption);
@@ -160,7 +160,7 @@ public sealed class SendMessageFileTests
         });
 
         var tool = CreateTool(bot, minio);
-        var json = await tool.SendAsync("123", text: null, file_url: "share/acto/report.pdf");
+        var json = await tool.SendAsync("123", text: null, file_url: "share/agent1/report.pdf");
         var doc = JsonDocument.Parse(json).RootElement;
 
         Assert.True(doc.GetProperty("ok").GetBoolean());
@@ -186,7 +186,7 @@ public sealed class SendMessageFileTests
         });
 
         var tool = CreateTool(bot, minio);
-        var json = await tool.SendAsync("123", "uncompressed", file_url: "share/acto/shot.png", file_type: "document");
+        var json = await tool.SendAsync("123", "uncompressed", file_url: "share/agent1/shot.png", file_type: "document");
         var doc = JsonDocument.Parse(json).RootElement;
 
         Assert.True(doc.GetProperty("ok").GetBoolean());
@@ -211,7 +211,7 @@ public sealed class SendMessageFileTests
 
         var longText = new string('x', 1500);
         var tool = CreateTool(bot, minio);
-        var json = await tool.SendAsync("123", longText, reply_to_message_id: 9, file_url: "share/acto/img.jpg");
+        var json = await tool.SendAsync("123", longText, reply_to_message_id: 9, file_url: "share/agent1/img.jpg");
         var doc = JsonDocument.Parse(json).RootElement;
 
         Assert.True(doc.GetProperty("ok").GetBoolean());
@@ -240,7 +240,7 @@ public sealed class SendMessageFileTests
         var minio = CreateFetcher(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
         var tool = CreateTool(bot, minio);
 
-        var notFound = JsonDocument.Parse(await tool.SendAsync("123", "hi", file_url: "share/acto/missing.png")).RootElement;
+        var notFound = JsonDocument.Parse(await tool.SendAsync("123", "hi", file_url: "share/agent1/missing.png")).RootElement;
         Assert.False(notFound.GetProperty("ok").GetBoolean());
         Assert.Contains("404", notFound.GetProperty("error").GetString());
 
@@ -267,12 +267,12 @@ public sealed class SendMessageFileTests
         });
         var tool = CreateTool(bot, minio);
 
-        var rejected = JsonDocument.Parse(await tool.SendAsync("123", file_url: "share/acto/big.png", file_type: "photo")).RootElement;
+        var rejected = JsonDocument.Parse(await tool.SendAsync("123", file_url: "share/agent1/big.png", file_type: "photo")).RootElement;
         Assert.False(rejected.GetProperty("ok").GetBoolean());
         Assert.Contains("10 MiB", rejected.GetProperty("error").GetString());
         Assert.Empty(requests);
 
-        var autoSent = JsonDocument.Parse(await tool.SendAsync("123", file_url: "share/acto/big.png")).RootElement;
+        var autoSent = JsonDocument.Parse(await tool.SendAsync("123", file_url: "share/agent1/big.png")).RootElement;
         Assert.True(autoSent.GetProperty("ok").GetBoolean());
         Assert.IsType<SendDocumentRequest>(Assert.Single(requests));
     }
@@ -296,7 +296,7 @@ public sealed class SendMessageFileTests
         });
 
         var tool = CreateTool(bot, minio);
-        var json = await tool.SendAsync("123", "**bold** caption", file_url: "share/acto/a.png");
+        var json = await tool.SendAsync("123", "**bold** caption", file_url: "share/agent1/a.png");
         var doc = JsonDocument.Parse(json).RootElement;
 
         Assert.True(doc.GetProperty("ok").GetBoolean());

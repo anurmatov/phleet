@@ -35,7 +35,9 @@ The first-run wizard and **Settings → Integrations** use the same GitHub.com s
 3. **Install on GitHub** and choose the repositories the app should see. Some organizations require administrator approval. Return to Phleet and select **Sync**. Registration alone does not give the app repository access.
 4. Choose **Import from GitHub**. Select a project and check its members. The lead belongs to `fleet` by default. Choose **No project** to register a repository without granting access.
 
-Phleet requests write access to repository contents, issues and pull requests, plus read access to checks, commit statuses and Actions. When you reuse an app, Phleet limits agent tokens to those permissions and read access to repository metadata. It respects narrower installation permissions. For example, an app with read-only access to contents cannot give an agent permission to push. Organization and repository administration permissions are excluded.
+Phleet requests write access to repository contents, issues, pull requests and workflow files, plus read access to checks, commit statuses and Actions. When you reuse an app, Phleet limits agent tokens to those permissions and read access to repository metadata. It respects narrower installation permissions. For example, an app with read-only access to contents cannot give an agent permission to push. Organization and repository administration permissions are excluded.
+
+Workflow write access lets an agent push a branch that changes `.github/workflows/`. A workflow change can run with the repository's Actions secrets once it is merged, so review it like any other code change. An app created before Phleet requested this permission does not have it. To add it, set **Workflows** to **Read and write** in the app's settings on GitHub and accept the new permission on each installation. Without it, agents keep every other permission and cannot push workflow changes.
 
 To create a repository, the lead can send an owner request with a link to GitHub’s new repository form. Check visibility and ownership before creating it.
 

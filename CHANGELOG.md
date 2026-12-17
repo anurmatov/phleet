@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **GitHub workflow files:** Agents can push branches that change `.github/workflows/` when the GitHub App grants **Workflows: Read and write**. New apps request it. For an existing app, add it in the app's settings on GitHub and accept it on each installation; until then agents keep every other permission. See [Projects and GitHub integrations](docs/projects.md#connect-github).
+
 ## [0.2.0] - 2026-12-15
 
 - **Containers and live logs:** **Fleet → Containers** discovers services by Compose labels and shows health, CPU, and memory. Owners can start, stop, or restart eligible containers; the dashboard, orchestrator, its database, and setup jobs are read only. Container and agent logs share a live viewer with search, level filters, and credential filtering.

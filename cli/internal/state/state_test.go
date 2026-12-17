@@ -85,8 +85,51 @@ func TestBootstrapFreshEnablesCommsAndGeneratesSecrets(t *testing.T) {
 		t.Fatalf("expected FLEET_WORKFLOW_FAILURE_NOTIFIER_ENABLED=false")
 	}
 	profs, err := profiles.Resolve(env)
+	if err != nil || len(profs) != 2 || profs[0] != "comms" || profs[1] != "telegram" {
+		t.Fatalf("expected [comms telegram] profiles on fresh init, got %v (%v)", profs, err)
+	}
+	if got := env.Get("FLEET_PROFILES"); got != "telegram" {
+		t.Fatalf("expected FLEET_PROFILES=telegram on fresh init, got %q", got)
+	}
+}
+
+// #804: fleet-telegram is on by default for fresh installs only; an explicit list wins, and the
+// operator can still turn it off.
+func TestFreshTelegramDefaultKeepsExplicitProfilesAndCanBeDisabled(t *testing.T) {
+	dir := t.TempDir()
+	env, err := envfile.Load(filepath.Join(dir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Set("FLEET_PROFILES", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := BootstrapEnv(env, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := env.Get("FLEET_PROFILES"); got != "" {
+		t.Fatalf("an explicit empty profile list was overwritten on fresh init: %q", got)
+	}
+
+	fresh, err := envfile.Load(filepath.Join(t.TempDir(), ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := BootstrapEnv(fresh, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := profiles.Disable(fresh, "telegram"); err != nil {
+		t.Fatal(err)
+	}
+	profs, err := profiles.Resolve(fresh)
 	if err != nil || len(profs) != 1 || profs[0] != "comms" {
-		t.Fatalf("expected only [comms] profile on fresh init, got %v (%v)", profs, err)
+		t.Fatalf("phleet disable telegram left %v (%v)", profs, err)
+	}
+	if err := BootstrapEnv(fresh, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := fresh.Get("FLEET_PROFILES"); got != "" {
+		t.Fatalf("an upgrade brought telegram back after it was disabled: %q", got)
 	}
 }
 

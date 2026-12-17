@@ -1600,6 +1600,36 @@ test('first-run: while Launch waits for the projects the form is gone, so a doub
   expect(fleet.writes('POST', '/api/agents')[0].body).toMatchObject({ name: 'cto', projects: ['fleet'] })
 })
 
+test('first-run: saved Telegram tokens without a running fleet-telegram say how to start it', async ({ page }) => {
+  const { fleet } = await openFirstRun(page, true)
+  const status = (serviceRunning: boolean) => ({ status: 200, json: {
+    telegram: { configured: true, groupChatEnabled: false, serviceRunning },
+    gitHub: { configured: false }, chatAvailable: true,
+    providers: { claude: { connected: true, expired: false, expiresAt: null } },
+  } })
+  fleet.refuse['GET /api/setup/status'] = status(false)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  const card = page.locator('.wizard-integration-card', { hasText: 'Telegram' })
+  await expect(card.locator('.wizard-badge')).toHaveText('Not running')
+  await expect(card.getByRole('status')).toContainText('phleet enable telegram')
+
+  fleet.refuse['GET /api/setup/status'] = status(true)
+  await page.reload()
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(card.locator('.wizard-badge')).toHaveText('✓ Connected')
+  await expect(card.getByRole('status')).toHaveCount(0)
+})
+
+test('first-run: the boot note allows for the first provider CLI download', async ({ page }) => {
+  await openFirstRun(page, true)
+  await page.goto('/')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await page.getByRole('button', { name: 'Skip for now' }).click()
+  await page.getByRole('button', { name: 'Launch agent' }).click()
+  await expect(page.getByText('The first container boot downloads the provider CLI and usually takes 15–60 seconds.')).toBeVisible()
+})
+
 test('first-run: unknown Web Chat availability does not allow skipping Telegram', async ({ page }) => {
   await openFirstRun(page)
   await page.goto('/')

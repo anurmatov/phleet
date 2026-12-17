@@ -137,7 +137,7 @@ Usage:
   phleet license
 
 Profiles:
-  comms (default ON), comms-media, telegram, voice, browser, temporal-ui
+  comms (default ON), comms-media, telegram (default ON for new installs), voice, browser, temporal-ui
 
 State directory:
   Uses --dir, then $PHLEET_DIR, then ./fleet (if ./fleet/.env exists), else ~/.phleet.

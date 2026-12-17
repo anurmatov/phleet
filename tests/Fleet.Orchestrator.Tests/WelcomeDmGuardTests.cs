@@ -43,6 +43,34 @@ public class WelcomeDmGuardTests
         Assert.False(WelcomeDmHelper.ShouldTrigger(agent, provision: true, ceoUserId: null));
     }
 
+    // ── ShouldTriggerAsync (#804): the welcome is a Telegram DM ───────────────
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ShouldTriggerAsync_FollowsWhetherFleetTelegramRuns(bool running)
+    {
+        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto" };
+        var probes = 0;
+        var result = await WelcomeDmHelper.ShouldTriggerAsync(agent, provision: true, ceoUserId: 12345,
+            () => { probes++; return Task.FromResult(running); });
+        Assert.Equal(running, result);
+        Assert.Equal(1, probes);
+    }
+
+    [Fact]
+    public async Task ShouldTriggerAsync_DoesNotProbeWhenAnotherConditionFails()
+    {
+        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto" };
+        var sent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", WelcomeSentAt = DateTime.UtcNow };
+        var probes = 0;
+        Task<bool> Probe() { probes++; return Task.FromResult(true); }
+        Assert.False(await WelcomeDmHelper.ShouldTriggerAsync(agent, provision: true, ceoUserId: null, Probe));
+        Assert.False(await WelcomeDmHelper.ShouldTriggerAsync(sent, provision: true, ceoUserId: 12345, Probe));
+        Assert.False(await WelcomeDmHelper.ShouldTriggerAsync(agent, provision: false, ceoUserId: 12345, Probe));
+        Assert.Equal(0, probes);
+    }
+
     // ── BuildWelcomeDirective ──────────────────────────────────────────────────
 
     [Fact]

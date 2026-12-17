@@ -19,6 +19,11 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 {
     bool Fleet.Orchestrator.Application.ITelegramSetup.IsConfigured => GetStatus().Telegram.Configured;
     long? Fleet.Orchestrator.Application.ITelegramSetup.OwnerUserId => GetTelegramUserId();
+    Task<bool> Fleet.Orchestrator.Application.ITelegramSetup.IsServiceRunningAsync(CancellationToken ct) =>
+        IsTelegramServiceRunningAsync(ct);
+
+    /// <summary>fleet-telegram, as every agent's MCP configuration names it.</summary>
+    internal const string TelegramServiceUrl = "http://fleet-telegram:3800";
 
     // Known-weak default values that count as "not configured"
     private static readonly HashSet<string> WeakDefaults = new(StringComparer.OrdinalIgnoreCase)
@@ -95,6 +100,42 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
             new GitHubStatusDto(githubConfigured),
             chatAvailable,
             providers, _usageReadiness.Enabled);
+    }
+
+    /// <summary>
+    /// <see cref="GetStatus"/>, plus whether fleet-telegram itself runs once its tokens are saved
+    /// (#804): with the profile off, the wizard says to enable it instead of only "Connected".
+    /// </summary>
+    public async Task<SetupStatusDto> GetStatusAsync(CancellationToken ct)
+    {
+        var status = GetStatus();
+        return status.Telegram.Configured
+            ? status with { Telegram = status.Telegram with { ServiceRunning = await IsTelegramServiceRunningAsync(ct) } }
+            : status;
+    }
+
+    /// <summary>The handler the fleet-telegram probe sends through; tests replace it.</summary>
+    internal Func<HttpMessageHandler> TelegramProbeHandler { get; set; } = CreateTelegramHandler;
+
+    /// <summary>fleet-telegram answers its health check within two seconds.</summary>
+    public async Task<bool> IsTelegramServiceRunningAsync(CancellationToken ct)
+    {
+        using var http = new HttpClient(TelegramProbeHandler()) { Timeout = TimeSpan.FromSeconds(2) };
+        return await ProbeHealthAsync(http, TelegramServiceUrl, ct);
+    }
+
+    /// <summary>A 2xx from <c>/health</c>; any failure or timeout is "not running".</summary>
+    internal static async Task<bool> ProbeHealthAsync(HttpClient http, string baseUrl, CancellationToken ct)
+    {
+        try
+        {
+            using var response = await http.GetAsync(baseUrl.TrimEnd('/') + "/health", ct);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -479,7 +520,8 @@ public sealed record SetupStatusDto(
     bool ChatAvailable = false,
     ProvidersStatusDto? Providers = null,
     bool UsageEnabled = false);
-public sealed record TelegramStatusDto(bool Configured, bool GroupChatEnabled);
+/// <param name="ServiceRunning">Whether fleet-telegram answers; only reported once its tokens are saved (#804).</param>
+public sealed record TelegramStatusDto(bool Configured, bool GroupChatEnabled, bool? ServiceRunning = null);
 public sealed record GitHubStatusDto(bool Configured);
 public sealed record ProvidersStatusDto(
     ProviderAuthStatusDto Claude,

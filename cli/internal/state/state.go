@@ -285,8 +285,10 @@ func BootstrapEnv(env *envfile.File, stateDir string, isFresh bool) error {
 	}
 
 	// Legacy Compose ran these services by default. Preserve an explicitly saved list.
+	// Fresh installs run fleet-telegram (#804): it idles without tokens, and the setup wizard's
+	// Telegram step then works at once. `phleet disable telegram` still turns it off.
 	if !env.Has("FLEET_PROFILES") {
-		selected := ""
+		selected := "telegram"
 		if !isFresh {
 			selected = "voice,browser,temporal-ui"
 			if env.IsConfigured("TELEGRAM_CTO_BOT_TOKEN") && env.IsConfigured("TELEGRAM_NOTIFIER_BOT_TOKEN") {

@@ -167,10 +167,11 @@ func TestInitStartsCorePlusCommsAndRunsMigrations(t *testing.T) {
 	if !strings.Contains(joined, "pull ghcr.io/anurmatov/phleet-agent:v0.1.0") {
 		t.Fatalf("expected agent image pull, calls:\n%s", joined)
 	}
-	if !strings.Contains(joined, "--profile share-seaweedfs --profile comms run --rm -T fleet-comms-ops conversations migrate") {
-		t.Fatalf("expected non-interactive comms migration with share-seaweedfs + comms profiles, calls:\n%s", joined)
+	// New installs run fleet-telegram too (#804), so the wizard's Telegram step works at once.
+	if !strings.Contains(joined, "--profile share-seaweedfs --profile comms --profile telegram run --rm -T fleet-comms-ops conversations migrate") {
+		t.Fatalf("expected non-interactive comms migration with share-seaweedfs + comms + telegram profiles, calls:\n%s", joined)
 	}
-	if !strings.Contains(joined, "--profile share-seaweedfs --profile comms up -d --pull never") {
+	if !strings.Contains(joined, "--profile share-seaweedfs --profile comms --profile telegram up -d --pull never") {
 		t.Fatalf("expected up with --pull never, calls:\n%s", joined)
 	}
 	envBytes, err := os.ReadFile(filepath.Join(a.HomeDir, ".phleet", ".env"))

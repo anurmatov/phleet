@@ -17,6 +17,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y curl && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app .
+COPY THIRD-PARTY-NOTICES.md /usr/share/doc/phleet/THIRD-PARTY-NOTICES.md
 
 # Bake ONNX model + vocab into image (downloaded by scripts/download-onnx-model.sh before build)
 COPY models/fleet-memory/ /app/models/

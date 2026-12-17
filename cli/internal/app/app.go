@@ -920,7 +920,7 @@ var localBuildTargets = []localBuildTarget{
 	{"dashboard", "src/fleet-dashboard/Dockerfile", ".", ""},
 	{"comms", "src/Fleet.Comms/Dockerfile", ".", "comms"},
 	{"telegram", "src/Fleet.Telegram/Dockerfile", ".", "telegram"},
-	{"whisper", "whisper/Dockerfile", "whisper", "voice"},
+	{"whisper", "whisper/Dockerfile", ".", "voice"},
 	{"secrets", "src/Fleet.SecretProxy/Dockerfile", ".", ""},
 }
 

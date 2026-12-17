@@ -108,7 +108,7 @@ Ollama interpret `output_config.effort` themselves. The vocabulary is validated 
 
 | dependency | version | what depends on it |
 |---|---|---|
-| Claude Code | 2.1.327 (`Dockerfile` pin) | the wire column. A CLI bump must re-run `tests/claude-local-wire/run.sh` |
+| Claude Code | 2.1.327 (`provider-cli-pins.env` pin) | the wire column. A CLI bump must re-run `tests/claude-local-wire/run.sh` |
 | Ollama | v0.34.2, v0.34.3, v0.34.4 (source-verified) | the two server columns; v0.34.4 leaves the three code paths below unchanged |
 | Qwen3.8 | Ollama ≥ 0.32.12 (model manifest `requires`) | served descriptor `[false, low, medium, xhigh]`, default `medium` |
 

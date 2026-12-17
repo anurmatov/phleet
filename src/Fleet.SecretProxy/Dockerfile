@@ -17,6 +17,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y curl openssh-client && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /app .
+COPY THIRD-PARTY-NOTICES.md /usr/share/doc/phleet/THIRD-PARTY-NOTICES.md
 
 # 443: the forwarder, reached only by granted agents on the internal secrets network.
 # 8080: /health, loopback only.

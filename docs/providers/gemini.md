@@ -1,7 +1,7 @@
 # Antigravity provider (`gemini`)
 
-`gemini` agents run Google's Antigravity CLI (`agy`, pinned to `1.5.28` in `Dockerfile` and
-`Dockerfile.temporal`) as a persistent Agent Client Protocol process
+`gemini` agents run Google's Antigravity CLI (`agy`, pinned to `1.5.28` in `provider-cli-pins.env`;
+the images download that release on first use rather than carrying it) as a persistent Agent Client Protocol process
 (`agy acp --dangerously-skip-permissions`) backed by Google AI subscription OAuth — using the same
 central credential-seeding and refresh pattern as Claude and Codex.
 

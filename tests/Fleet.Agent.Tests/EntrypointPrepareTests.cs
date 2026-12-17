@@ -591,6 +591,65 @@ public sealed class EntrypointPrepareTests : IDisposable
         }
     }
 
+    // ── provider CLI warm-up (#800) ──────────────────────────────────────────
+
+    [Theory]
+    [InlineData("claude", "claude --version")]
+    [InlineData("gemini", "agy --version")]
+    [InlineData("codex", "")]
+    public async Task Script_FetchesOnlyTheAgentsOwnProviderCliBeforeStarting(string provider, string expectedCalls)
+    {
+        if (OperatingSystem.IsWindows()) return; // The entrypoint is a Unix shell script.
+        var run = await RunWarmup(provider, failingCli: null);
+        Assert.True(run.ExitCode == 0, run.Output + run.Error);
+        Assert.Contains("started", run.Output);
+        var calls = File.Exists(Path.Combine(_root, "calls")) ? Read("calls").Trim() : "";
+        Assert.Equal(expectedCalls, calls);
+    }
+
+    [Theory]
+    [InlineData("claude", "claude")]
+    [InlineData("gemini", "agy")]
+    public async Task Script_DoesNotStartWhenTheProviderCliCannotBeFetched(string provider, string cli)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var run = await RunWarmup(provider, failingCli: cli);
+        Assert.Equal(1, run.ExitCode);
+        Assert.Contains($"the pinned {cli} CLI could not be fetched or run", run.Error);
+        Assert.DoesNotContain("started", run.Output);
+    }
+
+    /// <summary>The real warm-up lines, with stand-in CLIs that record each call.</summary>
+    private async Task<PrepareRun> RunWarmup(string provider, string? failingCli)
+    {
+        var marker = Array.IndexOf(Script, "# phleet:provider-cli-warmup");
+        Assert.True(marker >= 0, "the '# phleet:provider-cli-warmup' marker is missing from entrypoint.sh");
+        var block = Script.Skip(marker).TakeWhile(l => l.Length > 0);
+        foreach (var cli in new[] { "claude", "agy" })
+        {
+            Write($"bin/{cli}", $"#!/bin/bash\necho \"{cli} $*\" >> \"$HOME/calls\"\nexit {(cli == failingCli ? 1 : 0)}\n");
+            File.SetUnixFileMode(Path.Combine(_root, "bin", cli),
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        Write("warmup.sh", $"set -u\nPROVIDER={provider}\n{string.Join('\n', block)}\necho started\n");
+
+        var info = new ProcessStartInfo("/bin/bash")
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        info.ArgumentList.Add(Path.Combine(_root, "warmup.sh"));
+        info.Environment.Clear();
+        info.Environment["HOME"] = _root;
+        info.Environment["PATH"] = Path.Combine(_root, "bin") + ":/usr/bin:/bin";
+        using var shell = Process.Start(info)!;
+        var output = shell.StandardOutput.ReadToEndAsync();
+        var error = shell.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        try { await shell.WaitForExitAsync(timeout.Token); }
+        finally { if (!shell.HasExited) shell.Kill(entireProcessTree: true); }
+        return new PrepareRun(shell.ExitCode, await output, await error);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private sealed record PrepareRun(int ExitCode, string Output, string Error)

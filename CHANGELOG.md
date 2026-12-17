@@ -7,6 +7,9 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Provider CLIs fetched on first use:** The published images no longer contain Claude Code or the Antigravity CLI (`agy`). The first time a container runs one, it downloads the exact release pinned in `provider-cli-pins.env` and checks its SHA-256 (Claude Code is about 172 MB): a Claude or Gemini agent at startup, `phleet auth claude|gemini` at login, the Temporal bridge on its first Gemini token refresh. Codex agents download neither. Hosts need outbound HTTPS to `registry.npmjs.org` (Claude Code) or `github.com` (`agy`) for that first use; a recreated container downloads again. See [Troubleshooting](docs/troubleshooting.md#a-claude-or-gemini-agent-stops-at-startup-provider-cli-not-fetched).
+- **Third-party notices:** `THIRD-PARTY-NOTICES.md` lists the bundled open-source components with versions, licenses and source links. Every image carries it at `/usr/share/doc/phleet/`, and each GitHub Release attaches it. `gh` now comes from its pinned release, and the whisper image pins PyAV.
+
 ## [0.2.0] - 2026-12-15
 
 - **Containers and live logs:** **Fleet → Containers** discovers services by Compose labels and shows health, CPU, and memory. Owners can start, stop, or restart eligible containers; the dashboard, orchestrator, its database, and setup jobs are read only. Container and agent logs share a live viewer with search, level filters, and credential filtering.

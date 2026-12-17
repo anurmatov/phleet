@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import pathlib
+import platform
 import queue
 import re
 import shlex
@@ -110,9 +111,20 @@ def environment(**extra):
     return env
 
 
-def turn(message, conversation=None, model=None, kill_after=None, env=None, label="", flags=FLAGS):
+def agy_binary():
+    """The agy executable itself. In an agent image `agy` is the launcher (#800); the binary it runs is
+    the pinned one in root's cache, warmed by run.sh before the network was taken away."""
+    path = os.path.realpath(subprocess.run(["which", "agy"], capture_output=True, text=True).stdout.strip())
+    with open(path, "rb") as stream:
+        if stream.read(2) != b"#!":
+            return path
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
+    return "/var/cache/phleet-cli/agy-%s-%s/agy" % (EXPECTED_VERSION, arch)
+
+
+def turn(message, conversation=None, model=None, kill_after=None, env=None, label="", flags=FLAGS, program="agy"):
     """One process, driven as GeminiExecutor drives it: read init, write the message, close the input."""
-    args = ["agy"] + flags + (["--model", model] if model else []) + (["--conversation", conversation] if conversation else [])
+    args = [program] + flags + (["--model", model] if model else []) + (["--conversation", conversation] if conversation else [])
     posts_before = len(api_posts())
     started = time.time()
     process = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -370,8 +382,7 @@ def main():
     time.sleep(1.5)
     WORKSPACE.mkdir(exist_ok=True)
 
-    binary = subprocess.run(["which", "agy"], capture_output=True, text=True).stdout.strip()
-    binary = os.path.realpath(binary)
+    binary = agy_binary()
     sha_before = sha256_of(binary)
     version = subprocess.run(["agy", "--version"], capture_output=True, text=True, env=environment()).stdout.strip()
     note("agy --version: %s   (binary sha256 %s)" % (version, sha_before))
@@ -549,8 +560,9 @@ def main():
     check("the binary is unchanged after every run above", sha256_of(binary) == sha_before)
 
     # The control: without the switch the same watcher sees the updater host, so its silence above means something.
+    # The binary itself, not `agy`: the image's launcher always sets the switch.
     NET_LOG.write_text("")
-    turn("hello", env=environment(**{DISABLE_AUTO_UPDATE: None}), label="control: without the switch")
+    turn("hello", env=environment(**{DISABLE_AUTO_UPDATE: None}), label="control: without the switch", program=binary)
     time.sleep(8)
     hosts = sorted({entry.get("dns") or entry.get("tls") or "?" for entry in lines_of(NET_LOG)})
     check("control: without the switch the CLI goes to its updater host", any(UPDATER_HOST in h for h in hosts), hosts)

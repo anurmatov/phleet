@@ -206,6 +206,19 @@ if [ -n "${MINIO_ACCESS_KEY:-}" ] && [ -n "${MINIO_SECRET_KEY:-}" ]; then
     mc alias set fleet "http://fleet-minio:9000" "$MINIO_ACCESS_KEY" "$MINIO_SECRET_KEY" --api S3v4 > /dev/null 2>&1 || true
 fi
 
+# phleet:provider-cli-warmup
+# Claude Code and agy are fetched on first use (#800). Fetch this agent's own CLI now, so the
+# download is not charged to the first turn's warm-up; a codex agent fetches neither.
+case "$PROVIDER" in
+    claude) PROVIDER_CLI=claude ;;
+    gemini) PROVIDER_CLI=agy ;;
+    *) PROVIDER_CLI="" ;;
+esac
+if [ -n "$PROVIDER_CLI" ] && ! "$PROVIDER_CLI" --version > /dev/null; then
+    echo "ERROR: the pinned $PROVIDER_CLI CLI could not be fetched or run; not starting." >&2
+    exit 1
+fi
+
 # Wait for infrastructure dependencies before starting the agent.
 # Prevents crash-restart cycles on macstudio reboot when RabbitMQ/orchestrator
 # aren't ready yet. RabbitMqConnectionHelper retries internally too, but waiting

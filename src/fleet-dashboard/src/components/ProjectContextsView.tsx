@@ -8,6 +8,7 @@ import { sizeCell, type MeterLimit } from '../sizeMeter'
 import MemoryText from './MemoryText'
 import Icon from './Icon'
 import VersionCompare, { CompareButton, openFromRow } from './VersionCompare'
+import MarkdownEditor from './MarkdownEditor'
 
 interface ProjectContextsViewProps {
   only?: string
@@ -104,7 +105,7 @@ export default function ProjectContextsView({ state, sizeLimit, only }: ProjectC
             </div>
             <div className="wfd-form-row">
               <label className="config-label">Content <span className="wfd-required">*</span></label>
-              <textarea
+              <MarkdownEditor
                 className="instr-editor"
                 rows={8}
                 placeholder="Project context content…"
@@ -212,7 +213,7 @@ export default function ProjectContextsView({ state, sizeLimit, only }: ProjectC
                         <div className="config-label" style={{ marginBottom: 4 }}>
                           Current content (v{detail.currentVersion})
                         </div>
-                        <textarea
+                        <MarkdownEditor
                           className="instr-editor"
                           value={editContent}
                           onChange={e => onSetEdits(ctx.name, e.target.value)}

@@ -841,6 +841,28 @@ for (const kind of VERSIONED) {
     await expect(save).toBeDisabled()
   })
 
+  // #810: Preview renders the unsaved draft as markdown; Edit brings back the same text, still unsaved.
+  test(`${kind.hash}: preview renders the draft as markdown, and Edit keeps it`, async ({ page }) => {
+    const fleet = await open(page, kind.hash)
+    const row = rowByName(page, kind.name)
+    await row.locator('.instr-header').click()
+    const toggle = row.locator('.md-editor-toggle')
+    const editor = row.locator('textarea.instr-editor')
+    await expect(toggle.getByRole('button', { name: 'Edit', exact: true })).toHaveAttribute('aria-pressed', 'true')
+    await editor.fill('# Draft heading\n\n- first point')
+
+    await toggle.getByRole('button', { name: 'Preview', exact: true }).click()
+    await expect(editor).toHaveCount(0)
+    const preview = row.locator('.md-editor-preview')
+    await expect(preview.getByRole('heading', { name: 'Draft heading' })).toBeVisible()
+    await expect(preview.getByRole('listitem')).toHaveText('first point')
+
+    await toggle.getByRole('button', { name: 'Edit', exact: true }).click()
+    await expect(editor).toHaveValue('# Draft heading\n\n- first point')
+    await expect(row.getByRole('button', { name: 'Save', exact: true })).toBeEnabled()
+    expect(fleet.writes('POST', `${kind.api}/${kind.name}/versions`)).toHaveLength(0)
+  })
+
   test(`${kind.hash}: choosing a version shows its comparison, and rollback needs a second click`, async ({ page }) => {
     const fleet = await open(page, kind.hash)
     const row = rowByName(page, kind.name)

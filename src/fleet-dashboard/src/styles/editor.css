@@ -1912,3 +1912,13 @@
   .wf-detail-graph-wrap { flex-direction: column; }
   .wf-detail-inspector { width: auto; max-height: 44%; border-left: none; border-top: 1px solid var(--border); }
 }
+
+/* Markdown editors (#810): an Edit / Preview toggle over the textarea. The preview reuses the memory
+ * view's markdown typography (.memory-cv-content--md) so every rendered note reads the same. */
+.md-editor { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.md-editor-toggle { align-self: flex-start; }
+.md-editor-preview { min-height: 120px; overflow-y: auto; }
+.md-editor-empty { margin: 0; color: var(--text-3); font-style: italic; }
+/* The memory editor fills its column; keep the toggle's wrapper doing the same. */
+.memory-cv-edit > .md-editor { flex: 1; min-height: 0; }
+.md-editor > .memory-cv-textarea { flex: 1; }

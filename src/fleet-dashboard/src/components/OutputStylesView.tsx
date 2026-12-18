@@ -3,6 +3,7 @@ import type { OutputStyleDetail } from '../types'
 import { apiGet, apiSend } from '../utils'
 import FieldHint from './FieldHint'
 import Icon from './Icon'
+import MarkdownEditor from './MarkdownEditor'
 
 type ActionState = 'idle' | 'pending' | 'success' | 'error'
 
@@ -259,7 +260,7 @@ export default function OutputStylesView({ initialStyle = '', onStylesChanged }:
                 <code>description</code>, optionally <code>keep-coding-instructions</code>) followed
                 by the style body.
               </FieldHint>
-              <textarea
+              <MarkdownEditor
                 className="instr-editor"
                 rows={14}
                 value={newBody}
@@ -337,7 +338,7 @@ export default function OutputStylesView({ initialStyle = '', onStylesChanged }:
                       <div className="config-label" style={{ marginBottom: 4 }}>
                         Style file — frontmatter included
                       </div>
-                      <textarea
+                      <MarkdownEditor
                         className="instr-editor"
                         value={editBody}
                         onChange={e => setEdits(prev => ({ ...prev, [style.name]: e.target.value }))}

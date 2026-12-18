@@ -2753,6 +2753,29 @@ test('memory references link prose and inline code, preview lazily, and reuse on
   const picker = page.getByRole('dialog', { name: 'Choose a memory' })
   await picker.getByRole('button', { name: MEMORY_TWIN, exact: true }).click()
   await expect(dialog.locator('.memory-cv-title')).toHaveText(MEMORY_LIST[1].title)
+
+  await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
+  const draft = `Unsaved text with ${ambiguous} and ${target.id}.`
+  await dialog.locator('textarea').fill(draft)
+  await dialog.locator('.memory-cv-tags-input').fill('unsaved, tags')
+  const preview = dialog.getByRole('button', { name: 'Preview', exact: true })
+  await preview.click()
+  await dialog.getByRole('button', { name: ambiguous, exact: true }).click()
+  await picker.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(preview).toHaveAttribute('aria-pressed', 'true')
+  await expect(dialog.locator('.memory-cv-tags-input')).toHaveValue('unsaved, tags')
+
+  await preview.focus()
+  const hoverOnly = dialog.getByRole('button', { name: target.id, exact: true })
+  await hoverOnly.hover()
+  await expect(tip).toBeVisible()
+  await expect(preview).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(tip).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(dialog.locator('textarea')).toHaveValue(draft)
+  await expect(dialog.locator('.memory-cv-tags-input')).toHaveValue('unsaved, tags')
 })
 
 test('memory search: what matched the words comes first, what is only related comes apart, and each hit says how it matched', async ({ page }, testInfo) => {

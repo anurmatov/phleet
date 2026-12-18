@@ -19,6 +19,7 @@ function MemoryChip({ reference, onOpen }: { reference: Reference; onOpen: (ids:
   const { getPreview } = useMemoryIdCache()
   const tooltipId = useId()
   const anchor = useRef<HTMLButtonElement>(null)
+  const tooltip = useRef<HTMLDivElement>(null)
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [dismissed, setDismissed] = useState(false)
@@ -44,7 +45,7 @@ function MemoryChip({ reference, onOpen }: { reference: Reference; onOpen: (ids:
     function dismiss() { setDismissed(true); setPreview(null) }
     function escape(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        if (anchor.current === document.activeElement) {
+        if (tooltip.current || anchor.current === document.activeElement) {
           e.preventDefault()
           e.stopPropagation()
         }
@@ -79,7 +80,7 @@ function MemoryChip({ reference, onOpen }: { reference: Reference; onOpen: (ids:
           onOpen(reference.ids)
         }}>{reference.text}</button>
       {shown && createPortal(
-        <div className="memory-ref-preview" id={tooltipId} role="tooltip" style={shown.position}>
+        <div ref={tooltip} className="memory-ref-preview" id={tooltipId} role="tooltip" style={shown.position}>
           <strong>{shown.data.title}</strong>
           <div className="memory-ref-preview-meta">
             {shown.data.project && <span className="memory-cv-chip">{shown.data.project}</span>}
@@ -136,7 +137,15 @@ export default function MemoryText({ children }: { children: string }) {
           className={candidates ? 'memory-picker' : 'memory-modal'} onClose={close}>
           <button ref={closeButton} type="button" className="icon-btn memory-modal-close"
             onClick={close} title="Close" aria-label="Close"><Icon name="close" /></button>
-          {candidates ? (
+          {openId && (
+            // Keep the draft and editor mode mounted while the picker is visible.
+            <div style={{ display: candidates ? 'none' : 'contents' }}>
+              <OpenReference.Provider value={open}>
+                <MemoryContentView key={openId} id={openId} onDeleted={close} />
+              </OpenReference.Provider>
+            </div>
+          )}
+          {candidates && (
             <>
               <div className="memory-picker-title">Multiple memories match this ID:</div>
               {candidates.map(id => (
@@ -144,10 +153,6 @@ export default function MemoryText({ children }: { children: string }) {
               ))}
               <button type="button" className="memory-cv-btn" onClick={close}>Cancel</button>
             </>
-          ) : openId && (
-            <OpenReference.Provider value={open}>
-              <MemoryContentView key={openId} id={openId} onDeleted={close} />
-            </OpenReference.Provider>
           )}
         </Modal>, document.body)}
     </>

@@ -763,6 +763,55 @@ test('workflows: clicking Start after a step reopens Run info', async ({ page })
   await expect(start).toHaveAttribute('aria-pressed', 'true')
 })
 
+test('workflows: a step that starts a workflow shows where it goes and opens a known definition (#812)', async ({ page }) => {
+  await open(page, 'workflows')
+  await page.route('**/api/workflow-definitions/BuildWorkflow', route => route.fulfill({
+    json: { definition: JSON.stringify({ type: 'sequence', steps: [
+      { type: 'fire_and_forget', name: 'Kick review', workflowType: 'ReviewWorkflow', taskQueue: '{{input.Queue}}',
+        ignoreFailure: true, args: { Prompt: 'Review #{{input.IssueNumber}}' } },
+      { type: 'child_workflow', name: 'Compiled child', workflowType: 'CompiledWorkflow' },
+    ] }) },
+  }))
+  await page.route('**/api/workflows/fleet/history/wf-build-2?*', route => route.fulfill({
+    json: [{ eventId: 1, eventType: 'WorkflowStarted', timestamp: '2026-12-14T10:00:00Z', inputSummary: '{"IssueNumber":7,"Queue":"queue1"}' }],
+  }))
+
+  await wfRow(page, 'BuildWorkflow').locator('.wf-type').click()
+  const dialog = page.getByRole('dialog', { name: 'Workflow history' })
+  const inspection = dialog.getByRole('complementary', { name: 'Step inspection' })
+  await dialog.locator('[data-step-name="Compiled child"]').click()
+  await expect(inspection).toContainText('CompiledWorkflow')
+  await expect(inspection.getByRole('button', { name: 'Open definition' })).toHaveCount(0)
+
+  await dialog.locator('[data-step-name="Kick review"]').click()
+  await expect(inspection).toContainText('Task queue')
+  await expect(inspection).toContainText('queue1')
+  await expect(inspection).toContainText('Ignore failure')
+  await expect(inspection.locator('.wf-insp-arg')).toHaveText(['PromptReview #7'])
+  await inspection.getByRole('button', { name: 'Open definition' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.wfe-overlay')).toBeVisible()
+})
+
+test('wf-definitions: a step that starts a stored workflow links to it, and the link opens its editor (#812)', async ({ page }) => {
+  await open(page, 'wf-definitions', fleet => fleet.definitions.push({
+    name: 'LauncherWorkflow', namespace: 'fleet', taskQueue: 'fleet', version: 1, isActive: true, updatedAt: '2026-12-14T10:00:00Z',
+    definition: JSON.stringify({ type: 'sequence', steps: [{ type: 'fire_and_forget', workflowType: 'ReviewWorkflow' }] }), versions: [],
+  }))
+  await rowByName(page, 'LauncherWorkflow').locator('.wfe-row-edit-btn').click()
+  const overlay = page.locator('.wfe-overlay')
+  await overlay.locator('.wff-card[data-step-type="fire_and_forget"]').click()
+  const link = overlay.locator('.wfe-config-panel').getByRole('link', { name: 'Open definition' })
+  await expect(link).toHaveAttribute('href', '#wf-definitions/ReviewWorkflow')
+  await expect(link).toHaveAttribute('target', '_blank')
+
+  const tab = await page.context().newPage()
+  await new FakeFleet().install(tab)
+  await tab.goto('/#wf-definitions/ReviewWorkflow')
+  await expect(tab.locator('.wfe-overlay .wff-card[data-step-type="sleep"]')).toBeVisible()
+  await expect(tab).toHaveURL(/#wf-definitions$/)
+})
+
 test('agents view: its workflow rows confirm on the second click', async ({ page }) => {
   const fleet = await open(page, 'agents')
   const review = wfRow(page, 'ReviewWorkflow')

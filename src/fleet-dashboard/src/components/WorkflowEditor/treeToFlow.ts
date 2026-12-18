@@ -294,6 +294,15 @@ function shiftNodes(nodes: WorkflowFlowNode[], dx: number, dy: number): void {
   }
 }
 
+/**
+ * A no-op case with nothing of its own (#812): only its type, the editor's internal fields and
+ * defaults. A named or failure-ignoring no-op keeps its own lane.
+ */
+export function isPlainNoop(step: AnyStep | undefined): boolean {
+  return step?.type === 'noop' && Object.entries(step).every(([key, value]) =>
+    key === 'type' || key.startsWith('_') || value === undefined || (key === 'ignoreFailure' && value === false))
+}
+
 export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowResult {
   const {
     direction,
@@ -307,6 +316,9 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
     startSelected = false,
     runInputs = null,
   } = opts
+  // #812: a lane standing for several plain no-op cases shows the run state of whichever case ran.
+  const groupedExecution = new Map<string, NodeExecutionInfo>()
+  const executionOf = (id: string) => groupedExecution.get(id) ?? execution?.byNodeId.get(id)
 
   const isLR = direction === 'LR'
   const mainGap = isLR ? MAIN_GAP_LR : MAIN_GAP_TB
@@ -341,8 +353,8 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
     loopArcOffset?: number
     labelNearTarget?: boolean
   }): WorkflowFlowEdge {
-    const srcExec = execution?.byNodeId.get(params.source)?.status
-    const tgtExec = execution?.byNodeId.get(params.target)?.status
+    const srcExec = executionOf(params.source)?.status
+    const tgtExec = executionOf(params.target)?.status
     const executionActive =
       (srcExec === 'completed' || srcExec === 'running') &&
       (tgtExec === 'completed' || tgtExec === 'running' || tgtExec === 'waiting')
@@ -398,7 +410,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         path,
         direction,
         selected: !startSelected && pathsEqual(path, selectedPath),
-        previewSummary: readonly && runInputs && (execution?.byNodeId.get(id)?.status ?? 'pending') === 'pending'
+        previewSummary: readonly && runInputs && (executionOf(id)?.status ?? 'pending') === 'pending'
           ? getStepSummary(previewRunStep(step, runInputs)) : undefined,
         collapsible,
         collapsed,
@@ -411,7 +423,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         canMoveUp: !readonly && siblingIndex !== null && siblingIndex > 0,
         canMoveDown: !readonly && siblingIndex !== null && siblingIndex < siblingCount - 1,
         canDelete: !readonly && path.length > 0,
-        execution: execution?.byNodeId.get(id),
+        execution: executionOf(id),
       },
     }
   }
@@ -468,7 +480,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         path,
         direction,
         selected: !startSelected && pathsEqual(path, selectedPath),
-        previewSummary: readonly && runInputs && (execution?.byNodeId.get(id)?.status ?? 'pending') === 'pending'
+        previewSummary: readonly && runInputs && (executionOf(id)?.status ?? 'pending') === 'pending'
           ? getStepSummary(previewRunStep(step, runInputs)) : undefined,
         childCount: Math.max(0, countSteps(step) - 1),
         errors: nodeErrors,
@@ -476,7 +488,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         searchMatch: isMatch,
         readonly,
         canDelete: !readonly && path.length > 0,
-        execution: execution?.byNodeId.get(id),
+        execution: executionOf(id),
         frameWidth: width,
         frameHeight: height,
       },
@@ -892,12 +904,26 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         box: LayoutBox
       }
 
-      const lanes: BranchLane[] = caseEntries.map(([caseKey, caseStep]) => ({
-        label: caseKey,
-        tone: classifyBranchTone(caseKey, caseStep),
-        dashed: false,
-        box: layoutStep(caseStep, [...path, caseKey], depth + 1, null, 1),
-      }))
+      // #812: plain no-op cases (often "1" / "True" / "true" of one boolean guard) share one lane,
+      // drawn at the first of them and labelled with all their keys. Every case stays in the step.
+      const plainNoops = caseEntries.filter(([, caseStep]) => isPlainNoop(caseStep))
+      const grouped = plainNoops.length > 1 ? plainNoops : []
+      const lanes: BranchLane[] = []
+      for (const [caseKey, caseStep] of caseEntries) {
+        const inGroup = grouped.some(([key]) => key === caseKey)
+        if (inGroup && caseKey !== grouped[0][0]) continue
+        if (inGroup && caseStep._id) {
+          const ran = grouped.map(([, s]) => s._id && execution?.byNodeId.get(s._id))
+            .find(info => info && info.status !== 'pending')
+          if (ran) groupedExecution.set(caseStep._id, ran)
+        }
+        lanes.push({
+          label: inGroup ? grouped.map(([key]) => key).join(' / ') : caseKey,
+          tone: classifyBranchTone(caseKey, caseStep),
+          dashed: false,
+          box: layoutStep(caseStep, [...path, caseKey], depth + 1, null, 1),
+        })
+      }
 
       if (step.default) {
         lanes.push({
@@ -1130,7 +1156,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
       inspectable: readonly && inspectStart,
       selected: readonly && inspectStart && startSelected,
       direction,
-      execution: execution?.byNodeId.get('__start__'),
+      execution: executionOf('__start__'),
     },
   }
 
@@ -1147,7 +1173,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
       terminalKind: 'done',
       label: 'Done',
       direction,
-      execution: execution?.byNodeId.get('__done__'),
+      execution: executionOf('__done__'),
     },
   }
 

@@ -44,12 +44,24 @@ export function previewRunInput(template: string, inputs: RunInput | null): stri
     Object.prototype.hasOwnProperty.call(inputs, key) ? inputText(inputs[key]) : token)
 }
 
+/** Every string inside `value`, however deep, with its {{input.*}} tokens filled in. */
+function previewRunValue(value: unknown, inputs: RunInput): unknown {
+  if (typeof value === 'string') return previewRunInput(value, inputs)
+  if (Array.isArray(value)) return value.map(item => previewRunValue(item, inputs))
+  if (value && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, previewRunValue(item, inputs)]))
+  return value
+}
+
 export function previewRunStep(step: AnyStep, inputs: RunInput | null): AnyStep {
   if (!inputs) return step
   const preview = { ...step }
-  for (const key of ['target', 'instruction', 'signalName', 'phase', 'workflowType', 'on', 'forEach', 'url', 'message'] as const) {
+  for (const key of ['target', 'instruction', 'signalName', 'phase', 'workflowType', 'on', 'forEach', 'url', 'message',
+    'taskQueue', 'namespace'] as const) {
     const value = step[key]
     if (typeof value === 'string') preview[key] = previewRunInput(value, inputs)
   }
+  // #812: the arguments a child, fire-and-forget or cross-namespace step passes on.
+  if (step.args) preview.args = previewRunValue(step.args, inputs) as Record<string, unknown>
   return preview
 }

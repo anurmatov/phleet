@@ -418,6 +418,12 @@
 .wf-run-inputs { display: grid; gap: 8px; }
 .wf-run-inputs dt { font-size: var(--fs-xs); font-weight: 600; overflow-wrap: anywhere; }
 .wf-insp-kv code { font-family: var(--mono); font-size: var(--fs-2xs); color: var(--text); word-break: break-all; text-align: right; }
+.wf-insp-open-def { align-self: flex-start; }
+/* #812: a child or fire-and-forget step's arguments, one block each, wrapped so long prompts read whole. */
+.wf-insp-args { display: flex; flex-direction: column; gap: 6px; }
+.wf-insp-arg { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wf-insp-arg > span { font-family: var(--mono); font-size: var(--fs-2xs); color: var(--text-2); }
+.wf-insp-arg .wf-ev-payload { max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
 .wf-insp-details { border: 1px solid var(--border); border-radius: var(--r-s); padding: 5px 8px; background: var(--surface-2); }
 .wf-insp-details summary { font-size: var(--fs-xs); color: var(--text-2); cursor: pointer; user-select: none; font-weight: 500; }
 .wf-insp-details .wf-ev-payload { margin-top: 6px; max-height: 200px; }

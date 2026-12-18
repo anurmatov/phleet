@@ -10,6 +10,7 @@ import { computeExecutionOverlay, definitionChangedSinceRun } from './WorkflowEd
 import WorkflowFlowCanvas from './WorkflowEditor/WorkflowFlowCanvas.tsx'
 import { formatStartDelay, inputText, previewRunStep, readWorkflowStart, runSelection, type RunSelection } from './WorkflowEditor/runInspection.ts'
 import { StepIcon } from './WorkflowEditor/StepIcons.tsx'
+import { useDefinitionExists } from '../hooks/useDefinitionExists.ts'
 
 type DetailTab = 'graph' | 'timeline'
 
@@ -89,6 +90,10 @@ function WorkflowHistoryPanelOpen({
   const inspectedExec = inspectedStep?._id ? overlay?.byNodeId.get(inspectedStep._id) : undefined
   const preview = inspectedStep && (inspectedExec?.status ?? 'pending') === 'pending'
     ? previewRunStep(inspectedStep, start.inputs) : inspectedStep
+  // #812: steps that start another workflow show what they pass on and open that workflow's definition.
+  const startsWorkflow = inspectedStep?.type === 'child_workflow' || inspectedStep?.type === 'fire_and_forget'
+    || inspectedStep?.type === 'cross_namespace_start'
+  const targetDefined = useDefinitionExists(startsWorkflow ? preview?.workflowType : undefined)
 
   // A completion event carries no agent; it is the one its activity was scheduled for.
   const agentByActivityType = new Map<string, string>()
@@ -235,7 +240,7 @@ function WorkflowHistoryPanelOpen({
                 {/* Step summary */}
                 <div className="wf-insp-section">
                   <div className="wf-ev-section-label">Configuration</div>
-                  <div className="wf-insp-summary">{getStepSummary(preview) || inspectedStep.type}</div>
+                  {!startsWorkflow && <div className="wf-insp-summary">{getStepSummary(preview) || inspectedStep.type}</div>}
                   {inspectedStep.target && (
                     <div className="wf-insp-kv"><span>Target</span><code>{preview.target}</code></div>
                   )}
@@ -247,6 +252,40 @@ function WorkflowHistoryPanelOpen({
                   )}
                   {inspectedStep.workflowType && (
                     <div className="wf-insp-kv"><span>Workflow</span><code>{preview.workflowType}</code></div>
+                  )}
+                  {startsWorkflow && targetDefined && onEditDefinition && (
+                    <button
+                      type="button"
+                      className="btn btn-s btn-quiet wf-insp-open-def"
+                      onClick={() => {
+                        const name = preview.workflowType!
+                        setSelection(null)
+                        closeDetail()
+                        onEditDefinition(name)
+                      }}
+                    >
+                      Open definition
+                    </button>
+                  )}
+                  {startsWorkflow && preview.namespace && (
+                    <div className="wf-insp-kv"><span>Namespace</span><code>{preview.namespace}</code></div>
+                  )}
+                  {startsWorkflow && preview.taskQueue && (
+                    <div className="wf-insp-kv"><span>Task queue</span><code>{preview.taskQueue}</code></div>
+                  )}
+                  {startsWorkflow && inspectedStep.ignoreFailure && (
+                    <div className="wf-insp-kv"><span>Ignore failure</span><code>yes</code></div>
+                  )}
+                  {startsWorkflow && preview.args && Object.keys(preview.args).length > 0 && (
+                    <div className="wf-insp-args">
+                      <div className="wf-ev-section-label">Arguments</div>
+                      {Object.entries(preview.args).map(([key, value]) => (
+                        <div key={key} className="wf-insp-arg">
+                          <span>{key}</span>
+                          <pre className="wf-ev-payload">{inputText(value)}</pre>
+                        </div>
+                      ))}
+                    </div>
                   )}
                   {inspectedStep.on && (
                     <div className="wf-insp-kv"><span>Switch on</span><code>{preview.on}</code></div>

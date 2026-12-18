@@ -32,6 +32,7 @@ import type { SchemaProperty } from './schemaUtils.tsx'
 import type { AgentState, WorkflowTypeInfo } from '../../types.ts'
 import { StepIcon, ToolIcon } from './StepIcons.tsx'
 import Icon from '../Icon.tsx'
+import { useDefinitionExists } from '../../hooks/useDefinitionExists.ts'
 
 function toFormValue(value: unknown, prop: SchemaProperty): string | boolean {
   if (value === undefined || value === null) return prop.type === 'boolean' ? false : ''
@@ -815,6 +816,7 @@ interface ChildWorkflowFieldsProps extends FieldProps {
 }
 
 function ChildWorkflowFields({ step, setField, workflowTypes, agents }: ChildWorkflowFieldsProps) {
+  const definitionExists = useDefinitionExists(step.workflowType)
   const selectedType = workflowTypes.find(t => t.name === step.workflowType)
   const schema = selectedType ? parseSchema(selectedType.inputSchema) : null
   const schemaKeys = new Set(Object.keys(schema?.properties ?? {}))
@@ -837,6 +839,13 @@ function ChildWorkflowFields({ step, setField, workflowTypes, agents }: ChildWor
             setField('args', {})
           }}
         />
+        {definitionExists && step.workflowType && (
+          // A new tab, so this editor's unsaved changes stay where they are (#812).
+          <a className="wfe-open-def" href={`#wf-definitions/${encodeURIComponent(step.workflowType)}`}
+            target="_blank" rel="noopener noreferrer">
+            Open definition
+          </a>
+        )}
       </div>
       <div className="wfe-config-row">
         <label className="wfe-config-label">namespace</label>

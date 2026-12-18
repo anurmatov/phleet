@@ -1922,3 +1922,6 @@
 /* The memory editor fills its column; keep the toggle's wrapper doing the same. */
 .memory-cv-edit > .md-editor { flex: 1; min-height: 0; }
 .md-editor > .memory-cv-textarea { flex: 1; }
+
+/* #812: from a step that starts another workflow, its definition in a new tab. */
+.wfe-open-def { align-self: flex-start; font-size: var(--fs-xs); color: var(--accent); }

@@ -292,6 +292,16 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView])
 
+  // #812: `#wf-definitions/<name>` opens that definition's editor, as the step editor's
+  // "Open definition" link does in a new tab. The param is then cleared, like any other one.
+  const openDefinitionEditor = wfDefs.openEditor
+  useEffect(() => {
+    if (activeView !== 'wf-definitions' || !viewParam) return
+    openDefinitionEditor(viewParam)
+    setViewParam('')
+    window.history.replaceState(null, '', '#wf-definitions')
+  }, [activeView, viewParam, openDefinitionEditor])
+
   // ── What raises an alert ────────────────────────────────────────────────────────────────────
   useEffect(() => {
     const prev = prevAgentsRef.current

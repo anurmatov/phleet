@@ -32,9 +32,10 @@ import { saveBlocker, validateDefinitionJson, validateTree } from './components/
 import {
   collectCollapsibleIds,
   computeInitialCollapsed,
+  isPlainNoop,
   treeToFlow,
 } from './components/WorkflowEditor/treeToFlow.ts'
-import { computeExecutionOverlay, definitionChangedSinceRun } from './components/WorkflowEditor/executionOverlay.ts'
+import { computeExecutionOverlay, definitionChangedSinceRun, type ExecutionOverlayResult } from './components/WorkflowEditor/executionOverlay.ts'
 import type { WorkflowEvent, WorkflowSummary } from './types.ts'
 
 interface SeedFile {
@@ -766,4 +767,55 @@ test('#10 a definition saved after the run started is detected (server times wit
   assert.equal(definitionChangedSinceRun('2026-12-13T12:00:00+02:00', start), false)
   assert.equal(definitionChangedSinceRun(undefined, start), false)
   assert.equal(definitionChangedSinceRun('not a date', start), false)
+})
+
+test('#812 plain no-op branch cases share one lane; other cases keep their own', () => {
+  const root = ensureIds({
+    type: 'branch',
+    on: '{{vars.flag}}',
+    cases: {
+      '1': { type: 'noop' },
+      True: { type: 'noop' },
+      named: { type: 'noop', name: 'skip review' },
+      true: { type: 'noop' },
+      false: { type: 'delegate', target: 'agent1', instruction: 'retry' },
+    },
+    default: { type: 'fail', message: 'unexpected' },
+  })
+  const cases = root.cases!
+  assert.equal(isPlainNoop(cases['1']), true)
+  assert.equal(isPlainNoop({ type: 'noop', ignoreFailure: false }), true)
+  assert.equal(isPlainNoop(cases.named), false)
+  assert.equal(isPlainNoop({ type: 'noop', ignoreFailure: true }), false)
+  assert.equal(isPlainNoop(cases.false), false)
+
+  const opts = { direction: 'LR' as const, selectedPath: [], collapsedIds: new Set<string>() }
+  const { nodes, edges } = treeToFlow(root, opts)
+  const stepIds = new Set(nodes.filter(n => n.type === 'stepNode').map(n => n.id))
+  assert.ok(stepIds.has(cases['1']._id!))
+  assert.ok(!stepIds.has(cases.True._id!))
+  assert.ok(!stepIds.has(cases.true._id!))
+  for (const kept of [cases.named, cases.false, root.default!]) assert.ok(stepIds.has(kept._id!))
+  const labels = edges.map(e => e.data?.label).filter(Boolean)
+  assert.ok(labels.includes('1 / True / true'))
+  for (const label of ['named', 'false']) assert.ok(labels.includes(label))
+
+  // The grouped lane shows a run through any of its cases.
+  const info = (status: 'completed') => ({ status, attempts: 1, events: [] })
+  const execution = {
+    byNodeId: new Map([[root._id!, info('completed')], [cases.true._id!, info('completed')]]),
+    counts: { completed: 2, running: 0, waiting: 0, failed: 0, pending: 0 },
+    focusNodeId: null,
+    focusPath: null,
+  } as unknown as ExecutionOverlayResult
+  const ran = treeToFlow(root, { ...opts, execution, readonly: true })
+  const lane = ran.nodes.find(n => n.id === cases['1']._id)
+  assert.equal((lane?.data as { execution?: { status: string } }).execution?.status, 'completed')
+  const laneEdge = ran.edges.find(e => e.data?.label === '1 / True / true')
+  assert.equal(laneEdge?.data?.executionActive, true)
+  assert.equal(ran.edges.find(e => e.data?.label === 'false')?.data?.executionActive, false)
+
+  // One plain no-op is not grouped.
+  const single = treeToFlow(ensureIds({ type: 'branch', on: '{{x}}', cases: { a: { type: 'noop' }, b: { type: 'fail' } } }), opts)
+  assert.ok(single.edges.some(e => e.data?.label === 'a'))
 })

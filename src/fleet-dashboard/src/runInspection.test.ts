@@ -63,3 +63,18 @@ test('defaults to Start when no steps ran and keeps editor nodes unchanged', () 
   assert.equal(editor.nodes.find(n => n.id === '__start__')?.data.inspectable, false)
   assert.equal(editor.nodes.find(n => n.id === 'step')?.data.previewSummary, undefined)
 })
+
+test('#812 previews input tokens inside args, task queue and namespace without mutating the step', () => {
+  const start: AnyStep = {
+    _id: 'start', type: 'fire_and_forget', workflowType: 'ReviewWorkflow',
+    taskQueue: '{{input.Queue}}', namespace: '{{input.Ns}}',
+    args: { Prompt: 'Review {{input.Pr}} for {{vars.owner}}', Nested: { Ids: ['{{input.Pr}}', 7] }, Count: 3 },
+  }
+  const snapshot = structuredClone(start)
+  const preview = previewRunStep(start, { Queue: 'queue1', Ns: 'ns1', Pr: 42 })
+  assert.equal(preview.taskQueue, 'queue1')
+  assert.equal(preview.namespace, 'ns1')
+  assert.deepEqual(preview.args, { Prompt: 'Review 42 for {{vars.owner}}', Nested: { Ids: ['42', 7] }, Count: 3 })
+  assert.deepEqual(start, snapshot)
+  assert.equal(previewRunStep(start, null), start)
+})

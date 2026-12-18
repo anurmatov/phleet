@@ -49,12 +49,13 @@ internal sealed class StateSnapshot
             .ToDictionary(g => g.Key, g => g.Single(), StringComparer.Ordinal);
     }
 
-    internal (GitHubRoute Route, string Key)? ResolveGitHub(string agent, string repository)
+    /// <summary>The route, its app key, and whether this agent opted in to workflow write (#808).</summary>
+    internal (GitHubRoute Route, string Key, bool AllowWorkflowWrite)? ResolveGitHub(string agent, string repository)
     {
         if (_github is null || !_routes.TryGetValue(repository, out var route) ||
             !route.Agents.Contains(agent, StringComparer.Ordinal) || !_github.Keys.TryGetValue(route.AppId, out var key))
             return null;
-        return (route, key);
+        return (route, key, route.WorkflowAgents?.Contains(agent, StringComparer.Ordinal) == true);
     }
 
     public bool IsBoundHost(string host) => _hosts.Contains(host);

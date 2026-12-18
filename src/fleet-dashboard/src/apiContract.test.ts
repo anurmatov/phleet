@@ -182,7 +182,8 @@ test('every field the dashboard declares on an agent config is one the config ro
     telegramSendOnly: false, provider: 'claude', codexSandboxMode: null, outputStyle: null,
     localBaseUrl: null, anthropicBaseUrl: null, contextWindow: null, harnessExtra: null, tools: [],
     projects: [], mcpEndpoints: [], networks: [], envRefs: [], telegramUsers: [], telegramGroups: [],
-    canReceiveChatRequests: false, requestReceivedMessage: null, mountDockerSock: false, manageAllSchedules: false, instructions: [],
+    canReceiveChatRequests: false, requestReceivedMessage: null, mountDockerSock: false, manageAllSchedules: false,
+    allowWorkflowWrite: false, instructions: [],
   }
   const sent = configResponseJsonNames()
   assert.deepEqual(unknownKeys(Object.keys(config), sent), [])

@@ -56,7 +56,7 @@ public sealed class IntegrationRequests(IConfiguration configuration, TimeProvid
                 url = "https://phleet.org", @public = false,
                 redirect_url = origin + "/github-return.html",
                 hook_attributes = new { url = "https://phleet.org", active = false },
-                default_permissions = GitHubRoutes.RepositoryPermissions,
+                default_permissions = GitHubRoutes.ManifestPermissions,
             },
         };
     }

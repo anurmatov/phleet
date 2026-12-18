@@ -32,6 +32,8 @@ public sealed record NewAgent
     public byte? FormattingMode { get; init; }
     public bool? SuppressToolMessages { get; init; }
     public bool? TelegramSendOnly { get; init; }
+    /// <summary>#808: operator only when true; omitted or false leaves it off.</summary>
+    public bool? AllowWorkflowWrite { get; init; }
     public string? Effort { get; init; }
     public string? JsonSchema { get; init; }
     public string? AgentsJson { get; init; }
@@ -110,6 +112,10 @@ public sealed class AgentCreator(
         if (AgentProviders.DescribeFault(request.Provider) is { } providerFault)
             return WriteFaults.Invalid("provider_invalid", providerFault);
 
+        // #808: no agent creates another with workflow write.
+        if (request.AllowWorkflowWrite == true && caller.Authority != WriteAuthority.Operator)
+            return WriteFaults.Invalid("operator_only", AgentPatchHelpers.WorkflowWriteOperatorOnly);
+
         var name = request.Name.Trim().ToLowerInvariant();
         var role = request.Role.Trim();
         var model = request.Model.Trim();
@@ -138,6 +144,7 @@ public sealed class AgentCreator(
             FormattingMode = (FormattingMode)(request.FormattingMode ?? 0),
             SuppressToolMessages = request.SuppressToolMessages ?? false,
             TelegramSendOnly = request.TelegramSendOnly ?? false,
+            AllowWorkflowWrite = request.AllowWorkflowWrite ?? false,
             Effort = string.IsNullOrEmpty(request.Effort) ? null : request.Effort,
             JsonSchema = string.IsNullOrEmpty(request.JsonSchema) ? null : request.JsonSchema,
             AgentsJson = string.IsNullOrEmpty(request.AgentsJson) ? null : request.AgentsJson,

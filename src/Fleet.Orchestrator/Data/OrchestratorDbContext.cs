@@ -59,6 +59,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
         {
             e.ToTable("agents");
             e.Property(a => a.GitHubGrantHash).HasMaxLength(64);
+            e.Property(a => a.AllowWorkflowWrite).HasColumnName("allow_workflow_write").HasDefaultValue(false);
             e.HasKey(x => x.Id);
             e.Property(x => x.Name).HasMaxLength(100).IsRequired();
             e.Property(x => x.DisplayName).HasMaxLength(200).IsRequired();

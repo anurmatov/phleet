@@ -74,6 +74,7 @@ function editsFor(cfg: AgentConfig): ConfigEdits {
     requestReceivedMessage: cfg.requestReceivedMessage ?? '',
     mountDockerSock: cfg.mountDockerSock ?? false,
     manageAllSchedules: cfg.manageAllSchedules ?? false,
+    allowWorkflowWrite: cfg.allowWorkflowWrite ?? false,
     outputStyle: cfg.outputStyle ?? '',
     ...localModelEditValues(cfg),
     contextWindow: contextWindowEditValue(cfg.contextWindow),
@@ -169,7 +170,7 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
   function save(andReprovision: boolean, checked = false) {
     if (!agent || !edits) return
     // The body is built in agentConfigSave.ts (#460 AC-D2: the same body the unsectioned dialog sent).
-    const body = configSaveBody(edits, data?.harnessExtra, data?.chatEnabled, data?.manageAllSchedules)
+    const body = configSaveBody(edits, data?.harnessExtra, data?.chatEnabled, data?.manageAllSchedules, data?.allowWorkflowWrite)
     if (!body.ok) { setSaveMsg(body.error); setSaveState('error'); return }
     // #755: a changed local server URL or model is checked against the server before it is saved.
     const check = checked ? null : localModelCheckOnSave({ ...edits, provider: (edits.provider ?? 'claude').trim() }, data)
@@ -207,7 +208,7 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
         // What is now stored, so the next Save checks the local server only if these change again (#755).
         provider: String(body.body.provider ?? prev.provider), model: String(body.body.model),
         localBaseUrl: String(body.body.localBaseUrl), anthropicBaseUrl: String(body.body.localBaseUrl),
-        chatEnabled: edits.chatEnabled, manageAllSchedules: edits.manageAllSchedules,
+        chatEnabled: edits.chatEnabled, manageAllSchedules: edits.manageAllSchedules, allowWorkflowWrite: edits.allowWorkflowWrite,
       } : prev)
       // Telegram users and groups go through their own endpoints (live, no reprovision needed).
       const allowlist = firstFailure(await Promise.allSettled([

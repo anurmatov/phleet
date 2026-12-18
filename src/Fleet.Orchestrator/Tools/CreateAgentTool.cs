@@ -24,7 +24,8 @@ public sealed class CreateAgentTool(AgentCreator creator)
         [Description("When true, /var/run/docker.sock is bind-mounted into the container. Grants host Docker access — only set for agents that manage containers (e.g. devops, developer, co-cto). Defaults to false.")] bool? mount_docker_sock = null,
         [Description("Local model server origin (scheme://host[:port], no path), e.g. http://inference-host:8000. Optional local mode for claude or codex. Checked like update_agent_config before anything is written.")] string? local_base_url = null,
         [Description("The local server's context size in tokens (its --ctx). Used only for local models.")] int? context_window = null,
-        [Description("Claude and codex only: extra harness settings merged over the mode defaults, one per line; checked against the same allowlist as update_agent_config before anything is written. Omit for none.")] string? harness_extra = null)
+        [Description("Claude and codex only: extra harness settings merged over the mode defaults, one per line; checked against the same allowlist as update_agent_config before anything is written. Omit for none.")] string? harness_extra = null,
+        [Description("Routed GitHub tokens may include workflows: write (push .github/workflows/* changes) when the installation grants it. Off by default; only the operator (dashboard or REST) can turn it on, so true is refused here.")] bool? allow_workflow_write = null)
     {
         var outcome = await creator.CreateAsync(new NewAgent
         {
@@ -39,6 +40,7 @@ public sealed class CreateAgentTool(AgentCreator creator)
             LocalBaseUrl = local_base_url,
             ContextWindow = context_window,
             HarnessExtra = harness_extra,
+            AllowWorkflowWrite = allow_workflow_write,
             Provision = false,
         }, WriteCaller.Mcp);
 

@@ -175,7 +175,7 @@ public sealed class ProjectIntegrationTests : IAsyncLifetime
         // The manifest requests exactly the proxy's ceiling: workflow files included, administration never.
         var permissions = result.GetProperty("manifest").GetProperty("default_permissions");
         Assert.Equal("write", permissions.GetProperty("workflows").GetString());
-        Assert.Equal(GitHubRoutes.RepositoryPermissions.Count, permissions.EnumerateObject().Count());
+        Assert.Equal(GitHubRoutes.ManifestPermissions.Count, permissions.EnumerateObject().Count());
         Assert.False(permissions.TryGetProperty("administration", out _));
         var input = new { code = "registration", state = result.GetProperty("state").GetString() };
         Assert.Equal(HttpStatusCode.Forbidden, (await Post(Hub + "/complete", input, await _host.SignInBrowserAsync())).StatusCode);

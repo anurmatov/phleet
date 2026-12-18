@@ -334,6 +334,44 @@ public sealed class WriteParityTests : IAsyncLifetime
         Assert.False(await Read());
     }
 
+    /// <summary>
+    /// #808: workflow write defaults off. Only the operator turns it on, on update or create; an
+    /// agent's own write may only turn it off. The config read returns it.
+    /// </summary>
+    [Fact]
+    public async Task AllowWorkflowWrite_IsOperatorOnlyToTurnOn_AndDefaultsOff()
+    {
+        await SeedAgentAsync("agent1");
+        async Task<bool> Stored(string name) => await DbAsync(db => db.Agents.Where(a => a.Name == name).Select(a => a.AllowWorkflowWrite).SingleAsync());
+        async Task<bool> Read() =>
+            (await _client.GetFromJsonAsync<JsonElement>("/api/agents/agent1/config")).GetProperty("allowWorkflowWrite").GetBoolean();
+
+        Assert.False(await Stored("agent1"));
+        Assert.False(await Read());
+
+        var byAgent = await McpTool<UpdateAgentConfigTool>().UpdateAgentConfigAsync("agent1", allow_workflow_write: true);
+        Assert.Contains("can only be turned on by the operator", byAgent);
+        Assert.False(await Stored("agent1"));
+
+        var optIn = await _client.PutAsJsonAsync("/api/agents/agent1/config", new { allowWorkflowWrite = true });
+        Assert.Equal(HttpStatusCode.OK, optIn.StatusCode);
+        Assert.True(await Stored("agent1"));
+        Assert.True(await Read());
+
+        var optOutByAgent = await McpTool<UpdateAgentConfigTool>().UpdateAgentConfigAsync("agent1", allow_workflow_write: false);
+        Assert.Contains("allow_workflow_write: True → False", optOutByAgent);
+        Assert.False(await Stored("agent1"));
+
+        var createdByAgent = await McpTool<CreateAgentTool>().CreateAgentAsync("dev-mcp", "developer", "sonnet", allow_workflow_write: true);
+        Assert.Contains("can only be turned on by the operator", createdByAgent);
+        Assert.Equal(0, await DbAsync(db => db.Agents.CountAsync(a => a.Name == "dev-mcp")));
+
+        var createdByOperator = await _client.PostAsJsonAsync("/api/agents",
+            new { name = "dev-rest", role = "developer", model = "sonnet", provision = false, allowWorkflowWrite = true });
+        Assert.Equal(HttpStatusCode.Created, createdByOperator.StatusCode);
+        Assert.True(await Stored("dev-rest"));
+    }
+
     // ── Agent create ─────────────────────────────────────────────────────────────────────────────
 
     [Fact]

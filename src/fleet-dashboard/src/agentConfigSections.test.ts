@@ -77,7 +77,7 @@ test('AC-D1: every field of the old modal is in exactly one section, the one the
   }
   // Fields added after the old modal was recorded.
   const added = placed.map(p => p.key).filter(k => !Object.values(TODAY).some(t => t.key === k))
-  assert.deepEqual(added, ['chatEnabled', 'effectiveHarness', 'manageAllSchedules', 'harnessExtra'])
+  assert.deepEqual(added, ['chatEnabled', 'effectiveHarness', 'manageAllSchedules', 'allowWorkflowWrite', 'harnessExtra'])
   assert.deepEqual(CONFIG_SECTIONS.map(s => s.label), ['General', 'Model & runtime', 'Instructions & projects', 'Tools & MCP', 'Telegram', 'Advanced'])
 })
 
@@ -223,4 +223,23 @@ test('rendered dialog: six tabs with counts, one visible panel, every label in i
     const error = panels(render(edits('codex-local', 'notify = 1'), 'error', refused)).advanced
     assert.ok(error.includes('harnessExtra line 2: &#x27;notify&#x27; is not an allowed setting for codex.'))
   } finally { await server.close() }
+})
+
+// #808: workflow write is the operator's opt-in; like the schedule switch it is sent only when changed.
+test('allowWorkflowWrite is sent only when changed, including when turning it off', () => {
+  const base = edits('claude-cloud')
+  for (const [saved, edited, expected] of [
+    [undefined, undefined, undefined],
+    [undefined, false, undefined],
+    [undefined, true, true],
+    [false, false, undefined],
+    [true, true, undefined],
+    [false, true, true],
+    [true, false, false],
+  ] as const) {
+    const save = configSaveBody({ ...base, allowWorkflowWrite: edited }, null, undefined, undefined, saved)
+    assert.ok(save.ok)
+    assert.equal('allowWorkflowWrite' in save.body, expected !== undefined)
+    assert.equal(save.body.allowWorkflowWrite, expected)
+  }
 })

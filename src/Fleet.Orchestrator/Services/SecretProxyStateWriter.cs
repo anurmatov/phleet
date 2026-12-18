@@ -192,7 +192,7 @@ public sealed class SecretProxyStateWriter(
                           from membership in agent.Projects.DefaultIfEmpty()
                           join link in links on membership.ProjectName.ToLower() equals link.Project.ToLower() into matches
                           from link in matches.DefaultIfEmpty()
-                          select new { agent.Id, agent.Name, agent.GitHubGrantHash, membership.ProjectName,
+                          select new { agent.Id, agent.Name, agent.GitHubGrantHash, agent.AllowWorkflowWrite, membership.ProjectName,
                               link.Project, link.FullName, link.GitHubAppId, link.GitHubInstallationId, link.GitHubRepositoryId })
             .ToListAsync(ct);
         if (rows.Count == 0) return null;
@@ -205,7 +205,10 @@ public sealed class SecretProxyStateWriter(
             .GroupBy(r => new { r.FullName, r.GitHubAppId, r.GitHubInstallationId, r.GitHubRepositoryId })
             .Select(g => new GitHubRoute(g.Key.FullName, g.Key.GitHubRepositoryId!.Value,
                 g.Key.GitHubInstallationId!.Value, g.Key.GitHubAppId!.Value,
-                g.Select(r => r.Name).Distinct().Order(StringComparer.Ordinal).ToArray()))
+                g.Select(r => r.Name).Distinct().Order(StringComparer.Ordinal).ToArray(),
+                // #808: null when no agent opted in, so such a state keeps its exact wire format.
+                g.Where(r => r.AllowWorkflowWrite).Select(r => r.Name).Distinct().Order(StringComparer.Ordinal).ToArray()
+                    is { Length: > 0 } workflowAgents ? workflowAgents : null))
             .OrderBy(r => r.FullName, StringComparer.Ordinal).ToArray();
         var keys = GitHubConnections.RoutedKeys(path, routes.Select(r => r.AppId).ToHashSet());
         return new(keys, routes.Where(r => keys.ContainsKey(r.AppId)).ToArray());
@@ -459,6 +462,7 @@ public sealed class SecretStateSaveInterceptor(IServiceProvider services) : Save
                 && e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
             || (e.Entity is Agent && (e.State == EntityState.Deleted ||
                 e.Property(nameof(Agent.GitHubGrantHash)).IsModified ||
+                e.Property(nameof(Agent.AllowWorkflowWrite)).IsModified ||
                 e.Property(nameof(Agent.IsEnabled)).IsModified)));
         if (relevant)
             _pending.AddOrUpdate(context, new object());

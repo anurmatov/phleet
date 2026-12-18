@@ -75,7 +75,8 @@ public sealed class AddProjectRepositoriesMigrationTests : IAsyncLifetime
                                 GroupDebounceSeconds, PrefixMessages, ProactiveIntervalMinutes, ShowStats, TelegramSendOnly)
             VALUES ('agent1', 'agent1', 'dev', 'model-x', 'fleet-agent1', 1024, 1, 15, 0, 0, 1, 0)
             """);
-        await MigrateAsync("20261215133235_AddAgentGitHubRouting");
+        // Through AddAgentGitHubRouting and every later migration: the current model reads them all.
+        await MigrateAsync();
         await using (var db = NewContext())
         {
             var agent = await db.Agents.SingleAsync();
@@ -90,7 +91,7 @@ public sealed class AddProjectRepositoriesMigrationTests : IAsyncLifetime
     [Fact]
     public async Task UnassignThenLinkDuringRefreshNeverPublishesAccessOnMySql()
     {
-        await MigrateAsync("20261215133235_AddAgentGitHubRouting");
+        await MigrateAsync(); // the current model and state writer read every later migration too
         await Services.GitHubSnapshotTests.VerifyRefreshAsync(_connectionString);
     }
 
@@ -99,7 +100,8 @@ public sealed class AddProjectRepositoriesMigrationTests : IAsyncLifetime
             .UseMySql(_connectionString, new MySqlServerVersion(new Version(8, 0, 0)))
             .Options);
 
-    private async Task MigrateAsync(string target)
+    /// <summary>To <paramref name="target"/>, or to the latest migration when it is null.</summary>
+    private async Task MigrateAsync(string? target = null)
     {
         await using var db = NewContext();
         await db.GetService<IMigrator>().MigrateAsync(target);

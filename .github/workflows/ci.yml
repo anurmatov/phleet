@@ -11,6 +11,10 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Least privilege (#808): every job only reads the repository through GITHUB_TOKEN.
+permissions:
+  contents: read
+
 jobs:
   # Fast path-filter gate for pull requests (~5s). Pushes to main, manual dispatches,
   # and changes to workflow/build-wide config run every job.

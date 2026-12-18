@@ -297,7 +297,7 @@ internal sealed class InjectingForwarder(
                 RepositoryOf(uri, suffix.Length == 0 ? null : suffix[1..]) is not { } full ||
                 snapshot.ResolveGitHub(substitution.Agent, full) is not { } access)
                 return (null, "github_repository_denied");
-            var (routed, fault) = await github.GetRoutedTokenAsync(access.Route, access.Key, ct);
+            var (routed, fault) = await github.GetRoutedTokenAsync(access.Route, access.Key, access.AllowWorkflowWrite, ct);
             return routed is null ? (null, fault) : ((prefix + routed, routed), null);
         }
         if (binding.Kind == SecretBindingRules.KindStatic)

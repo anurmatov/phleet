@@ -61,6 +61,7 @@ export const CONFIG_SECTIONS: readonly ConfigSection[] = [
       { key: 'permissionMode', only: CLAUDE }, { key: 'maxTurns', only: CLAUDE },
       { key: 'warmupTimeoutSeconds' }, { key: 'jsonSchema', only: CLAUDE }, { key: 'agentsJson', only: CLAUDE },
       { key: 'networks' }, { key: 'envRefs' }, { key: 'mountDockerSock' }, { key: 'manageAllSchedules' },
+      { key: 'allowWorkflowWrite' },
       { key: 'harnessExtra', only: HARNESS_EXTRA },
     ],
   },

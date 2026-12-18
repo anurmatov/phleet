@@ -7,6 +7,9 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **GitHub workflow write is opt-in per agent:** Routed GitHub tokens no longer include `workflows: write` by default, even when the app grants it. The operator turns on **Allow GitHub workflow changes** for an agent (`allowWorkflowWrite` over REST); it applies on save and an agent can only turn it off. Update `fleet-secrets` with the orchestrator before turning it on. See [Projects and GitHub integrations](docs/projects.md#connect-github).
+- **CI token:** `.github/workflows/ci.yml` runs with `permissions: contents: read`.
+
 ## [0.3.1] - 2026-12-17
 
 - **Telegram on new installs:** `phleet init` now runs `fleet-telegram` alongside built-in Web Chat, so a Telegram bot connected in the setup wizard works at once. An existing profile list in `.env` is kept, and `phleet disable telegram` still turns it off.

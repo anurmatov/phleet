@@ -17,6 +17,12 @@ public class Agent
     [System.Text.Json.Serialization.JsonIgnore]
     public string? GitHubGrantHash { get; set; }
 
+    /// <summary>
+    /// Opt-in (#808): this agent's routed GitHub tokens may include <c>workflows: write</c> when the
+    /// installation grants it. Off by default: a pushed workflow change can run before any review.
+    /// </summary>
+    public bool AllowWorkflowWrite { get; set; }
+
     // Behavior
     public string PermissionMode { get; set; } = "acceptEdits";
     public int MaxTurns { get; set; } = 50;

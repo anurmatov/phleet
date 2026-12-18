@@ -88,11 +88,12 @@ function WorkflowHistoryPanelOpen({
   const inspectStart = inspected === 'start'
   const inspectedStep = activeDef && inspected !== 'start' ? getStepAtPath(activeDef, inspected) : null
   const inspectedExec = inspectedStep?._id ? overlay?.byNodeId.get(inspectedStep._id) : undefined
-  const preview = inspectedStep && (inspectedExec?.status ?? 'pending') === 'pending'
-    ? previewRunStep(inspectedStep, start.inputs) : inspectedStep
   // #812: steps that start another workflow show what they pass on and open that workflow's definition.
+  // Their history holds none of it, so they keep the input preview after they ran.
   const startsWorkflow = inspectedStep?.type === 'child_workflow' || inspectedStep?.type === 'fire_and_forget'
     || inspectedStep?.type === 'cross_namespace_start'
+  const preview = inspectedStep && (startsWorkflow || (inspectedExec?.status ?? 'pending') === 'pending')
+    ? previewRunStep(inspectedStep, start.inputs) : inspectedStep
   const targetDefined = useDefinitionExists(startsWorkflow ? preview?.workflowType : undefined)
 
   // A completion event carries no agent; it is the one its activity was scheduled for.

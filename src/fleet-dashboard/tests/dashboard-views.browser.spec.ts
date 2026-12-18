@@ -793,6 +793,35 @@ test('workflows: a step that starts a workflow shows where it goes and opens a k
   await expect(page.locator('.wfe-overlay')).toBeVisible()
 })
 
+test('workflows: a completed cross-namespace start keeps its resolved target, arguments and Open definition (#812)', async ({ page }) => {
+  await open(page, 'workflows')
+  await page.route('**/api/workflow-definitions/BuildWorkflow', route => route.fulfill({
+    json: { definition: JSON.stringify({ type: 'sequence', steps: [
+      { type: 'cross_namespace_start', name: 'Hand off', workflowType: '{{input.Kind}}Workflow', namespace: 'ns1',
+        taskQueue: 'queue1', args: { Prompt: 'Review #{{input.IssueNumber}}' } },
+    ] }) },
+  }))
+  await page.route('**/api/workflows/fleet/history/wf-build-2?*', route => route.fulfill({
+    json: [
+      { eventId: 1, eventType: 'WorkflowStarted', timestamp: '2026-12-14T10:00:00Z', inputSummary: '{"IssueNumber":7,"Kind":"Review"}' },
+      { eventId: 2, eventType: 'ActivityScheduled', timestamp: '2026-12-14T10:00:01Z', activityType: 'StartCrossNamespaceWorkflow' },
+      { eventId: 3, eventType: 'ActivityCompleted', timestamp: '2026-12-14T10:00:02Z', activityType: 'StartCrossNamespaceWorkflow', scheduledEventId: 2 },
+    ],
+  }))
+
+  await wfRow(page, 'BuildWorkflow').locator('.wf-type').click()
+  const dialog = page.getByRole('dialog', { name: 'Workflow history' })
+  await dialog.locator('[data-step-name="Hand off"]').click()
+  const inspection = dialog.getByRole('complementary', { name: 'Step inspection' })
+  await expect(inspection).toContainText('completed', { ignoreCase: true })
+  await expect(inspection).toContainText('ReviewWorkflow')
+  await expect(inspection).not.toContainText('{{input.Kind}}')
+  await expect(inspection.locator('.wf-insp-arg')).toHaveText(['PromptReview #7'])
+  await inspection.getByRole('button', { name: 'Open definition' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.wfe-overlay')).toBeVisible()
+})
+
 test('wf-definitions: a step that starts a stored workflow links to it, and the link opens its editor (#812)', async ({ page }) => {
   await open(page, 'wf-definitions', fleet => fleet.definitions.push({
     name: 'LauncherWorkflow', namespace: 'fleet', taskQueue: 'fleet', version: 1, isActive: true, updatedAt: '2026-12-14T10:00:00Z',

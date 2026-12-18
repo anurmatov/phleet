@@ -5,6 +5,10 @@ namespace Fleet.Orchestrator.Helpers;
 
 internal static class AgentPatchHelpers
 {
+    /// <summary>#808: the refusal when an agent tries to turn workflow write on.</summary>
+    internal const string WorkflowWriteOperatorOnly =
+        "allow_workflow_write can only be turned on by the operator (dashboard or REST): a pushed workflow change can run before review. Nothing was changed.";
+
     /// <summary>
     /// Validates an agent's provider and local-model state after every field in the request is
     /// applied (#340, #382, #386), then stores <c>LocalBaseUrl</c> in canonical form. Returns the

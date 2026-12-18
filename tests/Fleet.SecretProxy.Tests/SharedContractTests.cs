@@ -143,6 +143,32 @@ public sealed class SharedContractTests
         Assert.Equal(fault, actual);
     }
 
+    // #808: WorkflowAgents is optional and must be a subset of the route's agents.
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(new string[0], null)]
+    [InlineData(new[] { "agent2" }, null)]
+    [InlineData(new[] { "" }, "state_github_invalid")]
+    [InlineData(new[] { " " }, "state_github_invalid")]
+    [InlineData(new[] { "agent3" }, "state_github_invalid")]
+    public void State_WorkflowAgents_AreOptional_AndOnlyTheRoutesOwnAgents(string[]? workflowAgents, string? fault)
+    {
+        var state = new SecretProxyState
+        {
+            Version = SecretProxyState.CurrentVersion, GeneratedAtUtc = DateTimeOffset.UtcNow,
+            Bindings = [new(GitHubRoutes.Grant, SecretBindingRules.KindGitHubApp, GitHubRoutes.Hosts.Split(','), "Authorization", null)],
+            Grants = [],
+            GitHub = new(new Dictionary<long, string> { [1] = "synthetic-key" },
+                [new GitHubRoute("example/shop", 101, 11, 1, ["agent1", "agent2"], workflowAgents)]),
+        };
+        var json = state.Serialize();
+
+        Assert.Equal(workflowAgents is null, !json.Contains("workflowAgents", StringComparison.Ordinal));
+        var parsed = SecretProxyState.TryParse(json, out var actual);
+        Assert.Equal(fault, actual);
+        Assert.Equal(fault is null, parsed is not null);
+    }
+
     [Fact]
     public void Network_DerivesOneFixedAddressPerAgent()
     {

@@ -33,6 +33,12 @@ namespace Fleet.Orchestrator.Migrations
                     b.Property<string>("AgentsJson")
                         .HasColumnType("longtext");
 
+                    b.Property<bool>("AllowWorkflowWrite")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("tinyint(1)")
+                        .HasDefaultValue(false)
+                        .HasColumnName("allow_workflow_write");
+
                     b.Property<bool>("AutoMemoryEnabled")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("tinyint(1)")

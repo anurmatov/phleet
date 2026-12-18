@@ -254,6 +254,8 @@ export interface AgentConfig {
   requestReceivedMessage: string | null
   mountDockerSock: boolean
   manageAllSchedules?: boolean
+  /** #808: routed GitHub tokens may include workflows: write. Operator only to turn on. */
+  allowWorkflowWrite?: boolean
   instructions: { name: string; loadOrder: number }[]
 }
 
@@ -297,6 +299,8 @@ export interface ConfigEdits {
   requestReceivedMessage: string
   mountDockerSock: boolean
   manageAllSchedules?: boolean
+  /** #808: routed GitHub tokens may include workflows: write. Operator only to turn on. */
+  allowWorkflowWrite?: boolean
   /** Name of an output_styles row, or '' for none — the sentinel the API clears on. */
   outputStyle: string
   /** True while editing local-server mode, even before a URL is entered. */

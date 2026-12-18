@@ -196,14 +196,17 @@ public sealed class GitHubRoutingTests
         Assert.DoesNotContain("synthetic-unverified", proxy.Logs.All);
     }
 
+    // #808: workflows only for an agent that opted in, and then only as far as the installation grants.
     [Theory]
-    [InlineData("write", "write")]
-    [InlineData("read", "read")]
-    [InlineData(null, null)]
-    public async Task WorkflowsFollowTheInstallationUpToWrite(string? granted, string? requested)
+    [InlineData(false, "write", null)]
+    [InlineData(false, null, null)]
+    [InlineData(true, "write", "write")]
+    [InlineData(true, "read", "read")]
+    [InlineData(true, null, null)]
+    public async Task WorkflowsOnlyForAnOptedInAgent_UpToWhatTheInstallationGrants(bool optedIn, string? granted, string? requested)
     {
         await using var proxy = await StartAsync(writeState: false);
-        proxy.WriteState(State(proxy, First));
+        proxy.WriteState(State(proxy, optedIn ? First with { WorkflowAgents = ["agent1"] } : First));
         JsonElement? sent = null;
         proxy.Upstream.Respond = call =>
         {
@@ -231,6 +234,53 @@ public sealed class GitHubRoutingTests
         if (requested is null) Assert.False(permissions.TryGetProperty("workflows", out _));
         else Assert.Equal(requested, permissions.GetProperty("workflows").GetString());
         Assert.Equal("Bearer synthetic-101", Assert.Single(proxy.Upstream.Calls, c => c.Uri.AbsolutePath.StartsWith("/repos/")).Header("Authorization"));
+    }
+
+    // #808: on one repository an opted-in agent and a default one get separate tokens, each cached on
+    // its own, so a token with workflows: write never reaches the agent that did not opt in.
+    [Fact]
+    public async Task AnOptedInAgentAndADefaultOne_GetSeparateCachedTokens()
+    {
+        await using var proxy = await StartAsync(writeState: false);
+        var route = First with { Agents = ["agent1", "agent2"], WorkflowAgents = ["agent1"] };
+        var state = State(proxy, route);
+        proxy.WriteState(state with { Grants = [.. state.Grants,
+            new("agent2", Loopback, GitHubRoutes.Grant, SecretPlaceholders.Hash(proxy.PlaceholderB))] });
+        var minted = new List<JsonElement>();
+        proxy.Upstream.Respond = call =>
+        {
+            if (IsInstallation(call))
+                return new(HttpStatusCode.OK) { Content = JsonContent.Create(new
+                {
+                    id = 11, app_id = 1, permissions = new { metadata = "read", contents = "write", workflows = "write" },
+                }) };
+            if (!call.Uri.AbsolutePath.EndsWith("/access_tokens")) return new HttpResponseMessage(HttpStatusCode.OK);
+            var requested = JsonSerializer.Deserialize<JsonElement>(call.BodyText).GetProperty("permissions").Clone();
+            minted.Add(requested);
+            return new(HttpStatusCode.Created) { Content = JsonContent.Create(new
+            {
+                permissions = requested, expires_at = proxy.Time.GetUtcNow().AddHours(1),
+                token = requested.TryGetProperty("workflows", out _) ? "synthetic-workflows" : "synthetic-base",
+                repositories = new[] { new { id = 101, full_name = First.FullName } },
+            }) };
+        };
+        using var client = proxy.CreateClient();
+        async Task<string?> TokenSentFor(string placeholder)
+        {
+            var before = proxy.Upstream.Calls.Count;
+            using var response = await client.SendAsync(Get("https://api.github.com/repos/example/shop", "Bearer " + placeholder));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return proxy.Upstream.Calls.Skip(before).Single(c => c.Uri.AbsolutePath == "/repos/example/shop").Header("Authorization");
+        }
+
+        Assert.Equal("Bearer synthetic-workflows", await TokenSentFor(proxy.PlaceholderA));
+        Assert.Equal("Bearer synthetic-base", await TokenSentFor(proxy.PlaceholderB));
+        Assert.Equal("Bearer synthetic-workflows", await TokenSentFor(proxy.PlaceholderA));
+        Assert.Equal("Bearer synthetic-base", await TokenSentFor(proxy.PlaceholderB));
+
+        Assert.Equal(2, minted.Count);
+        Assert.Equal("write", minted[0].GetProperty("workflows").GetString());
+        Assert.False(minted[1].TryGetProperty("workflows", out _));
     }
 
     [Fact]

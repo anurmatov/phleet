@@ -77,6 +77,11 @@ public sealed record AgentConfigPatch
     public bool? JournalCrossChatEnabled { get; init; }
     /// <summary>Operator only (<see cref="WriteAuthority.Operator"/>): #670, an agent may not lift its own schedule restrictions.</summary>
     public bool? ManageAllSchedules { get; init; }
+    /// <summary>
+    /// #808: routed GitHub tokens may include <c>workflows: write</c>. Only the operator turns it on;
+    /// an agent may turn it off.
+    /// </summary>
+    public bool? AllowWorkflowWrite { get; init; }
     public bool? ChatEnabled { get; init; }
     public string? Provider { get; init; }
     /// <summary>"" clears.</summary>
@@ -198,6 +203,10 @@ public sealed class AgentConfigWriter(
             return WriteFaults.Invalid("operator_only",
                 "manage_all_schedules can only be changed by the operator (REST). Nothing was changed.");
 
+        // #808: a workflow change can run before review, so no agent turns workflow write on.
+        if (patch.AllowWorkflowWrite == true && !agent.AllowWorkflowWrite && caller.Authority != WriteAuthority.Operator)
+            return WriteFaults.Invalid("operator_only", AgentPatchHelpers.WorkflowWriteOperatorOnly);
+
         var changes = new List<string>();
         var oldCrossChat = agent.JournalCrossChatEnabled;
         var oldManageAllSchedules = agent.ManageAllSchedules;
@@ -312,6 +321,12 @@ public sealed class AgentConfigWriter(
         {
             changes.Add($"- telegram_send_only: {agent.TelegramSendOnly} → {sendOnly}");
             agent.TelegramSendOnly = sendOnly;
+        }
+        // Applies without a reprovision: fleet-secrets reads it from the next state the save writes.
+        if (patch.AllowWorkflowWrite is { } allowWorkflowWrite && allowWorkflowWrite != agent.AllowWorkflowWrite)
+        {
+            changes.Add($"- allow_workflow_write: {agent.AllowWorkflowWrite} → {allowWorkflowWrite}");
+            agent.AllowWorkflowWrite = allowWorkflowWrite;
         }
         if (patch.Effort is not null && patch.Effort != (agent.Effort ?? ""))
         {

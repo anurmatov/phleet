@@ -19,15 +19,17 @@ internal sealed class GitHubAppTokens(
     private static readonly TimeSpan FailureBackoff = TimeSpan.FromSeconds(15);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly ConcurrentDictionary<long, (string Version, App App)> _routed = new();
+    // Keyed by repository and workflow opt-in (#808): a token minted with workflows: write for an
+    // opted-in agent is never handed to one that did not opt in.
+    private readonly ConcurrentDictionary<(long RepositoryId, bool AllowWorkflowWrite), (string Version, App App)> _routed = new();
     // Only called after the current snapshot authorized this agent and repository.
     // A cache hit cannot authorize a request. A changed key or installation gets a new entry.
     internal async Task<(string? Token, string? Reason)> GetRoutedTokenAsync(
-        GitHubRoute route, string key, CancellationToken ct)
+        GitHubRoute route, string key, bool allowWorkflowWrite, CancellationToken ct)
     {
         var version = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             $"{route.AppId}/{route.InstallationId}/{route.FullName}\n{key}")));
-        var app = _routed.AddOrUpdate(route.RepositoryId, _ => (version, new App()),
+        var app = _routed.AddOrUpdate((route.RepositoryId, allowWorkflowWrite), _ => (version, new App()),
             (_, existing) => existing.Version == version ? existing : (version, new App())).App;
 
         await app.Gate.WaitAsync(ct);
@@ -38,7 +40,7 @@ internal sealed class GitHubAppTokens(
             if (app.Token is { } cached && cached.ExpiresAt - now > TokenRenewBefore)
                 return (cached.Token, null);
 
-            var (token, expiresAt, fault) = await MintAsync(route, key, ct);
+            var (token, expiresAt, fault) = await MintAsync(route, key, allowWorkflowWrite, ct);
             if (token is null) return Fail(app, now, fault!);
             app.Token = (token, expiresAt);
             return (token, null);
@@ -54,9 +56,10 @@ internal sealed class GitHubAppTokens(
     }
 
     // A repository ID does not restrict the installation's organization permissions. At mint
-    // time intersect the current installation grants with the repository permissions Phleet uses.
+    // time intersect the current installation grants with the repository permissions Phleet uses;
+    // workflows only for an agent that opted in (#808).
     private async Task<Dictionary<string, string>?> RepositoryPermissionsAsync(
-        GitHubRoute route, string jwt, CancellationToken ct)
+        GitHubRoute route, string jwt, bool allowWorkflowWrite, CancellationToken ct)
     {
         using var request = Request(HttpMethod.Get, $"/app/installations/{route.InstallationId}", jwt);
         using var response = await http.SendAsync(request, ct);
@@ -76,6 +79,7 @@ internal sealed class GitHubAppTokens(
         foreach (var permission in granted.EnumerateObject())
         {
             var ceiling = permission.Name == "metadata" ? "read" :
+                permission.Name == GitHubRoutes.WorkflowPermission ? (allowWorkflowWrite ? "write" : null) :
                 GitHubRoutes.RepositoryPermissions.GetValueOrDefault(permission.Name);
             if (ceiling is null) continue;
             var level = permission.Value.GetString();
@@ -101,14 +105,14 @@ internal sealed class GitHubAppTokens(
     }
 
     private async Task<(string? Token, DateTimeOffset ExpiresAt, string? Fault)> MintAsync(
-        GitHubRoute route, string key, CancellationToken ct)
+        GitHubRoute route, string key, bool allowWorkflowWrite, CancellationToken ct)
     {
         if (CreateJwt(route.AppId, key) is not { } jwt)
             return (null, default, "github_app_key_invalid");
 
         try
         {
-            var permissions = await RepositoryPermissionsAsync(route, jwt, ct);
+            var permissions = await RepositoryPermissionsAsync(route, jwt, allowWorkflowWrite, ct);
             if (permissions is null) return (null, default, "github_installation_unverified");
 
             using var request = Request(HttpMethod.Post, $"/app/installations/{route.InstallationId}/access_tokens", jwt);

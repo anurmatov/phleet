@@ -528,6 +528,13 @@ export default function AgentConfigModal({
                     </label>
                     <FieldHint>Lifts the owner and self-target restrictions on Temporal schedules. Existing tool permissions still apply. Changes take effect on the next schedule call after saving; no reprovision required.</FieldHint>
                   </div>
+                  <div className="config-field">
+                    <label className="config-field config-field-checkbox">
+                      <input type="checkbox" checked={configEdits.allowWorkflowWrite ?? false} onChange={e => onEditsChange({ allowWorkflowWrite: e.target.checked })} />
+                      <span className="config-label">Allow GitHub workflow changes (opt-in)</span>
+                    </label>
+                    <FieldHint>Lets this agent push changes to <code>.github/workflows/</code> when the GitHub App grants Workflows. Off by default: a pushed workflow change can run before review. Only the operator can turn it on; applies on save, no reprovision required.</FieldHint>
+                  </div>
                   {(isClaude || isCodex || provider === 'gemini') && (
                   <div className="config-field">
                     <label className="config-label">Extra harness settings</label>

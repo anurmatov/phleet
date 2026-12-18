@@ -1,6 +1,17 @@
-import { isValidElement, type ReactNode } from 'react'
+import { Children, createContext, createElement, isValidElement, useContext, type ComponentProps, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import CopyButton from './CopyButton'
+import MemoryText from './MemoryText'
+
+const PlainText = createContext(false)
+
+function linkify<Tag extends 'p' | 'li' | 'td' | 'th' | 'blockquote' | 'em' | 'strong' | 'code'>(tag: Tag) {
+  return function MarkdownElement({ node: _node, children, ...props }: ComponentProps<Tag> & { node?: unknown }) {
+    const plain = useContext(PlainText)
+    return createElement(tag, props, plain ? children : Children.map(children, child =>
+      typeof child === 'string' ? <MemoryText>{child}</MemoryText> : child))
+  }
+}
 
 /**
  * Links in agent-written text open in a new tab and give that tab no handle back to this one.
@@ -13,9 +24,22 @@ import CopyButton from './CopyButton'
  * words and loses the link.
  */
 const MARKDOWN_COMPONENTS: Components = {
-  a: ({ node: _node, href, children, ...props }) => (href
-    ? <a {...props} href={href} target="_blank" rel="noopener noreferrer">{children}</a>
-    : <span>{children}</span>),
+  p: linkify('p'),
+  li: linkify('li'),
+  td: linkify('td'),
+  th: linkify('th'),
+  blockquote: linkify('blockquote'),
+  em: linkify('em'),
+  strong: linkify('strong'),
+  code: linkify('code'),
+  pre: ({ node: _node, children, ...props }) => (
+    <PlainText.Provider value><pre {...props}>{children}</pre></PlainText.Provider>
+  ),
+  a: ({ node: _node, href, children, ...props }) => (
+    <PlainText.Provider value>
+      {href ? <a {...props} href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>}
+    </PlainText.Provider>
+  ),
   img: ({ src, alt }) => (src
     ? <a href={src} target="_blank" rel="noopener noreferrer">{alt || 'image'}</a>
     : <>{alt}</>),
@@ -35,7 +59,7 @@ const WITH_CODE_COPY: Components = {
   pre: ({ node: _node, children, ...props }) => (
     <div className="md-code">
       <CopyButton text={nodeText(children).replace(/\n$/, '')} label="Copy code" className="md-code-copy" />
-      <pre {...props}>{children}</pre>
+      <PlainText.Provider value><pre {...props}>{children}</pre></PlainText.Provider>
     </div>
   ),
 }

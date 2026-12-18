@@ -7,6 +7,7 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Memory links in Markdown:** Known memory IDs in prose and inline code open the memory, with a quick preview on hover or keyboard focus. Code blocks and existing links stay unchanged.
 - **Markdown preview:** The instruction, project context, output style and memory editors have an **Edit / Preview** toggle. Preview renders the draft the way agents' markdown is shown elsewhere in the dashboard, and switching keeps unsaved text.
 - **GitHub workflow write is opt-in per agent:** Routed GitHub tokens no longer include `workflows: write` by default, even when the app grants it. The operator turns on **Allow GitHub workflow changes** for an agent (`allowWorkflowWrite` over REST); it applies on save and an agent can only turn it off. Update `fleet-secrets` with the orchestrator before turning it on. See [Projects and GitHub integrations](docs/projects.md#connect-github).
 - **CI token:** `.github/workflows/ci.yml` runs with `permissions: contents: read`.

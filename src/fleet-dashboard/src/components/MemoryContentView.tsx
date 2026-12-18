@@ -117,6 +117,7 @@ export default function MemoryContentView({ id, onDeleted, onSaved }: MemoryCont
       // An older fleet-memory sends no `size`; indexing_warning was discarded before #346.
       const body: { indexing_warning?: string | null; size?: MemorySizeReport } = await resp.json().catch(() => ({}))
       setSaveNotices([body.size?.warning, body.indexing_warning].filter((n): n is string => !!n))
+      refreshIdCache()
       await load()
       onSaved?.(doc.id)
     } catch (e) {
@@ -233,8 +234,6 @@ export default function MemoryContentView({ id, onDeleted, onSaved }: MemoryCont
       ) : (
         // S7: render content as markdown for readability. Through AgentMarkdown, as chat replies
         // are: a memory is agent-written text, and a bare renderer would load any image it names.
-        // S9 (MemoryText chips inside markdown body) requires a rehype plugin to safely walk
-        // text nodes — deferred to a follow-up issue to avoid breaking inline formatting.
         <div className="memory-cv-content memory-cv-content--md">
           <AgentMarkdown text={doc.content} />
         </div>

@@ -2680,6 +2680,81 @@ const BOTH_GROUPS = [
   memoryHit('9c858901-8a57-4791-81fe-4c455b099bc9', 'meaning', 'One reader misses what the author also missed. <img src=x onerror="window.__marked=1">', [[400, 9]], 0.44),
 ]
 
+test('memory references link prose and inline code, preview lazily, and reuse one modal', async ({ page }) => {
+  const target = MEMORY_LIST[2]
+  const short = target.id.slice(0, 8)
+  const source = MEMORY_LIST[0]
+  const ambiguous = `[[${source.id.slice(0, 8)}]]`
+  const unknownUuid = `${short}-0000-0000-0000-000000000000`
+  const reads: string[] = []
+  const referenceReads = () => reads.filter(id => id !== source.id)
+  const contents: Record<string, string> = {
+    [source.id]: [
+      `Prose **[[${short}]]**, inline \`${short}\`, unknown deadbeef and ${unknownUuid}.`,
+      `Existing [**${short}**](https://example.test/reference), ambiguous ${ambiguous}.`,
+      '', '```', short, '```',
+    ].join('\n'),
+    [target.id]: `---\ninternal: hidden\n---\n# Opening line\n**Second line** <img src="https://example.test/pixel">\n\nSee ${MEMORY_TWIN}.`,
+  }
+  await openMemory(page, () => ({ json: [memoryHit(source.id, 'title', 'Synthetic result')] }))
+  await page.route(url => MEMORY_LIST.some(m => url.pathname === `/api/memory/${m.id}`), async route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-1)!
+    const item = MEMORY_LIST.find(m => m.id === id)!
+    reads.push(id)
+    await route.fulfill({ json: { ...item, content: contents[id] ?? 'Another memory.' } })
+  })
+  await memorySearchBox(page).fill('deploy')
+  await memoryResult(page, source.title).click()
+  const body = page.locator('.memory-cv-content')
+  const prose = body.getByRole('button', { name: `[[${short}]]`, exact: true })
+  const inline = body.locator('p code').getByRole('button', { name: short, exact: true })
+  await expect(prose).toBeVisible()
+  await expect(inline).toBeVisible()
+  await expect(body.getByRole('link', { name: short, exact: true })).toHaveAttribute('href', 'https://example.test/reference')
+  await expect(body.locator('pre code')).toHaveText(short)
+  await expect(body.locator('a button, pre button')).toHaveCount(0)
+  await expect(body.getByRole('button', { name: /deadbeef|0000-0000/ })).toHaveCount(0)
+
+  await prose.hover()
+  await page.mouse.move(1, 1)
+  await page.waitForTimeout(275)
+  expect(referenceReads()).toEqual([])
+
+  await prose.hover()
+  const tip = page.getByRole('tooltip')
+  await expect(tip).toContainText(target.title)
+  await expect(tip).toContainText(target.project)
+  await expect(tip).toContainText(target.type)
+  await expect(tip).toContainText('Opening line')
+  await expect(tip).toContainText('Second line')
+  await expect(tip).not.toContainText('internal: hidden')
+  await expect(tip.locator('img')).toHaveCount(0)
+  expect(referenceReads()).toEqual([target.id])
+
+  await page.mouse.move(1, 1)
+  await expect(tip).toHaveCount(0)
+  await inline.focus()
+  await expect(tip).toBeVisible()
+  expect(referenceReads()).toEqual([target.id])
+  await page.keyboard.press('Escape')
+  await expect(tip).toHaveCount(0)
+
+  await inline.click()
+  const dialog = page.getByRole('dialog', { name: 'Memory', exact: true })
+  await expect(dialog.locator('.memory-cv-title')).toHaveText(target.title)
+  await dialog.getByRole('button', { name: MEMORY_TWIN, exact: true }).click()
+  await expect(dialog).toHaveCount(1)
+  await expect(dialog.locator('.memory-cv-title')).toHaveText(MEMORY_LIST[1].title)
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(inline).toBeFocused()
+
+  await body.getByRole('button', { name: ambiguous, exact: true }).click()
+  const picker = page.getByRole('dialog', { name: 'Choose a memory' })
+  await picker.getByRole('button', { name: MEMORY_TWIN, exact: true }).click()
+  await expect(dialog.locator('.memory-cv-title')).toHaveText(MEMORY_LIST[1].title)
+})
+
 test('memory search: what matched the words comes first, what is only related comes apart, and each hit says how it matched', async ({ page }, testInfo) => {
   const searches = await openMemory(page, () => ({ json: BOTH_GROUPS }))
   await memorySearchBox(page).fill('deploy')

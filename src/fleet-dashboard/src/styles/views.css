@@ -260,6 +260,30 @@
 }
 .memory-ref-link:hover { color: var(--text); }
 
+.memory-ref-preview {
+  position: fixed;
+  z-index: 530;
+  pointer-events: none;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-m);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-2);
+  font-size: var(--fs-s);
+  overflow-wrap: anywhere;
+}
+.memory-ref-preview-meta { display: flex; flex-wrap: wrap; gap: 4px; margin: 5px 0; }
+.memory-ref-snippet {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  white-space: pre-line;
+  color: var(--text-2);
+}
+code > .memory-ref-link { font: inherit; }
+
 .memory-modal-overlay {
   position: fixed;
   z-index: 520;

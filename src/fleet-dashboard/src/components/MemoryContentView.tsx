@@ -6,6 +6,7 @@ import { apiFetch, apiSend } from '../utils'
 import { formatBytes } from '../sizeMeter'
 import SizeMeter from './SizeMeter'
 import { useMemoryIdCache } from '../context/MemoryIdCacheContext'
+import MarkdownEditor from './MarkdownEditor'
 
 interface MemoryContentViewProps {
   id: string
@@ -217,7 +218,7 @@ export default function MemoryContentView({ id, onDeleted, onSaved }: MemoryCont
             placeholder="tag1, tag2, …"
           />
           <div className="memory-cv-edit-label">Content</div>
-          <textarea
+          <MarkdownEditor
             className="memory-cv-textarea"
             value={editContent}
             onChange={e => setEditContent(e.target.value)}

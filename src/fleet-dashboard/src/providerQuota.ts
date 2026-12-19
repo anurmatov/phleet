@@ -16,10 +16,12 @@ export interface ProviderQuota {
   plan: string | null
   windows: ProviderQuotaWindow[]
   observedAt: string
+  /** The named credential profile the reporting agent runs on (#817); absent for the default login. */
+  profile?: string | null
 }
 
-export function quotaOf(quotas: readonly ProviderQuota[], provider: string): ProviderQuota | null {
-  return quotas.find(q => q.provider === provider) ?? null
+export function quotaOf(quotas: readonly ProviderQuota[], provider: string, profile?: string | null): ProviderQuota | null {
+  return quotas.find(q => q.provider === provider && (q.profile ?? null) === (profile ?? null)) ?? null
 }
 
 const WINDOW_LABELS: Record<string, string> = {

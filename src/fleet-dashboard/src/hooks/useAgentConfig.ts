@@ -76,6 +76,7 @@ function editsFor(cfg: AgentConfig): ConfigEdits {
     manageAllSchedules: cfg.manageAllSchedules ?? false,
     allowWorkflowWrite: cfg.allowWorkflowWrite ?? false,
     outputStyle: cfg.outputStyle ?? '',
+    credentialProfile: cfg.credentialProfile ?? '',
     ...localModelEditValues(cfg),
     contextWindow: contextWindowEditValue(cfg.contextWindow),
     harnessExtra: cfg.harnessExtra ?? '',

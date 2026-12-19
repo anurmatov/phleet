@@ -712,7 +712,7 @@ input[type='file']::file-selector-button {
 .cred-empty { padding: 20px 0 4px; color: var(--text-3); font-size: var(--fs-m); }
 
 .cred-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
-.cred-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--r-l); background: var(--surface-2); }
+.cred-card, .cred-add-login { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--r-l); background: var(--surface-2); }
 .cred-card-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .cred-card-name { font-size: var(--fs-l); font-weight: 600; }
 .cred-card-body { display: grid; gap: 4px; font-size: var(--fs-s); }

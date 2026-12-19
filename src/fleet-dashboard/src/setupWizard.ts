@@ -12,10 +12,31 @@ export interface ProviderAuthStatus {
   expiresAt: string | null
 }
 
+/** A named credential profile's login (#817), beside the provider's default. */
+export interface CredentialProfileStatus extends ProviderAuthStatus {
+  provider: CloudProvider
+  profile: string
+}
+
 export interface ProvidersStatus {
   claude: ProviderAuthStatus
   codex: ProviderAuthStatus
   gemini: ProviderAuthStatus
+  profiles?: CredentialProfileStatus[] | null
+}
+
+const RESERVED_PROFILES = ['default', 'global', 'none', 'host']
+
+/** Why `slug` cannot name a credential profile (#817), or null. Mirrors the orchestrator's rule. */
+export function credentialProfileError(slug: string): string | null {
+  if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(slug)) return 'Use lowercase letters, digits, "-" and "_" (at most 32, starting with a letter or digit).'
+  if (RESERVED_PROFILES.includes(slug)) return `"${slug}" is reserved.`
+  return null
+}
+
+/** The named credential profiles of one provider, or of every provider. */
+export function credentialProfilesOf(status: SetupStatus | null, provider?: CloudProvider): CredentialProfileStatus[] {
+  return (status?.providers?.profiles ?? []).filter(p => !provider || p.provider === provider)
 }
 
 export interface SetupStatus {

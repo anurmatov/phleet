@@ -47,7 +47,7 @@ test('a save sends the mappings with the endpoint, and an endpoint loaded withou
       { mcpName: 'legacy', url: 'http://legacy:3000', transportType: 'http' },
     ],
     telegramUsers: '', telegramGroups: '', canReceiveChatRequests: false, requestReceivedMessage: '', mountDockerSock: false,
-    outputStyle: '', localMode: false, localBaseUrl: '', localServer: 'ollama', contextWindow: '', harnessExtra: '',
+    outputStyle: '', credentialProfile: '', localMode: false, localBaseUrl: '', localServer: 'ollama', contextWindow: '', harnessExtra: '',
     instructions: [],
   } satisfies ConfigEdits
   const save = configSaveBody(edits, null, true)

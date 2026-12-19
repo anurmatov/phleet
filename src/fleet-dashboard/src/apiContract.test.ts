@@ -179,7 +179,7 @@ test('every field the dashboard declares on an agent config is one the config ro
     warmupTimeoutSeconds: 0, shortName: '', showStats: true, prefixMessages: false, formattingMode: 0,
     suppressToolMessages: false, effort: '', jsonSchema: '', agentsJson: '', autoMemoryEnabled: true,
     journalEnabled: false, journalCrossChatEnabled: false, chatEnabled: true, hostPort: null,
-    telegramSendOnly: false, provider: 'claude', codexSandboxMode: null, outputStyle: null,
+    telegramSendOnly: false, provider: 'claude', codexSandboxMode: null, outputStyle: null, credentialProfile: null,
     localBaseUrl: null, anthropicBaseUrl: null, contextWindow: null, harnessExtra: null, tools: [],
     projects: [], mcpEndpoints: [], networks: [], envRefs: [], telegramUsers: [], telegramGroups: [],
     canReceiveChatRequests: false, requestReceivedMessage: null, mountDockerSock: false, manageAllSchedules: false,

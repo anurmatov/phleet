@@ -65,6 +65,7 @@ export function configSaveBody(
     requestReceivedMessage: edits.requestReceivedMessage || undefined,
     mountDockerSock: edits.mountDockerSock,
     outputStyle: edits.outputStyle,
+    credentialProfile: edits.credentialProfile,
     tools, projects, mcpEndpoints: edits.mcpEndpoints, networks, envRefs,
     instructions: edits.instructions.map(i => ({ instructionName: i.name, loadOrder: i.loadOrder })),
   }

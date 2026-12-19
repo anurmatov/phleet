@@ -22,8 +22,15 @@ const statusText: Record<Stage, string> = {
 
 const cancel = (id: string) => apiSend(`${route}/${id}`, 'DELETE').catch(() => {})
 
-export default function ProviderRelogin({ provider, label, onChanged, onRetry }: {
-  provider: CloudProvider; label: string; onChanged: () => void; onRetry: () => void
+export default function ProviderRelogin({ provider, profile, label, buttonText = 'Re-login', disabled = false, onChanged, onRetry }: {
+  provider: CloudProvider
+  /** A named credential profile (#817); omitted for the provider's default login. */
+  profile?: string
+  label: string
+  buttonText?: string
+  disabled?: boolean
+  onChanged: () => void
+  onRetry: () => void
 }) {
   const [attempt, setAttempt] = useState<Attempt | null>(null)
   const [starting, setStarting] = useState(false)
@@ -68,7 +75,7 @@ export default function ProviderRelogin({ provider, label, onChanged, onRetry }:
     setStarting(true)
     setError('')
     try {
-      const next = await apiSend<Attempt>(route, 'POST', { provider })
+      const next = await apiSend<Attempt>(route, 'POST', profile ? { provider, profile } : { provider })
       if (mounted.current) setAttempt(next)
       else await cancel(next.id)
     } catch {
@@ -103,13 +110,13 @@ export default function ProviderRelogin({ provider, label, onChanged, onRetry }:
 
   return (
     <>
-      <button type="button" className="wfd-cancel-btn" disabled={starting || !!attempt} onClick={() => void start()}>
-        Re-login
+      <button type="button" className="wfd-cancel-btn" disabled={disabled || starting || !!attempt} onClick={() => void start()}>
+        {buttonText}
       </button>
       {!attempt && error && <p className="cred-test-result failed" role="status">{error}</p>}
       {attempt && (
-        <Modal label={`Re-login to ${label}`} overlayClassName="config-modal-overlay" className="config-modal" onClose={close}>
-          <div className="config-modal-header"><h2>Re-login to {label}</h2></div>
+        <Modal label={`${buttonText} to ${label}`} overlayClassName="config-modal-overlay" className="config-modal" onClose={close}>
+          <div className="config-modal-header"><h2>{buttonText} to {label}</h2></div>
           <div className="config-modal-body">
             <p role="status">{statusText[attempt.stage]}</p>
             {attempt.url && <p><a href={attempt.url} target="_blank" rel="noopener noreferrer">Open provider sign-in</a></p>}

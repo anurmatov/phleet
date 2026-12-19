@@ -57,3 +57,10 @@ test('a provider without a snapshot has none', () => {
   assert.equal(quotaOf([codex], 'codex'), codex)
   assert.equal(quotaOf([codex], 'claude'), null)
 })
+
+test('#817 a named login quota is found only by its profile', () => {
+  const work: ProviderQuota = { ...codex, status: 'limited', profile: 'work' }
+  assert.equal(quotaOf([work, codex], 'codex'), codex)
+  assert.equal(quotaOf([work, codex], 'codex', 'work'), work)
+  assert.equal(quotaOf([work], 'codex'), null)
+})

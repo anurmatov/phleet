@@ -52,12 +52,18 @@ public sealed class BroadcastTokenUpdateActivity
             result.ExpiresAt!.Value, result.Scopes, result.SubscriptionType, result.RateLimitTier,
             result.IdToken, result.AccountId, result.Generation));
 
-    private async Task PublishAsync(TokenUpdatePayload payload)
+    /// <summary>
+    /// Publishes one token update. The default credential goes to every agent on the
+    /// <c>fleet.relay</c> fanout, as before; a named profile's (#817) goes only to
+    /// <see cref="RelayBroker.ProfileTokenExchange"/> under its routing key, never to the fanout.
+    /// </summary>
+    internal async Task PublishAsync(TokenUpdatePayload payload)
     {
         var provider = payload.Provider;
-        _logger.LogInformation(
-            "Broadcasting {Provider} token update to all agents via fleet.relay fanout",
-            provider);
+        var (exchange, exchangeType, routingKey) = payload.Profile is { } profile
+            ? (RelayBroker.ProfileTokenExchange, ExchangeType.Direct, RelayBroker.ProfileTokenRoutingKey(provider, profile))
+            : (RelayFanoutExchange, ExchangeType.Fanout, "");
+        _logger.LogInformation("Broadcasting {Provider} token update via {Exchange}", provider, exchange);
 
         await using var connection = await _connectionFactory.CreateConnectionAsync(
             ActivityExecutionContext.Current.CancellationToken);
@@ -70,7 +76,7 @@ public sealed class BroadcastTokenUpdateActivity
 
         // Declare exchange (idempotent — already exists in prod)
         await channel.ExchangeDeclareAsync(
-            RelayFanoutExchange, ExchangeType.Fanout,
+            exchange, exchangeType,
             durable: true, autoDelete: false,
             cancellationToken: ct);
 
@@ -88,11 +94,10 @@ public sealed class BroadcastTokenUpdateActivity
             Type: RelayMessageType.TokenUpdate);
 
         await channel.BasicPublishAsync(
-            RelayFanoutExchange, routingKey: "", mandatory: false,
+            exchange, routingKey: routingKey, mandatory: false,
             basicProperties: props, body: RelayWire.Serialize(agentMessage, RelayShape.Envelope),
             cancellationToken: ct);
 
-        _logger.LogInformation(
-            "Published {Provider} token update to all agents via {Exchange}", provider, RelayFanoutExchange);
+        _logger.LogInformation("Published {Provider} token update via {Exchange}", provider, exchange);
     }
 }

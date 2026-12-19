@@ -13,7 +13,12 @@ public sealed record AuthTokenRefreshWorkflowInput(
     /// When true, skip the expiry threshold check and refresh immediately.
     /// Use after placing fresh credentials to rotate the refresh token and claim it for fleet.
     /// </summary>
-    bool ForceRefresh = false);
+    bool ForceRefresh = false,
+    /// <summary>
+    /// The credentials to refresh per provider (#817): <c>"default"</c> or a named profile. Null
+    /// refreshes the default and every valid profile found under the bridge's profiles mount.
+    /// </summary>
+    string[]? Profiles = null);
 
 /// <summary>
 /// Token data returned by RefreshAuthTokenActivity.

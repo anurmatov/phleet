@@ -32,6 +32,21 @@ public class AuthTokenRefreshWorkflow
         RetryPolicy = new() { MaximumAttempts = 3 },
     };
 
+    internal const string CredentialProfilesPatch = "credential-profiles-817";
+
+    private static readonly ActivityOptions RefreshAndBroadcastOptions = new()
+    {
+        // The refresh, then up to three broadcast retries with their backoff.
+        StartToCloseTimeout = TimeSpan.FromMinutes(4),
+        RetryPolicy = new() { MaximumAttempts = 3 },
+    };
+
+    private static readonly ActivityOptions ListOptions = new()
+    {
+        StartToCloseTimeout = TimeSpan.FromSeconds(30),
+        RetryPolicy = new() { MaximumAttempts = 3 },
+    };
+
     [WorkflowRun]
     public async Task<string> RunAsync(AuthTokenRefreshWorkflowInput? input = null)
     {
@@ -47,6 +62,15 @@ public class AuthTokenRefreshWorkflow
 
         var results = new List<string>();
 
+        // #817: one activity refreshes and publishes, so no token enters history, and named profiles
+        // are refreshed beside the default. Runs recorded before this replay the legacy path below.
+        if (Workflow.Patched(CredentialProfilesPatch))
+        {
+            foreach (var provider in providers)
+                results.AddRange(await RefreshCredentialsAsync(provider, input?.Profiles, forceRefresh));
+            return string.Join(", ", results);
+        }
+
         foreach (var provider in providers)
         {
             var result = await RefreshProviderAsync(provider, forceRefresh);
@@ -54,6 +78,56 @@ public class AuthTokenRefreshWorkflow
         }
 
         return string.Join(", ", results);
+    }
+
+    private async Task<List<string>> RefreshCredentialsAsync(string provider, string[]? profiles, bool forceRefresh)
+    {
+        var results = new List<string>();
+        List<string?> targets;
+        if (profiles is { Length: > 0 })
+        {
+            targets = [];
+            foreach (var name in profiles)
+            {
+                if (name == CredentialProfiles.Default) targets.Add(null);
+                else if (CredentialProfiles.IsValid(name)) targets.Add(name);
+                else Workflow.Logger.LogWarning("{Provider}: ignoring an invalid credential profile name", provider);
+            }
+        }
+        else
+        {
+            string[] named;
+            try
+            {
+                named = await Workflow.ExecuteActivityAsync(
+                    (RefreshAuthTokenActivity a) => a.ListCredentialProfilesAsync(provider), ListOptions);
+            }
+            catch (Exception)
+            {
+                Workflow.Logger.LogError("{Provider}: listing credential profiles failed", provider);
+                named = [];
+            }
+            targets = [null, .. named];
+        }
+
+        foreach (var profile in targets)
+        {
+            string outcome;
+            try
+            {
+                outcome = await Workflow.ExecuteActivityAsync(
+                    (RefreshAndBroadcastTokenActivity a) => a.RefreshAndBroadcastAsync(provider, profile, forceRefresh),
+                    RefreshAndBroadcastOptions);
+            }
+            catch (Exception ex)
+            {
+                var category = TokenRefreshFailure.Categorize(Cause(ex));
+                Workflow.Logger.LogError("{Provider} token check/refresh failed: {Category}", provider, category);
+                outcome = $"failed: {category}";
+            }
+            results.Add(profile is null ? $"{provider}:{outcome}" : $"{provider}/{profile}:{outcome}");
+        }
+        return results;
     }
 
     private async Task<string> RefreshProviderAsync(string provider, bool forceRefresh)

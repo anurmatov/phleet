@@ -14,6 +14,7 @@ Delete /api/repositories/{name}
 Delete /api/schedules/{ns}/{**id}
 Delete /api/secret-bindings/{key}
 Delete /api/setup/providers/relogin/{id}
+Delete /api/setup/providers/{provider}/profiles/{profile}
 Delete /api/setup/telegram/pairing/{id}
 Delete /api/widgets/{id}
 Get /api/agent-templates

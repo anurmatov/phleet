@@ -39,6 +39,7 @@ public sealed class GetAgentConfigTool(IServiceScopeFactory scopeFactory)
         sb.AppendLine($"- Role: {agent.Role}");
         // #386: the stored value verbatim, so a row PV1 would refuse is visible before a deploy.
         sb.AppendLine($"- Provider: {(agent.Provider == "" ? "(empty: claude)" : agent.Provider)}");
+        sb.AppendLine($"- Credential profile: {agent.CredentialProfile ?? "(default)"}");
         sb.AppendLine($"- Model: {agent.Model}");
         sb.AppendLine($"- Memory limit: {agent.MemoryLimitMb}MB");
         sb.AppendLine($"- Container: {agent.ContainerName}");

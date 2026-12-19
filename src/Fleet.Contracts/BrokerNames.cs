@@ -19,6 +19,17 @@ public static class RelayBroker
     /// </summary>
     public const string TokenBroadcastExchange = "fleet.relay";
 
+    /// <summary>
+    /// The durable direct exchange for named credential profile tokens (#817), routed by
+    /// <see cref="ProfileTokenRoutingKey"/>. Only an agent configured with that profile binds it, and
+    /// only from an exclusive auto-delete queue on its own connection: a profile switch or rollback
+    /// leaves no binding and no queued token behind.
+    /// </summary>
+    public const string ProfileTokenExchange = "fleet.relay.profiles";
+
+    /// <summary>The routing key of a profile's tokens on <see cref="ProfileTokenExchange"/>.</summary>
+    public static string ProfileTokenRoutingKey(string provider, string profile) => $"{provider}.{profile}";
+
     /// <summary>The temporal bridge's routing key on <see cref="Exchange"/>, and its queue.</summary>
     public const string TemporalBridgeKey = "temporal-bridge";
     public const string TemporalBridgeQueue = "fleet.agent.temporal-bridge";

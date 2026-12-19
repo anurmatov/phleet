@@ -12,6 +12,8 @@ export interface ProviderRefreshOutcome {
   error: string | null
   at: string | null
   workflowId: string
+  /** The named credential profile (#817); absent or null for the provider's default login. */
+  profile?: string | null
 }
 
 export interface ProviderHealth {
@@ -32,7 +34,7 @@ export interface ProviderHealth {
 export function providerHealth(status: SetupStatus | null, outcomes: readonly ProviderRefreshOutcome[]): ProviderHealth[] {
   return CLOUD_PROVIDERS.map(p => {
     const auth = providerAuthOf(status, p.id)
-    const last = outcomes.find(o => o.provider === p.id)
+    const last = outcomes.find(o => o.provider === p.id && !o.profile)
     const failed = last?.failed === true
     return {
       id: p.id,
@@ -45,6 +47,33 @@ export function providerHealth(status: SetupStatus | null, outcomes: readonly Pr
       refreshFailedAt: failed ? last.at : null,
       lastVerifiedAt: !failed && last?.at ? last.at : null,
       needsAttention: auth.connected && (auth.expired || failed),
+    }
+  })
+}
+
+/** A named credential profile's health (#817): its own login and its own latest refresh. */
+export interface ProfileHealth {
+  provider: CloudProvider
+  profile: string
+  label: string
+  connected: boolean
+  expired: boolean
+  expiresAt: string | null
+  refreshError: string | null
+}
+
+export function profileHealth(status: SetupStatus | null, outcomes: readonly ProviderRefreshOutcome[]): ProfileHealth[] {
+  return (status?.providers?.profiles ?? []).map(p => {
+    const last = outcomes.find(o => o.provider === p.provider && o.profile === p.profile)
+    const label = CLOUD_PROVIDERS.find(c => c.id === p.provider)?.label ?? p.provider
+    return {
+      provider: p.provider,
+      profile: p.profile,
+      label: `${label} · ${p.profile}`,
+      connected: p.connected,
+      expired: p.expired,
+      expiresAt: p.expiresAt,
+      refreshError: last?.failed === true ? refreshReason(last.error) : null,
     }
   })
 }

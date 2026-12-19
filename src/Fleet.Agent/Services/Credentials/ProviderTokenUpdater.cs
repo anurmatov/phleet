@@ -29,6 +29,14 @@ internal sealed class ProviderTokenUpdater(AgentOptions agentConfig, IAgentExecu
     /// <summary>Where a gemini (Antigravity CLI) token broadcast writes. Settable so tests do not touch the real home.</summary>
     internal string GeminiTokenPath { get; set; } = "/root/.gemini/antigravity-cli/antigravity-oauth-token";
 
+    /// <summary>
+    /// The persisted generation marker of one credential (#817). Default keeps its existing name;
+    /// each named profile counts its own generations, so a switch either way never compares a
+    /// profile's generation with the default's.
+    /// </summary>
+    internal static string GenerationMarkerPath(string credentialPath, string? profile) =>
+        profile is null ? credentialPath + ".generation" : $"{credentialPath}.{profile}.generation";
+
     internal async Task ApplyAsync(string tokenJson)
     {
         var shared = JsonNode.Parse(tokenJson);
@@ -65,6 +73,21 @@ internal sealed class ProviderTokenUpdater(AgentOptions agentConfig, IAgentExecu
             return;
         }
 
+        // #817: a token is for exactly one credential, the default (no profile) or one named profile.
+        // A payload for any other is dropped, whichever queue delivered it: a default token still
+        // queued from before a switch to a profile, or the other way round.
+        var profile = shared?["profile"] is JsonValue profileValue && profileValue.TryGetValue<string>(out var named) ? named : null;
+        if (shared?["profile"] is not null && profile is null)
+        {
+            _logger.LogWarning("Invalid token update profile");
+            return;
+        }
+        if (!string.Equals(profile, _agentConfig.CredentialProfile, StringComparison.Ordinal))
+        {
+            _logger.LogInformation("Token update for another credential profile ignored");
+            return;
+        }
+
         long? generation = null;
         if (shared?["generation"] is { } generationNode)
         {
@@ -88,7 +111,7 @@ internal sealed class ProviderTokenUpdater(AgentOptions agentConfig, IAgentExecu
         await _updateGate.WaitAsync();
         try
         {
-            if (!await AcceptGenerationAsync(path + ".generation", generation)) return;
+            if (!await AcceptGenerationAsync(GenerationMarkerPath(path, _agentConfig.CredentialProfile), generation)) return;
 
             if (agentProvider == "codex")
                 await ApplyCodexTokenUpdateAsync(shared!, newAccessToken, newRefreshToken, newExpiresAt.Value);

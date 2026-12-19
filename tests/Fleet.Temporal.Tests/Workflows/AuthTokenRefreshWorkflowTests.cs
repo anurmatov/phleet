@@ -20,35 +20,23 @@ public sealed class AuthTokenRefreshWorkflowTests
 
     public sealed class StubTokenActivities
     {
-        public long? Generation { get; init; }
-        public ConcurrentQueue<AgentTokenResult> Versioned { get; } = new();
         public string? FailProvider { get; init; }
         public string? FailBroadcastProvider { get; init; }
-        public ConcurrentQueue<(string Provider, bool Force)> Checks { get; } = new();
-        public ConcurrentQueue<(string Provider, string AccessToken, string RefreshToken)> Broadcasts { get; } = new();
+        public string[] Profiles { get; init; } = [];
+        public ConcurrentQueue<(string Provider, string? Profile, bool Force)> Checks { get; } = new();
 
-        [Activity("CheckAndRefresh")]
-        public Task<AgentTokenResult> CheckAndRefreshAsync(string provider, bool forceRefresh)
+        [Activity("ListCredentialProfiles")]
+        public string[] ListCredentialProfiles(string provider) => Profiles;
+
+        /// <summary>The #817 activity: refreshes and publishes inside, returns only an outcome line.</summary>
+        [Activity("RefreshAndBroadcast")]
+        public string RefreshAndBroadcast(string provider, string? profile, bool forceRefresh)
         {
-            Checks.Enqueue((provider, forceRefresh));
+            Checks.Enqueue((provider, profile, forceRefresh));
             if (provider == FailProvider)
                 throw new ApplicationFailureException($"refresh rejected (400): {{\"error\":\"invalid_grant\",\"token\":\"{Secret}\"}}", nonRetryable: true);
-            return Task.FromResult(forceRefresh
-                ? new AgentTokenResult(true, provider, $"access-{provider}", $"refresh-{provider}", 1_900_000_000_000, Generation: Generation)
-                : new AgentTokenResult(false, provider));
-        }
-
-        [Activity("BroadcastVersioned")]
-        public void BroadcastVersioned(AgentTokenResult result) => Versioned.Enqueue(result);
-
-        [Activity("Broadcast")]
-        public Task BroadcastAsync(string provider, string accessToken, string refreshToken, long expiresAt,
-            string[]? scopes, string? subscriptionType, string? rateLimitTier, string? idToken, string? accountId)
-        {
-            if (provider == FailBroadcastProvider)
-                throw new ApplicationFailureException($"broker refused amqp://user:{Secret}@broker", nonRetryable: true);
-            Broadcasts.Enqueue((provider, accessToken, refreshToken));
-            return Task.CompletedTask;
+            if (!forceRefresh) return "no-op: token still valid";
+            return provider == FailBroadcastProvider ? "refreshed but broadcast failed: broadcast_failed" : "refreshed and broadcast";
         }
     }
 
@@ -68,40 +56,43 @@ public sealed class AuthTokenRefreshWorkflowTests
     public async Task ForceRefresh_RefreshesAndBroadcastsEveryProvider()
     {
         var activities = new StubTokenActivities();
-
         var result = await RunAsync(activities, new AuthTokenRefreshWorkflowInput(["claude", "codex", "gemini"], ForceRefresh: true));
 
         Assert.Equal("claude:refreshed and broadcast, codex:refreshed and broadcast, gemini:refreshed and broadcast", result);
-        Assert.Equal([("claude", true), ("codex", true), ("gemini", true)], activities.Checks);
-        Assert.Equal(
-            [("claude", "access-claude", "refresh-claude"), ("codex", "access-codex", "refresh-codex"), ("gemini", "access-gemini", "refresh-gemini")],
-            activities.Broadcasts);
+        Assert.Equal([("claude", (string?)null, true), ("codex", null, true), ("gemini", null, true)], activities.Checks);
     }
 
     [Fact]
     public async Task AFailedProvider_IsReportedByCategory_AndTheOthersStillGoOut()
     {
         var activities = new StubTokenActivities { FailProvider = "codex", FailBroadcastProvider = "gemini" };
-
         var result = await RunAsync(activities, new AuthTokenRefreshWorkflowInput(["claude", "codex", "gemini"], ForceRefresh: true));
 
         // Only categories reach the result: the upstream text may carry credentials.
         Assert.Equal(
             "claude:refreshed and broadcast, codex:failed: invalid_grant, gemini:refreshed but broadcast failed: broadcast_failed", result);
         Assert.DoesNotContain(Secret, result);
-        Assert.Equal(["claude"], activities.Broadcasts.Select(b => b.Provider));
     }
 
     [Fact]
-    public async Task VersionedBroadcastCarriesTheGenerationReturnedByRefresh()
+    public async Task A_scheduled_run_refreshes_the_default_then_every_listed_profile()
     {
-        var activities = new StubTokenActivities { Generation = 47 };
+        var activities = new StubTokenActivities { Profiles = ["team-a", "work"] };
         var result = await RunAsync(activities, new AuthTokenRefreshWorkflowInput(["codex"], ForceRefresh: true));
-        Assert.Equal("codex:refreshed and broadcast", result);
-        Assert.Empty(activities.Broadcasts);
-        var message = Assert.Single(activities.Versioned);
-        Assert.Equal(47L, message.Generation);
-        Assert.Equal("codex", message.Provider);
+
+        Assert.Equal("codex:refreshed and broadcast, codex/team-a:refreshed and broadcast, codex/work:refreshed and broadcast", result);
+        Assert.Equal([("codex", (string?)null, true), ("codex", "team-a", true), ("codex", "work", true)], activities.Checks);
     }
 
+    [Theory]
+    [InlineData("work", "codex/work:refreshed and broadcast")]
+    [InlineData("default", "codex:refreshed and broadcast")]
+    public async Task A_relogin_refreshes_only_the_credential_it_saved(string profile, string expected)
+    {
+        var activities = new StubTokenActivities { Profiles = ["team-a", "work"] };
+        var result = await RunAsync(activities, new AuthTokenRefreshWorkflowInput(["codex"], ForceRefresh: true, Profiles: [profile]));
+
+        Assert.Equal(expected, result);
+        Assert.Single(activities.Checks);
+    }
 }

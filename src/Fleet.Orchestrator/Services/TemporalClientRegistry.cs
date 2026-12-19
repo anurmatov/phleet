@@ -199,7 +199,7 @@ public sealed class TemporalClientRegistry(
     // A closed run's result never changes, so each is read from Temporal once. Bounded: cleared
     // when it grows past what a week of 30-minute refresh runs for three providers holds.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _refreshResults = new();
-    internal async Task PublishReloginAsync(string provider, string workflowId, CancellationToken ct)
+    internal async Task PublishReloginAsync(string provider, string? profile, string workflowId, CancellationToken ct)
     {
         const string workflow = "AuthTokenRefreshWorkflow";
         const string ns = "fleet";
@@ -211,14 +211,27 @@ public sealed class TemporalClientRegistry(
         }
         catch (Temporalio.Exceptions.ScheduleAlreadyRunningException) { }
 
-        var input = System.Text.Json.JsonSerializer.Serialize(new { Providers = new[] { provider }, ForceRefresh = true });
+        // #817: only the credential just saved, the default or one named profile.
+        var input = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Providers = new[] { provider },
+            ForceRefresh = true,
+            Profiles = new[] { profile ?? Fleet.Shared.CredentialProfiles.Default },
+        });
         await StartWorkflowAsync(workflow, workflowId, ns, ns, input, ct);
         var client = await GetClientAsync(ns, ct) ?? throw new InvalidOperationException();
         var result = await client.GetWorkflowHandle(workflowId).GetResultAsync<string>(
             followRuns: false, rpcOptions: new RpcOptions { CancellationToken = ct });
-        if (!string.Equals(result, $"{provider}:refreshed and broadcast", StringComparison.Ordinal))
+        if (!ReloginPublished(result, provider, profile))
             throw new InvalidOperationException("Provider update was not broadcast.");
     }
+
+    /// <summary>
+    /// Whether a re-login's refresh run published the credential it saved: the default's entry reads
+    /// <c>codex:…</c>, a named profile's <c>codex/work:…</c> (#817).
+    /// </summary>
+    internal static bool ReloginPublished(string? result, string provider, string? profile) =>
+        string.Equals(result, $"{(profile is null ? provider : $"{provider}/{profile}")}:refreshed and broadcast", StringComparison.Ordinal);
 
     private static readonly string[] RefreshProviders = ["claude", "codex", "gemini"];
 
@@ -259,13 +272,16 @@ public sealed class TemporalClientRegistry(
                 }
                 _refreshResults[run.RunId] = result;
             }
-            foreach (var (provider, outcome) in ProviderRefreshOutcomes.Parse(result))
+            foreach (var (provider, profile, outcome) in ProviderRefreshOutcomes.ParseCredentials(result))
             {
-                if (!latest.ContainsKey(provider) && ProviderRefreshOutcomes.From(provider, outcome, run.CloseTime, run.Id) is { } decided)
-                    latest[provider] = decided;
+                // #817: each credential decides alone; the default keeps its bare provider key.
+                var key = profile is null ? provider : $"{provider}/{profile}";
+                if (!latest.ContainsKey(key) && ProviderRefreshOutcomes.From(provider, outcome, run.CloseTime, run.Id, profile) is { } decided)
+                    latest[key] = decided;
             }
         }
-        return latest.Values.OrderBy(o => o.Provider, StringComparer.Ordinal).ToList();
+        return latest.Values.OrderBy(o => o.Provider, StringComparer.Ordinal)
+            .ThenBy(o => o.Profile ?? "", StringComparer.Ordinal).ToList();
     }
 
     /// <summary>

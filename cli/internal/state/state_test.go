@@ -152,6 +152,12 @@ func TestMaterializeWritesComposeSeedAndDeployScripts(t *testing.T) {
 			t.Fatalf("expected a private secret-proxy/%s directory", sub)
 		}
 	}
+	if info, err := os.Stat(filepath.Join(dir, "provider-profiles")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatal("expected a private provider-profiles directory")
+	}
+	if !strings.Contains(compose, "/provider-profiles:/root/.provider-profiles") {
+		t.Fatal("expected the bridge to mount the named provider logins")
+	}
 	if !strings.Contains(compose, "ghcr.io/anurmatov/phleet-orchestrator:v0.1.0") {
 		t.Fatal("expected tagged orchestrator image in rendered compose")
 	}

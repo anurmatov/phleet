@@ -235,6 +235,8 @@ export interface AgentConfig {
   provider: string
   codexSandboxMode: string | null
   outputStyle: string | null
+  /** #817: the named credential profile the agent runs on, or null for the provider's default login. */
+  credentialProfile?: string | null
   /** Origin of the local inference server for Claude or Codex, or null for cloud. */
   localBaseUrl?: string | null
   /** Older name of `localBaseUrl`; an older orchestrator returns only this. Read, never sent. */
@@ -303,6 +305,8 @@ export interface ConfigEdits {
   allowWorkflowWrite?: boolean
   /** Name of an output_styles row, or '' for none — the sentinel the API clears on. */
   outputStyle: string
+  /** #817: a named credential profile, or '' for the default login — the sentinel the API clears on. */
+  credentialProfile: string
   /** True while editing local-server mode, even before a URL is entered. */
   localMode: boolean
   /** Local server origin, or '' — the sentinel the API clears on. */

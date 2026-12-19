@@ -21,12 +21,12 @@ namespace Fleet.Temporal.Activities;
 public sealed class RefreshAuthTokenActivity
 {
     // --- Claude constants ---
-    internal string ClaudeCredentialsPath { get; init; } = "/root/.claude/.credentials.json";
+    internal string ClaudeCredentialsPath { get; set; } = "/root/.claude/.credentials.json";
     private const string ClaudeTokenEndpoint = "https://platform.claude.com/v1/oauth/token";
     private static readonly TimeSpan ClaudeRefreshThreshold = TimeSpan.FromMinutes(45);
 
     // --- Codex constants ---
-    internal string CodexCredentialsPath { get; init; } = "/root/.codex/auth.json";
+    internal string CodexCredentialsPath { get; set; } = "/root/.codex/auth.json";
     private const string CodexTokenEndpoint = "https://auth.openai.com/oauth/token";
     private static readonly TimeSpan CodexRefreshThreshold = TimeSpan.FromDays(1);
 
@@ -42,6 +42,12 @@ public sealed class RefreshAuthTokenActivity
 
     /// <summary>Fallback mount path used by older compose files. Settable for tests.</summary>
     internal string GeminiFallbackCredentialsPath { get; set; } = LegacyGeminiCredentialsPath;
+
+    /// <summary>Where the bridge mounts the named credential profiles (#817). Settable for tests.</summary>
+    internal string ProfilesDirectory { get; set; } = CredentialProfiles.BridgeDirectory;
+
+    /// <summary>Where credential generations are ordered (shared with the orchestrator). Settable for tests.</summary>
+    internal string StateDirectory { get; set; } = ProviderCredentialOrder.BridgeStateDirectory;
 
     /// <summary>Runs <c>agy usage --json</c> against an isolated working HOME to trigger native OAuth refresh.</summary>
     internal Func<string, CancellationToken, Task<(int ExitCode, string Stdout, string Stderr)>> AgyRefreshRunner { get; set; } = RunAgyUsageAsync;
@@ -60,20 +66,53 @@ public sealed class RefreshAuthTokenActivity
         _logger = logger;
     }
 
+    /// <summary>
+    /// The pre-#817 activity: refreshes the default credential and returns the token to the workflow.
+    /// Kept, unchanged in name and signature, so histories that recorded it replay. New runs use
+    /// <see cref="RefreshAndBroadcastTokenActivity"/>, which keeps token bytes out of history.
+    /// </summary>
     [Activity]
-    public async Task<AgentTokenResult> CheckAndRefreshAsync(string provider = "claude", bool forceRefresh = false)
+    public Task<AgentTokenResult> CheckAndRefreshAsync(string provider = "claude", bool forceRefresh = false) =>
+        RefreshForAsync(provider, null, forceRefresh, ActivityExecutionContext.Current.CancellationToken);
+
+    /// <summary>
+    /// The valid named profiles of <paramref name="provider"/>, by name: regular <c>&lt;slug&gt;.json</c>
+    /// files under <see cref="ProfilesDirectory"/>. Symlinks, backups and temporary files are skipped.
+    /// </summary>
+    [Activity]
+    public Task<string[]> ListCredentialProfilesAsync(string provider)
     {
-        var ct = ActivityExecutionContext.Current.CancellationToken;
+        var dir = Path.Combine(ProfilesDirectory, NormalizeProvider(provider));
+        if (!Directory.Exists(dir) || new DirectoryInfo(dir).LinkTarget is not null)
+            return Task.FromResult(Array.Empty<string>());
+        var profiles = new DirectoryInfo(dir).EnumerateFiles("*.json")
+            .Where(f => f.LinkTarget is null)
+            .Select(f => Path.GetFileNameWithoutExtension(f.Name))
+            .Where(CredentialProfiles.IsValid)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        return Task.FromResult(profiles);
+    }
+
+    /// <summary>
+    /// Checks and, when due, refreshes one credential: the default (<paramref name="profile"/> null)
+    /// or a named profile. Generations are ordered per credential. Throws a categorized
+    /// <see cref="ApplicationFailureException"/>, never an upstream body.
+    /// </summary>
+    internal async Task<AgentTokenResult> RefreshForAsync(string provider, string? profile, bool forceRefresh, CancellationToken ct)
+    {
         try
         {
-            return await ProviderCredentialOrder.RunAsync(ProviderCredentialOrder.BridgeStateDirectory,
-                NormalizeProvider(provider), async next =>
+            var normalized = NormalizeProvider(provider);
+            var target = profile is null ? this : ForProfile(normalized, profile);
+            return await ProviderCredentialOrder.RunAsync(StateDirectory,
+                normalized, async next =>
                 {
                     // A crash may leave a gap but can never reuse a generation.
                     var generation = next();
-                    var result = await CheckAndRefreshAsync(provider, forceRefresh, ct);
+                    var result = await target.CheckAndRefreshAsync(provider, forceRefresh, ct);
                     return result.Refreshed ? result with { Generation = generation } : result;
-                }, ct);
+                }, ct, profile);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -81,6 +120,30 @@ public sealed class RefreshAuthTokenActivity
             throw new ApplicationFailureException(TokenRefreshFailure.Categorize(ex.Message),
                 nonRetryable: ex is ApplicationFailureException { NonRetryable: true });
         }
+    }
+
+    /// <summary>
+    /// A copy of this activity that reads and writes a named profile's file instead of the default
+    /// credential, refusing a missing file or a symlink. The default paths are never touched.
+    /// </summary>
+    private RefreshAuthTokenActivity ForProfile(string provider, string profile)
+    {
+        var path = CredentialProfiles.PathUnder(ProfilesDirectory, provider, profile);
+        if (!File.Exists(path))
+            throw new InvalidOperationException($"Credential profile file not found for {provider}/{profile}");
+        if (new FileInfo(path).LinkTarget is not null || new DirectoryInfo(Path.GetDirectoryName(path)!).LinkTarget is not null)
+            throw new InvalidOperationException($"Credential profile {provider}/{profile} is a symlink");
+        return new RefreshAuthTokenActivity(_httpClientFactory, Options.Create(_opts), _logger)
+        {
+            ClaudeCredentialsPath = path,
+            CodexCredentialsPath = path,
+            GeminiCredentialsPath = path,
+            GeminiFallbackCredentialsPath = path,
+            AgyRefreshRunner = AgyRefreshRunner,
+            ProfilesDirectory = ProfilesDirectory,
+            StateDirectory = StateDirectory,
+            ReplaceFiles = true,
+        };
     }
 
     private static string NormalizeProvider(string provider) => provider.ToLowerInvariant() switch
@@ -100,9 +163,44 @@ public sealed class RefreshAuthTokenActivity
         };
     }
 
-    private static async Task WritePrivateCredentialAsync(string path, string content, CancellationToken ct)
+    /// <summary>
+    /// #817: a named profile lives in a mounted directory, not a single-file bind mount, so its file
+    /// and backup are replaced atomically at 0600 and never written through a symlink.
+    /// </summary>
+    internal bool ReplaceFiles { get; init; }
+
+    private async Task WritePrivateCredentialAsync(string path, string content, CancellationToken ct)
     {
         const UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        if (ReplaceFiles)
+        {
+            if (new FileInfo(path).LinkTarget is not null)
+                throw new InvalidOperationException("Refusing to write a credential through a symlink.");
+            var tmp = Path.Combine(Path.GetDirectoryName(path)!, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+            var create = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.Asynchronous,
+            };
+            if (!OperatingSystem.IsWindows()) create.UnixCreateMode = mode;
+            try
+            {
+                await using (var replacement = new FileStream(tmp, create))
+                {
+                    await replacement.WriteAsync(Encoding.UTF8.GetBytes(content), ct);
+                    replacement.Flush(flushToDisk: true);
+                }
+                File.Move(tmp, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tmp)) File.Delete(tmp);
+            }
+            return;
+        }
+
         var options = new FileStreamOptions
         {
             Mode = FileMode.OpenOrCreate,

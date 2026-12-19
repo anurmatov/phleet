@@ -67,7 +67,7 @@ public sealed class AgentRegistry
 
     public void UpdateAgent(AgentHeartbeat heartbeat)
     {
-        Quotas.Record(heartbeat.Quota);
+        Quotas.Record(heartbeat.Quota, heartbeat.CredentialProfile);
         var isNew = !_agents.ContainsKey(heartbeat.AgentName);
 
         var state = _agents.AddOrUpdate(
@@ -86,6 +86,8 @@ public sealed class AgentRegistry
                     Model            = heartbeat.Model,
                     ContainerName    = heartbeat.ContainerName,
                     Capabilities     = heartbeat.Capabilities,
+                    CredentialProfile = heartbeat.CredentialProfile,
+                    CredentialProvider = heartbeat.CredentialProvider,
                     LastSeen         = heartbeat.Timestamp,
                     RegisteredAt     = heartbeat.Timestamp,
                     QueuedCount      = heartbeat.QueuedCount,
@@ -145,6 +147,9 @@ public sealed class AgentRegistry
                 if (heartbeat.ContainerName is not null) existing.ContainerName = heartbeat.ContainerName;
                 // A rollback to an old heartbeat must withdraw its former capabilities.
                 existing.Capabilities = heartbeat.Capabilities;
+                // #817: every report states it, so an agent back on the default login reads null.
+                existing.CredentialProfile = heartbeat.CredentialProfile;
+                existing.CredentialProvider = heartbeat.CredentialProvider;
                 return existing;
             });
 

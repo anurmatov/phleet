@@ -4,8 +4,25 @@ using System.Text.Json;
 
 namespace Fleet.Orchestrator.Services;
 
-public sealed partial class DockerService
+public sealed partial class DockerService : IAgentImageInspector
 {
+    /// <summary>The image's labels (#817), or null when the engine does not have it.</summary>
+    public async Task<IReadOnlyDictionary<string, string>?> GetImageLabelsAsync(string image, CancellationToken ct)
+    {
+        using var inspect = await _http.GetAsync($"/{DockerApiVer}/images/{Uri.EscapeDataString(image)}/json", ct);
+        if (inspect.StatusCode == HttpStatusCode.NotFound) return null;
+        inspect.EnsureSuccessStatusCode();
+        using var doc = await JsonDocument.ParseAsync(await inspect.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (doc.RootElement.TryGetProperty("Config", out var cfg) && cfg.ValueKind == JsonValueKind.Object
+            && cfg.TryGetProperty("Labels", out var found) && found.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var label in found.EnumerateObject())
+                if (label.Value.ValueKind == JsonValueKind.String) labels[label.Name] = label.Value.GetString()!;
+        }
+        return labels;
+    }
+
     internal async Task CreateProviderLoginAsync(string name, string image, string home, string[] argv, CancellationToken ct)
     {
         using var inspect = await _http.GetAsync($"/{DockerApiVer}/images/{Uri.EscapeDataString(image)}/json", ct);

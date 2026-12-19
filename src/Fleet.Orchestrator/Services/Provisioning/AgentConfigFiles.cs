@@ -251,10 +251,14 @@ internal static class AgentConfigFiles
             && !HasTelegramBot(agent)
             && agent.HarnessExtra is null
             && chat is null
-            && !mappedMcpHeaders)
+            && !mappedMcpHeaders
+            && agent.CredentialProfile is null)
             return json;
 
         var node = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+        // #817: only a profiled agent's settings name its credential profile.
+        if (agent.CredentialProfile is { } credentialProfile)
+            node["Agent"]!.AsObject()["CredentialProfile"] = credentialProfile;
         if (HasTelegramBot(agent))
         {
             node["Agent"]!.AsObject()["ReplyLookup"] = ReplyLookupState(agent, journal);

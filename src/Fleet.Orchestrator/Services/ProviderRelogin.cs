@@ -18,17 +18,19 @@ internal sealed partial class ProviderRelogin(
     private bool _ready;
 
     internal TimeSpan AttemptTimeout { get; init; } = TimeSpan.FromMinutes(10);
-    internal Func<string, string, CancellationToken, Task> PublishAsync { get; init; } = temporal.PublishReloginAsync;
+    internal Func<string, string?, string, CancellationToken, Task> PublishAsync { get; init; } = temporal.PublishReloginAsync;
 
     private string BaseDir => _options.RequireBaseDir();
     private string Scratch => Path.Combine(BaseDir, ".provider-relogin");
     private string ContainerName => "phleet-provider-relogin-" +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(BaseDir)))[..24].ToLowerInvariant();
 
-    private sealed class Attempt(string session, string provider, TimeSpan timeout)
+    private sealed class Attempt(string session, string provider, string? profile, TimeSpan timeout)
     {
         public string Session { get; } = session;
         public string Provider { get; } = provider;
+        /// <summary>The named credential profile being logged in (#817), or null for the default.</summary>
+        public string? Profile { get; } = profile;
         public ProviderReloginStatus Status { get; set; } = new(Guid.NewGuid().ToString("N"), "starting");
         public CancellationTokenSource Deadline { get; } = new(timeout);
         public TaskCompletionSource<string>? Code { get; set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -62,13 +64,14 @@ internal sealed partial class ProviderRelogin(
         if (worker is not null) await worker.WaitAsync(ct);
     }
 
-    internal ProviderReloginStatus? Start(string session, string provider)
+    internal ProviderReloginStatus? Start(string session, string provider, string? profile = null)
     {
+        if (profile is not null && !CredentialProfiles.IsValid(profile)) return null;
         lock (_gate)
         {
             if (!_ready || !config.GetValue<bool>("ProviderRelogin:Enabled") || _attempt?.Worker is { IsCompleted: false }) return null;
             _attempt?.Deadline.Dispose();
-            var attempt = new Attempt(session, provider, AttemptTimeout);
+            var attempt = new Attempt(session, provider, profile, AttemptTimeout);
             _attempt = attempt;
             attempt.Worker = Task.Run(() => RunAsync(attempt));
             return attempt.Status;
@@ -168,14 +171,17 @@ internal sealed partial class ProviderRelogin(
                         ct.ThrowIfCancellationRequested();
                         a.Committing = true;
                     }
-                    SaveCredential(Path.Combine(BaseDir, destination), bytes, next);
+                    if (a.Profile is null)
+                        SaveCredential(Path.Combine(BaseDir, destination), bytes, next);
+                    else
+                        SaveProfileCredential(BaseDir, a.Provider, a.Profile, bytes, next);
                     return Task.FromResult(true);
-                }, ct);
+                }, ct, a.Profile);
             }
             finally { Array.Clear(bytes); }
             saved = true;
             Set(a, "saved");
-            await PublishAsync(a.Provider, $"provider-relogin-{a.Status.Id}", ct);
+            await PublishAsync(a.Provider, a.Profile, $"provider-relogin-{a.Status.Id}", ct);
             Set(a, "broadcast");
         }
         catch (Exception)
@@ -225,6 +231,49 @@ internal sealed partial class ProviderRelogin(
             file.Write(content);
             file.SetLength(content.Length);
             file.Flush(flushToDisk: true);
+        }
+    }
+
+    /// <summary>
+    /// Saves a named profile's login (#817) as <c>provider-profiles/&lt;provider&gt;/&lt;profile&gt;.json</c>:
+    /// directories <c>0700</c>, the file <c>0600</c>, written to a temporary file and renamed into place
+    /// (the bridge mounts the directory, not the file), never through a symlink.
+    /// </summary>
+    internal static void SaveProfileCredential(string baseDir, string provider, string profile, byte[] bytes, Func<long> next)
+    {
+        var root = Path.Combine(baseDir, CredentialProfiles.DirectoryName);
+        var dir = Path.Combine(root, provider);
+        var path = CredentialProfiles.PathUnder(root, provider, profile);
+        PrivateDirectory(root);
+        PrivateDirectory(dir);
+        if (File.Exists(path) && new FileInfo(path).LinkTarget is not null) throw new InvalidOperationException();
+        var tmp = Path.Combine(dir, $".{profile}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+            if (OperatingSystem.IsLinux()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+            using (var file = new FileStream(tmp, options))
+            {
+                file.Write(bytes);
+                file.Flush(flushToDisk: true);
+            }
+            next();
+            File.Move(tmp, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+
+        static void PrivateDirectory(string path)
+        {
+            if (Directory.Exists(path) && new DirectoryInfo(path).LinkTarget is not null) throw new InvalidOperationException();
+            if (OperatingSystem.IsLinux())
+            {
+                Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            else Directory.CreateDirectory(path);
         }
     }
 

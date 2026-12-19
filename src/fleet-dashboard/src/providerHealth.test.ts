@@ -1,8 +1,8 @@
 // Run with `npm test` (node --test, Node ≥ 22.18 strips the types). Type-checked by `tsc -b`.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { attentionText, providerHealth, refreshReason, syncToAgentsRequest, type ProviderRefreshOutcome } from './providerHealth.ts'
-import type { SetupStatus } from './setupWizard.ts'
+import { attentionText, profileHealth, providerHealth, refreshReason, syncToAgentsRequest, type ProviderRefreshOutcome } from './providerHealth.ts'
+import { credentialProfileError, type SetupStatus } from './setupWizard.ts'
 
 const ok = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
 const none = { connected: false, expired: false, expiresAt: null }
@@ -55,4 +55,24 @@ test('last verified reports only a timestamp from the latest successful refresh'
   ])
   assert.deepEqual(health.map(p => p.lastVerifiedAt), [at, null, null])
   assert.equal(providerHealth(status({ claude: ok, codex: none, gemini: none }), [])[0].lastVerifiedAt, null)
+})
+
+test('#817 a named login has its own health and never colours the provider default', () => {
+  const s = status({
+    claude: ok, codex: ok, gemini: none,
+    profiles: [{ provider: 'codex', profile: 'work', connected: true, expired: false, expiresAt: null }],
+  })
+  const outcomes: ProviderRefreshOutcome[] = [{ ...failed('codex'), profile: 'work' }]
+
+  assert.equal(providerHealth(s, outcomes).find(p => p.id === 'codex')!.refreshError, null)
+  const [work] = profileHealth(s, outcomes)
+  assert.equal(work.label, 'Codex (OpenAI) · work')
+  assert.match(work.refreshError!, /Sign-in expired/)
+  assert.deepEqual(profileHealth(status({ claude: ok, codex: ok, gemini: ok }), []), [])
+})
+
+test('#817 profile names follow the orchestrator rule', () => {
+  for (const ok of ['work', 'team-a', 'a1_b', '0'.repeat(32)]) assert.equal(credentialProfileError(ok), null, ok)
+  for (const bad of ['Work', '-work', 'w'.repeat(33), 'with space', 'default', 'global', 'none', 'host'])
+    assert.notEqual(credentialProfileError(bad), null, bad)
 })

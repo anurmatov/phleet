@@ -3250,6 +3250,84 @@ test('Comms journal separates primary stats from warnings and preserves disabled
   await expect(journal).toContainText('unavailable: Http503')
 })
 
+test('credentials: named logins sit beside the default, delete names who still uses one, add login validates the name (#817)', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  const login = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
+  await page.route('**/api/setup/status', route => route.fulfill({
+    json: {
+      telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+      providers: {
+        claude: login, codex: login, gemini: { connected: false, expired: false, expiresAt: null },
+        profiles: [{ provider: 'codex', profile: 'work', ...login }],
+      },
+    },
+  }))
+  const deletes: string[] = []
+  await page.route('**/api/setup/providers/codex/profiles/work', async route => {
+    deletes.push(route.request().method())
+    await route.fulfill({ status: 409, json: { error: 'credential_profile_in_use', agents: ['agent1'] } })
+  })
+  let started: unknown = null
+  await page.route(url => url.pathname.startsWith('/api/setup/providers/relogin'), async route => {
+    const request = route.request()
+    if (request.method() === 'POST') {
+      started = request.postDataJSON()
+      await route.fulfill({ json: { id: 'attempt-profile', stage: 'starting' } })
+    } else if (request.method() === 'DELETE') await route.fulfill({ status: 204 })
+    else await route.fulfill({ json: { id: 'attempt-profile', stage: 'failed' } })
+  })
+  await page.goto('/#credentials')
+
+  const work = page.locator('.cred-card[data-profile="codex/work"]')
+  await expect(work.locator('.cred-card-name')).toHaveText('Codex (OpenAI) · work')
+  await expect(work.locator('.cred-status-badge')).toHaveText('Connected')
+  await work.getByRole('button', { name: 'Delete' }).click()
+  await work.getByRole('button', { name: 'Confirm delete' }).click()
+  await expect(work.getByRole('status')).toHaveText('Still used by agent1. Move them to another login first.')
+  expect(deletes).toEqual(['DELETE'])
+
+  const add = page.locator('.cred-add-login')
+  const button = add.getByRole('button', { name: 'Add login' })
+  await expect(button).toBeDisabled()
+  await add.getByLabel('Profile name').fill('default')
+  await expect(add.getByRole('status')).toContainText('reserved')
+  await expect(button).toBeDisabled()
+  await add.getByLabel('Provider').selectOption('gemini')
+  await add.getByLabel('Profile name').fill('team-a')
+  await button.click()
+  await expect(page.getByRole('dialog', { name: /Add login to .* · team-a/ })).toBeVisible()
+  expect(started).toEqual({ provider: 'gemini', profile: 'team-a' })
+})
+
+test('agents: the config dialog offers the provider named logins and saves the chosen one (#817)', async ({ page }) => {
+  const fleet = await open(page, 'agents')
+  const login = { connected: true, expired: false, expiresAt: null }
+  await page.route('**/api/setup/status', route => route.fulfill({
+    json: {
+      telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+      providers: {
+        claude: login, codex: login, gemini: login,
+        profiles: [
+          { provider: 'claude', profile: 'work', ...login },
+          { provider: 'codex', profile: 'team-a', ...login },
+        ],
+      },
+    },
+  }))
+  const alpha = agentRow(page, 'alpha')
+  await overflow(alpha).click()
+  await alpha.locator('.agent-row-overflow').getByRole('button', { name: 'edit config' }).click()
+  const dialog = page.locator('.config-modal-sectioned')
+  await dialog.getByRole('tab', { name: /Model/ }).click()
+  const choice = dialog.getByLabel('Login')
+  await expect(choice.locator('option')).toHaveText(['Default', 'work'])
+  await choice.selectOption('work')
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(dialog.locator('.config-feedback-success')).toHaveText('Saved')
+  expect(fleet.writes('PUT', '/api/agents/alpha/config')[0].body).toMatchObject({ credentialProfile: 'work' })
+})
+
 for (const outcome of ['broadcast', 'publicationFailed'] as const) {
   test(`provider re-login reports ${outcome} without asserting agent receipts`, async ({ page }) => {
     let stage = 'paste'

@@ -7,6 +7,7 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Named provider logins:** Credentials → AI Providers can add a second login per provider (for example `work`), and an agent's config chooses which login it runs on. An agent on a named login never falls back to the default, is refused on an image without `io.phleet.credential-profiles=1`, and receives only its own login's tokens. Refreshes no longer pass tokens through Temporal history. `docker-compose.yml` gains one mount for `fleet-temporal-bridge` (`${FLEET_BASE_DIR}/provider-profiles`); `phleet upgrade` writes it. See [Named provider logins](docs/configuration.md#named-provider-logins).
 - **Memory links in Markdown:** Known memory IDs in prose and inline code open the memory, with a quick preview on hover or keyboard focus. Code blocks and existing links stay unchanged.
 - **Workflow graph viewer:** In the Run Inspector, a child workflow, fire-and-forget or cross-namespace step now shows its task queue, namespace, **Ignore failure** and every argument, with run inputs filled in. When the started type is a stored definition, **Open definition** opens it, and the editor's step panel links to it in a new tab. Two or more branch cases that only run a plain no-op now share one lane labelled with all their values, such as `1 / True / true`.
 - **Markdown preview:** The instruction, project context, output style and memory editors have an **Edit / Preview** toggle. Preview renders the draft the way agents' markdown is shown elsewhere in the dashboard, and switching keeps unsaved text.

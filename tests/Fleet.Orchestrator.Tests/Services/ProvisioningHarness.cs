@@ -60,6 +60,15 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
     public SecretProxyStateWriter SecretState { get; }
     public string EnvFile { get; }
 
+    /// <summary>Labels per image for <see cref="IAgentImageInspector"/>; an image not listed cannot be inspected.</summary>
+    public Dictionary<string, IReadOnlyDictionary<string, string>> ImageLabels { get; } = new(StringComparer.Ordinal);
+
+    private sealed class FakeImageInspector(Dictionary<string, IReadOnlyDictionary<string, string>> labels) : IAgentImageInspector
+    {
+        public Task<IReadOnlyDictionary<string, string>?> GetImageLabelsAsync(string image, CancellationToken ct) =>
+            Task.FromResult(labels.TryGetValue(image, out var found) ? found : null);
+    }
+
     private ProvisioningHarness(IReadOnlyDictionary<string, string?>? extraConfig)
     {
         BaseDir = Path.Combine(Path.GetTempPath(), $"prov-harness-{Guid.NewGuid():N}");
@@ -69,13 +78,6 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
 
         _connection = new SqliteConnection("Data Source=:memory:");
         _connection.Open();
-
-        var services = new ServiceCollection();
-        services.AddDbContext<OrchestratorDbContext>(o => o.UseSqlite(_connection));
-        Services = services.BuildServiceProvider();
-
-        using (var scope = Services.CreateScope())
-            scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>().Database.EnsureCreated();
 
         var settings = new Dictionary<string, string?>
         {
@@ -88,6 +90,16 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
             foreach (var (k, v) in extraConfig) settings[k] = v;
 
         var config = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
+
+        var services = new ServiceCollection();
+        services.AddDbContext<OrchestratorDbContext>(o => o.UseSqlite(_connection));
+        // #817: the image inspector reads ImageLabels, so a test decides which images support profiles.
+        services.AddSingleton<IAgentImageInspector>(new FakeImageInspector(ImageLabels));
+        services.AddSingleton(sp => new CredentialProfileGuard(sp.GetRequiredService<IAgentImageInspector>(), config));
+        Services = services.BuildServiceProvider();
+
+        using (var scope = Services.CreateScope())
+            scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>().Database.EnsureCreated();
         var docker = new DockerService(
             NullLogger<DockerService>.Instance,
             new HttpClient(_dockerApi) { BaseAddress = new Uri("http://localhost") });

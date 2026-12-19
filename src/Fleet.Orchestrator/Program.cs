@@ -60,6 +60,8 @@ builder.Services.AddSingleton<AgentRegistry>();
 builder.Services.AddSingleton<WidgetCards>();
 builder.Services.AddSingleton<IWidgetRefreshStarter, TemporalWidgetRefreshStarter>();
 builder.Services.AddSingleton<DockerService>();
+builder.Services.AddSingleton<IAgentImageInspector>(sp => sp.GetRequiredService<DockerService>());
+builder.Services.AddSingleton<CredentialProfileGuard>();
 builder.Services.AddMemoryCache();
 builder.Services.AddScoped<ContainerInventory>();
 builder.Services.AddSingleton<ContainerProvisioningService>();

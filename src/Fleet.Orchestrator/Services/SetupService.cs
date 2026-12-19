@@ -526,13 +526,17 @@ public sealed record GitHubStatusDto(bool Configured);
 public sealed record ProvidersStatusDto(
     ProviderAuthStatusDto Claude,
     ProviderAuthStatusDto Codex,
-    ProviderAuthStatusDto Gemini)
+    ProviderAuthStatusDto Gemini,
+    IReadOnlyList<CredentialProfileStatusDto>? Profiles = null)
 {
     public static readonly ProvidersStatusDto None = new(
         ProviderAuthStatusDto.Disconnected,
         ProviderAuthStatusDto.Disconnected,
         ProviderAuthStatusDto.Disconnected);
 }
+/// <summary>A named credential profile's login (#817), beside the provider's default.</summary>
+public sealed record CredentialProfileStatusDto(string Provider, string Profile, bool Connected, bool Expired, DateTime? ExpiresAt);
+
 public sealed record ProviderAuthStatusDto(bool Connected, bool Expired, DateTime? ExpiresAt)
 {
     public static readonly ProviderAuthStatusDto Disconnected = new(false, false, null);

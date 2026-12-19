@@ -91,6 +91,7 @@ app.MapGet("/api/agents/{name}/config", async (string name, IServiceScopeFactory
         agent.Provider,
         agent.CodexSandboxMode,
         agent.OutputStyle,
+        agent.CredentialProfile,
         // #382: one stored value under both names; anthropicBaseUrl is the pre-#382 alias.
         agent.LocalBaseUrl,
         AnthropicBaseUrl = agent.LocalBaseUrl,
@@ -188,7 +189,8 @@ internal sealed record AgentConfigUpdateRequest(
     bool? JournalCrossChatEnabled = null,
     string? HarnessExtra = null,
     bool? ChatEnabled = null,
-    bool? ManageAllSchedules = null)
+    bool? ManageAllSchedules = null,
+    string? CredentialProfile = null)
 {
     internal AgentConfigPatch ToPatch() => new()
     {
@@ -224,6 +226,7 @@ internal sealed record AgentConfigUpdateRequest(
         RequestReceivedMessage = RequestReceivedMessage,
         MountDockerSock = MountDockerSock,
         OutputStyle = OutputStyle,
+        CredentialProfile = CredentialProfile,
         LocalBaseUrl = LocalBaseUrl,
         LocalBaseUrlAlias = AnthropicBaseUrl,
         ContextWindow = ContextWindow,

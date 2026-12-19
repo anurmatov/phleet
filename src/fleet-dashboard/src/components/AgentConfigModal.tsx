@@ -9,6 +9,7 @@ import { crossChatDisabledReason, editedTools } from '../journalCrossChat'
 import { effortChoices, effortOptions, isLocalHarness, switchProvider } from '../localModel'
 import { isMcpHeaderFault } from '../mcpHeaders'
 import { apiGet } from '../utils'
+import { credentialProfilesOf, type CloudProvider, type SetupStatus } from '../setupWizard'
 import ModelSelector from './ModelSelector'
 import FieldHint from './FieldHint'
 import Modal from './Modal'
@@ -130,6 +131,15 @@ export default function AgentConfigModal({
     return () => { active = false }
   }, [])
   useEffect(() => { if (configSaveState === 'success') setSaveCount(n => n + 1) }, [configSaveState])
+  // #817: the named logins on the Credentials page, for the credential profile choice.
+  const [setupStatus, setSetupStatus] = useState<SetupStatus | null>(null)
+  useEffect(() => {
+    let active = true
+    apiGet<SetupStatus>('/api/setup/status')
+      .then(status => { if (active) setSetupStatus(status) })
+      .catch(() => { /* The choice then lists only the stored value; the server still validates. */ })
+    return () => { active = false }
+  }, [])
 
   // A refused harnessExtra names the field, the line and the reason (#460); show it at the field too.
   const harnessExtraError = configSaveState === 'error' && configSaveMsg.includes('harnessExtra') ? configSaveMsg : null
@@ -203,6 +213,27 @@ export default function AgentConfigModal({
                   </div>
                   {hasLocalMode && (
                     <LocalModelFields edits={{ ...configEdits, provider }} onEditsChange={onEditsChange} />
+                  )}
+                  {!isLocal && (
+                    <div className="config-field">
+                      <label className="config-label" htmlFor="credential-profile">Login</label>
+                      <FieldHint>Which subscription login this agent uses: the provider's default, or a named login added under Credentials → AI Providers. A named login never falls back to the default. <strong>Needs a reprovision.</strong></FieldHint>
+                      <select
+                        id="credential-profile"
+                        className="config-input"
+                        value={configEdits.credentialProfile}
+                        onChange={e => onEditsChange({ credentialProfile: e.target.value })}
+                      >
+                        <option value="">Default</option>
+                        {credentialProfilesOf(setupStatus, provider as CloudProvider).map(p => (
+                          <option key={p.profile} value={p.profile}>{p.profile}{p.connected ? '' : ' (not connected)'}</option>
+                        ))}
+                        {configEdits.credentialProfile !== ''
+                          && !credentialProfilesOf(setupStatus, provider as CloudProvider).some(p => p.profile === configEdits.credentialProfile) && (
+                          <option value={configEdits.credentialProfile}>{configEdits.credentialProfile} (not found)</option>
+                        )}
+                      </select>
+                    </div>
                   )}
                   {!isLocal && (
                   <div className="config-field">

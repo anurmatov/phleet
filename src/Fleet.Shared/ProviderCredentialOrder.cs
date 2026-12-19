@@ -9,16 +9,24 @@ public static class ProviderCredentialOrder
     public const string BridgeStateDirectory = "/var/lib/fleet-temporal-bridge";
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new();
 
+    /// <summary>
+    /// Runs <paramref name="operation"/> under the credential's lock. Generations are ordered per
+    /// credential: the default (<paramref name="profile"/> null) and each named profile (#817) have
+    /// their own sequence.
+    /// </summary>
     public static async Task<T> RunAsync<T>(string directory, string provider,
-        Func<Func<long>, Task<T>> operation, CancellationToken ct)
+        Func<Func<long>, Task<T>> operation, CancellationToken ct, string? profile = null)
     {
         if (provider is not ("claude" or "codex" or "gemini"))
             throw new ArgumentOutOfRangeException(nameof(provider));
+        if (profile is not null && !CredentialProfiles.IsValid(profile))
+            throw new ArgumentException("Invalid credential profile.", nameof(profile));
         // Both production writers run in Linux containers. Do not silently run unlocked.
         if (!OperatingSystem.IsLinux())
             throw new PlatformNotSupportedException("Provider credential locking requires Linux.");
 
-        var path = Path.Combine(Path.GetFullPath(directory), $"provider-{provider}");
+        var path = Path.Combine(Path.GetFullPath(directory),
+            profile is null ? $"provider-{provider}" : $"provider-{provider}.{profile}");
         var gate = Gates.GetOrAdd(path, static _ => new SemaphoreSlim(1));
         await gate.WaitAsync(ct);
         try

@@ -79,6 +79,12 @@ public sealed class AgentOptions
     public string? HostedProviderKeyEnv { get; set; }
 
     /// <summary>
+    /// The named credential profile this agent runs on (#817), or null for the provider's default
+    /// credential. It decides which token broadcasts the agent receives and applies.
+    /// </summary>
+    public string? CredentialProfile { get; set; }
+
+    /// <summary>
     /// True when the orchestrator established that this agent's pinned provider CLI sends MCP
     /// request headers. The running agent does not read it; <see cref="Prepare.EntrypointPrepare"/>
     /// does, to decide whether a header-carrying MCP server may be written into the Codex

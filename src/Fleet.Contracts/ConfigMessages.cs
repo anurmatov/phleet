@@ -17,7 +17,9 @@ public sealed record ConfigChangedEvent(
 /// <remarks>
 /// A credential. It is written to the broker for agents that hold the same provider's credential
 /// and to nothing else: never logged, never returned. <see cref="Provider"/> is how an agent
-/// decides whether the token is for it.
+/// decides whether the token is for it. <see cref="Profile"/> names the credential profile (#817); it
+/// is only ever set on <see cref="RelayBroker.ProfileTokenExchange"/>, never on the fanout, so an
+/// older agent that routes by provider alone never receives a named profile's token.
 /// </remarks>
 public sealed record TokenUpdatePayload(
     [property: JsonPropertyName("provider")] string Provider,
@@ -29,4 +31,5 @@ public sealed record TokenUpdatePayload(
     [property: JsonPropertyName("rateLimitTier")] string? RateLimitTier,
     [property: JsonPropertyName("idToken")] string? IdToken,
     [property: JsonPropertyName("accountId")] string? AccountId,
-    [property: JsonPropertyName("generation"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Generation = null);
+    [property: JsonPropertyName("generation"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? Generation = null,
+    [property: JsonPropertyName("profile"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Profile = null);

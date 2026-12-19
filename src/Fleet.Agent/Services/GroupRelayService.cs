@@ -114,14 +114,24 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
 
     /// <summary>
     /// Whether this agent's queue is bound to the <c>fleet.relay</c> token-broadcast fanout. False
-    /// for a Claude local-model agent (#340): it holds an
-    /// OAuth credential, so a broadcast has nothing to update and must never be applied.
+    /// for a Claude local-model agent (#340): it holds no OAuth credential, so a broadcast has
+    /// nothing to update and must never be applied. False for an agent on a named credential profile
+    /// (#817): <c>fleet.relay</c> carries the default credential, which is not its own.
     /// </summary>
     internal static bool BindsTokenBroadcasts(AgentOptions agent) =>
-        !ClaudeLocalModel.IsEnabled(agent.Provider, agent.AnthropicBaseUrl);
+        !ClaudeLocalModel.IsEnabled(agent.Provider, agent.AnthropicBaseUrl) && agent.CredentialProfile is null;
+
+    /// <summary>
+    /// The routing key this agent receives its profile's tokens under on
+    /// <see cref="RelayBroker.ProfileTokenExchange"/>, or null when it runs on the default credential.
+    /// </summary>
+    internal static string? ProfileTokenRoutingKey(AgentOptions agent) =>
+        agent.CredentialProfile is { } profile && !ClaudeLocalModel.IsEnabled(agent.Provider, agent.AnthropicBaseUrl)
+            ? RelayBroker.ProfileTokenRoutingKey(AgentProviders.Normalize(agent.Provider).ToLowerInvariant(), profile)
+            : null;
 
     private string NoBroadcastMode =>
-        "Claude local model mode";
+        _agentConfig.CredentialProfile is null ? "Claude local model mode" : "Credential profile mode";
 
     /// <summary>
     /// Connects and starts consuming. If that fails the service does not give up: it keeps trying
@@ -241,6 +251,27 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
                     cancellationToken: ct);
                 await consumeChannel.QueueBindAsync(queueName, RelayBroker.TokenBroadcastExchange, routingKey: "",
                     cancellationToken: ct);
+            }
+
+            if (ProfileTokenRoutingKey(_agentConfig) is { } profileKey)
+            {
+                // #817: a named profile's tokens arrive only on a server-named exclusive queue that
+                // lives and dies with this connection, never on the durable agent queue. A profile
+                // switch or an image rollback restarts the container, which drops the queue with its
+                // binding and anything still in it. Topology recovery redeclares it after a drop.
+                await consumeChannel.ExchangeDeclareAsync(
+                    RelayBroker.ProfileTokenExchange, ExchangeType.Direct, durable: true, autoDelete: false,
+                    cancellationToken: ct);
+                var profileQueue = await consumeChannel.QueueDeclareAsync(
+                    queue: "", durable: false, exclusive: true, autoDelete: true, cancellationToken: ct);
+                await consumeChannel.QueueBindAsync(profileQueue.QueueName, RelayBroker.ProfileTokenExchange,
+                    routingKey: profileKey, cancellationToken: ct);
+                var profileConsumer = new AsyncEventingBasicConsumer(consumeChannel);
+                profileConsumer.ReceivedAsync += OnRelayMessageReceived;
+                await consumeChannel.BasicConsumeAsync(profileQueue.QueueName, autoAck: true, consumer: profileConsumer,
+                    cancellationToken: ct);
+                _logger.LogInformation("Receiving credential profile tokens on {Exchange} ({RoutingKey})",
+                    RelayBroker.ProfileTokenExchange, profileKey);
             }
 
             // Start consuming.

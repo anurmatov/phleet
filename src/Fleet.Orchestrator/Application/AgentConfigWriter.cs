@@ -92,6 +92,8 @@ public sealed record AgentConfigPatch
     public bool? MountDockerSock { get; init; }
     /// <summary>"" clears.</summary>
     public string? OutputStyle { get; init; }
+    /// <summary>A named credential profile (#817); "" clears (back to the default credential).</summary>
+    public string? CredentialProfile { get; init; }
     /// <summary>"" clears (back to the cloud).</summary>
     public string? LocalBaseUrl { get; init; }
     /// <summary>The deprecated alias of <see cref="LocalBaseUrl"/>; if both are sent they must agree (A1).</summary>
@@ -431,6 +433,22 @@ public sealed class AgentConfigWriter(
             changes.Add($"- mount_docker_sock: {agent.MountDockerSock} → {dockerSock}");
             agent.MountDockerSock = dockerSock;
         }
+        // #817: applied here, checked below against the agent's resulting state (login mode, image).
+        var previousProfile = agent.CredentialProfile;
+        if (patch.CredentialProfile is not null)
+        {
+            var requested = patch.CredentialProfile.Trim();
+            var profile = requested.Length == 0 ? null : requested;
+            if (profile is not null && !CredentialProfiles.IsValid(profile))
+                return WriteFaults.Invalid(CredentialProfileGuard.Unavailable,
+                    $"'{profile}' is not a valid credential profile name (lowercase letters, digits, '-' and '_', at most 32; not default, global, none or host).");
+            if (profile != agent.CredentialProfile)
+            {
+                changes.Add($"- credential_profile: {agent.CredentialProfile ?? "(default)"} → {profile ?? "(default)"}");
+                agent.CredentialProfile = profile;
+            }
+        }
+
         if (patch.OutputStyle is not null)
         {
             // Empty string clears. A name is checked against output_styles HERE rather than at
@@ -642,6 +660,20 @@ public sealed class AgentConfigWriter(
         // #460 Part 3b: the allowlist, against the final provider and mode; nothing is saved on a fault.
         if (AgentPatchHelpers.DescribeHarnessExtraFault(agent) is { } harnessExtraFault)
             return WriteFaults.Invalid("harness_extra_invalid", harnessExtraFault.Message, harnessExtraFault);
+
+        // #817: fail closed. A profiled agent needs its profile's login, a subscription login mode and
+        // an image that understands profiles; leaving a profile needs a working default login.
+        if (agent.CredentialProfile is not null || previousProfile is not null)
+        {
+            var guard = scope.ServiceProvider.GetService<CredentialProfileGuard>();
+            var profileFault = agent.CredentialProfile is null
+                ? guard?.DescribeDefaultFault(agent)
+                : guard is null
+                    ? "credential profiles are unavailable on this orchestrator"
+                    : await guard.DescribeFaultAsync(agent, guard.EffectiveImage(agent), ct);
+            if (profileFault is not null)
+                return WriteFaults.Invalid(CredentialProfileGuard.Unavailable, profileFault);
+        }
 
         if (agent.LocalBaseUrl != previousBaseUrl)
             changes.Add($"- local_base_url: {previousBaseUrl ?? "(none)"} → {agent.LocalBaseUrl ?? "(none)"}");

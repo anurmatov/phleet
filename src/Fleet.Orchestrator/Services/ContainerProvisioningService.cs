@@ -257,6 +257,19 @@ public sealed class ContainerProvisioningService(
                 agent.ContextWindow, agentName);
         }
 
+        // #817: a profiled agent fails closed on its profile file, its login mode and the image it
+        // would actually run on, the override included (single or bulk), before any bind is built.
+        if (agent.CredentialProfile is not null)
+        {
+            var effectiveImage = !string.IsNullOrEmpty(imageOverride) ? imageOverride : agent.Image ?? options.AgentImage;
+            var guard = scope.ServiceProvider.GetService<CredentialProfileGuard>();
+            var profileFault = guard is null
+                ? "credential profiles are unavailable on this orchestrator"
+                : await guard.DescribeFaultAsync(agent, effectiveImage, ct);
+            if (profileFault is not null)
+                return Refuse($"{CredentialProfileGuard.Unavailable}: {profileFault}");
+        }
+
         var spec      = BuildDesiredSpec(agent, envValues, secretBindings, secretPlan);
 
         // Apply image override if provided (e.g. CI uses a PR-specific image tag)

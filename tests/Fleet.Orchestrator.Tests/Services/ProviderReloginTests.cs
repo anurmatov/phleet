@@ -23,7 +23,7 @@ public sealed class ProviderReloginTests : IDisposable
 
     public void Dispose() => _dir.Delete(recursive: true);
 
-    private ProviderRelogin Service(Engine engine, Func<string, string, CancellationToken, Task>? publish = null,
+    private ProviderRelogin Service(Engine engine, Func<string, string?, string, CancellationToken, Task>? publish = null,
         TimeSpan? timeout = null)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
@@ -35,7 +35,7 @@ public sealed class ProviderReloginTests : IDisposable
         File.WriteAllText(Dest, Before);
         return new ProviderRelogin(docker, temporal, config, NullLogger<ProviderRelogin>.Instance)
         {
-            PublishAsync = publish ?? ((_, _, _) => Task.CompletedTask),
+            PublishAsync = publish ?? ((_, _, _, _) => Task.CompletedTask),
             AttemptTimeout = timeout ?? TimeSpan.FromSeconds(10),
         };
     }
@@ -80,9 +80,10 @@ public sealed class ProviderReloginTests : IDisposable
         if (!OperatingSystem.IsLinux()) return;
         var engine = new Engine(_dir.FullName) { Output = valid ? Replacement : "{}" };
         var published = false;
-        var login = Service(engine, (provider, _, _) =>
+        var login = Service(engine, (provider, profile, _, _) =>
         {
             Assert.Equal("claude", provider);
+            Assert.Null(profile);
             published = true;
             return failPublish ? Task.FromException(new InvalidOperationException()) : Task.CompletedTask;
         });
@@ -102,6 +103,47 @@ public sealed class ProviderReloginTests : IDisposable
         if (valid) Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(Dest));
         Assert.False(Directory.Exists(engine.Scratch));
         Assert.Equal("sample-code\n", engine.Terminal.Input);
+    }
+
+    [Fact]
+    public async Task A_profile_login_writes_only_its_profile_file_privately_and_publishes_that_profile()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var engine = new Engine(_dir.FullName) { Output = Replacement };
+        string? publishedProfile = "unset";
+        var login = Service(engine, (_, profile, _, _) => { publishedProfile = profile; return Task.CompletedTask; });
+        await login.StartAsync(default);
+
+        Assert.Null(login.Start("session", "claude", "Default"));
+        var id = login.Start("session", "claude", "work")!.Id;
+        await Stage(login, id, "paste");
+        Assert.True(login.Submit("session", id, "sample-code"));
+        await Stage(login, id, "broadcast");
+        await login.StopAsync(default);
+
+        var profileFile = Path.Combine(_dir.FullName, "provider-profiles", "claude", "work.json");
+        Assert.Equal(Replacement, File.ReadAllText(profileFile));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(profileFile));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+            File.GetUnixFileMode(Path.GetDirectoryName(profileFile)!));
+        Assert.Equal(Before, File.ReadAllText(Dest));
+        Assert.Equal("work", publishedProfile);
+        Assert.Single(Directory.GetFiles(Path.GetDirectoryName(profileFile)!));
+        Assert.True(File.Exists(Path.Combine(_dir.FullName, "temporal-bridge", "provider-claude.work.generation")));
+    }
+
+    [Fact]
+    public void A_profile_save_refuses_to_write_through_a_symlink()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var dir = Directory.CreateDirectory(Path.Combine(_dir.FullName, "provider-profiles", "claude"));
+        var target = Path.Combine(_dir.FullName, "elsewhere.json");
+        File.WriteAllText(target, "untouched");
+        File.CreateSymbolicLink(Path.Combine(dir.FullName, "work.json"), target);
+
+        Assert.Throws<InvalidOperationException>(() =>
+            ProviderRelogin.SaveProfileCredential(_dir.FullName, "claude", "work", "{}"u8.ToArray(), () => 1));
+        Assert.Equal("untouched", File.ReadAllText(target));
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using Fleet.Shared;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -23,7 +24,43 @@ public static class ProviderCredentialsInspector
         return new ProvidersStatusDto(
             InspectClaude(Path.Combine(baseDir, ClaudeFileName), now),
             InspectCodex(Path.Combine(baseDir, CodexFileName), now),
-            InspectGemini(Path.Combine(baseDir, GeminiFileName), now));
+            InspectGemini(Path.Combine(baseDir, GeminiFileName), now),
+            InspectProfiles(baseDir, now));
+    }
+
+    /// <summary>One provider's credential file, whichever its location.</summary>
+    internal static ProviderAuthStatusDto InspectFile(string provider, string path, DateTime utcNow) => provider switch
+    {
+        AgentProviders.Codex => InspectCodex(path, utcNow),
+        AgentProviders.Gemini => InspectGemini(path, utcNow),
+        _ => InspectClaude(path, utcNow),
+    };
+
+    /// <summary>
+    /// Every named credential profile (#817): regular <c>&lt;slug&gt;.json</c> files under
+    /// <c>provider-profiles/&lt;provider&gt;/</c>. Symlinks, backups and temporary files are skipped.
+    /// </summary>
+    internal static List<CredentialProfileStatusDto> InspectProfiles(string baseDir, DateTime utcNow)
+    {
+        var profiles = new List<CredentialProfileStatusDto>();
+        var root = new DirectoryInfo(Path.Combine(baseDir, CredentialProfiles.DirectoryName));
+        if (!root.Exists || root.LinkTarget is not null)
+            return profiles;
+        foreach (var provider in AgentProviders.All)
+        {
+            var dir = new DirectoryInfo(Path.Combine(root.FullName, provider));
+            if (!dir.Exists || dir.LinkTarget is not null)
+                continue;
+            foreach (var file in dir.EnumerateFiles("*.json").Where(f => f.LinkTarget is null).OrderBy(f => f.Name, StringComparer.Ordinal))
+            {
+                var name = Path.GetFileNameWithoutExtension(file.Name);
+                if (!CredentialProfiles.IsValid(name))
+                    continue;
+                var status = InspectFile(provider, file.FullName, utcNow);
+                profiles.Add(new CredentialProfileStatusDto(provider, name, status.Connected, status.Expired, status.ExpiresAt));
+            }
+        }
+        return profiles;
     }
 
     internal static ProviderAuthStatusDto InspectClaude(string path, DateTime utcNow)

@@ -19,6 +19,8 @@ public sealed class AgentState
     public string? Model                 { get; set; }
     public string? ContainerName         { get; set; }
     public string[]? Capabilities        { get; set; }
+    /// <summary>The credential profile the running agent reports (#817); null for the default login.</summary>
+    public string? CredentialProfile     { get; set; }
     public DateTimeOffset LastSeen       { get; set; }
     public DateTimeOffset RegisteredAt   { get; set; }
     /// <summary>When the current task started (set on task transition).</summary>

@@ -35,7 +35,13 @@ public static class SetupEndpoints
         // #726: each cloud provider's latest rate-limit snapshot, as agents reported it on their
         // heartbeats. Passive: it ages while no agent on the provider runs a turn.
         app.MapGet("/api/setup/providers/quota", (AgentRegistry registry) =>
-            Results.Ok(registry.Quotas.Snapshot()));
+            Results.Ok(registry.Quotas.SnapshotWithProfiles().Select(e =>
+            {
+                // #817: a named profile's snapshot carries its profile; the default's is unchanged.
+                var node = JsonSerializer.SerializeToNode(e.Quota, JsonSerializerOptions.Web)!.AsObject();
+                if (e.Profile is not null) node["profile"] = e.Profile;
+                return node;
+            })));
 
         app.MapPost("/api/setup/providers/relogin", async (HttpContext ctx, [FromServices] ProviderRelogin login,
             [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
@@ -43,8 +49,36 @@ public static class SetupEndpoints
             if (await OwnerSetupSessionAsync(ctx, auth, ct) is not { } session) return Results.StatusCode(403);
             var request = await ReadSetupBodyAsync<ReloginStart>(ctx, ct);
             if (request?.Provider is not ("claude" or "codex" or "gemini")) return Results.BadRequest();
-            return login.Start(session, request.Provider) is { } status
+            // #817: an optional named profile; null logs in the provider's default credential.
+            if (request.Profile is not null && !Fleet.Shared.CredentialProfiles.IsValid(request.Profile))
+                return Results.BadRequest(new { error = "credential_profile_invalid" });
+            return login.Start(session, request.Provider, request.Profile) is { } status
                 ? Results.Ok(status) : Results.Conflict(new { error = "relogin_unavailable_or_busy" });
+        });
+        // #817: deletes a named profile's login, refused while a saved agent config or a running
+        // agent (by its heartbeat) still uses it.
+        app.MapDelete("/api/setup/providers/{provider}/profiles/{profile}", async (string provider, string profile,
+            HttpContext ctx, [FromServices] CallerAuthenticator auth, [FromServices] AgentRegistry registry,
+            [FromServices] IServiceScopeFactory scopes, [FromServices] IConfiguration config, CancellationToken ct) =>
+        {
+            if (await OwnerSetupSessionAsync(ctx, auth, ct) is not { } _) return Results.StatusCode(403);
+            if (provider is not ("claude" or "codex" or "gemini") || !Fleet.Shared.CredentialProfiles.IsValid(profile))
+                return Results.BadRequest(new { error = "credential_profile_invalid" });
+            var baseDir = Fleet.Orchestrator.Configuration.ProvisioningOptions.From(config).BaseDir;
+            if (string.IsNullOrWhiteSpace(baseDir)) return Results.NotFound();
+
+            using var scope = scopes.CreateScope();
+            var db = scope.ServiceProvider.GetService<Fleet.Orchestrator.Data.OrchestratorDbContext>();
+            var users = await CredentialProfileUsers.FindAsync(db, registry, provider, profile, ct);
+            if (users.Count > 0)
+                return Results.Conflict(new { error = "credential_profile_in_use", agents = users });
+
+            var path = Fleet.Shared.CredentialProfiles.PathUnder(
+                Path.Combine(baseDir, Fleet.Shared.CredentialProfiles.DirectoryName), provider, profile);
+            if (!File.Exists(path)) return Results.NotFound();
+            if (new FileInfo(path).LinkTarget is not null) return Results.BadRequest(new { error = "credential_profile_invalid" });
+            File.Delete(path);
+            return Results.NoContent();
         });
         app.MapGet("/api/setup/providers/relogin/{id}", async (string id, HttpContext ctx, [FromServices] ProviderRelogin login,
             [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
@@ -131,7 +165,7 @@ public static class SetupEndpoints
             ? Task.FromResult<string?>(null) : OwnerSetupSessionAsync(ctx, auth, ct);
     }
 
-    private sealed record ReloginStart(string Provider);
+    private sealed record ReloginStart(string Provider, string? Profile = null);
     private sealed record ReloginCode(string Code);
 
     private static async Task<T?> ReadSetupBodyAsync<T>(HttpContext ctx, CancellationToken ct) where T : class

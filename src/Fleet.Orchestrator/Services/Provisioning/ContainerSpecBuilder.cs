@@ -164,7 +164,9 @@ internal static class ContainerSpecBuilder
                 // Mount host-refreshed Antigravity OAuth token for seeding new gemini containers
                 // (entrypoint.sh copies this into /root/.gemini/antigravity-cli/antigravity-oauth-token).
                 var geminiTokenStorePath = Path.Combine(baseDir, ".gemini-credentials.json");
-                if (File.Exists(geminiTokenStorePath))
+                if (agent.CredentialProfile is { } geminiProfile)
+                    binds.Add(ProfileSeedBind(baseDir, AgentProviders.Gemini, geminiProfile, "/root/.gemini-host/antigravity-oauth-token"));
+                else if (File.Exists(geminiTokenStorePath))
                     binds.Add("./.gemini-credentials.json:/root/.gemini-host/antigravity-oauth-token:ro");
                 break;
             }
@@ -183,7 +185,9 @@ internal static class ContainerSpecBuilder
 
                 // Mount codex credentials for seeding new codex containers (entrypoint.sh reads this)
                 var codexTokenStorePath = Path.Combine(baseDir, ".codex-credentials.json");
-                if (File.Exists(codexTokenStorePath))
+                if (agent.CredentialProfile is { } codexProfile)
+                    binds.Add(ProfileSeedBind(baseDir, AgentProviders.Codex, codexProfile, "/root/.codex-host/auth.json"));
+                else if (File.Exists(codexTokenStorePath))
                     binds.Add("./.codex-credentials.json:/root/.codex-host/auth.json:ro");
                 break;
             }
@@ -196,7 +200,9 @@ internal static class ContainerSpecBuilder
 
                 // Mount orchestrator-stored Claude credentials for seeding new containers (entrypoint.sh reads this)
                 var tokenStorePath = Path.Combine(baseDir, ".claude-credentials.json");
-                if (File.Exists(tokenStorePath))
+                if (agent.CredentialProfile is { } claudeProfile)
+                    binds.Add(ProfileSeedBind(baseDir, AgentProviders.Claude, claudeProfile, "/root/.claude-host/.credentials.json"));
+                else if (File.Exists(tokenStorePath))
                     binds.Add("./.claude-credentials.json:/root/.claude-host/.credentials.json:ro");
                 break;
             }
@@ -230,6 +236,21 @@ internal static class ContainerSpecBuilder
     }
 
     /// <summary>True when this agent's model routes to a hosted provider (#335 D1).</summary>
+    /// <summary>
+    /// #817: a profiled agent's credential seed, in place of the default file at the same container
+    /// path, so entrypoint.sh needs no change. Never the default: a missing profile file refuses
+    /// rather than mounting an empty directory or falling back.
+    /// </summary>
+    internal static string ProfileSeedBind(string baseDir, string provider, string profile, string seedPath)
+    {
+        var relative = Path.Combine(CredentialProfiles.DirectoryName, provider, CredentialProfiles.FileName(profile));
+        var full = CredentialProfiles.PathUnder(Path.Combine(baseDir, CredentialProfiles.DirectoryName), provider, profile);
+        if (!File.Exists(full) || new FileInfo(full).LinkTarget is not null)
+            throw new InvalidOperationException(
+                $"{CredentialProfileGuard.Unavailable}: credential profile '{provider}/{profile}' has no usable login");
+        return $"./{relative}:{seedPath}:ro";
+    }
+
     internal static bool IsHostedProvider(Agent agent) =>
         HostedModelProviders.TryResolve(agent.Provider, agent.Model, out _, out _);
 

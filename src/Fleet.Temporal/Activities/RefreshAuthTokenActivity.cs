@@ -142,6 +142,7 @@ public sealed class RefreshAuthTokenActivity
             AgyRefreshRunner = AgyRefreshRunner,
             ProfilesDirectory = ProfilesDirectory,
             StateDirectory = StateDirectory,
+            ReplaceFiles = true,
         };
     }
 
@@ -162,9 +163,44 @@ public sealed class RefreshAuthTokenActivity
         };
     }
 
-    private static async Task WritePrivateCredentialAsync(string path, string content, CancellationToken ct)
+    /// <summary>
+    /// #817: a named profile lives in a mounted directory, not a single-file bind mount, so its file
+    /// and backup are replaced atomically at 0600 and never written through a symlink.
+    /// </summary>
+    internal bool ReplaceFiles { get; init; }
+
+    private async Task WritePrivateCredentialAsync(string path, string content, CancellationToken ct)
     {
         const UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        if (ReplaceFiles)
+        {
+            if (new FileInfo(path).LinkTarget is not null)
+                throw new InvalidOperationException("Refusing to write a credential through a symlink.");
+            var tmp = Path.Combine(Path.GetDirectoryName(path)!, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+            var create = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.Asynchronous,
+            };
+            if (!OperatingSystem.IsWindows()) create.UnixCreateMode = mode;
+            try
+            {
+                await using (var replacement = new FileStream(tmp, create))
+                {
+                    await replacement.WriteAsync(Encoding.UTF8.GetBytes(content), ct);
+                    replacement.Flush(flushToDisk: true);
+                }
+                File.Move(tmp, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tmp)) File.Delete(tmp);
+            }
+            return;
+        }
+
         var options = new FileStreamOptions
         {
             Mode = FileMode.OpenOrCreate,

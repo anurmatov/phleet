@@ -222,9 +222,16 @@ public sealed class TemporalClientRegistry(
         var client = await GetClientAsync(ns, ct) ?? throw new InvalidOperationException();
         var result = await client.GetWorkflowHandle(workflowId).GetResultAsync<string>(
             followRuns: false, rpcOptions: new RpcOptions { CancellationToken = ct });
-        if (!string.Equals(result, $"{provider}:refreshed and broadcast", StringComparison.Ordinal))
+        if (!ReloginPublished(result, provider, profile))
             throw new InvalidOperationException("Provider update was not broadcast.");
     }
+
+    /// <summary>
+    /// Whether a re-login's refresh run published the credential it saved: the default's entry reads
+    /// <c>codex:…</c>, a named profile's <c>codex/work:…</c> (#817).
+    /// </summary>
+    internal static bool ReloginPublished(string? result, string provider, string? profile) =>
+        string.Equals(result, $"{(profile is null ? provider : $"{provider}/{profile}")}:refreshed and broadcast", StringComparison.Ordinal);
 
     private static readonly string[] RefreshProviders = ["claude", "codex", "gemini"];
 

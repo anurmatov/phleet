@@ -63,7 +63,8 @@ public sealed class CredentialProfileGuard(IAgentImageInspector images, IConfigu
             AgentProviders.Gemini => status.Gemini,
             _ => status.Claude,
         };
-        return current.Connected
+        // Expired means past its expiry with no refresh token: nothing can bring it back.
+        return current.Connected && !current.Expired
             ? null
             : "The default credential for this provider is not connected; log it in before switching this agent back to Default.";
     }
@@ -87,7 +88,11 @@ public sealed class CredentialProfileGuard(IAgentImageInspector images, IConfigu
         if (!File.Exists(path))
             return $"Credential profile '{provider}/{profile}' has no login; add it under Credentials → AI Providers.";
         var status = ProviderCredentialsInspector.InspectFile(provider, path, DateTime.UtcNow);
-        return status.Connected ? null : $"Credential profile '{provider}/{profile}' is not a valid {provider} login.";
+        if (!status.Connected)
+            return $"Credential profile '{provider}/{profile}' is not a valid {provider} login.";
+        return status.Expired
+            ? $"Credential profile '{provider}/{profile}' has expired and cannot be refreshed; log it in again."
+            : null;
     }
 
     private static bool IsLink(string path) =>

@@ -18,8 +18,9 @@ namespace Fleet.Contracts;
 /// (#460). <see cref="Endpoint"/> is read by the orchestrator but not sent here.
 /// <see cref="Capabilities"/> advertises the running image's optional chat support.
 /// <see cref="Quota"/> is left out until the provider reported a rate-limit snapshot (#726).
-/// <see cref="CredentialProfile"/> is the named credential profile the running agent uses, left out
-/// for the default credential (#817).
+/// <see cref="CredentialProfile"/> is the named credential profile the running agent uses and
+/// <see cref="CredentialProvider"/> the provider it belongs to, both left out for the default
+/// credential (#817).
 /// </para>
 /// </remarks>
 public sealed record AgentHeartbeat(
@@ -51,7 +52,9 @@ public sealed record AgentHeartbeat(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     ProviderQuota? Quota = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? CredentialProfile = null);
+    string? CredentialProfile = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? CredentialProvider = null);
 
 /// <summary>
 /// The latest subscription rate-limit snapshot the agent's provider CLI reported during its own

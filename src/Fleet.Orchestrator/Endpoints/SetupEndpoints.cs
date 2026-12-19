@@ -73,12 +73,20 @@ public static class SetupEndpoints
             if (users.Count > 0)
                 return Results.Conflict(new { error = "credential_profile_in_use", agents = users });
 
-            var path = Fleet.Shared.CredentialProfiles.PathUnder(
-                Path.Combine(baseDir, Fleet.Shared.CredentialProfiles.DirectoryName), provider, profile);
+            // Never follow a linked root, provider directory or file out of the state directory.
+            var root = Path.Combine(baseDir, Fleet.Shared.CredentialProfiles.DirectoryName);
+            var path = Fleet.Shared.CredentialProfiles.PathUnder(root, provider, profile);
+            if (IsLink(root) || IsLink(Path.GetDirectoryName(path)!) || IsLink(path))
+                return Results.BadRequest(new { error = "credential_profile_invalid" });
             if (!File.Exists(path)) return Results.NotFound();
-            if (new FileInfo(path).LinkTarget is not null) return Results.BadRequest(new { error = "credential_profile_invalid" });
-            File.Delete(path);
-            return Results.NoContent();
+            // Under the credential's own lock, so a refresh or re-login of it never writes it back.
+            var deleted = await Fleet.Shared.ProviderCredentialOrder.RunAsync(Path.Combine(baseDir, "temporal-bridge"), provider, _ =>
+            {
+                if (!File.Exists(path)) return Task.FromResult(false);
+                File.Delete(path);
+                return Task.FromResult(true);
+            }, ct, profile);
+            return deleted ? Results.NoContent() : Results.NotFound();
         });
         app.MapGet("/api/setup/providers/relogin/{id}", async (string id, HttpContext ctx, [FromServices] ProviderRelogin login,
             [FromServices] CallerAuthenticator auth, CancellationToken ct) =>
@@ -166,6 +174,9 @@ public static class SetupEndpoints
     }
 
     private sealed record ReloginStart(string Provider, string? Profile = null);
+
+    private static bool IsLink(string path) =>
+        (File.Exists(path) || Directory.Exists(path)) && new FileInfo(path).LinkTarget is not null;
     private sealed record ReloginCode(string Code);
 
     private static async Task<T?> ReadSetupBodyAsync<T>(HttpContext ctx, CancellationToken ct) where T : class

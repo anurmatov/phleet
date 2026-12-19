@@ -45,6 +45,44 @@ public sealed class CredentialProfileRefreshTests : IDisposable
     }
 
     [Fact]
+    public async Task A_profile_refresh_replaces_its_file_and_backup_privately_and_never_writes_through_a_link()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var refresh = Refresh(out _);
+        var profile = Path.Combine(_dir.FullName, "profiles", "claude", "work.json");
+        WriteClaudeCredential(profile);
+        File.SetUnixFileMode(profile, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        var before = Inode(profile);
+
+        var result = await refresh.RefreshForAsync("claude", "work", forceRefresh: true, CancellationToken.None);
+
+        Assert.True(result.Refreshed);
+        Assert.Contains(AccessSentinel, await File.ReadAllTextAsync(profile));
+        Assert.NotEqual(before, Inode(profile)); // replaced, not rewritten in place
+        foreach (var path in new[] { profile, profile + ".backup.json" })
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        Assert.Equal(["work.json", "work.json.backup.json"],
+            Directory.GetFiles(Path.GetDirectoryName(profile)!).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+
+        // A backup that is a link is refused; its target is untouched.
+        var target = Path.Combine(_dir.FullName, "elsewhere.json");
+        await File.WriteAllTextAsync(target, "untouched");
+        File.Delete(profile + ".backup.json");
+        File.CreateSymbolicLink(profile + ".backup.json", target);
+        await Assert.ThrowsAnyAsync<Exception>(() => refresh.RefreshForAsync("claude", "work", forceRefresh: true, CancellationToken.None));
+        Assert.Equal("untouched", await File.ReadAllTextAsync(target));
+    }
+
+    private static long Inode(string path)
+    {
+        var psi = new System.Diagnostics.ProcessStartInfo("stat", ["-c", "%i", path]) { RedirectStandardOutput = true };
+        using var stat = System.Diagnostics.Process.Start(psi)!;
+        var text = stat.StandardOutput.ReadToEnd();
+        stat.WaitForExit();
+        return long.Parse(text.Trim());
+    }
+
+    [Fact]
     public async Task A_run_refreshes_default_and_profiles_publishes_each_to_its_exchange_and_keeps_tokens_out_of_history()
     {
         await using var env = await WorkflowEnvironment.StartTimeSkippingAsync();

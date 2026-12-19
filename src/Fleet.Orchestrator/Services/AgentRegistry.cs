@@ -87,6 +87,7 @@ public sealed class AgentRegistry
                     ContainerName    = heartbeat.ContainerName,
                     Capabilities     = heartbeat.Capabilities,
                     CredentialProfile = heartbeat.CredentialProfile,
+                    CredentialProvider = heartbeat.CredentialProvider,
                     LastSeen         = heartbeat.Timestamp,
                     RegisteredAt     = heartbeat.Timestamp,
                     QueuedCount      = heartbeat.QueuedCount,
@@ -148,6 +149,7 @@ public sealed class AgentRegistry
                 existing.Capabilities = heartbeat.Capabilities;
                 // #817: every report states it, so an agent back on the default login reads null.
                 existing.CredentialProfile = heartbeat.CredentialProfile;
+                existing.CredentialProvider = heartbeat.CredentialProvider;
                 return existing;
             });
 

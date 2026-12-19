@@ -14,7 +14,6 @@ public static class CredentialProfileUsers
         OrchestratorDbContext? db, AgentRegistry registry, string provider, string profile, CancellationToken ct)
     {
         var users = new SortedSet<string>(StringComparer.Ordinal);
-        var providers = new Dictionary<string, string>(StringComparer.Ordinal);
         if (db is not null)
         {
             var rows = await db.Agents.AsNoTracking()
@@ -22,7 +21,6 @@ public static class CredentialProfileUsers
                 .ToListAsync(ct);
             foreach (var row in rows)
             {
-                providers[row.Name] = AgentProviders.Normalize(row.Provider);
                 if (row.CredentialProfile == profile && AgentProviders.Normalize(row.Provider) == provider)
                     users.Add(row.Name);
             }
@@ -31,8 +29,9 @@ public static class CredentialProfileUsers
         {
             if (live.CredentialProfile != profile || live.EffectiveStatus == "dead")
                 continue;
-            // An agent the database does not know is counted: its provider cannot be ruled out.
-            if (!providers.TryGetValue(live.AgentName, out var liveProvider) || liveProvider == provider)
+            // What the running agent reports, not its saved config: a saved provider change does not
+            // move a container that still runs on the old one. Unreported is counted (fail closed).
+            if (live.CredentialProvider is null || live.CredentialProvider == provider)
                 users.Add(live.AgentName);
         }
         return [.. users];

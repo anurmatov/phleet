@@ -153,7 +153,8 @@ public sealed class ProviderReloginTests : IDisposable
             cookie: browser, requestHeader: true, body: new { provider = "codex", profile = "global" })).StatusCode);
 
         var registry = host.Services.GetRequiredService<AgentRegistry>();
-        registry.UpdateAgent(new Fleet.Contracts.AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow, CredentialProfile: "work"));
+        registry.UpdateAgent(new Fleet.Contracts.AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow,
+            CredentialProfile: "work", CredentialProvider: "codex"));
         var inUse = await host.SendAsync(HttpMethod.Delete, route, cookie: browser, requestHeader: true);
         Assert.Equal(HttpStatusCode.Conflict, inUse.StatusCode);
         Assert.Equal("agent1", (await SignInHost.JsonAsync(inUse)).GetProperty("agents")[0].GetString());
@@ -162,6 +163,46 @@ public sealed class ProviderReloginTests : IDisposable
         registry.UpdateAgent(new Fleet.Contracts.AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow));
         Assert.Equal(HttpStatusCode.NoContent, (await host.SendAsync(HttpMethod.Delete, route, cookie: browser, requestHeader: true)).StatusCode);
         Assert.False(File.Exists(profileFile));
+    }
+
+    [Fact]
+    public async Task Deleting_a_profile_waits_for_its_refresh_lock_and_refuses_linked_directories()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var login = Service(new Engine(_dir.FullName));
+        await using var host = await SignInHost.StartAsync(relogin: login, configure: b =>
+            b.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Provisioning:BaseDir"] = _dir.FullName }));
+        var browser = await host.SignInBrowserAsync();
+        var profileFile = Path.Combine(_dir.FullName, "provider-profiles", "codex", "work.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(profileFile)!);
+        File.WriteAllText(profileFile, "{}");
+
+        // A refresh of codex/work holds the credential's lock; the delete waits for it.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var refresh = ProviderCredentialOrder.RunAsync(Path.Combine(_dir.FullName, "temporal-bridge"), "codex", async _ =>
+        {
+            entered.SetResult();
+            await release.Task;
+            return true;
+        }, default, "work");
+        await entered.Task;
+        var delete = host.SendAsync(HttpMethod.Delete, "/api/setup/providers/codex/profiles/work", cookie: browser, requestHeader: true);
+        await Task.Delay(300);
+        Assert.False(delete.IsCompleted);
+        Assert.True(File.Exists(profileFile));
+        release.SetResult();
+        await refresh;
+        Assert.Equal(HttpStatusCode.NoContent, (await delete).StatusCode);
+        Assert.False(File.Exists(profileFile));
+
+        // A linked provider directory is never followed.
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_dir.FullName, "elsewhere"));
+        File.WriteAllText(Path.Combine(elsewhere.FullName, "work.json"), "{}");
+        Directory.CreateSymbolicLink(Path.Combine(_dir.FullName, "provider-profiles", "gemini"), elsewhere.FullName);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.SendAsync(HttpMethod.Delete,
+            "/api/setup/providers/gemini/profiles/work", cookie: browser, requestHeader: true)).StatusCode);
+        Assert.True(File.Exists(Path.Combine(elsewhere.FullName, "work.json")));
     }
 
     [Fact]

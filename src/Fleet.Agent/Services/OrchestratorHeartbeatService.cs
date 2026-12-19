@@ -254,7 +254,8 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
             PlanSha256: _harness?.Plan?.PlanSha256,
             Capabilities: [SignIn.ChatReplyCapability],
             Quota: _taskManager.ProviderQuota,
-            CredentialProfile: _agentConfig.CredentialProfile);
+            CredentialProfile: _agentConfig.CredentialProfile,
+            CredentialProvider: _agentConfig.CredentialProfile is null ? null : AgentProviders.Normalize(_agentConfig.Provider));
 
         var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(message));
         var props = new BasicProperties

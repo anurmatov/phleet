@@ -107,6 +107,30 @@ public sealed class CredentialProfileConfigTests : IAsyncDisposable
         Assert.Null(await Stored());
     }
 
+    [Fact]
+    public async Task An_expired_login_without_a_refresh_token_is_refused_for_a_profile_and_for_Default()
+    {
+        WriteExpiredClaude(Path.Combine(_base.FullName, "provider-profiles", "claude", "stale.json"));
+        var stale = await Save(new AgentConfigPatch { CredentialProfile = "stale" });
+        Assert.Equal(CredentialProfileGuard.Unavailable, stale.Fault?.Code);
+        Assert.Contains("expired", stale.Fault!.Message);
+
+        Assert.True((await Save(new AgentConfigPatch { CredentialProfile = "work" })).Saved);
+        WriteExpiredClaude(Path.Combine(_base.FullName, ".claude-credentials.json"));
+        var back = await Save(new AgentConfigPatch { CredentialProfile = "" });
+        Assert.Equal(CredentialProfileGuard.Unavailable, back.Fault?.Code);
+        Assert.Equal("work", await Stored());
+    }
+
+    [Theory]
+    [InlineData("codex:refreshed and broadcast", "codex", null, true)]
+    [InlineData("codex/work:refreshed and broadcast", "codex", "work", true)]
+    [InlineData("codex/work:refreshed and broadcast", "codex", null, false)]
+    [InlineData("codex:refreshed and broadcast", "codex", "work", false)]
+    [InlineData("codex/work:refreshed but broadcast failed: broadcast_failed", "codex", "work", false)]
+    public void A_relogin_is_published_only_by_the_entry_of_the_credential_it_saved(string result, string provider, string? profile, bool published) =>
+        Assert.Equal(published, TemporalClientRegistry.ReloginPublished(result, provider, profile));
+
     // ── quota, refresh outcomes and who uses a profile ───────────────────────────────────────────
 
     [Fact]
@@ -115,7 +139,7 @@ public sealed class CredentialProfileConfigTests : IAsyncDisposable
         var registry = new AgentRegistry(new TaskHistoryStore(), NullLogger<AgentRegistry>.Instance);
         var t0 = DateTimeOffset.UtcNow;
         registry.UpdateAgent(Heartbeat("agent1", null, new ProviderQuota("codex", "ok", null, [], t0)));
-        registry.UpdateAgent(Heartbeat("agent2", "work", new ProviderQuota("codex", "limited", null, [], t0.AddMinutes(1))));
+        registry.UpdateAgent(Heartbeat("agent2", "work", new ProviderQuota("codex", "limited", null, [], t0.AddMinutes(1)), "codex"));
 
         Assert.Equal("ok", Assert.Single(registry.Quotas.Snapshot()).Status);
         Assert.Equal(
@@ -147,9 +171,14 @@ public sealed class CredentialProfileConfigTests : IAsyncDisposable
         Assert.Empty(await CredentialProfileUsers.FindAsync(db, registry, "claude", "work", default));
 
         // The saved config moved on, but the old container still runs on `work`.
-        registry.UpdateAgent(Heartbeat("agent1", "work", null));
+        registry.UpdateAgent(Heartbeat("agent1", "work", null, "claude"));
         Assert.Equal(["agent1"], await CredentialProfileUsers.FindAsync(db, registry, "claude", "work", default));
         Assert.Empty(await CredentialProfileUsers.FindAsync(db, registry, "codex", "work", default));
+
+        // The saved provider is claude, but the container still runs codex/work: the running pair counts.
+        registry.UpdateAgent(Heartbeat("agent1", "work", null, "codex"));
+        Assert.Equal(["agent1"], await CredentialProfileUsers.FindAsync(db, registry, "codex", "work", default));
+        Assert.Empty(await CredentialProfileUsers.FindAsync(db, registry, "claude", "work", default));
 
         registry.UpdateAgent(Heartbeat("agent1", null, null));
         Assert.True((await Save(new AgentConfigPatch { CredentialProfile = "work" })).Saved);
@@ -169,8 +198,9 @@ public sealed class CredentialProfileConfigTests : IAsyncDisposable
         return (await db.Agents.AsNoTracking().SingleAsync(a => a.Name == "agent1")).CredentialProfile;
     }
 
-    private static AgentHeartbeat Heartbeat(string name, string? profile, ProviderQuota? quota) =>
-        new(name, "idle", DateTimeOffset.UtcNow, Quota: quota, CredentialProfile: profile);
+    private static AgentHeartbeat Heartbeat(string name, string? profile, ProviderQuota? quota, string? provider = null) =>
+        new(name, "idle", DateTimeOffset.UtcNow, Quota: quota, CredentialProfile: profile,
+            CredentialProvider: profile is null ? null : provider ?? "claude");
 
     private static void WriteClaude(string path)
     {
@@ -180,6 +210,13 @@ public sealed class CredentialProfileConfigTests : IAsyncDisposable
         {
             claudeAiOauth = new { accessToken = "sample-access", refreshToken = "sample-refresh", expiresAt = expires },
         }));
+    }
+
+    private static void WriteExpiredClaude(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var expired = DateTimeOffset.UtcNow.AddDays(-1).ToUnixTimeMilliseconds();
+        File.WriteAllText(path, JsonSerializer.Serialize(new { claudeAiOauth = new { accessToken = "sample-access", expiresAt = expired } }));
     }
 
     private sealed class Images(Dictionary<string, IReadOnlyDictionary<string, string>> labels) : IAgentImageInspector

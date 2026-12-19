@@ -8,6 +8,7 @@ using Fleet.Orchestrator.Services;
 using Fleet.Orchestrator.Tests.Auth;
 using Fleet.Shared;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -130,6 +131,37 @@ public sealed class ProviderReloginTests : IDisposable
         Assert.Equal("work", publishedProfile);
         Assert.Single(Directory.GetFiles(Path.GetDirectoryName(profileFile)!));
         Assert.True(File.Exists(Path.Combine(_dir.FullName, "temporal-bridge", "provider-claude.work.generation")));
+    }
+
+    [Fact]
+    public async Task Deleting_a_profile_is_refused_while_a_running_agent_uses_it_and_needs_the_owner()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var login = Service(new Engine(_dir.FullName));
+        await using var host = await SignInHost.StartAsync(relogin: login, configure: b =>
+            b.Configuration.AddInMemoryCollection(new Dictionary<string, string?> { ["Provisioning:BaseDir"] = _dir.FullName }));
+        var browser = await host.SignInBrowserAsync();
+        var profileFile = Path.Combine(_dir.FullName, "provider-profiles", "codex", "work.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(profileFile)!);
+        File.WriteAllText(profileFile, "{}");
+        const string route = "/api/setup/providers/codex/profiles/work";
+
+        Assert.Equal(HttpStatusCode.Forbidden, (await host.SendAsync(HttpMethod.Delete, route, cookie: browser)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.SendAsync(HttpMethod.Delete,
+            "/api/setup/providers/codex/profiles/Default", cookie: browser, requestHeader: true)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await host.SendAsync(HttpMethod.Post, Route,
+            cookie: browser, requestHeader: true, body: new { provider = "codex", profile = "global" })).StatusCode);
+
+        var registry = host.Services.GetRequiredService<AgentRegistry>();
+        registry.UpdateAgent(new Fleet.Contracts.AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow, CredentialProfile: "work"));
+        var inUse = await host.SendAsync(HttpMethod.Delete, route, cookie: browser, requestHeader: true);
+        Assert.Equal(HttpStatusCode.Conflict, inUse.StatusCode);
+        Assert.Equal("agent1", (await SignInHost.JsonAsync(inUse)).GetProperty("agents")[0].GetString());
+        Assert.True(File.Exists(profileFile));
+
+        registry.UpdateAgent(new Fleet.Contracts.AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow));
+        Assert.Equal(HttpStatusCode.NoContent, (await host.SendAsync(HttpMethod.Delete, route, cookie: browser, requestHeader: true)).StatusCode);
+        Assert.False(File.Exists(profileFile));
     }
 
     [Fact]

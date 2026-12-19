@@ -46,6 +46,12 @@ public class Agent
     public bool SuppressToolMessages { get; set; } = false;
     public bool TelegramSendOnly { get; set; } = false;
     public string? Image { get; set; }
+
+    /// <summary>
+    /// The named provider credential profile this agent runs on (#817), or <c>null</c> for the
+    /// provider's default credential. Never falls back to the default when set.
+    /// </summary>
+    public string? CredentialProfile { get; set; }
     public string? Effort { get; set; }
     public string? JsonSchema { get; set; }
     public string? AgentsJson { get; set; }

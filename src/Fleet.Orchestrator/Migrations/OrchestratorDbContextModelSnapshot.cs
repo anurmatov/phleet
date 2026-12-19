@@ -67,6 +67,10 @@ namespace Fleet.Orchestrator.Migrations
                     b.Property<int?>("ContextWindow")
                         .HasColumnType("int");
 
+                    b.Property<string>("CredentialProfile")
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)");
+
                     b.Property<string>("DisplayName")
                         .IsRequired()
                         .HasMaxLength(200)

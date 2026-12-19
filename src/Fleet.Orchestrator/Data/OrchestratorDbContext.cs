@@ -74,6 +74,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Property(x => x.GroupListenMode).HasMaxLength(50).HasDefaultValue("mention");
             e.Property(x => x.ShortName).HasMaxLength(100).HasDefaultValue("");
             e.Property(x => x.Image).HasMaxLength(200);
+            e.Property(x => x.CredentialProfile).HasMaxLength(32);
             e.Property(x => x.Effort).HasMaxLength(20);
             e.Property(x => x.CodexSandboxMode).HasMaxLength(30);
             // Not a relationship on purpose — see Agent.OutputStyle.

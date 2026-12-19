@@ -67,26 +67,26 @@ public static class SetupEndpoints
             var baseDir = Fleet.Orchestrator.Configuration.ProvisioningOptions.From(config).BaseDir;
             if (string.IsNullOrWhiteSpace(baseDir)) return Results.NotFound();
 
-            using var scope = scopes.CreateScope();
-            var db = scope.ServiceProvider.GetService<Fleet.Orchestrator.Data.OrchestratorDbContext>();
-            var users = await CredentialProfileUsers.FindAsync(db, registry, provider, profile, ct);
-            if (users.Count > 0)
-                return Results.Conflict(new { error = "credential_profile_in_use", agents = users });
-
             // Never follow a linked root, provider directory or file out of the state directory.
             var root = Path.Combine(baseDir, Fleet.Shared.CredentialProfiles.DirectoryName);
             var path = Fleet.Shared.CredentialProfiles.PathUnder(root, provider, profile);
             if (IsLink(root) || IsLink(Path.GetDirectoryName(path)!) || IsLink(path))
                 return Results.BadRequest(new { error = "credential_profile_invalid" });
             if (!File.Exists(path)) return Results.NotFound();
-            // Under the credential's own lock, so a refresh or re-login of it never writes it back.
-            var deleted = await Fleet.Shared.ProviderCredentialOrder.RunAsync(Path.Combine(baseDir, "temporal-bridge"), provider, _ =>
+            // Under the credential's own lock, so a refresh or re-login of it never writes it back. Who
+            // uses it is read inside the lock too: an agent that saved or reported it while the delete
+            // waited still counts.
+            using var scope = scopes.CreateScope();
+            var db = scope.ServiceProvider.GetService<Fleet.Orchestrator.Data.OrchestratorDbContext>();
+            return await Fleet.Shared.ProviderCredentialOrder.RunAsync<IResult>(Path.Combine(baseDir, "temporal-bridge"), provider, async _ =>
             {
-                if (!File.Exists(path)) return Task.FromResult(false);
+                var users = await CredentialProfileUsers.FindAsync(db, registry, provider, profile, ct);
+                if (users.Count > 0)
+                    return Results.Conflict(new { error = "credential_profile_in_use", agents = users });
+                if (!File.Exists(path)) return Results.NotFound();
                 File.Delete(path);
-                return Task.FromResult(true);
+                return Results.NoContent();
             }, ct, profile);
-            return deleted ? Results.NoContent() : Results.NotFound();
         });
         app.MapGet("/api/setup/providers/relogin/{id}", async (string id, HttpContext ctx, [FromServices] ProviderRelogin login,
             [FromServices] CallerAuthenticator auth, CancellationToken ct) =>

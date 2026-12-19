@@ -191,9 +191,21 @@ public sealed class ProviderReloginTests : IDisposable
         await Task.Delay(300);
         Assert.False(delete.IsCompleted);
         Assert.True(File.Exists(profileFile));
+
+        // An agent starts on codex/work while the delete waits: it is seen once the lock is free.
+        var registry = host.Services.GetRequiredService<AgentRegistry>();
+        registry.UpdateAgent(new Fleet.Contracts.AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow,
+            CredentialProfile: "work", CredentialProvider: "codex"));
         release.SetResult();
         await refresh;
-        Assert.Equal(HttpStatusCode.NoContent, (await delete).StatusCode);
+        var inUse = await delete;
+        Assert.Equal(HttpStatusCode.Conflict, inUse.StatusCode);
+        Assert.Equal("agent1", (await SignInHost.JsonAsync(inUse)).GetProperty("agents")[0].GetString());
+        Assert.True(File.Exists(profileFile));
+
+        registry.UpdateAgent(new Fleet.Contracts.AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow));
+        Assert.Equal(HttpStatusCode.NoContent, (await host.SendAsync(HttpMethod.Delete,
+            "/api/setup/providers/codex/profiles/work", cookie: browser, requestHeader: true)).StatusCode);
         Assert.False(File.Exists(profileFile));
 
         // A linked provider directory is never followed.

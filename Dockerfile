@@ -16,6 +16,9 @@ RUN dotnet publish src/Fleet.Agent/Fleet.Agent.csproj -c Release -o /app
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0
 WORKDIR /app
+# #817: this image routes named credential profile tokens; the orchestrator refuses to run a profiled
+# agent on an image without this label.
+LABEL io.phleet.credential-profiles="1"
 
 ARG CODEX_CLI_VERSION=0.177.4
 ARG MC_VERSION=RELEASE.2025-08-13T08-35-41Z

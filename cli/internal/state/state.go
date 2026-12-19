@@ -103,7 +103,9 @@ func Materialize(stateDir, tag string, build bool) error {
 			return err
 		}
 	}
-	for _, sub := range []string{"secret-proxy", "secret-proxy/state", "secret-proxy/ca", "secret-proxy/ssh"} {
+	// provider-profiles holds named provider logins (#817); the bridge mounts it, so it must exist
+	// before the stack starts or Docker would create it world-readable.
+	for _, sub := range []string{"secret-proxy", "secret-proxy/state", "secret-proxy/ca", "secret-proxy/ssh", "provider-profiles"} {
 		p := filepath.Join(stateDir, sub)
 		if err := os.MkdirAll(p, 0o700); err != nil {
 			return err

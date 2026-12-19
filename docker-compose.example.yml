@@ -405,6 +405,9 @@ services:
       - ${FLEET_BASE_DIR}/.codex-credentials.json:/root/.codex/auth.json
       # `phleet auth gemini` writes Antigravity subscription credentials.
       - ${FLEET_BASE_DIR}/.gemini-credentials.json:/root/.gemini-host/antigravity-oauth-token
+      # Named provider logins (#817), added under Credentials → AI Providers. One directory for every
+      # provider and profile: adding a login never needs a compose change.
+      - ${FLEET_BASE_DIR}/provider-profiles:/root/.provider-profiles
       # The bridge's state directory: #488's record of workflow failures not yet delivered (notifier
       # on) and the delegations waiting for their agent (durable delegation on).
       - ${FLEET_BASE_DIR}/temporal-bridge:/var/lib/fleet-temporal-bridge

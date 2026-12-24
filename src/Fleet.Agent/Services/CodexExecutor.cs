@@ -743,9 +743,8 @@ public sealed class CodexExecutor : IAgentExecutor
             _ => "danger-full-access",
         };
 
-    // Maps fleet effort tiers to the codex ReasoningEffort enum (none/minimal/low/medium/high/xhigh).
-    // Codex has no "max" level — fleet's "max" collapses to "xhigh" (codex's ceiling). none and
-    // minimal go through verbatim (#382): Qwen3.8 on codex needs none to reliably emit a final message.
+    // Forward the supported Codex effort tiers verbatim. Qwen3.8 on Codex needs none to
+    // reliably emit a final message (#382).
     internal static string? MapEffortToCodex(string? effort) =>
         effort switch
         {
@@ -756,7 +755,7 @@ public sealed class CodexExecutor : IAgentExecutor
             "medium"  => "medium",
             "high"    => "high",
             "xhigh"   => "xhigh",
-            "max"     => "xhigh", // codex ceiling; fleet "max" == codex "xhigh"
+            "max"     => "max",
             _         => null,
         };
 

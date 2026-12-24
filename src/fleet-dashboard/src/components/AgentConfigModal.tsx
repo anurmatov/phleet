@@ -249,7 +249,7 @@ export default function AgentConfigModal({
                   {hasLocalMode && (
                   <div className="config-field">
                     <label className="config-label">Effort <span className="config-provider-badge">Claude + Codex</span></label>
-                    <FieldHint>Reasoning effort level. <code>low</code> = faster/cheaper; <code>max</code> = deepest reasoning (Codex maps max → xhigh). Affects latency and cost. Codex also takes none/minimal; local Claude models use off/low/medium/xhigh.</FieldHint>
+                    <FieldHint>Reasoning effort level. <code>low</code> = faster/cheaper; <code>max</code> = deepest reasoning on models that support it. Affects latency and cost. Codex also takes none/minimal; local Claude models use off/low/medium/xhigh.</FieldHint>
                     {(() => {
                       // #349: each harness and mode owns its vocabulary. A stored value invalid for the
                       // current mode still renders (with a marker) — nothing is auto-cleared, and

@@ -148,7 +148,7 @@ public sealed class AgentConfigWriter(
     ILogger<AgentConfigWriter> logger)
 {
     private static readonly string[] ClaudeCloudEfforts = ["low", "medium", "high", "xhigh", "max"];
-    private static readonly string[] CodexEfforts = ["none", "minimal", "low", "medium", "high", "xhigh"];
+    private static readonly string[] CodexEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
     public async Task<WriteOutcome<AgentConfigUpdated>> UpdateAsync(
         string agentName, AgentConfigPatch patch, WriteCaller caller, CancellationToken ct = default)
@@ -813,7 +813,7 @@ public sealed class AgentConfigWriter(
                 ? $"Invalid effort '{effort}' for claude. Valid values: low, medium, high, xhigh, max."
                 : null,
             AgentProviders.Codex => !CodexEfforts.Contains(effort)
-                ? $"Invalid effort '{effort}' for codex. Valid values: none, minimal, low, medium, high, xhigh."
+                ? $"Invalid effort '{effort}' for codex. Valid values: none, minimal, low, medium, high, xhigh, max."
                 : null,
             AgentProviders.Gemini => "Effort is not supported on gemini agents.",
             _ => AgentProviders.UnknownProviderText(provider),

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { InstructionSummary } from '../types'
 import type { CreateAgentState } from '../hooks/useCreateAgent'
 import { PROVIDER_OPTIONS } from '../constants'
-import { isLocalHarness, switchProvider } from '../localModel'
+import { effortOptions, isLocalHarness, switchProvider } from '../localModel'
 import { createFormLocalEdits } from '../agentCreate'
 import ModelSelector from './ModelSelector'
 import LocalModelFields from './LocalModelFields'
@@ -103,7 +103,10 @@ export default function CreateAgentModal({ create, agentNames, allInstructions }
             <select
               className="config-input"
               value={provider}
-              onChange={e => onFormChange(switchProvider(localEdits, e.target.value))}
+              onChange={e => onFormChange({
+                ...switchProvider(localEdits, e.target.value),
+                ...(provider === 'codex' && e.target.value !== 'codex' ? { effort: '' } : {}),
+              })}
             >
               {PROVIDER_OPTIONS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
             </select>
@@ -120,6 +123,16 @@ export default function CreateAgentModal({ create, agentNames, allInstructions }
               onChange={model => onFormChange({ model })}
             />
           </div>
+          )}
+          {provider === 'codex' && (
+            <div className="config-row">
+              <label className="config-label" htmlFor="create-agent-effort">Reasoning effort</label>
+              <FieldHint>Choose a tier supported by the model. Default uses the model's default effort.</FieldHint>
+              <select id="create-agent-effort" className="config-input" value={createForm.effort}
+                onChange={e => onFormChange({ effort: e.target.value })}>
+                {effortOptions(provider, isLocal).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </div>
           )}
           <div className="config-row">
             <label className="config-label">Memory (MB)</label>

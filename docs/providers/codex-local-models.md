@@ -123,6 +123,11 @@ Such an agent ignores its context window. Move it to the Server URL with the ste
 provisioning logs "Env Ref superseded by the local server URL". Keep the Env Ref only for a
 server behind a path prefix, which cannot be entered as an origin.
 
+## Reasoning effort
+
+Both cloud and local Codex accept `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`.
+Choose a tier the model supports. The Codex harness sends `max` as-is, not as `xhigh`.
+
 ## Choosing a model
 
 Prefer **`gpt-oss:20b`** — it is codex's own default for these providers, harmony

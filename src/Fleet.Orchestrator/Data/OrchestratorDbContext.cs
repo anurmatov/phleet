@@ -15,6 +15,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
     public DbSet<AgentInstruction> AgentInstructions => Set<AgentInstruction>();
     public DbSet<AgentEnvRef> AgentEnvRefs => Set<AgentEnvRef>();
     public DbSet<SecretBinding> SecretBindings => Set<SecretBinding>();
+    public DbSet<ConsultationTokenEntity> ConsultationTokens => Set<ConsultationTokenEntity>();
     public DbSet<PushDevice> PushDevices => Set<PushDevice>();
 
     // Sign-in (Auth/): users, their devices, one-time enrollment codes and issued tokens.

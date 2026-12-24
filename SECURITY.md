@@ -8,7 +8,7 @@ Phleet uses GitHub's private vulnerability reporting. To file a report:
 
 1. Go to the [Security tab](https://github.com/anurmatov/phleet/security) of this repository.
 2. Click **Report a vulnerability** (or use the direct link: https://github.com/anurmatov/phleet/security/advisories/new).
-3. Fill in as much detail as you can: affected component (`Fleet.Agent` / `Fleet.Orchestrator` / `Fleet.Temporal` / `Fleet.Memory` / `Fleet.Bridge` / `fleet-dashboard`), reproduction steps, and impact assessment.
+3. Fill in as much detail as you can: affected component (`Fleet.Agent` / `Fleet.Orchestrator` / `Fleet.Temporal` / `Fleet.Memory` / `Fleet.Consultation` / `fleet-dashboard`), reproduction steps, and impact assessment.
 
 You will receive an initial acknowledgement within a few days. I'll keep you in the loop on the fix and disclosure timeline from there.
 

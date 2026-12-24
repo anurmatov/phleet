@@ -16,7 +16,7 @@ namespace Fleet.Agent.Tests;
 /// <summary>
 /// What the agent puts on the broker and what it accepts from it, held to the samples under
 /// <c>tests/fixtures/wire/</c>. The other end of each pair is tested against the same files in
-/// <c>Fleet.Temporal.Tests</c>, <c>Fleet.Orchestrator.Tests</c> and <c>Fleet.Bridge.Tests</c>.
+/// <c>Fleet.Temporal.Tests</c>, <c>Fleet.Orchestrator.Tests</c> and <c>Fleet.Consultation.Tests</c>.
 /// </summary>
 /// <remarks>
 /// An agent is reprovisioned after the orchestrator and the bridges are deployed, never with them,

@@ -51,7 +51,7 @@ Next, [give an agent a role](agents.md#give-an-agent-a-role) so you can return t
 
 ## 4. Managing the stack and optional profiles
 
-Core services (`fleet-secrets`, `rabbitmq`, `qdrant`, `fleet-mysql`, `temporal-postgresql`, `temporal-server`, `fleet-memory`, `fleet-bridge`, `fleet-orchestrator`, `fleet-temporal-bridge`, `fleet-dashboard`, `fleet-share` [SeaweedFS], plus `fleet-comms` + `comms-mysql` for built-in Web Chat) start by default. Heavy or optional capabilities are opt-in profiles:
+Core services (`fleet-secrets`, `rabbitmq`, `qdrant`, `fleet-mysql`, `temporal-postgresql`, `temporal-server`, `fleet-memory`, `fleet-consultation`, `fleet-orchestrator`, `fleet-temporal-bridge`, `fleet-dashboard`, `fleet-share` [SeaweedFS], plus `fleet-comms` + `comms-mysql` for built-in Web Chat) start by default. Heavy or optional capabilities are opt-in profiles:
 
 | Profile | Services | Enable command |
 |---|---|---|
@@ -136,3 +136,13 @@ To also remove the `phleet` CLI binary itself, locate it with `command -v phleet
    ```bash
    cd "$HOME" && rm -r -- "$HOME/.phleet"
    ```
+
+### Consultation from a local MCP client
+
+In **Credentials → Consultation tokens**, choose the agents the client may contact. Copy the token
+or MCP snippet before closing the one-time reveal. Connect to `http://localhost:3300/mcp` with
+the bearer; for a remote host, use an SSH tunnel or a TLS-protected endpoint. Do not commit the
+client secret. Use `consult_agent` for a reply or `report_to_agent` for a broker-confirmed update.
+Pass a registered agent name as `target` when the token covers more than one agent.
+Telegram mirroring is off unless the token explicitly opts in and names a destination.
+Revoke the token from Credentials when access is no longer needed.

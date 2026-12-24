@@ -5,7 +5,7 @@ phleet_images() {
   cat <<'IMAGES'
 agent Dockerfile .
 orchestrator src/Fleet.Orchestrator/Dockerfile .
-bridge src/Fleet.Bridge/Dockerfile .
+bridge src/Fleet.Consultation/Dockerfile .
 memory src/Fleet.Memory/Dockerfile .
 temporal-bridge Dockerfile.temporal .
 telegram src/Fleet.Telegram/Dockerfile .

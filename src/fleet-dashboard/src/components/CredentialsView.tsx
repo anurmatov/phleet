@@ -8,6 +8,7 @@ import { ConnectTelegramModal } from './SetupBanner'
 import type { RichTelegramStatus } from '../telegramSetup'
 import SecretBindingsSection from './SecretBindingsSection'
 import DevicesSection from './DevicesSection'
+import ConsultationTokensSection from './ConsultationTokensSection'
 import Icon from './Icon'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -507,6 +508,7 @@ export default function CredentialsView({ onSetupConnected, setupStatus, provide
 
       {/* ── Devices ─────────────────────────────────────────────────────────── */}
       <DevicesSection onToast={showToast} />
+      <ConsultationTokensSection />
 
       {/* ── Config Keys ─────────────────────────────────────────────────────── */}
       <section className="cred-section">

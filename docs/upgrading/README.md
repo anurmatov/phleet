@@ -63,3 +63,14 @@ before deploying.
 An install that ran the stock OpenShell (managed sandbox runtime) build must follow
 **[docs/upgrading/remove-managed-runtime.md](remove-managed-runtime.md)** before
 deploying: that integration was removed.
+
+### Fleet consultation
+
+Stop and remove the old `fleet-bridge` consumer before starting `fleet-consultation`. Do not run
+both against the shared RabbitMQ reply queue. The image is still `phleet-bridge`; the Compose
+service and .NET project changed names, not the image or port. Remove old bridge target and chat
+overrides from custom Compose files. Upgrade the Orchestrator and target agents, then create
+consultation tokens in Credentials. Update clients to use `/mcp` with the new bearer and the tools
+`consult_agent` / `report_to_agent`; the former tool names have no aliases. Ensure registered relay
+short names match deployed agents and are unique before granting access. Stop the old agent
+before reusing its relay short name.

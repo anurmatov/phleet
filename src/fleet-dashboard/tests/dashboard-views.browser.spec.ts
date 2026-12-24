@@ -3571,3 +3571,47 @@ test('repositories: a reused GitHub name is a conflict even on the same installa
   await expect(row.getByRole('button', { name: 'Name conflict' })).toBeDisabled()
   await expect(row).not.toContainText('Imported')
 })
+
+test('consultation credentials reveal a new bearer once and support one-click revoke', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  const bearer = `fc_${'a'.repeat(64)}`
+  const metadata = {
+    id: 'sample-token', label: 'Local work', agentIds: [1], mirrorTelegram: false, telegramChatId: null,
+    createdAt: '2026-12-01T10:00:00Z', lastUsedAt: null, revokedAt: null,
+  }
+  let minted = false
+  let revoked = false
+  await page.route('**/api/consultation/tokens', async route => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({
+        label: 'Local work', agentIds: [1], mirrorTelegram: false, telegramChatId: null,
+      })
+      minted = true
+      return route.fulfill({ status: 201, json: { token: bearer, metadata } })
+    }
+    return route.fulfill({ json: {
+      agents: [{ id: 1, name: 'agent-a', isEnabled: true }],
+      tokens: minted ? [{ ...metadata, revokedAt: revoked ? '2026-12-01T10:01:00Z' : null }] : [],
+    } })
+  })
+  await page.route('**/api/consultation/tokens/sample-token', async route => {
+    expect(route.request().method()).toBe('DELETE')
+    revoked = true
+    await route.fulfill({ status: 204 })
+  })
+  await page.goto('/#credentials')
+  await page.getByLabel('Label', { exact: true }).fill('Local work')
+  await page.getByLabel('Target agents').selectOption({ label: 'agent-a' })
+  await expect(page.getByRole('checkbox', { name: 'Mirror to Telegram' })).not.toBeChecked()
+  await page.getByRole('button', { name: 'Create token' }).click()
+  await expect(page.getByLabel('New consultation token')).toHaveValue(bearer)
+  await expect(page.getByLabel('MCP client config')).toHaveValue(/http:\/\/localhost:3300\/mcp/)
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(page.getByLabel('New consultation token')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Revoke Local work' }).click()
+  await expect(page.getByText('Revoked', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('Revoked', { exact: true })).toBeVisible()
+  await expect(page.getByLabel('New consultation token')).toHaveCount(0)
+})

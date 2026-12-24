@@ -155,3 +155,8 @@ Delete /api/integrations/github/{id:long}
 Post /api/integrations/github/import
 Get /api/integrations/requests/{id}
 Post /api/integrations/requests/{id}
+Get /api/consultation/tokens
+Post /api/consultation/tokens
+Delete /api/consultation/tokens/{id:guid}
+Get /api/config/consultation/tokens
+Post /api/config/consultation/tokens/{id:guid}/validate

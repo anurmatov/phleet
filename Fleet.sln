@@ -9,7 +9,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.Agent", "src\Fleet.Ag
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.Memory", "src\Fleet.Memory\Fleet.Memory.csproj", "{A1B2C3D4-E5F6-7890-ABCD-EF1234567890}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.Bridge", "src\Fleet.Bridge\Fleet.Bridge.csproj", "{B1C2D3E4-F5A6-7890-BCDE-FA1234567890}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.Consultation", "src\Fleet.Consultation\Fleet.Consultation.csproj", "{B1C2D3E4-F5A6-7890-BCDE-FA1234567890}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.Shared", "src\Fleet.Shared\Fleet.Shared.csproj", "{0E3EDEC6-DEF1-440D-B045-A034E8103927}"
 EndProject
@@ -53,7 +53,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.SecretProxy", "src\Fl
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.SecretProxy.Tests", "tests\Fleet.SecretProxy.Tests\Fleet.SecretProxy.Tests.csproj", "{E23C2E5A-ADD2-408E-AA33-D27A6708CF87}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.Bridge.Tests", "tests\Fleet.Bridge.Tests\Fleet.Bridge.Tests.csproj", "{3911C1C0-0009-41CC-A51E-3D489C3DB2B0}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.Consultation.Tests", "tests\Fleet.Consultation.Tests\Fleet.Consultation.Tests.csproj", "{3911C1C0-0009-41CC-A51E-3D489C3DB2B0}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Fleet.Contracts", "src\Fleet.Contracts\Fleet.Contracts.csproj", "{E659C2F7-001B-4F4E-A12E-5628EE531E3F}"
 EndProject

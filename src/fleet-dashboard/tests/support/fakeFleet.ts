@@ -192,6 +192,7 @@ export class FakeFleet {
       '/api/schedules': [{ scheduleId: 'nightly-review', namespace: 'fleet', workflowType: 'ReviewWorkflow', cronExpression: '0 3 * * *', paused: false, memo: null }],
       '/api/repositories': [{ name: 'fleet-repo', fullName: 'example/fleet-repo', isActive: true }],
       '/api/comms/journal/status': { status: 'disabled' },
+      '/api/consultation/tokens': { tokens: [], agents: [] },
       '/api/credentials/connections': {
         telegram: { configured: true, groupChatEnabled: true, maskedCtoBotToken: '•••abcd', maskedNotifierBotToken: '•••efgh', groupChatId: '-1234', userId: '1002', lastValidatedUtc: null, ctoAgent: 'alpha' },
         gitHub: { configured: true, maskedAppId: '12…', maskedPrivateKey: '--…', lastValidatedUtc: null },

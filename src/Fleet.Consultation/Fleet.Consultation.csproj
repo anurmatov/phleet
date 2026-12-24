@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <PropertyGroup>
-    <RootNamespace>Fleet.Bridge</RootNamespace>
+    <RootNamespace>Fleet.Consultation</RootNamespace>
   </PropertyGroup>
 
   <ItemGroup>

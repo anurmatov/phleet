@@ -140,9 +140,8 @@ No agent joins either network: agents are provisioned onto `fleet-net` and whate
 operator adds to them. The host ports (`7233`, `8080`) are unchanged, and loopback by default.
 
 Not closed by this: RabbitMQ is on `fleet-net` because agents use it, with one shared account, so
-an agent can still publish to another agent's queue. `fleet-bridge` (port 3300) takes no
-credential and prompts the CTO agent by design, for callers outside the fleet. Both are separate
-pieces of work.
+an agent can still publish to another agent's queue. A dashboard-minted bearer scopes access
+through `fleet-consultation` (port 3300); it does not isolate trusted peers on the broker.
 
 ### Moving an existing install
 

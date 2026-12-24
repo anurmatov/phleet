@@ -39,7 +39,8 @@ internal sealed class TurnRun(
     private readonly SessionManager _sessions = deps.Sessions;
     private readonly ILogger _logger = deps.Logger;
     private readonly InjectionOutcomeCounter _injectionCounter = deps.InjectionCounter;
-    private readonly IMessageSink _sink = deps.Sink;
+    private readonly IMessageSink _sink = source == TaskSource.Bridge && chatId == 0
+        ? NullMessageSink.Instance : deps.Sink;
     private readonly PrimaryHumanDedup _primaryDedup = deps.PrimaryDedup;
     private readonly QueueIntake _intake = deps.Intake;
     private readonly IDispatchHost _host = deps.Host;

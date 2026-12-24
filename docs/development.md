@@ -26,7 +26,7 @@ docker build -t fleet:agent .
 docker build -t fleet:orchestrator -f src/Fleet.Orchestrator/Dockerfile .
 docker build -t fleet:memory -f src/Fleet.Memory/Dockerfile .
 docker build -t fleet:temporal-bridge -f Dockerfile.temporal .
-docker build -t fleet:bridge -f src/Fleet.Bridge/Dockerfile .
+docker build -t fleet:bridge -f src/Fleet.Consultation/Dockerfile .
 docker build -t fleet:comms -f src/Fleet.Comms/Dockerfile .
 docker build -t fleet:telegram -f src/Fleet.Telegram/Dockerfile .
 docker build -t fleet:secrets -f src/Fleet.SecretProxy/Dockerfile .

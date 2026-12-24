@@ -108,9 +108,9 @@ services:
     image: temporalio/auto-setup:1.29.1
     container_name: temporal-server
     # Loopback by default, like RabbitMQ, MySQL and MinIO above. Temporal's frontend, its UI,
-    # fleet-memory's REST API and fleet-bridge take no credential: whoever reaches the port can
-    # signal a workflow, read memories or prompt the CTO agent. Fleet services use the Docker
-    # network and never these host ports. FLEET_INTERNAL_BIND_ADDRESS moves all four together
+    # fleet-memory's REST API take no credential: whoever reaches the port can signal a
+    # workflow or read memories. Fleet services use the Docker network, not these ports.
+    # FLEET_INTERNAL_BIND_ADDRESS moves all four ports together
     # (docs/upgrading/internal-ports-loopback.md).
     ports:
       - "${FLEET_INTERNAL_BIND_ADDRESS:-127.0.0.1}:7233:7233"
@@ -365,20 +365,19 @@ services:
     networks:
       - fleet-net
 
-  fleet-bridge:
+  fleet-consultation:
     image: ghcr.io/anurmatov/phleet-bridge:${PHLEET_VERSION:-v0.1.0}
-    container_name: fleet-bridge
+    container_name: fleet-consultation
     ports:
       - "${FLEET_INTERNAL_BIND_ADDRESS:-127.0.0.1}:3300:3300"
     environment:
       - RabbitMq__Host=rabbitmq
       - RabbitMq__Exchange=fleet.group
-      - Bridge__TimeoutSeconds=300
       - ORCHESTRATOR_URL=http://fleet-orchestrator:3600
       - ORCHESTRATOR_CONFIG_TOKEN=${ORCHESTRATOR_CONFIG_TOKEN}
       - RABBITMQ_URL=amqp://rabbitmq
       # Keys to self-update when config.changed is broadcast.
-      - PEER_CONFIG_KEYS=FLEET_CTO_AGENT,FLEET_GROUP_CHAT_ID,TELEGRAM_NOTIFIER_BOT_TOKEN
+      - PEER_CONFIG_KEYS=TELEGRAM_NOTIFIER_BOT_TOKEN
     mem_limit: 256m
     restart: unless-stopped
     depends_on:

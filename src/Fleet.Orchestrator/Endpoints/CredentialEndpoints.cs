@@ -15,7 +15,7 @@ public static class CredentialEndpoints
     // This endpoint reloads connection credentials in the connector services, not agents.
     private static readonly HashSet<string> RestartableConnectionServices = new(StringComparer.Ordinal)
     {
-        "fleet-telegram", "fleet-bridge", "fleet-temporal-bridge",
+        "fleet-telegram", "fleet-consultation", "fleet-temporal-bridge",
     };
 
     public static IEndpointRouteBuilder MapCredentialEndpoints(this IEndpointRouteBuilder app)

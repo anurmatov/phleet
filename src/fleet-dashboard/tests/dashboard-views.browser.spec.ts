@@ -2100,6 +2100,66 @@ test('chat: a slow jump to an old match does not undo Jump to latest', async ({ 
   await expect(needleBubble(page, 'answer 150')).toBeInViewport()
 })
 
+test('chat: closing search, or searching again, drops a jump still on its way', async ({ page }) => {
+  for (const leave of ['close', 'search again'] as const) {
+    const { chat } = await openNeedles(page)
+    let release = () => {}
+    chat.aroundGate = new Promise<void>(resolve => { release = resolve })
+    await page.getByRole('button', { name: 'Older match' }).click()
+    await expect.poll(() => chat.calls.some(c => c.search.startsWith('?aroundSeq='))).toBe(true)
+
+    if (leave === 'close') {
+      await page.getByRole('button', { name: 'Close search' }).click()
+    } else {
+      const input = page.getByRole('searchbox', { name: 'Search this chat' })
+      await input.fill('nothing matches this')
+      await input.press('Enter')
+      await expect(page.locator('.chat-search-count')).toHaveText('No results')
+    }
+
+    release()
+    await page.waitForTimeout(300)
+    await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0)
+    await expect(needleBubble(page, 'needle in the middle')).toHaveCount(0)
+    await expect(needleBubble(page, 'answer 150')).toHaveCount(1)
+    await page.goto('about:blank')
+  }
+})
+
+test('chat: Latest while the next page of matches is on its way leaves the arrows working', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    for (let i = 1; i <= 150; i++) {
+      c.push('alpha', 'submission.text', `s${i}`, { text: `question ${i}` })
+      c.push('alpha', 'turn.final', `s${i}`, { text: `answer ${i}`, completion: 'completed' })
+    }
+  })
+  await page.getByRole('button', { name: 'Search this chat' }).click()
+  const input = page.getByRole('searchbox', { name: 'Search this chat' })
+  await input.fill('question')
+  await input.press('Enter')
+  await expect(page.locator('.chat-search-count')).toHaveText('1 of 20+')
+  // Enter on the same words moves up one match; the first page holds 20.
+  for (let i = 2; i <= 20; i++) {
+    await input.press('Enter')
+    await expect(page.locator('.chat-search-count')).toHaveText(`${i} of 20+`)
+  }
+
+  let release = () => {}
+  chat.searchGate = new Promise<void>(resolve => { release = resolve })
+  await page.getByRole('button', { name: 'Older match' }).click()
+  await expect.poll(() => chat.calls.some(c => c.path.endsWith('/search') && c.search.includes('beforeSeq='))).toBe(true)
+  await page.getByRole('button', { name: /^(Latest|New messages)$/ }).click()
+  release()
+
+  // The page arrives: kept, and the arrows work again — the view stays at the end it was sent to.
+  await expect(page.locator('.chat-search-count')).toHaveText(/^21 of \d+/)
+  await expect(page.getByRole('button', { name: 'Newer match' })).toBeEnabled()
+  await expect(page.getByRole('button', { name: 'Older match' })).toBeEnabled()
+  await expect(page.locator('.chat-bubble', { hasText: /: answer 150$/ })).toBeInViewport()
+  await page.getByRole('button', { name: 'Newer match' }).click()
+  await expect(page.locator('.chat-search-count')).toHaveText(/^20 of /)
+})
+
 test('chat: what was typed and not sent is still there after a reload', async ({ page }) => {
   await openChat(page, 'chat/alpha')
   await page.getByLabel('Message Alpha').fill('half a thought')

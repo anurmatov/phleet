@@ -497,6 +497,11 @@ export class ChatConnection {
   }
 
   /** Back to the live end (#833). */
+  /** Drop a window still on its way (#833); a stretch already shown stays. */
+  cancelJump(): void {
+    this.jumpGeneration++
+  }
+
   leaveJump(): void {
     // A window still on its way belongs to the jump being left.
     this.jumpGeneration++

@@ -715,6 +715,32 @@ test('a slow window for a stretch already left, or for an earlier jump, is dropp
   chat.dispose()
 })
 
+test('cancelling drops a window still on its way and keeps a stretch already shown', async () => {
+  const history = longHistory()
+  const held: Array<{ url: string; answer: (reply: Reply) => void }> = []
+  const server = chatService(history).on('GET', /aroundSeq/, call =>
+    held.length === 0 ? eventsAnswer(history, call.url) : new Promise<Reply>(resolve => { held.push({ url: call.url, answer: resolve }) }))
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+
+  held.push({ url: '', answer: () => {} })
+  const pending = chat.jumpTo(40)
+  await settle()
+  chat.cancelJump()
+  held[1].answer(eventsAnswer(history, held[1].url) as Reply)
+  assert.equal(await pending, 'superseded')
+  assert.equal(last().jump, null)
+
+  // A stretch on screen is the person's; cancelling what is on its way leaves it.
+  held.length = 0
+  assert.equal(await chat.jumpTo(40), 'shown')
+  chat.cancelJump()
+  assert.equal(last().jump?.transcript.firstSeq, 1)
+  chat.dispose()
+})
+
 test('a window that cannot be read changes nothing and says so', async () => {
   const server = chatService(longHistory()).on('GET', /aroundSeq/, { status: 503 })
   const { chat, stream, last } = connect(server)

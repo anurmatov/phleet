@@ -27,6 +27,8 @@ export class FakeChat {
   speechFails = false
   /** While set, a window read (#833) waits for it: a slow answer, released by the test. */
   aroundGate: Promise<void> | null = null
+  /** While set, a further page of search matches (#833) waits for it. */
+  searchGate: Promise<void> | null = null
   private sockets: Record<string, WebSocketRoute> = {}
   private uploads: Record<string, { kind: string; contentType: string; byteSize: number; fileName: string }> = {}
   private reserved = 0
@@ -131,6 +133,7 @@ export class FakeChat {
       // Search (#833), as the chat service matches: the message kinds, case-insensitive, newest first.
       m = path.match(/^\/v1\/conversations\/([^/]+)\/search$/)
       if (method === 'GET' && m) {
+        if (this.searchGate && url.searchParams.has('beforeSeq')) await this.searchGate
         const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
         const before = Number(url.searchParams.get('beforeSeq') ?? Number.MAX_SAFE_INTEGER)
         const limit = Number(url.searchParams.get('limit') ?? 20)

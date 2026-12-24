@@ -56,7 +56,8 @@ internal sealed class NorthTestHost : IAsyncDisposable
     public static async Task<NorthTestHost> StartAsync(
         bool? trustForwardedHeaders = null,
         Fleet.Conversations.Contracts.IConversationStore? conversations = null,
-        string? attachmentRoot = null, ISignInCheck? issuer = null)
+        string? attachmentRoot = null, ISignInCheck? issuer = null,
+        IDictionary<string, string?>? settings = null, Fleet.Comms.Routes.SpeechClient? speech = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -96,6 +97,11 @@ internal sealed class NorthTestHost : IAsyncDisposable
                 ["Comms:AttachmentRootPath"] = attachmentRoot,
             });
         }
+
+        if (settings is not null)
+            builder.Configuration.AddInMemoryCollection(settings);
+        if (speech is not null)
+            builder.Services.AddSingleton(speech);
 
         var signIn = new FakeSignIn();
         var time = new TestTimeProvider();

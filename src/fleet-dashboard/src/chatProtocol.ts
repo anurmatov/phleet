@@ -29,6 +29,15 @@ export interface ChatLimits {
 /** What the chat service publishes today; used only until `GET /v1/session` has answered. */
 export const DEFAULT_LIMITS: ChatLimits = { inboundTextBytes: 32 * 1024, catchUpLimitMax: 1000 }
 
+/** Which speech routes the chat service has (#827): dictation and read-aloud, each opt-in. */
+export interface ChatSpeech {
+  stt: boolean
+  tts: boolean
+}
+
+/** Neither, until `GET /v1/session` says otherwise. */
+export const NO_SPEECH: ChatSpeech = { stt: false, tts: false }
+
 /** The stream's frame the page answers a server ping with. The only frame a client may send. */
 export const PONG_FRAME = '{"kind":"pong"}'
 
@@ -180,6 +189,12 @@ export function readLimits(body: unknown): ChatLimits {
     inboundTextBytes: inbound && inbound > 0 ? inbound : DEFAULT_LIMITS.inboundTextBytes,
     catchUpLimitMax: catchUp && catchUp > 0 ? Math.min(catchUp, DEFAULT_LIMITS.catchUpLimitMax) : DEFAULT_LIMITS.catchUpLimitMax,
   }
+}
+
+/** The speech routes `GET /v1/session` reported. Absent or anything but `true` is off. */
+export function readSpeech(body: unknown): ChatSpeech {
+  const speech = record(record(body)?.speech)
+  return { stt: speech?.stt === true, tts: speech?.tts === true }
 }
 
 /** The conversation id `POST /v1/conversations` answered with, or null. */

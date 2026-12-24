@@ -1,4 +1,4 @@
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import AgentMarkdown from './AgentMarkdown'
 import CopyButton from './CopyButton'
 import Icon from './Icon'
@@ -8,6 +8,8 @@ import {
 import { attachmentContentPath, isImageAttachment, type AttachmentRef } from '../chatProtocol'
 import { sizeLabel } from '../chatFiles'
 import type { PendingSend } from '../chatConnection'
+import { IDLE, SpeechPlayer, type Playback } from '../chatSpeech'
+import { apiFetch } from '../utils'
 
 /** The time of day a message was written, when the conversation said. */
 function Time({ at }: { at: number | null }) {
@@ -75,12 +77,55 @@ function ReplyButton({ onReply }: { onReply: () => void }) {
   )
 }
 
-const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLabel }: {
+/** Read a reply aloud, or stop reading it. */
+function ListenButton({ phase, failed, onToggle }: { phase: Playback['phase'] | null; failed: boolean; onToggle: () => void }) {
+  const active = phase === 'loading' || phase === 'playing'
+  return (
+    <>
+      <button type="button" className={`copy-btn chat-listen-btn${active ? ' chat-listen-btn--on' : ''}`} onClick={onToggle}
+        aria-label={active ? 'Stop reading' : 'Listen to reply'} title={active ? 'Stop' : 'Listen'} aria-pressed={active}>
+        <Icon name={active ? 'stop' : 'speaker'} size={14} />
+        {phase === 'loading' ? 'Loading…' : phase === 'playing' ? 'Stop' : 'Listen'}
+      </button>
+      {failed && <span className="chat-listen-failed" role="alert">Couldn’t read this aloud.</span>}
+    </>
+  )
+}
+
+/** One player for the thread: one reply read at a time, stopped and let go when the thread closes. */
+function useListen(enabled: boolean): { playback: Playback; toggle: (key: string, text: string) => void } {
+  const player = useRef<SpeechPlayer | null>(null)
+  const [playback, setPlayback] = useState<Playback>(IDLE)
+  useEffect(() => {
+    if (!enabled) return
+    const created = new SpeechPlayer({
+      fetch: apiFetch,
+      createAudio: url => new Audio(url),
+      createUrl: blob => URL.createObjectURL(blob),
+      revokeUrl: url => URL.revokeObjectURL(url),
+    }, setPlayback)
+    player.current = created
+    return () => {
+      created.dispose()
+      if (player.current === created) player.current = null
+      setPlayback(IDLE)
+    }
+  }, [enabled])
+  const toggle = useCallback((key: string, text: string) => player.current?.toggle(key, text), [])
+  return { playback, toggle }
+}
+
+const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLabel, onListen, listening = null, listenFailed = false }: {
   entry: Entry
   label: string | null
   quoted: Quoted | null
   onReply?: (quoted: Quoted) => void
   agentLabel: string
+  /** Read a finished reply aloud. Absent where read-aloud is not offered. */
+  onListen?: (key: string, text: string) => void
+  /** Where reading this reply stands, when it is the one being read. */
+  listening?: Playback['phase'] | null
+  listenFailed?: boolean
 }) {
   if (entry.type === 'you') {
     const words = entry.text.trim() !== '' ? entry.text : attachmentWords(entry.attachments)
@@ -121,6 +166,9 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLa
             <Time at={entry.at} />
             {entry.note && <span>{entry.note}</span>}
             {!empty && <CopyButton text={entry.text} label="Copy reply" />}
+            {!empty && !entry.interim && onListen && (
+              <ListenButton phase={listening} failed={listenFailed} onToggle={() => onListen(entry.key, entry.text)} />
+            )}
             {!empty && onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'agent', text: excerpt(entry.text) })} />}
           </div>
         )}
@@ -177,7 +225,7 @@ const PendingRow = memo(function PendingRow({ pending, onRetry, onDiscard, onRem
  * are read as Markdown. A line names the day wherever the day changes.
  */
 export default function ChatTranscript({
-  entries, status, pending, onRetry, onDiscard, onRemoveReply, onReply, agentLabel = 'Agent', now = Date.now(),
+  entries, status, pending, onRetry, onDiscard, onRemoveReply, onReply, agentLabel = 'Agent', canListen = false, now = Date.now(),
 }: {
   entries: Entry[]
   status: Record<string, SubmissionStatus>
@@ -189,9 +237,12 @@ export default function ChatTranscript({
   agentLabel?: string
   /** Start a reply to a message. Absent where replying is not offered. */
   onReply?: (quoted: Quoted) => void
+  /** The chat service reads replies aloud: each finished reply has Listen. */
+  canListen?: boolean
   /** The moment "Today" is judged from. */
   now?: number
 }) {
+  const { playback, toggle } = useListen(canListen)
   const byKey = useMemo(() => new Map(entries.map(entry => [entry.key, entry])), [entries])
   const rows: ReactNode[] = []
   let day: number | null = null
@@ -202,7 +253,9 @@ export default function ChatTranscript({
     }
     rows.push(
       <EntryRow key={entry.key} entry={entry} quoted={quotedBy(entry, byKey)} onReply={onReply} agentLabel={agentLabel}
-        label={entry.type === 'you' ? statusLabel(status[entry.submissionId]) : null} />,
+        label={entry.type === 'you' ? statusLabel(status[entry.submissionId]) : null}
+        onListen={canListen && entry.type === 'agent' ? toggle : undefined}
+        listening={playback.key === entry.key ? playback.phase : null} listenFailed={playback.failedKey === entry.key} />,
     )
   }
   return (

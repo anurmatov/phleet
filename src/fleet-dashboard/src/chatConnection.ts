@@ -10,12 +10,12 @@
 // cursor the page holds, which is how a dropped network catches up.
 
 import {
-  AGENT_UNAVAILABLE, BACKOFF_RESET_MS, DEFAULT_LIMITS, LIVENESS_TIMEOUT_MS, PONG_FRAME,
+  AGENT_UNAVAILABLE, BACKOFF_RESET_MS, DEFAULT_LIMITS, LIVENESS_TIMEOUT_MS, NO_SPEECH, PONG_FRAME,
   cancelBody, closeAction, conversationPath, errorCode, eventsUrl, failureAction, newIdentifier, openBody,
-  parseFrame, readAcceptedSeq, readCatchUp, readLimits, readOpen, readReservation, reconnectDelayMs, reserveBody,
+  parseFrame, readAcceptedSeq, readCatchUp, readLimits, readOpen, readReservation, readSpeech, reconnectDelayMs, reserveBody,
   sendProblem, streamUrl, submitBody, uploadProblem, utf8Bytes, MAX_ATTACHMENTS,
 } from './chatProtocol.ts'
-import type { AttachmentRef, ChatLimits, FailureAction, Refusal, WireEvent } from './chatProtocol'
+import type { AttachmentRef, ChatLimits, ChatSpeech, FailureAction, Refusal, WireEvent } from './chatProtocol'
 import { sha256Hex } from './sha256.ts'
 import { applyEvents, applyGap, emptyTranscript, isTurnRunning, type Transcript } from './chatTranscript.ts'
 
@@ -102,6 +102,8 @@ export interface ChatState {
   /** Sends not yet in the transcript, oldest first. */
   pending: PendingSend[]
   limits: ChatLimits
+  /** The speech routes the chat service has: Mic and Listen are offered only for these. */
+  speech: ChatSpeech
   /** A Stop was asked for and the turn has not ended yet. */
   stopping: boolean
   /** A Stop that could not be sent, in words. */
@@ -139,7 +141,7 @@ export class ChatConnection {
     this.newId = deps.newId ?? (() => newIdentifier())
     this.state = retained ? { ...retained, phase: 'connecting', stopping: false } : {
       phase: 'connecting', connectedOnce: false, stopReason: null, problem: null, conversationId: null,
-      transcript: emptyTranscript(), pending: [], limits: DEFAULT_LIMITS, stopping: false, notice: null, filesOff: false,
+      transcript: emptyTranscript(), pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, notice: null, filesOff: false,
     }
   }
 
@@ -192,7 +194,7 @@ export class ChatConnection {
       if (generation !== this.generation) return null
       if (answer.status !== 200) return this.refused('session', answer)
       this.limitsRead = true
-      this.update({ limits: readLimits(answer.body) })
+      this.update({ limits: readLimits(answer.body), speech: readSpeech(answer.body) })
     }
 
     if (!this.state.conversationId) {

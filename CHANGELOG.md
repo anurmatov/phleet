@@ -14,6 +14,7 @@ Conventional Commits in the tagged history.
 - **Markdown preview:** The instruction, project context, output style and memory editors have an **Edit / Preview** toggle. Preview renders the draft the way agents' markdown is shown elsewhere in the dashboard, and switching keeps unsaved text.
 - **GitHub workflow write is opt-in per agent:** Routed GitHub tokens no longer include `workflows: write` by default, even when the app grants it. The operator turns on **Allow GitHub workflow changes** for an agent (`allowWorkflowWrite` over REST); it applies on save and an agent can only turn it off. Update `fleet-secrets` with the orchestrator before turning it on. See [Projects and GitHub integrations](docs/projects.md#connect-github).
 - **CI token:** `.github/workflows/ci.yml` runs with `permissions: contents: read`.
+- **Voice in web chat:** With `FLEET_COMMS_WHISPER_URL` set, the chat composer has a **Mic** button that dictates into the draft (never sends on its own); with `FLEET_COMMS_KOKORO_URL` set, finished replies have **Listen**. Both are off unless configured, need the `voice` profile's services, and are reported by `GET /v1/session` as `speech`. Set the URLs in `.env` and recreate `fleet-comms`; a hand-maintained `docker-compose.yml` needs the three `Comms__*` speech lines from `docker-compose.example.yml`. See [Dictation and read-aloud](docs/comms-deployment.md#dictation-and-read-aloud-opt-in).
 
 ## [0.3.1] - 2026-12-17
 

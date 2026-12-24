@@ -26,6 +26,31 @@ public sealed record SessionResponse
     public string Protocol { get; init; } = ProtocolVersion.Current;
     public required string PrincipalId { get; init; }
     public required SessionLimits Limits { get; init; }
+
+    /// <summary>Which speech routes this install maps (#827); both false when none is configured.</summary>
+    public SessionSpeech Speech { get; init; } = new();
+}
+
+/// <summary>
+/// <c>stt</c>: <c>POST /v1/speech/transcribe</c> is mapped. <c>tts</c>: <c>POST /v1/speech/synthesize</c> is.
+/// </summary>
+public sealed record SessionSpeech
+{
+    public bool Stt { get; init; }
+    public bool Tts { get; init; }
+}
+
+/// <summary>The body of <c>POST /v1/speech/synthesize</c>.</summary>
+public sealed record SynthesizeRequest
+{
+    public string? Text { get; init; }
+}
+
+/// <summary>The body of a successful <c>POST /v1/speech/transcribe</c>.</summary>
+public sealed record TranscribeResponse
+{
+    public string Protocol { get; init; } = ProtocolVersion.Current;
+    public required string Text { get; init; }
 }
 
 /// <summary>

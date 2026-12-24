@@ -89,6 +89,28 @@ test('agent replies are Markdown with safe links and no raw HTML; the person’s
     assert.match(html, />Remove reply</)
     assert.ok(html.includes('keep my words'))
     assert.ok(html.includes('Sending…'))
+    // Read-aloud is off unless the chat service offers it.
+    assert.doesNotMatch(html, /Listen to reply/)
+  } finally { await server.close() }
+})
+
+test('with read-aloud on, Listen is offered on finished replies only', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: ChatTranscript } = await server.ssrLoadModule('/src/components/ChatTranscript.tsx')
+    const entries: Entry[] = [
+      { type: 'you', key: 'e1', seq: 1, at: null, attachments: [], submissionId: 'S1', text: 'question' },
+      { type: 'agent', key: 'e2', seq: 2, at: null, note: null, text: 'Working on it', interim: true },
+      { type: 'agent', key: 'e3', seq: 3, at: null, note: null, text: 'The answer.' },
+      { type: 'agent', key: 'e4', seq: 4, at: null, text: '', note: 'The agent had nothing to add.' },
+    ]
+    const html = renderToStaticMarkup(createElement(ChatTranscript, {
+      entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, canListen: true,
+    }))
+    assert.equal((html.match(/aria-label="Listen to reply"/g) ?? []).length, 1, html)
+    const answer = html.slice(html.indexOf('id="chat-e-e3"'), html.indexOf('chat-e-e4') === -1 ? undefined : html.indexOf('The agent had nothing'))
+    assert.match(answer, /Listen to reply/)
   } finally { await server.close() }
 })
 
@@ -101,7 +123,7 @@ test('the connection line says where the thread stands and offers only actions t
     const base: ChatState = {
       phase: 'live', connectedOnce: true, stopReason: null, problem: null, conversationId: 'C1',
       transcript: emptyTranscript(), pending: [], limits: { inboundTextBytes: 32768, catchUpLimitMax: 1000 },
-      stopping: false, notice: null, filesOff: false,
+      speech: { stt: false, tts: false }, stopping: false, notice: null, filesOff: false,
     }
     const line = (patch: Partial<ChatState>) =>
       renderToStaticMarkup(createElement(ConnectionLine, { state: { ...base, ...patch }, onReconnect: () => {} }))

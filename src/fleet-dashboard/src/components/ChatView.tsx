@@ -11,6 +11,7 @@ import { ChatConnection, pendingToShow, type ChatDeps, type ChatState, type Outg
 import { agoLabel, foldTrail, formatElapsed, isTurnRunning, type Quoted, type Transcript } from '../chatTranscript'
 import { agentStanding, isUnread, threadPreview } from '../chatActivity'
 import { browserJpegEncoder, prepareFile, sizeLabel } from '../chatFiles'
+import { micProblem, transcribe, withDictation } from '../chatSpeech'
 import { chatActivity, useChatActivity } from '../hooks/useChatActivity'
 import { useTick } from '../hooks/useTick'
 import { WELCOME_GREETING_PROMPT } from '../setupWizard'
@@ -75,6 +76,89 @@ function browserDeps(): ChatDeps {
     wsBase: wsBaseFor(window.location),
     clientInstanceId: loadClientInstanceId(storage()),
   }
+}
+
+/** Whether this browser can record: a secure page with a microphone API and MediaRecorder. */
+function canRecord(): boolean {
+  return typeof MediaRecorder !== 'undefined' && typeof navigator !== 'undefined'
+    && typeof navigator.mediaDevices?.getUserMedia === 'function'
+}
+
+type Dictation = 'idle' | 'starting' | 'recording' | 'transcribing'
+
+/**
+ * Whole-utterance dictation: record until Stop, then have it written down. The words go to
+ * `onText`, a problem to `onProblem`; nothing is ever sent from here. The microphone is let go on
+ * Stop, on Cancel and when the thread closes.
+ */
+function useDictation(onText: (text: string) => void, onProblem: (problem: string) => void) {
+  const [phase, setPhase] = useState<Dictation>('idle')
+  const session = useRef<{ recorder: MediaRecorder | null; stream: MediaStream | null; canceled: boolean } | null>(null)
+  const callbacks = useRef({ onText, onProblem })
+  useEffect(() => { callbacks.current = { onText, onProblem } }, [onText, onProblem])
+
+  const release = useCallback((canceled: boolean) => {
+    const current = session.current
+    if (!current) return
+    current.canceled ||= canceled
+    // The recorder first, so it hands over what it holds; then the microphone.
+    if (current.recorder && current.recorder.state !== 'inactive') current.recorder.stop()
+    for (const track of current.stream?.getTracks() ?? []) track.stop()
+  }, [])
+
+  // Closing the thread mid-recording drops the recording and the microphone with it.
+  useEffect(() => () => { release(true); session.current = null }, [release])
+
+  const start = useCallback(async () => {
+    if (session.current) return
+    const current: { recorder: MediaRecorder | null; stream: MediaStream | null; canceled: boolean } = { recorder: null, stream: null, canceled: false }
+    session.current = current
+    setPhase('starting')
+    try {
+      current.stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+    } catch (error) {
+      if (session.current === current) { session.current = null; setPhase('idle'); callbacks.current.onProblem(micProblem(error)) }
+      return
+    }
+    if (current.canceled) { for (const track of current.stream.getTracks()) track.stop(); return }
+
+    const chunks: Blob[] = []
+    let recorder: MediaRecorder
+    try {
+      recorder = new MediaRecorder(current.stream)
+    } catch {
+      for (const track of current.stream.getTracks()) track.stop()
+      session.current = null
+      setPhase('idle')
+      callbacks.current.onProblem('This browser cannot record here.')
+      return
+    }
+    current.recorder = recorder
+    recorder.ondataavailable = event => { if (event.data.size > 0) chunks.push(event.data) }
+    recorder.onstop = async () => {
+      for (const track of current.stream?.getTracks() ?? []) track.stop()
+      if (current.canceled) { if (session.current === current) { session.current = null; setPhase('idle') } return }
+      setPhase('transcribing')
+      const audio = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
+      const result = audio.size > 0 ? await transcribe(apiFetch, audio) : { ok: false as const, problem: 'Nothing was recorded.' }
+      if (session.current !== current || current.canceled) return
+      session.current = null
+      setPhase('idle')
+      if (result.ok) callbacks.current.onText(result.text)
+      else callbacks.current.onProblem(result.problem)
+    }
+    recorder.start()
+    setPhase('recording')
+  }, [])
+
+  const stop = useCallback(() => release(false), [release])
+  const cancel = useCallback(() => {
+    release(true)
+    session.current = null
+    setPhase('idle')
+  }, [release])
+
+  return { phase, start, stop, cancel }
 }
 
 type AgentList =
@@ -231,6 +315,18 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   const picker = useRef<HTMLInputElement>(null)
   const previews = useRef(new Set<string>())
   const autoWelcomeConsumed = useRef(false)
+  const latestDraft = useRef(draft)
+  useEffect(() => { latestDraft.current = draft }, [draft])
+  const dictated = useCallback((text: string) => {
+    const next = withDictation(latestDraft.current, text)
+    latestDraft.current = next
+    setDraftState(next)
+    writeDraft(agent.agentName, next)
+    setComposerError('')
+    input.current?.focus()
+  }, [agent.agentName])
+  const dictation = useDictation(dictated, setComposerError)
+  const [recordable] = useState(canRecord)
 
   useEffect(() => {
     const chat = new ChatConnection(agent.agentName, browserDeps(), next => {
@@ -365,6 +461,8 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   const standing = agentStanding(fleetAgent)
   const nothingToSend = draft.trim() === '' && files.length === 0
   const canAttach = canSend && !state.filesOff && files.length + preparing < MAX_ATTACHMENTS
+  const canDictate = state.speech.stt && recordable
+  const dictating = dictation.phase !== 'idle'
 
   function toLatest() {
     const el = scroller.current
@@ -493,7 +591,8 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
           )}
           <ChatTranscript entries={state.transcript.entries} status={state.transcript.status} pending={pendingToShow(state.transcript, state.pending)}
             onRetry={id => chat?.retry(id)} onDiscard={id => chat?.discard(id)} onRemoveReply={id => chat?.removeReply(id)}
-            onReply={canSend && agent.replySupported === true ? startReply : undefined} agentLabel={agent.displayName} />
+            onReply={canSend && agent.replySupported === true ? startReply : undefined} agentLabel={agent.displayName}
+            canListen={state.speech.tts} />
           {running && <Working name={agent.displayName} transcript={state.transcript} />}
         </div>
         {away && (
@@ -555,6 +654,27 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
                 }} />
             </>
           )}
+          {canDictate && (dictation.phase === 'recording' || dictation.phase === 'starting'
+            ? (
+              <span className="chat-recording" role="status">
+                <span className="chat-recording-dot" aria-hidden="true" />
+                {dictation.phase === 'starting' ? 'Starting…' : 'Recording…'}
+                <button type="button" className="btn chat-mic-stop" onClick={dictation.stop} disabled={dictation.phase !== 'recording'}>
+                  <Icon name="stop" size={16} />Stop
+                </button>
+                <button type="button" className="icon-btn icon-btn-s" onClick={dictation.cancel} aria-label="Cancel recording" title="Cancel recording">
+                  <Icon name="close" size={16} />
+                </button>
+              </span>
+            )
+            : dictation.phase === 'transcribing'
+              ? <span className="chat-recording" role="status">Writing down…</span>
+              : (
+                <button type="button" className="icon-btn chat-mic" disabled={!canSend || dictating}
+                  onClick={() => { setComposerError(''); void dictation.start() }} aria-label="Dictate" title="Dictate">
+                  <Icon name="mic" />
+                </button>
+              ))}
           <textarea ref={input} id="chat-input" className="chat-input" rows={1} value={draft}
             placeholder={canSend ? `Message ${agent.displayName}` : ''} aria-label={`Message ${agent.displayName}`}
             disabled={!canSend} onChange={e => setDraft(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />

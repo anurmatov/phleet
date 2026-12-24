@@ -645,6 +645,12 @@ services:
       # dashboard then say so instead of offering them. (No colon in the default below on
       # purpose: only an UNSET variable takes the default, an empty one stays empty.)
       - Comms__AttachmentRootPath=${FLEET_COMMS_ATTACHMENT_ROOT-/var/lib/fleet-comms/attachments}
+      # ── Dictation and read-aloud in chat (opt-in) ─────────────────────────────
+      # Off unless set. Each URL maps one route: whisper for the Mic button, kokoro for Listen.
+      # With the `voice` profile: http://fleet-whisper:8080 and http://fleet-kokoro-tts:8880.
+      - Comms__WhisperServiceUrl=${FLEET_COMMS_WHISPER_URL:-}
+      - Comms__KokoroServiceUrl=${FLEET_COMMS_KOKORO_URL:-}
+      - Comms__KokoroVoice=${FLEET_COMMS_KOKORO_VOICE:-af_heart}
       # ── Conversation journal (opt-in, needs the conversation feature) ────────
       # Off unless FLEET_COMMS_JOURNAL_ENABLED=true. Its listener is on the Docker network only and
       # is NEVER in the `ports:` block above: publishers are containers on fleet-net. The workflow

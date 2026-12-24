@@ -105,6 +105,10 @@ public static class CommsApp
                 provider.GetRequiredService<ILogger<OrchestratorSignInCheck>>());
         });
 
+        // #827: the speech routes' upstream client; each call bounds itself (SpeechClient.Timeout).
+        services.TryAddSingleton(provider => new SpeechClient(
+            new HttpClient { Timeout = Timeout.InfiniteTimeSpan }, provider.GetService<ILogger<SpeechClient>>()));
+
         services.AddRateLimiter(ConfigureRateLimiter);
         return services;
     }
@@ -334,6 +338,7 @@ public static class CommsApp
             app.UseWebSockets();
             app.MapNorthApi();
             app.MapConversationApi(commsOptions.AttachmentsEnabled);
+            app.MapSpeechApi(commsOptions);
         }
 
         return app;

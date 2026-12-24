@@ -92,7 +92,7 @@ function catchUp(events: unknown[], hasMore = false) {
 /** A chat service with one conversation, C1, holding `history`. */
 function chatService(history: unknown[] = []) {
   return new FakeServer()
-    .on('GET', /^\/v1\/session$/, { status: 200, body: { protocol: PROTOCOL, principalId: 'owner', limits: { inboundTextBytes: 64, catchUpLimitDefault: 200, catchUpLimitMax: 1000, identifierMaxLength: 128, outboundBufferEvents: 256 } } })
+    .on('GET', /^\/v1\/session$/, { status: 200, body: { protocol: PROTOCOL, principalId: 'owner', limits: { inboundTextBytes: 64, catchUpLimitDefault: 200, catchUpLimitMax: 1000, identifierMaxLength: 128, outboundBufferEvents: 256 }, speech: { stt: true, tts: false } } })
     .on('POST', /^\/v1\/conversations$/, { status: 200, body: { protocol: PROTOCOL, conversationId: 'C1', agent: 'cto', nextSeq: history.length + 1, retainedFloorSeq: 1 } })
     .on('GET', /^\/v1\/conversations\/C1\/events/, call => {
       const after = Number(new URL(call.url, 'http://x').searchParams.get('afterSeq'))
@@ -143,6 +143,7 @@ test('first connection: limits, the "main" thread with this agent, catch-up from
   assert.equal(last().phase, 'connecting')
   assert.equal(last().connectedOnce, false)
   assert.equal(last().limits.inboundTextBytes, 64)
+  assert.deepEqual(last().speech, { stt: true, tts: false })
   assert.deepEqual(last().transcript.entries.map(e => e.type), ['you', 'agent'])
 
   stream().hello()

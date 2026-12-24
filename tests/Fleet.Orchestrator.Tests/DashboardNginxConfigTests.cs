@@ -116,6 +116,7 @@ public partial class DashboardNginxConfigTests
             ["location /ws"] = "$orchestrator_upstream",
             ["location /health"] = "$orchestrator_upstream",
             ["location /v1/"] = "$comms_upstream",
+            [SearchLocation] = "$comms_upstream",
         };
         Assert.Equal(
             expected.OrderBy(e => e.Key).Select(e => (e.Key, e.Value)),
@@ -188,6 +189,23 @@ public partial class DashboardNginxConfigTests
         Assert.Contains(chat, d => d is { Name: "proxy_set_header", Value: "Host $host" });
         Assert.Contains(chat, d => d is { Name: "proxy_read_timeout", Value: "3600s" });
     }
+
+    /// <summary>
+    /// #833: what someone searched their chat for is in the query string, so the search route is
+    /// proxied exactly like the rest of /v1/ and never written to the access log.
+    /// </summary>
+    [Fact]
+    public void ChatSearch_IsProxiedToTheChatServiceAndNotLogged()
+    {
+        var search = In(SearchLocation);
+
+        Assert.Contains(search, d => d is { Name: "access_log", Value: "off" });
+        Assert.Contains(search, d => d is { Name: "proxy_set_header", Value: "Host $host" });
+        Assert.Contains(search, d => d is { Name: "proxy_set_header", Value: "X-Real-IP $remote_addr" });
+        Assert.DoesNotContain(Directives.Value, d => d.Name == "access_log" && d.Value != "off");
+    }
+
+    private const string SearchLocation = "location ~ ^/v1/conversations/[^/]+/search$";
 
     [Theory]
     [InlineData("X-Content-Type-Options \"nosniff\" always")]

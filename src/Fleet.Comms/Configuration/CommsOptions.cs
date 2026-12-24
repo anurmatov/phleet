@@ -151,6 +151,11 @@ public sealed class CommsOptions
     /// </summary>
     public string KokoroServiceUrl { get; set; } = "";
 
+    public const string DefaultKokoroModel = "kokoro";
+
+    /// <summary>The model sent to the OpenAI-compatible text-to-speech service.</summary>
+    public string KokoroModel { get; set; } = DefaultKokoroModel;
+
     /// <summary>The Kokoro voice replies are read in.</summary>
     public string KokoroVoice { get; set; } = "af_heart";
 

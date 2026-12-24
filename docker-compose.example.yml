@@ -650,6 +650,7 @@ services:
       # With the `voice` profile: http://fleet-whisper:8080 and http://fleet-kokoro-tts:8880.
       - Comms__WhisperServiceUrl=${FLEET_COMMS_WHISPER_URL:-}
       - Comms__KokoroServiceUrl=${FLEET_COMMS_KOKORO_URL:-}
+      - Comms__KokoroModel=${FLEET_COMMS_KOKORO_MODEL:-kokoro}
       - Comms__KokoroVoice=${FLEET_COMMS_KOKORO_VOICE:-af_heart}
       # ── Conversation journal (opt-in, needs the conversation feature) ────────
       # Off unless FLEET_COMMS_JOURNAL_ENABLED=true. Its listener is on the Docker network only and

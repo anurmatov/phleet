@@ -26,16 +26,18 @@ public sealed class SpeechRouteTests
         }
     }
 
-    private static async Task<(NorthTestHost Host, Upstream Upstream, string Token)> StartAsync(bool speech = true)
+    private static async Task<(NorthTestHost Host, Upstream Upstream, string Token)> StartAsync(bool speech = true, string? model = null)
     {
         var upstream = new Upstream();
+        var settings = speech ? new Dictionary<string, string?>
+        {
+            ["Comms:WhisperServiceUrl"] = Whisper,
+            ["Comms:KokoroServiceUrl"] = Kokoro,
+        } : null;
+        if (settings is not null && model is not null) settings["Comms:KokoroModel"] = model;
         var host = await NorthTestHost.StartAsync(
             conversations: new FakeConversationStore(),
-            settings: speech ? new Dictionary<string, string?>
-            {
-                ["Comms:WhisperServiceUrl"] = Whisper,
-                ["Comms:KokoroServiceUrl"] = Kokoro,
-            } : null,
+            settings: settings,
             speech: new SpeechClient(new HttpClient(upstream)));
         var (_, _, token) = await host.EnrolledDeviceAsync();
         return (host, upstream, token);
@@ -166,10 +168,13 @@ public sealed class SpeechRouteTests
         Assert.DoesNotContain("stack trace", body);
     }
 
-    [Fact]
-    public async Task A_reply_is_read_as_mp3_in_the_configured_voice_without_its_markdown()
+    [Theory]
+    [InlineData(null, "kokoro")]
+    [InlineData("sample-tts", "sample-tts")]
+    [InlineData(" \t", "kokoro")]
+    public async Task A_reply_is_read_as_mp3_using_the_configured_model_and_voice_without_markdown(string? model, string expected)
     {
-        var (host, upstream, token) = await StartAsync();
+        var (host, upstream, token) = await StartAsync(model: model);
         await using var _ = host;
         upstream.Respond = _ => new(HttpStatusCode.OK) { Content = Audio([0x49, 0x44, 0x33, 0x04], "audio/mpeg") };
 
@@ -182,7 +187,7 @@ public sealed class SpeechRouteTests
         var (url, _, body) = Assert.Single(upstream.Requests);
         Assert.Equal($"{Kokoro}/v1/audio/speech", url);
         var sent = JsonDocument.Parse(body).RootElement;
-        Assert.Equal(("kokoro", "af_heart", "mp3"),
+        Assert.Equal((expected, "af_heart", "mp3"),
             (sent.GetProperty("model").GetString(), sent.GetProperty("voice").GetString(), sent.GetProperty("response_format").GetString()));
         Assert.Equal("Done Merged the PR.", sent.GetProperty("input").GetString());
     }

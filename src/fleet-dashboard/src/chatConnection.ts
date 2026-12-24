@@ -117,6 +117,12 @@ export interface ChatState {
   filesOff: boolean
   /** Reading the page of messages above the oldest one shown (#832). */
   older: 'idle' | 'loading' | 'failed'
+  /**
+   * The `nextSeq` the open answered with, until the thread's newest page has been read (#832). Kept
+   * in the state, not in one connect, so a retry after a failed read and a thread left mid-read and
+   * opened again read that page too instead of the whole history from its start.
+   */
+  pendingTail: number | null
 }
 
 /** A hard stop on paging, so an answer that always says `hasMore` cannot spin the page. */
@@ -152,7 +158,7 @@ export class ChatConnection {
     this.state = retained ? { ...retained, phase: 'connecting', stopping: false, older: 'idle' } : {
       phase: 'connecting', connectedOnce: false, stopReason: null, problem: null, conversationId: null,
       transcript: emptyTranscript(), pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, notice: null, filesOff: false,
-      older: 'idle',
+      older: 'idle', pendingTail: null,
     }
   }
 
@@ -208,7 +214,6 @@ export class ChatConnection {
       this.update({ limits: readLimits(answer.body), speech: readSpeech(answer.body) })
     }
 
-    let openNextSeq: number | null = null
     if (!this.state.conversationId) {
       const answer = await this.request('/v1/conversations', {
         method: 'POST',
@@ -218,8 +223,8 @@ export class ChatConnection {
       if (generation !== this.generation) return null
       const conversationId = answer.status === 200 ? readOpen(answer.body) : null
       if (!conversationId) return this.refused('open', answer)
-      openNextSeq = readNextSeq(answer.body)
-      this.update({ conversationId })
+      const nextSeq = readNextSeq(answer.body)
+      this.update({ conversationId, pendingTail: nextSeq !== null && nextSeq > 1 ? nextSeq : null })
     }
 
     const conversationId = this.state.conversationId!
@@ -227,17 +232,19 @@ export class ChatConnection {
     // A thread this page holds nothing of opens at its end (#832): the newest page, then forward
     // from there as always, so whatever was appended after the open still arrives. History above it
     // is read when the person scrolls up to it.
-    if (openNextSeq !== null && openNextSeq > 1 && this.state.transcript.lastSeq === 0) {
-      const answer = await this.request(olderEventsUrl(conversationId, openNextSeq, HISTORY_PAGE))
+    const tail = this.state.pendingTail
+    if (tail !== null && this.state.transcript.lastSeq === 0) {
+      const answer = await this.request(olderEventsUrl(conversationId, tail, HISTORY_PAGE))
       if (generation !== this.generation) return null
       const read = answer.status === 200 ? readCatchUp(answer.body) : null
       if (!read) return this.refused('catch-up', answer)
       // A chat service from before #832 ignores beforeSeq and answers the first page instead. Its
-      // cursor gives it away; that page is then the start of an ordinary catch-up.
-      this.setTranscript(read.nextAfterSeq === openNextSeq - 1
+      // cursor gives it away; that page, with its gap, is then the start of an ordinary catch-up.
+      this.setTranscript(read.nextAfterSeq === tail - 1
         ? tailTranscript(read.events, read.hasMore)
-        : applyEvents(this.state.transcript, read.events))
+        : applyEvents(read.gap ? applyGap(this.state.transcript, read.gap) : this.state.transcript, read.events))
     }
+    if (this.state.pendingTail !== null) this.update({ pendingTail: null })
 
     let cursorReset = false
     for (let page = 0; page < MAX_CATCH_UP_PAGES; page++) {

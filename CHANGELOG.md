@@ -7,6 +7,11 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-24
+
+- **Fleet consultation (breaking):** `Fleet.Bridge` is now `Fleet.Consultation`, run as the `fleet-consultation` Compose service (the image is still `phleet-bridge`). Its MCP server at `/mcp` requires a bearer token created in **Credentials → Consultation tokens** (shown once, stored hashed, revocable) and offers `consult_agent` (waits for the answer) and `report_to_agent` (fire-and-forget). The former single-agent tools are removed, with no aliases. Stop and remove `fleet-bridge` before starting `fleet-consultation`, then create tokens and update clients. See [Upgrading](docs/upgrading/README.md#fleet-consultation).
+- **Codex `max` reasoning effort:** Codex agents accept `max` and pass it to Codex unchanged instead of lowering it to `xhigh`. It can be chosen when creating or editing a cloud or local Codex agent and set through REST and MCP agent config.
+- **Markdown tables:** Chat replies and memory views render GitHub-flavored Markdown tables, scrolling sideways when wide. HTML stays escaped, unsafe links are still dropped, and memory links work inside cells.
 - **Provider quota:** Usage-based Codex accounts now show their monthly credit or spend limit (used of limit, remaining and reset) instead of no quota, and a reached spend control shows as rate limited. The Agents page gives each connected named login its own card with its quota and the 24h usage of the agents running on it.
 - **Named provider logins:** Credentials → AI Providers can add a second login per provider (for example `work`), and an agent's config chooses which login it runs on. An agent on a named login never falls back to the default, is refused on an image without `io.phleet.credential-profiles=1`, and receives only its own login's tokens. Refreshes no longer pass tokens through Temporal history. `docker-compose.yml` gains one mount for `fleet-temporal-bridge` (`${FLEET_BASE_DIR}/provider-profiles`); `phleet upgrade` writes it. See [Named provider logins](docs/configuration.md#named-provider-logins).
 - **Memory links in Markdown:** Known memory IDs in prose and inline code open the memory, with a quick preview on hover or keyboard focus. Code blocks and existing links stay unchanged.

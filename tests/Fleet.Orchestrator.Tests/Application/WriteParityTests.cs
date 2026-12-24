@@ -203,6 +203,29 @@ public sealed class WriteParityTests : IAsyncLifetime
         Assert.Equal(["alpha:assignment", "beta:assignment"], await AccessRowsAsync("mcp-a"));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CodexMaxEffortPersistsViaRestAndMcp(bool local)
+    {
+        void Configure(Agent agent)
+        {
+            agent.Provider = "codex";
+            agent.Model = local ? "ollama/example-model" : "gpt-5.4";
+            agent.LocalBaseUrl = local ? "http://model.example.test:11434" : null;
+        }
+        await SeedAgentAsync("rest-a", Configure);
+        await SeedAgentAsync("mcp-a", Configure);
+
+        var rest = await _client.PutAsJsonAsync("/api/agents/rest-a/config", new { effort = "max" });
+        var mcp = await McpTool<UpdateAgentConfigTool>().UpdateAgentConfigAsync("mcp-a", effort: "max");
+
+        Assert.Equal(HttpStatusCode.OK, rest.StatusCode);
+        Assert.StartsWith("Agent 'mcp-a' updated:", mcp);
+        Assert.Contains("\"Effort\":\"max\"", await StoredAgentAsync("rest-a"));
+        Assert.Contains("\"Effort\":\"max\"", await StoredAgentAsync("mcp-a"));
+    }
+
     public static TheoryData<string, object, Func<UpdateAgentConfigTool, string, Task<string>>> RefusedConfigUpdates() => new()
     {
         { "bypassPermissions", new { permissionMode = "bypassPermissions" }, (tool, agent) => tool.UpdateAgentConfigAsync(agent, permission_mode: "bypassPermissions") },

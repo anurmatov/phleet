@@ -271,7 +271,7 @@ public class CodexExecutorImageTests
     [InlineData("medium", "medium")]
     [InlineData("high", "high")]
     [InlineData("xhigh", "xhigh")]
-    [InlineData("max", "xhigh")]   // fleet "max" collapses to codex ceiling "xhigh"
+    [InlineData("max", "max")]
     [InlineData("unknown", null)]
     public void MapEffortToCodex_MapsExpectedValues(string? input, string? expected)
     {

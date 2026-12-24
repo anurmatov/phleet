@@ -1,6 +1,10 @@
 // Run with `npm test` (node --test, Node ≥ 22.18 strips the types). Type-checked by `tsc -b`.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { createServer } from 'vite'
 import { DEFAULT_CREATE_FORM, createAgentBody, createFormFromConfig, createFormLocalEdits } from './agentCreate.ts'
 import { ACTIVE_VIEWS, parseViewHash } from './activeViews.ts'
 import type { AgentConfig, CreateForm } from './types'
@@ -92,6 +96,33 @@ test('a copy of a Codex local agent keeps its server prefix, URL or legacy Env R
   assert.equal(createFormLocalEdits(legacyForm).envRefs, 'GH_TOKEN,CODEX_OSS_BASE_URL')
   const legacySent = body(legacyForm)
   assert.deepEqual([legacySent.model, 'localBaseUrl' in legacySent], ['ollama/gpt-oss:20b', false])
+})
+
+test('new Codex agents can select max in cloud and local mode', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: CreateAgentModal } = await server.ssrLoadModule('/src/components/CreateAgentModal.tsx')
+    for (const localMode of [false, true]) {
+      const create = { form: { ...DEFAULT_CREATE_FORM, provider: 'codex', localMode, effort: 'max' },
+        state: 'idle', copyFrom: '', copyFromLoading: false }
+      const html = renderToStaticMarkup(createElement(CreateAgentModal, { create, agentNames: [], allInstructions: [] }))
+      assert.match(html, /<select[^>]*id="create-agent-effort"[^>]*>.*<option value="max" selected="">max<\/option>/)
+    }
+  } finally {
+    await server.close()
+  }
+})
+
+test('create sends max unchanged for cloud and local Codex', () => {
+  for (const localMode of [false, true]) {
+    const form: CreateForm = {
+      ...DEFAULT_CREATE_FORM, name: 'codex', role: 'developer', provider: 'codex',
+      model: localMode ? 'ollama/example-model' : 'gpt-5.4', effort: 'max', localMode,
+      localBaseUrl: localMode ? 'http://model.example.test:11434' : '',
+    }
+    assert.equal(body(form).effort, 'max')
+  }
 })
 
 test('what is missing is said before anything is sent', () => {

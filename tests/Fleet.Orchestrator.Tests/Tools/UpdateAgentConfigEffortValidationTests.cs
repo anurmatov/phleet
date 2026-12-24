@@ -100,6 +100,7 @@ public class UpdateAgentConfigEffortValidationTests
     [InlineData("medium")]
     [InlineData("high")]
     [InlineData("xhigh")]
+    [InlineData("max")]
     public async Task Codex_ValidEffort_Accepted(string effort)
     {
         var db = CreateDb($"codex-valid-{effort}");
@@ -113,7 +114,6 @@ public class UpdateAgentConfigEffortValidationTests
     }
 
     [Theory]
-    [InlineData("max")]
     [InlineData("bogus")]
     public async Task Codex_InvalidEffort_ReturnsError(string effort)
     {

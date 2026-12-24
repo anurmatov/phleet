@@ -81,6 +81,8 @@ export interface PendingSend {
   files: OutgoingFile[]
   /** The message it answers, when it answers one: its event id, and how to show it until the thread does. */
   replyTo?: { key: string; who: 'you' | 'agent'; text: string } | null
+  /** Its words were dictated (#831): the agent is told they may be mis-heard. */
+  transcribed?: true
   status: 'sending' | 'sent' | 'failed'
   /** The seq the message takes in the conversation, once the chat service has said. */
   acceptedSeq: number | null
@@ -387,7 +389,7 @@ export class ChatConnection {
   }
 
   /** Send a message, with any files picked for it. Returns why it was not sent, or null. */
-  send(text: string, files: readonly OutgoingFile[] = [], replyTo: PendingSend['replyTo'] = null): string | null {
+  send(text: string, files: readonly OutgoingFile[] = [], replyTo: PendingSend['replyTo'] = null, transcribed = false): string | null {
     if (!this.canSend()) return 'Not connected yet.'
     if (text.trim() === '' && files.length === 0) return 'Type a message first.'
     if (utf8Bytes(text) > this.state.limits.inboundTextBytes) return 'This message is too long to send.'
@@ -396,6 +398,7 @@ export class ChatConnection {
     const pending: PendingSend = {
       submissionId: this.newId(), text, files: [...files], status: 'sending', acceptedSeq: null, problem: null, canRetry: false,
       ...(replyTo ? { replyTo } : {}),
+      ...(transcribed ? { transcribed: true as const } : {}),
       sentAfterSeq: this.state.transcript.lastSeq,
     }
     this.update({ pending: [...this.state.pending, pending] })
@@ -453,7 +456,8 @@ export class ChatConnection {
     const answer = await this.request(`${conversationPath(conversationId)}/submissions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(submitBody(pending.submissionId, pending.text, attachments, pending.replyTo?.key ?? null)),
+      body: JSON.stringify(submitBody(pending.submissionId, pending.text, attachments, pending.replyTo?.key ?? null,
+        pending.transcribed === true)),
     })
     if (this.disposed) return
 

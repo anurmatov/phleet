@@ -110,6 +110,12 @@ public sealed record SubmitBody
     public string? ReplyToEventId { get; init; }
 
     /// <summary>
+    /// The text was dictated (#831). Optional; only <c>true</c> is carried, as
+    /// <c>submission.text</c>'s <c>transcribed</c> and on the agent's command.
+    /// </summary>
+    public bool? Transcribed { get; init; }
+
+    /// <summary>
     /// Attachments this submission references (#308 D2). Each names a <c>sealed</c>, still-unbound
     /// attachment of this same conversation.
     /// </summary>

@@ -230,6 +230,27 @@ public class ConversationIntakeTests : IDisposable
         Assert.Contains("hello there", prompt);
     }
 
+    /// <summary>
+    /// #831. Dictated words reach the model with the marker a Telegram voice message gets, ahead of
+    /// the words, so a mis-heard name or command is treated as one; typed words never carry it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADictatedSubmission_CarriesTheVoiceTranscriptionMarker_ATypedOneDoesNot(bool transcribed)
+    {
+        var harness = Build();
+        var open = harness.Intake.Open(OpenPayload());
+
+        await harness.Intake.SubmitAsync(open.RuntimeKey, "restart agent one", transcribed: transcribed);
+
+        var prompt = await WaitForPromptAsync(harness);
+        if (transcribed)
+            Assert.Contains($"{PromptAssembler.VoiceTranscriptionMarker}\nrestart agent one", prompt);
+        else
+            Assert.DoesNotContain("voice_transcription", prompt);
+    }
+
     // ── files that are not pictures ───────────────────────────────────────────
 
     /// <summary>

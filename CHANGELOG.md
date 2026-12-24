@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Dictated chat messages are marked:** A message dictated with the chat **Mic** is sent with `transcribed: true`, kept on its transcript entry, and reaches the agent with the same speech-to-text marker as a Telegram voice message, so mis-heard names, paths and commands are treated with care. Typed messages are unchanged. Clients that never send the field are unaffected. See [Dictated text](docs/first-party-api.md).
+
 ## [0.4.0] - 2026-12-24
 
 - **Fleet consultation (breaking):** `Fleet.Bridge` is now `Fleet.Consultation`, run as the `fleet-consultation` Compose service (the image is still `phleet-bridge`). Its MCP server at `/mcp` requires a bearer token created in **Credentials → Consultation tokens** (shown once, stored hashed, revocable) and offers `consult_agent` (waits for the answer) and `report_to_agent` (fire-and-forget). The former single-agent tools are removed, with no aliases. Stop and remove `fleet-bridge` before starting `fleet-consultation`, then create tokens and update clients. See [Upgrading](docs/upgrading/README.md#fleet-consultation).

@@ -221,6 +221,12 @@ public sealed record AcceptSubmissionRequest
     public string? ReplyToEventId { get; init; }
 
     /// <summary>
+    /// The text was dictated (#831): written on the transcript entry as <c>transcribed: true</c>.
+    /// Null, never false, for a typed message and for a cancel.
+    /// </summary>
+    public bool? Transcribed { get; init; }
+
+    /// <summary>
     /// Attachment ids this submission references, in client order (#308 D3).
     /// </summary>
     /// <remarks>

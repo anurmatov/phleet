@@ -667,7 +667,7 @@ public sealed class SubmissionTranscriptTests(MySqlFixture fixture)
     /// </param>
     private Task<AcceptSubmissionResult> AcceptAsync(
         string conversationId, string text, string? key = null,
-        string commandKind = ConversationEventKind.SubmissionCreate) =>
+        string commandKind = ConversationEventKind.SubmissionCreate, bool? transcribed = null) =>
         _store.AcceptSubmissionAsync(new AcceptSubmissionRequest
         {
             ConversationId = conversationId,
@@ -677,6 +677,7 @@ public sealed class SubmissionTranscriptTests(MySqlFixture fixture)
             CommandKind = commandKind,
             CommandPayloadJson = FleetProtocolJson.Serialize(new { payload = new { text } }),
             TranscriptText = text,
+            Transcribed = transcribed,
         });
 
     private Task<string> MessageIdAsync(string submissionId) =>
@@ -689,6 +690,31 @@ public sealed class SubmissionTranscriptTests(MySqlFixture fixture)
             MessageId = await MessageIdAsync(submissionId),
             Owner = owner,
         });
+
+    // ── dictated text (#831) ─────────────────────────────────────────────────
+
+    /// <summary>
+    /// A dictated message's entry reads back with <c>transcribed: true</c>; a typed one's has no
+    /// such key, so its payload is the one it always was.
+    /// </summary>
+    [Fact]
+    public async Task A_dictated_entry_reads_back_as_transcribed_and_a_typed_one_does_not()
+    {
+        var conversation = await OpenAsync();
+        var dictated = await AcceptAsync(conversation.ConversationId, "open the logs", transcribed: true);
+        var typed = await AcceptAsync(conversation.ConversationId, "thanks");
+
+        var page = await ReadFromAsync(conversation.ConversationId, dictated.AcceptedSeq!.Value - 1);
+        var entries = page.Events.Where(e => e.Kind == ConversationEventKind.SubmissionText).ToList();
+        Assert.Equal(2, entries.Count);
+
+        var first = JsonDocument.Parse(entries[0].PayloadJson!).RootElement;
+        Assert.Equal(dictated.AcceptedSeq!.Value, entries[0].Seq);
+        Assert.True(first.GetProperty("transcribed").GetBoolean());
+
+        Assert.Equal(typed.AcceptedSeq!.Value, entries[1].Seq);
+        Assert.False(JsonDocument.Parse(entries[1].PayloadJson!).RootElement.TryGetProperty("transcribed", out _));
+    }
 
     // ── replies ──────────────────────────────────────────────────────────────
 

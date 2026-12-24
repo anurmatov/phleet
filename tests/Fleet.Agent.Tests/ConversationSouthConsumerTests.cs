@@ -328,6 +328,43 @@ public sealed class ConversationSouthConsumerTests
         Directory.Delete(harness.WorkDir, recursive: true);
     }
 
+    /// <summary>
+    /// #831. A command saying its words were dictated runs with the voice transcription marker in
+    /// the prompt; a command without the field, as every older one is, runs without it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ADictatedCommand_ReachesTheModelMarkedAsSpeechToText(bool transcribed)
+    {
+        var harness = BuildIntake();
+        var (consumer, _, _, _) = Build(new RecordingSouth(), harness.Intake);
+        consumer.AckHook = _ => Task.CompletedTask;
+
+        var flag = transcribed ? ""","transcribed":true""" : "";
+        var body = Encoding.UTF8.GetBytes(
+            $$$"""
+               {"kind":"submission.create","principalId":"p_1","channelId":"client",
+                "conversationId":"{{{ConversationId}}}","submissionId":"{{{SubmissionId}}}",
+                "payload":{"text":"open the logs"{{{flag}}} }}
+               """);
+        await consumer.HandleDeliveryAsync(new BasicDeliverEventArgs(
+            consumerTag: "ct", deliveryTag: 1, redelivered: false,
+            exchange: "fleet.conversations", routingKey: "example-agent",
+            properties: new BasicProperties { MessageId = MessageId }, body: body), CancellationToken.None);
+
+        string? prompt = null;
+        await WaitForAsync(() => (prompt = harness.Executor.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(IAgentExecutor.ExecuteAsync))
+            .Select(c => (string)c.GetArguments()[0]!).FirstOrDefault()) is not null);
+
+        Assert.NotNull(prompt);
+        Assert.Contains("open the logs", prompt);
+        Assert.Equal(transcribed, prompt.Contains(PromptAssembler.VoiceTranscriptionMarker, StringComparison.Ordinal));
+
+        Directory.Delete(harness.WorkDir, recursive: true);
+    }
+
     /// <summary>A delivery whose command names attachments, so dispatch really does fetch.</summary>
     private static BasicDeliverEventArgs DeliveryWithAttachments(params string[] attachmentIds)
     {

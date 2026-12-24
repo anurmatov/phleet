@@ -549,6 +549,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
                     new SubmissionTextPayload
                     {
                         Text = transcript, Attachments = descriptors, ReplyToEventId = request.ReplyToEventId,
+                        Transcribed = request.Transcribed == true ? true : null,
                     }),
                 submissionId: submissionId,
                 attemptId: null,

@@ -109,7 +109,9 @@ public static partial class SpeechEndpoints
         if (speakable.Length == 0)
             return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
 
-        var audio = await speech.SynthesizeAsync(options.Value.KokoroServiceUrl, options.Value.KokoroVoice, speakable, ct);
+        var config = options.Value;
+        var model = string.IsNullOrWhiteSpace(config.KokoroModel) ? CommsOptions.DefaultKokoroModel : config.KokoroModel;
+        var audio = await speech.SynthesizeAsync(config.KokoroServiceUrl, model, config.KokoroVoice, speakable, ct);
         if (audio is null)
             return Error(ProtocolErrorCode.ExecutorError, StatusCodes.Status502BadGateway);
         http.Response.Headers.CacheControl = "no-store";
@@ -191,14 +193,14 @@ public sealed class SpeechClient(HttpClient http, ILogger<SpeechClient>? logger 
         }
     }
 
-    public async Task<byte[]?> SynthesizeAsync(string serviceUrl, string voice, string text, CancellationToken ct)
+    public async Task<byte[]?> SynthesizeAsync(string serviceUrl, string model, string voice, string text, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(Timeout);
         try
         {
             using var response = await http.PostAsJsonAsync($"{serviceUrl.TrimEnd('/')}/v1/audio/speech",
-                new { model = "kokoro", input = text, voice, response_format = "mp3" }, timeout.Token);
+                new { model, input = text, voice, response_format = "mp3" }, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {
                 logger?.LogWarning("Speech synthesis failed: upstream status {Status}", (int)response.StatusCode);

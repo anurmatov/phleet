@@ -234,9 +234,6 @@
 .memory-cv-content--md em { color: var(--text-2); }
 .memory-cv-content--md hr { margin: 14px 0; border: none; border-top: 1px solid var(--border); }
 .memory-cv-content--md blockquote { margin: 10px 0; padding-left: 12px; border-left: 3px solid var(--border-strong); color: var(--text-2); }
-.memory-cv-content--md table { display: block; max-width: 100%; margin: 10px 0; overflow-x: auto; border-collapse: collapse; font-size: var(--fs-s); }
-.memory-cv-content--md th, .memory-cv-content--md td { padding: 6px 10px; border: 1px solid var(--border); text-align: left; }
-.memory-cv-content--md th { background: var(--surface-2); font-weight: 600; }
 .memory-cv-edit { display: flex; flex: 1; flex-direction: column; gap: 6px; min-height: 0; }
 .memory-cv-edit-label { margin-top: 8px; color: var(--text-2); font-size: var(--fs-s); font-weight: 500; }
 .memory-cv-textarea { flex: 1; min-height: 240px; font-family: var(--mono); font-size: var(--fs-s); line-height: 1.55; }

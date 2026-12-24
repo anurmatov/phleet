@@ -49,6 +49,34 @@ test('stored memory content is rendered like a chat reply: no image is loaded, n
   }
 })
 
+test('GFM tables keep inline Markdown and the same safety rules as prose', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: AgentMarkdown } = await server.ssrLoadModule('/src/components/AgentMarkdown.tsx')
+    const html = renderToStaticMarkup(createElement(AgentMarkdown, {
+      text: [
+        '| Feature | Details |',
+        '| --- | --- |',
+        '| `sample` | [docs](https://example.test/docs) [bad](javascript:alert(2)) |',
+        '| ![pixel](https://tracker.example/table.png) | <img src="https://tracker.example/raw.png"><script>alert(1)</script> |',
+      ].join('\n'),
+      copyCode: true,
+    }))
+
+    assert.match(html, /<div class="md-table-wrap"><table>/)
+    assert.match(html, /<thead><tr><th>Feature<\/th><th>Details<\/th><\/tr><\/thead>/)
+    assert.match(html, /<tbody><tr><td><code>sample<\/code><\/td>/)
+    assert.match(html, /<a href="https:\/\/example\.test\/docs" target="_blank" rel="noopener noreferrer">docs<\/a>/)
+    assert.match(html, /<a href="https:\/\/tracker\.example\/table\.png" target="_blank" rel="noopener noreferrer">pixel<\/a>/)
+    assert.match(html, /&lt;img src=/)
+    assert.match(html, /&lt;script&gt;/)
+    assert.doesNotMatch(html, /<img\b|<script\b|javascript:/)
+  } finally {
+    await server.close()
+  }
+})
+
 test('nothing but AgentMarkdown turns Markdown into elements', () => {
   // A second, bare <ReactMarkdown> is how memory content came to load remote images while chat
   // refused to. Every view that shows agent-written Markdown goes through the one component.

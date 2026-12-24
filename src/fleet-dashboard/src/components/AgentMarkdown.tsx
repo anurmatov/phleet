@@ -1,5 +1,6 @@
 import { Children, createContext, createElement, isValidElement, useContext, type ComponentProps, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import CopyButton from './CopyButton'
 import MemoryText from './MemoryText'
 
@@ -19,13 +20,15 @@ function linkify<Tag extends 'p' | 'li' | 'td' | 'th' | 'blockquote' | 'em' | 's
  * Images are shown as links, never loaded: an agent's reply or a stored memory can carry any URL,
  * and loading it would tell that server who is reading and when.
  *
- * Raw HTML is never rendered: react-markdown escapes it to text unless a plugin is added, and none
- * is. Its default URL filter empties `javascript:` and other unsafe URLs; such a link keeps its
- * words and loses the link.
+ * Raw HTML is escaped as text; the GFM plugin only adds Markdown syntax. The default URL
+ * filter strips `javascript:` and other unsafe URLs, leaving only the link text.
  */
 const MARKDOWN_COMPONENTS: Components = {
   p: linkify('p'),
   li: linkify('li'),
+  table: ({ node: _node, children, ...props }) => (
+    <div className="md-table-wrap"><table {...props}>{children}</table></div>
+  ),
   td: linkify('td'),
   th: linkify('th'),
   blockquote: linkify('blockquote'),
@@ -70,5 +73,9 @@ const WITH_CODE_COPY: Components = {
  * (`agentMarkdown.render.test.ts` fails if another file imports react-markdown).
  */
 export default function AgentMarkdown({ text, copyCode = false }: { text: string; copyCode?: boolean }) {
-  return <ReactMarkdown components={copyCode ? WITH_CODE_COPY : MARKDOWN_COMPONENTS}>{text}</ReactMarkdown>
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} components={copyCode ? WITH_CODE_COPY : MARKDOWN_COMPONENTS}>
+      {text}
+    </ReactMarkdown>
+  )
 }

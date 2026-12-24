@@ -2803,11 +2803,14 @@ test('memory references link prose and inline code, preview lazily, and reuse on
   const unknownUuid = `${short}-0000-0000-0000-000000000000`
   const reads: string[] = []
   const referenceReads = () => reads.filter(id => id !== source.id)
+  const wideCells = Array.from({ length: 24 }, (_, index) => `Column ${index + 1}`)
   const contents: Record<string, string> = {
     [source.id]: [
       `Prose **[[${short}]]**, inline \`${short}\`, unknown deadbeef and ${unknownUuid}.`,
       `Existing [**${short}**](https://example.test/reference), ambiguous ${ambiguous}.`,
       '', '```', short, '```',
+      '', `| ${short} | Code |`, '| --- | --- |', `| Reference | \`${short}\` |`,
+      '', `| ${wideCells.join(' | ')} |`, `| ${wideCells.map(() => '---').join(' | ')} |`,
     ].join('\n'),
     [target.id]: `---\ninternal: hidden\n---\n# Opening line\n**Second line** <img src="https://example.test/pixel">\n\nSee ${MEMORY_TWIN}.`,
   }
@@ -2827,6 +2830,11 @@ test('memory references link prose and inline code, preview lazily, and reuse on
   await expect(inline).toBeVisible()
   await expect(body.getByRole('link', { name: short, exact: true })).toHaveAttribute('href', 'https://example.test/reference')
   await expect(body.locator('pre code')).toHaveText(short)
+  await expect(body.locator('th').getByRole('button', { name: short })).toBeVisible()
+  await expect(body.locator('td code').getByRole('button', { name: short })).toBeVisible()
+  const wideTable = body.locator('.md-table-wrap').filter({ hasText: 'Column 24' })
+  expect(await wideTable.evaluate(el => el.scrollWidth > el.clientWidth &&
+    el.getBoundingClientRect().right <= window.innerWidth)).toBe(true)
   await expect(body.locator('a button, pre button')).toHaveCount(0)
   await expect(body.getByRole('button', { name: /deadbeef|0000-0000/ })).toHaveCount(0)
 

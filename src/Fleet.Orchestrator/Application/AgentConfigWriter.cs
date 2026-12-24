@@ -683,6 +683,9 @@ public sealed class AgentConfigWriter(
         await db.SaveChangesAsync(ct);
         membershipGate?.Dispose();
         hostPortGate?.Dispose();
+        // #820: an agent with no heartbeat yet stands for its saved login, so keep it current.
+        if (agent.CredentialProfile != previousProfile)
+            scope.ServiceProvider.GetService<AgentRegistry>()?.PreloadFromDbConfig(agent);
 
         if (oldCrossChat != agent.JournalCrossChatEnabled)
             logger.LogInformation("Agent config changed: agent={name} field=journal_cross_chat_enabled old={old} new={new} via={via}",

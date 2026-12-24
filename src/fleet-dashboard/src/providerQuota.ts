@@ -7,6 +7,10 @@ export interface ProviderQuotaWindow {
   kind: string
   usedPercent: number | null
   resetsAt: string | null
+  /** A Codex spend limit (`individual_limit`, #820): amount used, its cap, and `credit` or `usd`. */
+  used?: number | null
+  limit?: number | null
+  unit?: string | null
 }
 
 /** A provider's latest snapshot, as an agent reported it on its heartbeat. */
@@ -32,10 +36,23 @@ const WINDOW_LABELS: Record<string, string> = {
   primary: 'Primary',
   secondary: 'Secondary',
   limit: 'Limit',
+  individual_limit: 'Monthly credit limit',
 }
 
-export function windowLabel(kind: string): string {
+export function windowLabel(kind: string, unit?: string | null): string {
+  if (kind === 'individual_limit' && unit === 'usd') return 'Monthly spend limit'
   return WINDOW_LABELS[kind] ?? kind.replace(/_/g, ' ')
+}
+
+const credits = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
+const dollars = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })
+
+/** A spend limit's amounts (#820): "1,250 of 5,000 credits", "$12.50 of $100.00"; '' when unknown. */
+export function spendText(w: ProviderQuotaWindow): string {
+  if (typeof w.used !== 'number' || typeof w.limit !== 'number') return ''
+  return w.unit === 'usd'
+    ? `${dollars.format(w.used)} of ${dollars.format(w.limit)}`
+    : `${credits.format(w.used)} of ${credits.format(w.limit)} credits`
 }
 
 /** A short span: 45s, 12m, 3h 5m, 2d 4h. */

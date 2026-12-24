@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Services;
+using Fleet.Contracts;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -106,6 +107,101 @@ public sealed class ProviderQuotaReaderTests
 
         Assert.Equal("limited", ProviderQuotaReader.FromCodex(reached, Now)!.Status);
         Assert.Equal("ok", ProviderQuotaReader.FromCodex(ProviderQuotaReader.MergeCodex(reached, recovered), Now)!.Status);
+    }
+
+    // ── Codex usage-based accounts: individualLimit / spendControlReached (#820) ─
+
+    private static JsonObject UsageBased(string limit, int remaining, string? unit = "credit", bool? spendReached = false) => new()
+    {
+        ["planType"] = "enterprise_cbp_usage_based",
+        ["primary"] = null,
+        ["secondary"] = null,
+        ["individualLimit"] = new JsonObject
+        {
+            ["limit"] = limit, ["remainingPercent"] = remaining, ["used"] = "1250.5",
+            ["resetsAt"] = 1_900_000_000L, ["unit"] = unit,
+        },
+        ["spendControlReached"] = spendReached,
+    };
+
+    [Theory]
+    [InlineData(70, "ok")]
+    [InlineData(15, "warning")]
+    [InlineData(0, "limited")]
+    public void Codex_ANumericSpendLimit_IsAWindowWithItsAmounts(int remaining, string status)
+    {
+        var quota = ProviderQuotaReader.FromCodex(UsageBased("5000", remaining), Now)!;
+
+        Assert.Equal((status, "enterprise_cbp_usage_based"), (quota.Status, quota.Plan));
+        var window = Assert.Single(quota.Windows);
+        Assert.Equal(("individual_limit", 100.0 - remaining), (window.Kind, window.UsedPercent!.Value));
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1_900_000_000L), window.ResetsAt);
+        Assert.Equal((1250.5, 5000.0, "credit"), (window.Used!.Value, window.Limit!.Value, window.Unit));
+    }
+
+    [Fact]
+    public void Codex_ASpendLimitInUsd_KeepsItsUnit_AndAMissingUnitIsCredits()
+    {
+        Assert.Equal("usd", Assert.Single(ProviderQuotaReader.FromCodex(UsageBased("100.00", 50, "usd"), Now)!.Windows).Unit);
+        Assert.Equal("credit", Assert.Single(ProviderQuotaReader.FromCodex(UsageBased("100", 50, unit: null), Now)!.Windows).Unit);
+    }
+
+    [Fact]
+    public void Codex_AnUnlimitedSpendLimit_IsNotShown_NorWarnedOn()
+    {
+        // remainingPercent is 100 for an unlimited cap only for compatibility: no window, never a warning.
+        foreach (var remaining in new[] { 100, 0 })
+        {
+            var quota = ProviderQuotaReader.FromCodex(UsageBased("unlimited", remaining), Now)!;
+            Assert.Equal("ok", quota.Status);
+            Assert.Empty(quota.Windows);
+        }
+        // With spend control unavailable (null) there is nothing to say at all.
+        Assert.Null(ProviderQuotaReader.FromCodex(UsageBased("unlimited", 0, spendReached: null), Now));
+    }
+
+    [Fact]
+    public void Codex_SpendControlReached_IsLimited_EvenWithNoWindow()
+    {
+        Assert.Equal("limited", ProviderQuotaReader.FromCodex(UsageBased("5000", 60, spendReached: true), Now)!.Status);
+        var unlimited = ProviderQuotaReader.FromCodex(UsageBased("unlimited", 100, spendReached: true), Now)!;
+        Assert.Equal("limited", unlimited.Status);
+        Assert.Empty(unlimited.Windows);
+    }
+
+    [Fact]
+    public void CodexMerge_ASparseUpdate_KeepsTheSpendLimitAndItsReachedState()
+    {
+        var read = UsageBased("5000", 0, spendReached: true);
+        // A turn notification: no spend limit, and spendControlReached unavailable (null).
+        var update = new JsonObject
+        {
+            ["primary"] = null, ["secondary"] = null, ["individualLimit"] = null, ["spendControlReached"] = null,
+        };
+
+        var quota = ProviderQuotaReader.FromCodex(ProviderQuotaReader.MergeCodex(read, update), Now)!;
+
+        Assert.Equal("limited", quota.Status);
+        var window = Assert.Single(quota.Windows);
+        Assert.Equal(("individual_limit", 5000.0), (window.Kind, window.Limit!.Value));
+
+        // An update that does say spendControlReached is false clears it.
+        var cleared = ProviderQuotaReader.FromCodex(ProviderQuotaReader.MergeCodex(read, new JsonObject
+        {
+            ["individualLimit"] = new JsonObject { ["limit"] = "5000", ["remainingPercent"] = 40, ["used"] = "3000", ["resetsAt"] = 1_900_000_000L },
+            ["spendControlReached"] = false,
+        }), Now)!;
+        Assert.Equal("ok", cleared.Status);
+    }
+
+    [Fact]
+    public void A_spend_limit_window_writes_its_amounts_and_other_windows_stay_as_before()
+    {
+        var spend = JsonSerializer.Serialize(new ProviderQuotaWindow("individual_limit", 30, null, 1500, 5000, "credit"));
+        Assert.Contains("\"used\":1500", spend);
+        Assert.Contains("\"unit\":\"credit\"", spend);
+        Assert.Equal("""{"kind":"five_hour","usedPercent":10,"resetsAt":null}""",
+            JsonSerializer.Serialize(new ProviderQuotaWindow("five_hour", 10, null)));
     }
 
     // ── Claude (undocumented stream-json rate_limit_event) ─────────────────────

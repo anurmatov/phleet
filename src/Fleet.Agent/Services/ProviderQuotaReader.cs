@@ -19,7 +19,9 @@ internal static class ProviderQuotaReader
     /// <summary>
     /// A Codex <c>RateLimitSnapshot</c>, from <c>account/rateLimits/updated</c> or
     /// <c>account/rateLimits/read</c> (protocols/codex-app-server-v2). Null when it names a bucket
-    /// other than <c>codex</c>, or carries no window and no reached limit.
+    /// other than <c>codex</c>, or carries no window and no reached limit. A usage-based account
+    /// reports no <c>primary</c>/<c>secondary</c> window, only its monthly spend limit
+    /// (<c>individualLimit</c>, #820); <c>spendControlReached</c> true is a reached limit.
     /// </summary>
     public static ProviderQuota? FromCodex(JsonObject? snapshot, DateTimeOffset observedAt)
     {
@@ -29,8 +31,12 @@ internal static class ProviderQuotaReader
         var windows = new List<ProviderQuotaWindow>();
         AddCodexWindow(windows, snapshot["primary"] as JsonObject, "primary");
         AddCodexWindow(windows, snapshot["secondary"] as JsonObject, "secondary");
-        var reached = StringOf(snapshot["rateLimitReachedType"]) is not null;
-        if (windows.Count == 0 && !reached)
+        AddCodexSpendLimit(windows, snapshot["individualLimit"] as JsonObject);
+        var spendReached = BoolOf(snapshot["spendControlReached"]);
+        var reached = StringOf(snapshot["rateLimitReachedType"]) is not null || spendReached == true;
+        // An explicit false is a recovered spend control (#820), even on an unlimited cap with no window:
+        // an ok snapshot replaces the limited one. Null is unavailable and says nothing.
+        if (windows.Count == 0 && !reached && spendReached != false)
             return null;
 
         var status = reached || windows.Any(w => w.UsedPercent >= 100) ? ProviderQuota.Limited
@@ -49,10 +55,11 @@ internal static class ProviderQuotaReader
         (result["rateLimitsByLimitId"] as JsonObject)?["codex"] as JsonObject ?? result["rateLimits"] as JsonObject;
 
     /// <summary>
-    /// Folds a Codex snapshot into the last one kept. Updates can be sparse: a window, a window field
-    /// or the plan the update leaves out (or sends as null) keeps its last value, so a primary-only
-    /// update cannot drop a weekly window at its limit. Whether a limit is reached is the update's
-    /// alone, since codex leaves it out once it is not.
+    /// Folds a Codex snapshot into the last one kept. Updates can be sparse: a window, a window field,
+    /// the spend limit or the plan the update leaves out (or sends as null) keeps its last value, so a
+    /// primary-only update cannot drop a weekly window at its limit. Whether a rate limit is reached
+    /// is the update's alone, since codex leaves it out once it is not; <c>spendControlReached</c>
+    /// null means unavailable, not recovered, so it keeps its last value too (#820).
     /// </summary>
     public static JsonObject MergeCodex(JsonObject? previous, JsonObject update)
     {
@@ -60,7 +67,7 @@ internal static class ProviderQuotaReader
         if (previous is null)
             return merged;
 
-        foreach (var slot in new[] { "primary", "secondary" })
+        foreach (var slot in new[] { "primary", "secondary", "individualLimit" })
         {
             if (previous[slot] is not JsonObject before)
                 continue;
@@ -78,8 +85,33 @@ internal static class ProviderQuotaReader
 
         if (StringOf(merged["planType"]) is null && previous["planType"] is { } plan)
             merged["planType"] = plan.DeepClone();
+        if (BoolOf(merged["spendControlReached"]) is null && BoolOf(previous["spendControlReached"]) is { } spend)
+            merged["spendControlReached"] = spend;
         return merged;
     }
+
+    /// <summary>
+    /// A numeric <c>SpendControlLimitSnapshot</c> as the <c>individual_limit</c> window: share used
+    /// from <c>remainingPercent</c>, with <c>used</c>, <c>limit</c> and <c>unit</c>. An
+    /// <c>unlimited</c> cap gives none: its <c>remainingPercent</c> is 100 only for compatibility and
+    /// is not for display or warnings.
+    /// </summary>
+    private static void AddCodexSpendLimit(List<ProviderQuotaWindow> windows, JsonObject? limit)
+    {
+        if (limit is null || DecimalOf(limit["limit"]) is not { } cap || NumberOf(limit["remainingPercent"]) is not { } remaining)
+            return;
+        var unit = StringOf(limit["unit"]) ?? "credit";
+        windows.Add(new ProviderQuotaWindow("individual_limit", Math.Clamp(100 - remaining, 0, 100),
+            UnixSeconds(NumberOf(limit["resetsAt"])), DecimalOf(limit["used"]), cap, unit));
+    }
+
+    /// <summary>A decimal amount sent as a string (or a number); null for "unlimited" or anything else.</summary>
+    private static double? DecimalOf(JsonNode? node) =>
+        NumberOf(node) ?? (StringOf(node) is { } text
+            && double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) && double.IsFinite(d) ? d : null);
+
+    private static bool? BoolOf(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<bool>(out var b) ? b : null;
 
     private static void AddCodexWindow(List<ProviderQuotaWindow> windows, JsonObject? window, string fallbackKind)
     {

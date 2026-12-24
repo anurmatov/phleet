@@ -48,6 +48,8 @@ export interface AgentState {
   containerStartedAt: string | null
   hostPort: number | null
   journal: JournalHeartbeat | null
+  /** #817: the named credential profile the running agent reports; absent or null for the default login. */
+  credentialProfile?: string | null
 }
 
 export interface TaskRecord {

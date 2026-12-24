@@ -43,7 +43,8 @@ public sealed class AgentRegistry
 
     /// <summary>
     /// Pre-populates an agent entry from DB config. Only runs if the agent isn't already tracked.
-    /// The agent appears as "offline" until a real heartbeat arrives.
+    /// The agent appears as "offline" until a real heartbeat arrives. An entry that has had no
+    /// heartbeat yet follows its saved credential profile (#820); a heartbeat's is never overridden.
     /// </summary>
     public void PreloadFromDbConfig(Agent dbAgent)
     {
@@ -59,10 +60,21 @@ public sealed class AgentRegistry
             LastSeen      = DateTimeOffset.MinValue,
             RegisteredAt  = now,
             IsDbOnly      = true,
+            // #820: until its first heartbeat (say, after an orchestrator restart) the agent stands for
+            // its saved login; the heartbeat then says which one it runs on, default included.
+            CredentialProfile  = dbAgent.CredentialProfile,
+            CredentialProvider = dbAgent.CredentialProfile is null ? null : Fleet.Shared.AgentProviders.Normalize(dbAgent.Provider),
         };
         // Only add if not already present (heartbeat may have arrived first)
         if (_agents.TryAdd(dbAgent.Name, state))
             BroadcastIfChanged(state, force: true);
+        else if (_agents.TryGetValue(dbAgent.Name, out var existing) && existing.IsDbOnly
+            && (existing.CredentialProfile != state.CredentialProfile || existing.CredentialProvider != state.CredentialProvider))
+        {
+            existing.CredentialProfile = state.CredentialProfile;
+            existing.CredentialProvider = state.CredentialProvider;
+            BroadcastIfChanged(existing, force: true);
+        }
     }
 
     public void UpdateAgent(AgentHeartbeat heartbeat)

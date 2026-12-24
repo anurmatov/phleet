@@ -492,7 +492,7 @@ export default function App() {
           <AgentsView
             banner={
               <>
-                <ProviderSummaryCards status={catalog.setupStatus} refresh={catalog.providerRefresh} quotas={catalog.providerQuota} />
+                <ProviderSummaryCards status={catalog.setupStatus} refresh={catalog.providerRefresh} quotas={catalog.providerQuota} agents={agents} />
                 <ProviderHealthBanner status={catalog.setupStatus} refresh={catalog.providerRefresh} />
                 <SetupBanner
                   status={catalog.setupStatus}

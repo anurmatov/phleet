@@ -27,7 +27,8 @@ public static class CredentialProfileUsers
         }
         foreach (var live in registry.GetAll())
         {
-            if (live.CredentialProfile != profile || live.EffectiveStatus == "dead")
+            // A row only preloaded from the database is no running agent: its saved config counts above.
+            if (live.IsDbOnly || live.CredentialProfile != profile || live.EffectiveStatus == "dead")
                 continue;
             // What the running agent reports, not its saved config: a saved provider change does not
             // move a container that still runs on the old one. Unreported is counted (fail closed).

@@ -2066,6 +2066,43 @@ for (const scenario of ['disabled', 'empty', 'failed', 'visible'] as const) {
   })
 }
 
+test('Agents strip: a named login has its own card with its spend limit and its agents 24h usage (#820)', async ({ page }) => {
+  const fleet = new FakeFleet()
+  const login = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
+  fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
+    telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true }, usageEnabled: true,
+    providers: { claude: login, codex: login, gemini: login, profiles: [{ provider: 'codex', profile: 'work', ...login }] },
+  } }
+  fleet.agents = fleet.agents.map(a => a.agentName === 'beta' ? { ...a, credentialProfile: 'work' } : a)
+  await fleet.install(page)
+  await page.route(url => url.pathname === '/api/setup/providers/quota', route => route.fulfill({ json: [
+    { provider: 'codex', status: 'ok', plan: 'plus', observedAt: new Date().toISOString(),
+      windows: [{ kind: 'five_hour', usedPercent: 10, resetsAt: null }] },
+    { provider: 'codex', profile: 'work', status: 'warning', plan: 'enterprise_cbp_usage_based', observedAt: new Date().toISOString(),
+      windows: [{ kind: 'individual_limit', usedPercent: 85, resetsAt: null, used: 4250, limit: 5000, unit: 'credit' }] },
+  ] }))
+  await page.route(url => url.pathname === '/api/usage', async route => {
+    const metric = new URL(route.request().url()).searchParams.get('metric')!
+    const answer = usageAnswer([
+      usageGroup('alpha', { provider: 'codex', model: 'gpt-default', reported_value: '300', measured_turns: 3, reset_excluded: 0 }),
+      usageGroup('beta', { provider: 'codex', model: 'gpt-work', reported_value: '700', measured_turns: 3, reset_excluded: 0 }),
+    ], { metric })
+    await route.fulfill({ status: answer.status, json: answer.json }).catch(() => {})
+  })
+  await page.goto('/#agents')
+
+  const work = page.locator('[data-provider-card="codex/work"]')
+  await expect(work.locator('.provider-card-name')).toHaveText('Codex · work')
+  await expect(work.locator('.provider-card-name')).toHaveAttribute('href', '#credentials')
+  await expect(work.locator('.quota-row')).toContainText('Monthly credit limit remaining')
+  await expect(work.locator('.quota-row')).toContainText('4,250 of 5,000 credits')
+  await expect(work.locator('.quota-row-percent')).toHaveText('15%')
+  await expect(page.getByRole('group', { name: 'Codex · work 24h usage' }).locator('.provider-card-name, .provider-card-model-name'))
+    .toHaveText(['gpt-work'])
+  await expect(page.getByRole('group', { name: 'Codex 24h usage' }).locator('.provider-card-model-name')).toHaveText(['gpt-default'])
+  await expect(page.locator('[data-provider-card="codex"] .quota-row')).toContainText('5-hour remaining')
+})
+
 /** Opens #usage with `/api/usage` answered by `respond`, called with each request's query and its number. */
 async function openUsage(page: Page, respond: (query: URLSearchParams, n: number) => UsageAnswer) {
   const fleet = new FakeFleet()

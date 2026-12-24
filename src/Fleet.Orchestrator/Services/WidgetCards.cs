@@ -324,7 +324,7 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
         {
             "five_hour" => " 5h", "seven_day" => " 7d", "seven_day_opus" => " 7d Opus",
             "seven_day_sonnet" => " 7d Sonnet", "primary" => " primary", "secondary" => " secondary",
-            "limit" => " limit", _ => "",
+            "limit" => " limit", "individual_limit" => " monthly", _ => "",
         };
         double? progress = window.UsedPercent is { } used && double.IsFinite(used)
             ? Math.Clamp(100 - used, 0, 100) / 100 : null;

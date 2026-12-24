@@ -1,7 +1,7 @@
 // Run with `npm test` (node --test, Node ≥ 22.18 strips the types). Type-checked by `tsc -b`.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { asOfText, quotaAttention, quotaOf, refreshText, remainingPercent, remainingTone, shortSpan, type ProviderQuota } from './providerQuota.ts'
+import { asOfText, quotaAttention, quotaOf, refreshText, remainingPercent, remainingTone, shortSpan, spendText, windowLabel, type ProviderQuota } from './providerQuota.ts'
 
 const now = Date.parse('2026-12-13T12:00:00Z')
 const codex: ProviderQuota = {
@@ -63,4 +63,16 @@ test('#817 a named login quota is found only by its profile', () => {
   assert.equal(quotaOf([work, codex], 'codex'), codex)
   assert.equal(quotaOf([work, codex], 'codex', 'work'), work)
   assert.equal(quotaOf([work], 'codex'), null)
+})
+
+test('#820 a Codex spend limit is named by its unit and shows its amounts', () => {
+  assert.equal(windowLabel('individual_limit'), 'Monthly credit limit')
+  assert.equal(windowLabel('individual_limit', 'credit'), 'Monthly credit limit')
+  assert.equal(windowLabel('individual_limit', 'usd'), 'Monthly spend limit')
+  assert.equal(windowLabel('five_hour', 'usd'), '5-hour')
+  const w = { kind: 'individual_limit', usedPercent: 25, resetsAt: null }
+  assert.equal(spendText({ ...w, used: 1250.5, limit: 5000, unit: 'credit' }), '1,250.5 of 5,000 credits')
+  assert.equal(spendText({ ...w, used: 12.5, limit: 100, unit: 'usd' }), '$12.50 of $100.00')
+  assert.equal(spendText({ ...w, used: 1, limit: 2 }), '1 of 2 credits')
+  assert.equal(spendText(w), '')
 })

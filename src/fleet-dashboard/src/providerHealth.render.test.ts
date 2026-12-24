@@ -107,3 +107,34 @@ test('a provider card shows its rate limits with their age, and nothing without 
   // Gemini is not connected, and no snapshot is shown for it either way.
   assert.doesNotMatch(gemini, /Rate limits/)
 })
+
+test('#820 a connected named login gets its own Agents card, linking to Credentials, with its spend limit', async () => {
+  const { default: Cards } = await server.ssrLoadModule('/src/components/ProviderSummaryCards.tsx')
+  const login = { connected: true, expired: false, expiresAt: null }
+  const withProfiles: SetupStatus = {
+    ...status(),
+    providers: {
+      ...status().providers!,
+      profiles: [
+        { provider: 'codex', profile: 'work', ...login },
+        { provider: 'codex', profile: 'idle', connected: false, expired: false, expiresAt: null },
+      ],
+    },
+  }
+  const spend = [{
+    provider: 'codex', profile: 'work', status: 'warning', plan: 'enterprise_cbp_usage_based', observedAt: new Date().toISOString(),
+    windows: [{ kind: 'individual_limit', usedPercent: 85, resetsAt: null, used: 4250, limit: 5000, unit: 'credit' }],
+  }]
+  const html = renderToStaticMarkup(createElement(Cards, { status: withProfiles, refresh: [], quotas: spend }))
+  const cards = html.split('<article ').slice(1)
+  assert.equal(cards.length, 4) // three defaults and the one connected named login
+  const work = cards[3]
+  assert.match(work, /data-provider-card="codex\/work"/)
+  assert.match(work, /<a class="provider-card-name" href="#credentials">Codex · work<\/a>/)
+  assert.match(work, /aria-label="Codex · work: Near rate limit"/)
+  assert.match(work, /Monthly credit limit remaining/)
+  assert.match(work, /4,250 of 5,000 credits/)
+  assert.match(work, />15%</)
+  // The default Codex card does not take the named login's snapshot.
+  assert.doesNotMatch(cards[1], /Monthly credit limit/)
+})

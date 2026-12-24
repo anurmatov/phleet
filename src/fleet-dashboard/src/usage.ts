@@ -221,6 +221,8 @@ export const groupKey = (g: Pick<UsageGroup, 'agent' | 'provider' | 'model'>) =>
 
 export interface ModelUsage {
   provider: string
+  /** The named credential profile the agents ran on (#820); null for the default login. */
+  profile: string | null
   model: string
   inputTokens: bigint | null
   outputTokens: bigint | null
@@ -228,18 +230,22 @@ export interface ModelUsage {
   incomplete: boolean
 }
 
-/** Add reported subtotals, without counting the same agent's eligible turns for both metrics. */
-export function aggregateModelUsage(input: UsageSummary, output: UsageSummary) {
+/**
+ * Add reported subtotals, without counting the same agent's eligible turns for both metrics. With
+ * `profileOf`, each agent's usage counts toward the credential profile it runs on (#820).
+ */
+export function aggregateModelUsage(input: UsageSummary, output: UsageSummary, profileOf: (agent: string) => string | null = () => null) {
   const models = new Map<string, { usage: ModelUsage; agentTurns: Map<string, number> }>()
   for (const [summary, metric] of [[input, 'inputTokens'], [output, 'outputTokens']] as const) {
     for (const g of summary.groups) {
       const reported = g.measured_turns > 0 ? g.reported_value : null
       if (reported === null && g.eligible_turns === 0) continue
-      const key = JSON.stringify([g.provider, g.model])
+      const profile = profileOf(g.agent)
+      const key = JSON.stringify([g.provider, profile, g.model])
       let entry = models.get(key)
       if (!entry) {
         entry = {
-          usage: { provider: g.provider, model: g.model, inputTokens: null, outputTokens: null, turns: 0, incomplete: false },
+          usage: { provider: g.provider, profile, model: g.model, inputTokens: null, outputTokens: null, turns: 0, incomplete: false },
           agentTurns: new Map(),
         }
         models.set(key, entry)

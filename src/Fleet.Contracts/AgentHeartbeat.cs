@@ -81,10 +81,16 @@ public sealed record ProviderQuota(
 /// <summary>One rate-limit window, such as <c>five_hour</c> or <c>seven_day</c>.</summary>
 /// <param name="UsedPercent">Share of the window used, 0–100; null when the provider did not say.</param>
 /// <param name="ResetsAt">When the window resets; null when the provider did not say.</param>
+/// <param name="Used">For a spend limit (Codex <c>individual_limit</c>, #820): the amount used.</param>
+/// <param name="Limit">For a spend limit: the cap, in <see cref="Unit"/>.</param>
+/// <param name="Unit">For a spend limit: <c>credit</c> or <c>usd</c>. All three are left out otherwise.</param>
 public sealed record ProviderQuotaWindow(
     [property: JsonPropertyName("kind")] string Kind,
     [property: JsonPropertyName("usedPercent")] double? UsedPercent,
-    [property: JsonPropertyName("resetsAt")] DateTimeOffset? ResetsAt);
+    [property: JsonPropertyName("resetsAt")] DateTimeOffset? ResetsAt,
+    [property: JsonPropertyName("used"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Used = null,
+    [property: JsonPropertyName("limit"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Limit = null,
+    [property: JsonPropertyName("unit"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Unit = null);
 
 /// <summary>
 /// The conversation journal on an agent (#377): counts and ages only. Null on a heartbeat means the

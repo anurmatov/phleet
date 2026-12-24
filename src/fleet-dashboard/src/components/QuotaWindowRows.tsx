@@ -1,4 +1,4 @@
-import { refreshText, remainingPercent, remainingTone, windowLabel, type ProviderQuota, type RemainingTone } from '../providerQuota'
+import { refreshText, remainingPercent, remainingTone, spendText, windowLabel, type ProviderQuota, type RemainingTone } from '../providerQuota'
 
 const SIZE = 28
 const RADIUS = 11
@@ -27,12 +27,14 @@ export default function QuotaWindowRows({ quota, now }: { quota: ProviderQuota; 
     <ul className="quota-rows">
       {quota.windows.map(w => {
         const remaining = remainingPercent(w.usedPercent)
-        const label = `${windowLabel(w.kind)} remaining`
+        const label = `${windowLabel(w.kind, w.unit)} remaining`
         const refresh = refreshText(w.resetsAt, now)
+        const spend = spendText(w)
         return (
           <li className="quota-row" key={w.kind}>
             <span className="quota-row-label">
               <span>{label}</span>
+              {spend && <span className="quota-row-refresh">{spend}</span>}
               {refresh && <span className="quota-row-refresh">{refresh}</span>}
             </span>
             <span className="quota-row-value">

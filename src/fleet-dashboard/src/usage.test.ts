@@ -125,7 +125,7 @@ test('model usage sums exact integer subtotals across agents without double-coun
     group({ agent: 'agent-d', reported_value: '7', eligible_turns: 4 }),
   ] })
   assert.deepEqual(aggregateModelUsage(input, output), {
-    models: [{ provider: 'claude', model: 'model-x', inputTokens: 9007199254741027n, outputTokens: 9007199254741001n, turns: 11, incomplete: true }],
+    models: [{ provider: 'claude', profile: null, model: 'model-x', inputTokens: 9007199254741027n, outputTokens: 9007199254741001n, turns: 11, incomplete: true }],
     partial: true,
   })
   assert.equal(aggregateModelUsage({ ...input, truncated: true }, { ...output, truncated: false }).partial, true)
@@ -160,7 +160,7 @@ test('one measured zero across 20 eligible turns is a subtotal; 20 measured zero
     const output = summary({ groups: [{ ...zero, measured_turns: outputMeasured }] })
     const result = aggregateModelUsage(input, output)
     assert.deepEqual(result.models[0], {
-      provider: zero.provider, model: zero.model, inputTokens: 0n, outputTokens: 0n, turns: 20, incomplete,
+      provider: zero.provider, profile: null, model: zero.model, inputTokens: 0n, outputTokens: 0n, turns: 20, incomplete,
     })
     assert.equal(result.partial, false) // Coverage and response truncation are independent.
   }
@@ -211,4 +211,20 @@ test('Y-axis ticks round up to readable values and include a nondegenerate zero 
   assert.deepEqual(usageAxisTicks(150), [0, 100, 200])
   assert.deepEqual(usageAxisTicks(2200), [0, 1250, 2500])
   assert.deepEqual(usageAxisTicks(0.03), [0, 0.025, 0.05])
+})
+
+test('#820 24h usage counts toward the credential profile each agent runs on', () => {
+  const groups = [
+    group({ agent: 'agent-a', provider: 'codex', model: 'gpt-x', reported_value: '100' }),
+    group({ agent: 'agent-b', provider: 'codex', model: 'gpt-x', reported_value: '40' }),
+  ]
+  const input = summary({ metric: 'input_tokens', groups })
+  const output = summary({ groups })
+  const split = aggregateModelUsage(input, output, agent => agent === 'agent-b' ? 'work' : null).models
+  assert.deepEqual(split.map(m => [m.provider, m.profile, m.model, m.outputTokens]), [
+    ['codex', null, 'gpt-x', 100n],
+    ['codex', 'work', 'gpt-x', 40n],
+  ])
+  // Without a lookup every agent is on the default login, as before.
+  assert.deepEqual(aggregateModelUsage(input, output).models.map(m => [m.profile, m.outputTokens]), [[null, 140n]])
 })

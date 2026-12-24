@@ -165,7 +165,7 @@ test('every field the dashboard declares on an agent row is one the orchestrator
     agentName: 'a', displayName: null, shortName: null, model: null, role: null, currentTask: null,
     currentTaskId: null, reportedStatus: 'idle', effectiveStatus: 'idle', lastSeen: '', version: null,
     queuedCount: 0, priorityQueuedCount: 0, queuedMessages: null, backgroundTasks: null,
-    containerName: null, containerStartedAt: null, hostPort: null, journal: null,
+    containerName: null, containerStartedAt: null, hostPort: null, journal: null, credentialProfile: null,
   }
   // Declared optional because the orchestrator does not send them; listed so a third one is noticed.
   const declaredButNotSent = ['displayName', 'shortName']

@@ -306,7 +306,8 @@ public sealed class CodexExecutor : IAgentExecutor
                 if (codexEffort is not null)
                     startParams["effort"] = codexEffort;
 
-                _logger.LogDebug("codex turn/start payload: {Payload}", startParams.ToJsonString());
+                _logger.LogDebug("codex turn/start: effort={Effort}, inputCount={InputCount}",
+                    codexEffort, startParams["input"]!.AsArray().Count);
                 var usageTurn = _usage?.BeginTurn();
                 var response = await SendRequestAsync("turn/start", startParams, ct);
                 var turn = response.RequireObject("turn");

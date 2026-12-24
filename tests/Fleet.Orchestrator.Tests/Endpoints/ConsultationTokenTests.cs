@@ -11,6 +11,7 @@ using Fleet.Orchestrator.Services;
 using Fleet.Orchestrator.Tests.Auth;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Fleet.Orchestrator.Tests.Endpoints;
 
@@ -21,10 +22,13 @@ public sealed class ConsultationTokenTests
     [Fact]
     public async Task Owner_mints_once_and_live_dispatch_refuses_case_collisions_and_revocation()
     {
+        using var runtime = new Runtime();
+        using var dockerHttp = new HttpClient(runtime) { BaseAddress = new Uri("http://localhost") };
         await using var host = await SignInHost.StartAsync(durable: true, configure: b =>
         {
             b.Services.AddOptions<RabbitMqOptions>();
             b.Services.AddSingleton<ConfigService>();
+            b.Services.AddSingleton(new DockerService(NullLogger<DockerService>.Instance, dockerHttp));
         }, map: app => app.MapConsultationTokenEndpoints());
 
         var cookie = await host.SignInBrowserAsync();
@@ -62,7 +66,22 @@ public sealed class ConsultationTokenTests
         async Task<HttpResponseMessage> Validate(string? target = null) => await http.SendAsync(SignInHost.Request(
             HttpMethod.Post, path, bearer: SignInHost.ConfigToken, body: new ConsultationValidation(target, Dispatch: true)));
 
+        using var unprovisioned = await Validate();
+        Assert.Equal(HttpStatusCode.Conflict, unprovisioned.StatusCode);
+        var registry = host.Services.GetRequiredService<AgentRegistry>();
+        registry.UpdateAgent(new AgentHeartbeat(a.Name, "idle", DateTimeOffset.UtcNow));
+        runtime.Status = "exited";
+        using var stopped = await Validate();
+        Assert.Equal(HttpStatusCode.Conflict, stopped.StatusCode);
+        Assert.Null((await db.ConsultationTokens.AsNoTracking().SingleAsync()).LastUsedAt);
+        runtime.Status = "running";
+        registry.UpdateAgent(new AgentHeartbeat(a.Name, "idle", DateTimeOffset.UtcNow.AddMinutes(-2)));
+        using var stale = await Validate();
+        Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+        registry.UpdateAgent(new AgentHeartbeat(a.Name, "idle", DateTimeOffset.UtcNow));
+
         using var correct = await Validate();
+        Assert.Equal(HttpStatusCode.OK, correct.StatusCode);
         Assert.Equal(new ConsultationDestination("work", null), await correct.Content.ReadFromJsonAsync<ConsultationDestination>());
         Assert.NotNull((await db.ConsultationTokens.AsNoTracking().SingleAsync()).LastUsedAt);
         db.Agents.Add(Agent("agent-b", "wOrK"));
@@ -88,10 +107,23 @@ public sealed class ConsultationTokenTests
             new(2, "agent-b", "review", true),
             new(3, "agent-c", "REVIEW", false),
         ];
-        Assert.Null(ConsultationTokenEndpoints.ResolveRelayKey(fleet, [1, 2], null));
-        Assert.Equal("work-architect", ConsultationTokenEndpoints.ResolveRelayKey(fleet, [1, 2], "agent-a"));
-        Assert.Null(ConsultationTokenEndpoints.ResolveRelayKey(fleet, [1, 2], "agent-b"));
-        Assert.Null(ConsultationTokenEndpoints.ResolveRelayKey(fleet, [1], "work-architect"));
+        Assert.Null(ConsultationTokenEndpoints.ResolveTarget(fleet, [1, 2], null));
+        Assert.Equal(fleet[0], ConsultationTokenEndpoints.ResolveTarget(fleet, [1, 2], "agent-a"));
+        Assert.Null(ConsultationTokenEndpoints.ResolveTarget(fleet, [1, 2], "agent-b"));
+        Assert.Null(ConsultationTokenEndpoints.ResolveTarget(fleet, [1], "work-architect"));
+    }
+
+    private sealed class Runtime : HttpMessageHandler
+    {
+        public string Status = "running";
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.EndsWith("/containers/fleet-agent-a/json", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { State = new { Status } }, options: new JsonSerializerOptions()),
+            });
+        }
     }
 
     private static Agent Agent(string name, string shortName) => new()

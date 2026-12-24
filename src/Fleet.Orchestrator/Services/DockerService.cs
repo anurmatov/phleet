@@ -100,18 +100,18 @@ public sealed partial class DockerService : IDisposable
     }
 
     /// <summary>Returns Docker container state string (running, exited, …) or null if not found / socket unavailable.</summary>
-    public async Task<string?> GetContainerStatusAsync(string containerName)
+    public async Task<string?> GetContainerStatusAsync(string containerName, CancellationToken ct = default)
     {
         try
         {
-            var response = await _http.GetAsync($"/{DockerApiVer}/containers/{containerName}/json");
+            using var response = await _http.GetAsync($"/{DockerApiVer}/containers/{containerName}/json", ct);
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogDebug("Container {Name} not found (HTTP {Status})", containerName, (int)response.StatusCode);
                 return null;
             }
 
-            var json = await response.Content.ReadAsStringAsync();
+            var json = await response.Content.ReadAsStringAsync(ct);
             using var doc = JsonDocument.Parse(json);
             return doc.RootElement
                       .GetProperty("State")

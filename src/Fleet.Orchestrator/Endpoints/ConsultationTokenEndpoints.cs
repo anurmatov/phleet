@@ -91,17 +91,29 @@ internal static class ConsultationTokenEndpoints
             if (!input.Dispatch) return Results.NoContent();
 
             // Include disabled and out-of-scope registrations in the collision check.
-            var fleet = await db.Agents.AsNoTracking().Select(a => new RelayAgent(a.Id, a.Name, a.ShortName, a.IsEnabled)).ToListAsync(ct);
-            var key = ResolveRelayKey(fleet, AgentIds(token), input.Target);
-            if (key is null) return Results.StatusCode(403);
+            var fleet = await db.Agents.AsNoTracking().Select(a => new RelayAgent(a.Id, a.Name, a.ShortName, a.IsEnabled) { ContainerName = a.ContainerName }).ToListAsync(ct);
+            var target = ResolveTarget(fleet, AgentIds(token), input.Target);
+            if (target is null) return Results.StatusCode(403);
+
+            var registry = services.GetRequiredService<AgentRegistry>();
+            var docker = services.GetRequiredService<DockerService>();
+            // Docker can stop accepting work before the previous heartbeat goes stale.
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(TimeSpan.FromSeconds(1));
+            if (registry.Get(target.Name)?.EffectiveStatus is not ("idle" or "busy") ||
+                string.IsNullOrWhiteSpace(target.ContainerName) ||
+                await docker.GetContainerStatusAsync(target.ContainerName, deadline.Token) != "running" ||
+                registry.Get(target.Name)?.EffectiveStatus is not ("idle" or "busy"))
+                return Results.Conflict();
+
             var now = DateTime.UtcNow;
             if (await active.ExecuteUpdateAsync(u => u.SetProperty(t => t.LastUsedAt, now), ct) != 1)
                 return Results.Unauthorized();
-            return Results.Ok(new ConsultationDestination(key, token.MirrorTelegram ? token.TelegramChatId : null));
+            return Results.Ok(new ConsultationDestination(target.ShortName.ToLowerInvariant(), token.MirrorTelegram ? token.TelegramChatId : null));
         });
     }
 
-    internal static string? ResolveRelayKey(IReadOnlyList<RelayAgent> fleet, int[] scope, string? target)
+    internal static RelayAgent? ResolveTarget(IReadOnlyList<RelayAgent> fleet, int[] scope, string? target)
     {
         var candidates = fleet.Where(a => scope.Contains(a.Id) &&
             (target is null ? scope.Length == 1 : string.Equals(a.Name, target, StringComparison.OrdinalIgnoreCase)))
@@ -109,7 +121,7 @@ internal static class ConsultationTokenEndpoints
         if (candidates is not [{ Enabled: true } selected] || string.IsNullOrWhiteSpace(selected.ShortName))
             return null;
         var key = selected.ShortName.ToLowerInvariant();
-        return fleet.Count(a => a.ShortName.ToLowerInvariant() == key) == 1 ? key : null;
+        return fleet.Count(a => a.ShortName.ToLowerInvariant() == key) == 1 ? selected : null;
     }
 
     private static bool IsOwner(HttpContext http, bool write = false) =>
@@ -139,6 +151,9 @@ internal static class ConsultationTokenEndpoints
     private static DateTime? Utc(DateTime? value) =>
         value is { } time ? DateTime.SpecifyKind(time, DateTimeKind.Utc) : null;
 
-    internal sealed record RelayAgent(int Id, string Name, string ShortName, bool Enabled);
+    internal sealed record RelayAgent(int Id, string Name, string ShortName, bool Enabled)
+    {
+        public string? ContainerName { get; init; }
+    }
     private sealed record CreateToken(string? Label, int[]? AgentIds, bool MirrorTelegram, string? TelegramChatId);
 }

@@ -13,8 +13,10 @@ namespace Fleet.Consultation.Tests;
 
 public sealed class ConsultationAccessTests
 {
-    [Fact]
-    public async Task Session_is_bound_to_bearer_and_warm_cache_cannot_skip_live_validation()
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, "no unique relay key")]
+    [InlineData(HttpStatusCode.Conflict, "target agent is not available")]
+    public async Task Dispatch_refusal_never_publishes_on_a_bound_queue(HttpStatusCode refusal, string expected)
     {
         using var state = new Orchestrator();
         using var peer = new HttpClient(state) { BaseAddress = new Uri("http://localhost") };
@@ -55,7 +57,7 @@ public sealed class ConsultationAccessTests
         Assert.DoesNotContain("ask_acto", listed);
         Assert.DoesNotContain("check_acto_status", listed);
 
-        state.Collision = true;
+        state.DispatchRefusal = refusal;
         foreach (var (tool, args) in new (string, object)[]
         {
             ("consult_agent", new { question = "hello", agent_name = "local" }),
@@ -63,11 +65,11 @@ public sealed class ConsultationAccessTests
         })
         {
             using var rejected = await SendAsync(http, "tools/call", Orchestrator.A, session, new { name = tool, arguments = args });
-            Assert.Contains("no unique relay key", await rejected.Content.ReadAsStringAsync());
+            Assert.Contains(expected, await rejected.Content.ReadAsStringAsync());
         }
         Assert.Equal(2, state.Dispatches);
         Assert.Empty(published);
-        state.Collision = false;
+        state.DispatchRefusal = null;
         using var accepted = await SendAsync(http, "tools/call", Orchestrator.A, session,
             new { name = "report_to_agent", arguments = new { message = "starting", agent_name = "local" } });
         Assert.Contains("Accepted by the relay", await accepted.Content.ReadAsStringAsync());
@@ -105,7 +107,8 @@ public sealed class ConsultationAccessTests
         public static readonly string B = "fc_" + new string('b', 64);
         private readonly Guid _a = Guid.NewGuid();
         private readonly Guid _b = Guid.NewGuid();
-        public bool Revoked, Unavailable, Collision;
+        public bool Revoked, Unavailable;
+        public HttpStatusCode? DispatchRefusal;
         public int Dispatches, Snapshots;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -129,7 +132,7 @@ public sealed class ConsultationAccessTests
             var validation = await request.Content!.ReadFromJsonAsync<ConsultationValidation>(ct);
             if (validation?.Dispatch != true) return new(HttpStatusCode.NoContent);
             Dispatches++;
-            if (Collision) return new(HttpStatusCode.Forbidden);
+            if (DispatchRefusal is { } refusal) return new(refusal);
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new ConsultationDestination("agent-a", null)) };
         }
 

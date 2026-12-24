@@ -69,6 +69,8 @@ public sealed class ConsultationAccess(HttpClient http)
             using var response = await http.PostAsJsonAsync(ValidationPath(id), new ConsultationValidation(target, Dispatch: true), ct);
             if (response.StatusCode == System.Net.HttpStatusCode.Forbidden)
                 throw new ModelContextProtocol.McpException("The target is not authorized or has no unique relay key.");
+            if (response.StatusCode == System.Net.HttpStatusCode.Conflict)
+                throw new ModelContextProtocol.McpException("The target agent is not available.");
             if (response.IsSuccessStatusCode &&
                 await response.Content.ReadFromJsonAsync<ConsultationDestination>(ct) is { } destination)
                 return destination;

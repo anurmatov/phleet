@@ -36,6 +36,7 @@ public sealed class CredentialProfileConfigTests : IAsyncDisposable
         services.AddDbContext<OrchestratorDbContext>(o => o.UseSqlite(_connection));
         services.AddSingleton<IAgentImageInspector>(new Images(_labels));
         services.AddSingleton(sp => new CredentialProfileGuard(sp.GetRequiredService<IAgentImageInspector>(), config));
+        services.AddSingleton(new AgentRegistry(new TaskHistoryStore(), NullLogger<AgentRegistry>.Instance));
         _services = services.BuildServiceProvider();
         using var scope = _services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -130,6 +131,46 @@ public sealed class CredentialProfileConfigTests : IAsyncDisposable
     [InlineData("codex/work:refreshed but broadcast failed: broadcast_failed", "codex", "work", false)]
     public void A_relogin_is_published_only_by_the_entry_of_the_credential_it_saved(string result, string provider, string? profile, bool published) =>
         Assert.Equal(published, TemporalClientRegistry.ReloginPublished(result, provider, profile));
+
+    [Fact]
+    public async Task A_stopped_agent_moved_from_a_profile_to_Default_counts_toward_Default_and_frees_the_profile()
+    {
+        var registry = _services.GetRequiredService<AgentRegistry>();
+        Assert.True((await Save(new AgentConfigPatch { CredentialProfile = "work" })).Saved);
+        // No heartbeat yet: the row stands for the saved login, which is what its 24h usage counts toward.
+        Assert.Equal(("work", "claude"), RegistryProfile(registry));
+        using (var scope = _services.CreateScope())
+            Assert.Equal(["agent1"], await CredentialProfileUsers.FindAsync(
+                scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>(), registry, "claude", "work", default));
+
+        WriteClaude(Path.Combine(_base.FullName, ".claude-credentials.json"));
+        Assert.True((await Save(new AgentConfigPatch { CredentialProfile = "" })).Saved);
+
+        Assert.Equal(((string?)null, (string?)null), RegistryProfile(registry));
+        using (var scope = _services.CreateScope())
+            Assert.Empty(await CredentialProfileUsers.FindAsync(
+                scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>(), registry, "claude", "work", default));
+    }
+
+    [Fact]
+    public async Task A_row_only_preloaded_from_the_database_never_counts_as_a_running_user()
+    {
+        var registry = new AgentRegistry(new TaskHistoryStore(), NullLogger<AgentRegistry>.Instance);
+        registry.PreloadFromDbConfig(new Agent
+        {
+            Name = "agent-stale", DisplayName = "agent-stale", Role = "developer", Model = "claude-sonnet-4-6",
+            Provider = "claude", ContainerName = "fleet-agent-stale", MemoryLimitMb = 512, CredentialProfile = "work",
+        });
+        using var scope = _services.CreateScope();
+        Assert.Empty(await CredentialProfileUsers.FindAsync(
+            scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>(), registry, "claude", "work", default));
+    }
+
+    private static (string?, string?) RegistryProfile(AgentRegistry registry)
+    {
+        var state = registry.GetAll().Single(a => a.AgentName == "agent1");
+        return (state.CredentialProfile, state.CredentialProvider);
+    }
 
     // ── quota, refresh outcomes and who uses a profile ───────────────────────────────────────────
 

@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  CLIENT_INSTANCE_KEY, DEFAULT_LIMITS, PONG_FRAME, PROTOCOL, THREAD_REF,
+  CLIENT_INSTANCE_KEY, DEFAULT_LIMITS, NO_SPEECH, PONG_FRAME, PROTOCOL, THREAD_REF,
   cancelBody, closeAction, errorCode, eventsUrl, failureAction, isValidIdentifier, loadClientInstanceId,
-  newIdentifier, openBody, parseFrame, pickAgent, readAcceptedSeq, readCatchUp, readChatAgents, readLimits, readOpen,
+  newIdentifier, openBody, parseFrame, pickAgent, readAcceptedSeq, readCatchUp, readChatAgents, readLimits, readOpen, readSpeech,
   reconnectDelayMs, sendProblem, shouldSendOnKey, sizeNote, streamUrl, submitBody, utf8Bytes, wsBaseFor,
   attachmentContentPath, isImageAttachment, readAttachments, readReservation, readThreads, uploadProblem,
 } from './chatProtocol.ts'
@@ -136,6 +136,14 @@ test('limits: what the session says, each falling back on its own, catch-up page
     { inboundTextBytes: DEFAULT_LIMITS.inboundTextBytes, catchUpLimitMax: 1000 })
   assert.deepEqual(readLimits(null), DEFAULT_LIMITS)
   assert.deepEqual(DEFAULT_LIMITS, { inboundTextBytes: 32768, catchUpLimitMax: 1000 })
+})
+
+test('speech: on only where the session says true, off for an older chat service that does not say', () => {
+  assert.deepEqual(readSpeech({ speech: { stt: true, tts: false } }), { stt: true, tts: false })
+  assert.deepEqual(readSpeech({ speech: { stt: 'yes', tts: 1 } }), NO_SPEECH)
+  assert.deepEqual(readSpeech({ limits: {} }), NO_SPEECH)
+  assert.deepEqual(readSpeech(null), NO_SPEECH)
+  assert.deepEqual(NO_SPEECH, { stt: false, tts: false })
 })
 
 test('open answer: the conversation id or nothing', () => {

@@ -173,6 +173,21 @@ the phone: "<agent> · New reply", identifiers only, never the text. It needs pu
 on ([push notifications](push-notifications.md)); otherwise nothing is sent. A notification that
 cannot be delivered is simply lost — the reply itself is durable.
 
+#### Dictation and read-aloud (opt-in)
+
+The dashboard's chat can dictate a message (Mic) and read a reply aloud (Listen) through the speech
+services of the `voice` profile. Each is off unless its URL is set, and works without the other:
+
+| Key | What it is |
+|---|---|
+| `FLEET_COMMS_WHISPER_URL` | speech-to-text service, e.g. `http://fleet-whisper:8080`. Maps `POST /v1/speech/transcribe` |
+| `FLEET_COMMS_KOKORO_URL` | text-to-speech service, e.g. `http://fleet-kokoro-tts:8880`. Maps `POST /v1/speech/synthesize` |
+| `FLEET_COMMS_KOKORO_VOICE` | the voice replies are read in. Default `af_heart` |
+
+Unset, the route is a `404` and the dashboard shows no control (`GET /v1/session` reports
+`speech.stt` / `speech.tts`). A dictation is inserted into the draft, never sent on its own. A
+service that fails answers `502` without naming the service. Recreate `fleet-comms` after a change.
+
 ### The conversation journal (opt-in)
 
 A durable, text-only record of Telegram messages, written by your own agent runtimes to an internal

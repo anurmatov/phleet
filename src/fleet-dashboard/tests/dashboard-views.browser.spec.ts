@@ -1932,6 +1932,165 @@ test('chat: what was typed and not sent is still there after a reload', async ({
   await expect(page.getByLabel('Message Alpha')).toHaveValue('half a thought')
 })
 
+// The browser's microphone, recorder and audio element, replaced: what the page asked of them is
+// kept on `window.__speech`.
+async function fakeSpeechBrowser(page: Page) {
+  await page.addInitScript(() => {
+    type Handler = ((event?: unknown) => void) | null
+    const speech = { denied: false, failStart: false, tracksStopped: 0, played: [] as string[], paused: [] as string[], revoked: [] as string[],
+      audios: [] as Array<{ src: string; onended: Handler }> }
+    Object.assign(window, { __speech: speech })
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: async () => {
+        if (speech.denied) throw new DOMException('denied', 'NotAllowedError')
+        // As a browser's: stopping a track that has stopped does nothing.
+        const track = { stopped: false, stop() { if (!this.stopped) { this.stopped = true; speech.tracksStopped++ } } }
+        return { getTracks: () => [track] }
+      },
+    } })
+    class FakeRecorder {
+      state = 'inactive'
+      mimeType = 'audio/webm'
+      ondataavailable: Handler = null
+      onstop: Handler = null
+      start() { if (speech.failStart) throw new DOMException('cannot start', 'NotSupportedError'); this.state = 'recording' }
+      stop() {
+        if (this.state === 'inactive') return
+        this.state = 'inactive'
+        setTimeout(() => { this.ondataavailable?.({ data: new Blob(['voice'], { type: 'audio/webm' }) }); this.onstop?.() }, 0)
+      }
+    }
+    class FakeAudio {
+      src: string
+      onended: Handler = null
+      onerror: Handler = null
+      constructor(src: string) { this.src = src; speech.audios.push(this) }
+      play() { speech.played.push(this.src); return Promise.resolve() }
+      pause() { speech.paused.push(this.src) }
+    }
+    Object.assign(window, { MediaRecorder: FakeRecorder, Audio: FakeAudio })
+    const revoke = URL.revokeObjectURL.bind(URL)
+    URL.revokeObjectURL = url => { speech.revoked.push(url); revoke(url) }
+  })
+}
+
+type SpeechSeen = { tracksStopped: number; played: string[]; paused: string[]; revoked: string[] }
+const speechSeen = (page: Page) => page.evaluate(() => {
+  const { tracksStopped, played, paused, revoked } = (window as unknown as { __speech: SpeechSeen }).__speech
+  return { tracksStopped, played, paused, revoked }
+})
+
+test('chat: with dictation on, Mic records until Stop and adds the words to the draft without sending', async ({ page }) => {
+  await fakeSpeechBrowser(page)
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    c.speech = { stt: true, tts: false }
+    exchange(c, 'alpha', 's1', 'hi', 'hello')
+  })
+  const input = page.getByLabel('Message Alpha')
+  await input.fill('Please')
+  await page.getByRole('button', { name: 'Dictate' }).click()
+  await expect(page.locator('.chat-recording')).toContainText('Recording…')
+
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(input).toHaveValue('Please dictated words')
+  await expect(page.getByRole('button', { name: 'Dictate' })).toBeEnabled()
+  const sent = chat.writes('POST', /^\/v1\/speech\/transcribe$/)
+  expect(sent).toHaveLength(1)
+  expect(sent[0].headers['content-type']).toMatch(/^multipart\/form-data/)
+  expect(sent[0].headers['x-fleet-request']).toBe('1')
+  expect(chat.writes('POST', /\/submissions$/)).toHaveLength(0)
+  expect((await speechSeen(page)).tracksStopped).toBe(1)
+  // Read-aloud is a separate switch, and it is off.
+  await expect(page.getByRole('button', { name: 'Listen to reply' })).toHaveCount(0)
+})
+
+test('chat: a refused microphone or a failed dictation says so and keeps the draft; leaving mid-recording lets the microphone go', async ({ page }) => {
+  await fakeSpeechBrowser(page)
+  const { chat } = await openChat(page, 'chat/alpha', c => { c.speech = { stt: true, tts: false } })
+  const input = page.getByLabel('Message Alpha')
+  await input.fill('keep me')
+
+  await page.evaluate(() => { (window as unknown as { __speech: { denied: boolean } }).__speech.denied = true })
+  await page.getByRole('button', { name: 'Dictate' }).click()
+  await expect(page.locator('.chat-composer-note--error')).toHaveText('Microphone access was denied.')
+
+  await page.evaluate(() => { (window as unknown as { __speech: { denied: boolean } }).__speech.denied = false })
+  chat.speechFails = true
+  await page.getByRole('button', { name: 'Dictate' }).click()
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(page.locator('.chat-composer-note--error')).toHaveText('Dictation failed. Try again.')
+  await expect(input).toHaveValue('keep me')
+
+  await page.getByRole('button', { name: 'Dictate' }).click()
+  await expect(page.locator('.chat-recording')).toContainText('Recording…')
+  await page.getByRole('button', { name: 'Cancel recording' }).click()
+  await expect(page.getByRole('button', { name: 'Dictate' })).toBeVisible()
+  await page.getByRole('button', { name: 'Dictate' }).click()
+  await expect(page.locator('.chat-recording')).toContainText('Recording…')
+  await chatAgent(page, 'Beta').click()
+  await expect(page.locator('.chat-thread-title')).toHaveText('Beta')
+  await expect.poll(async () => (await speechSeen(page)).tracksStopped).toBe(3)
+  expect(chat.writes('POST', /^\/v1\/speech\/transcribe$/)).toHaveLength(1)
+})
+
+test('chat: a recorder that will not start uploads nothing, lets the microphone go, and the next press records', async ({ page }) => {
+  await fakeSpeechBrowser(page)
+  const { chat } = await openChat(page, 'chat/alpha', c => { c.speech = { stt: true, tts: false } })
+  const input = page.getByLabel('Message Alpha')
+
+  await page.evaluate(() => { (window as unknown as { __speech: { failStart: boolean } }).__speech.failStart = true })
+  await page.getByRole('button', { name: 'Dictate' }).click()
+  await expect(page.locator('.chat-composer-note--error')).toHaveText('Recording could not start. Try again.')
+  await expect(page.getByRole('button', { name: 'Dictate' })).toBeEnabled()
+  expect((await speechSeen(page)).tracksStopped).toBe(1)
+  expect(chat.writes('POST', /^\/v1\/speech\/transcribe$/)).toHaveLength(0)
+
+  await page.evaluate(() => { (window as unknown as { __speech: { failStart: boolean } }).__speech.failStart = false })
+  await page.getByRole('button', { name: 'Dictate' }).click()
+  await expect(page.locator('.chat-recording')).toContainText('Recording…')
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(input).toHaveValue('dictated words')
+  await expect(page.locator('.chat-composer-note--error')).toHaveCount(0)
+  expect(chat.writes('POST', /^\/v1\/speech\/transcribe$/)).toHaveLength(1)
+  expect((await speechSeen(page)).tracksStopped).toBe(2)
+})
+
+test('chat: Listen reads one finished reply at a time and lets its audio go when it ends', async ({ page }) => {
+  await fakeSpeechBrowser(page)
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    c.speech = { stt: false, tts: true }
+    exchange(c, 'alpha', 's1', 'first?', 'answer **one**')
+    exchange(c, 'alpha', 's2', 'second?', 'answer two')
+  })
+  await expect(page.getByRole('button', { name: 'Dictate' })).toHaveCount(0)
+  const listen = page.getByRole('button', { name: 'Listen to reply' })
+  await expect(listen).toHaveCount(2)
+
+  await listen.first().click()
+  await expect(page.getByRole('button', { name: 'Stop reading' })).toHaveCount(1)
+  expect(chat.writes('POST', /^\/v1\/speech\/synthesize$/).map(c => c.body)).toEqual([{ text: 'answer **one**' }])
+  // Stop is offered while the audio loads; it plays once it has arrived.
+  await expect.poll(async () => (await speechSeen(page)).played.length).toBe(1)
+  const first = (await speechSeen(page)).played[0]
+  expect(first).toMatch(/^blob:/)
+
+  // The other reply: the first stops and its audio is let go.
+  await page.getByRole('button', { name: 'Listen to reply' }).click()
+  await expect.poll(async () => (await speechSeen(page)).played.length).toBe(2)
+  const seen = await speechSeen(page)
+  expect(seen.paused).toContain(first)
+  expect(seen.revoked).toContain(first)
+  await expect(page.getByRole('button', { name: 'Stop reading' })).toHaveCount(1)
+
+  await page.evaluate(() => { const s = (window as unknown as { __speech: { audios: Array<{ onended: (() => void) | null }> } }).__speech; s.audios[1].onended?.() })
+  await expect(page.getByRole('button', { name: 'Listen to reply' })).toHaveCount(2)
+  expect((await speechSeen(page)).revoked).toContain(seen.played[1])
+
+  chat.speechFails = true
+  await page.getByRole('button', { name: 'Listen to reply' }).first().click()
+  await expect(page.locator('.chat-listen-failed')).toHaveText('Couldn’t read this aloud.')
+})
+
 test('chat: an agent’s row on the Agents page opens its thread; an agent without chat has no such button', async ({ page }) => {
   await openChat(page, 'agents')
   await expect(agentRow(page, 'gamma').getByTitle('Chat')).toHaveCount(0)

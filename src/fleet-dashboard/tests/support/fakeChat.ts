@@ -21,6 +21,10 @@ export class FakeChat {
   calls: ChatCall[] = []
   /** Whether the chat service has the file routes. */
   filesOn = true
+  /** The speech routes the chat service has (#827), and what dictation hears. */
+  speech = { stt: false, tts: false }
+  heard = 'dictated words'
+  speechFails = false
   private sockets: Record<string, WebSocketRoute> = {}
   private uploads: Record<string, { kind: string; contentType: string; byteSize: number; fileName: string }> = {}
   private reserved = 0
@@ -63,7 +67,16 @@ export class FakeChat {
       const json = (status: number, value: Record<string, unknown>) => route.fulfill({ status, json: { protocol: PROTOCOL, ...value } })
 
       if (method === 'GET' && path === '/v1/session') {
-        return json(200, { principalId: 'owner', limits: { inboundTextBytes: 32768, catchUpLimitDefault: 200, catchUpLimitMax: 1000 } })
+        return json(200, { principalId: 'owner', limits: { inboundTextBytes: 32768, catchUpLimitDefault: 200, catchUpLimitMax: 1000 }, speech: this.speech })
+      }
+      if (method === 'POST' && path === '/v1/speech/transcribe') {
+        if (!this.speech.stt) return route.fulfill({ status: 404, body: '' })
+        return this.speechFails ? json(502, { code: 'executor_error' }) : json(200, { text: this.heard })
+      }
+      if (method === 'POST' && path === '/v1/speech/synthesize') {
+        if (!this.speech.tts) return route.fulfill({ status: 404, body: '' })
+        if (this.speechFails) return json(502, { code: 'executor_error' })
+        return route.fulfill({ status: 200, contentType: 'audio/mpeg', headers: { 'Cache-Control': 'no-store' }, body: Buffer.from('ID3fake') })
       }
       if (method === 'GET' && path === '/v1/conversations') {
         return json(200, {

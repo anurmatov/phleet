@@ -22,7 +22,7 @@ public class NorthSerializationTests
         var body = await (await host.SessionAsync(token)).Content.ReadAsStringAsync();
 
         // No agent label since #530: a person chats with many agents, named per conversation.
-        AssertFieldSet(body, "protocol", "principalId", "limits");
+        AssertFieldSet(body, "protocol", "principalId", "limits", "speech");
         using var document = JsonDocument.Parse(body);
         AssertFieldSet(document.RootElement.GetProperty("limits").GetRawText(),
             "inboundTextBytes", "catchUpLimitDefault", "catchUpLimitMax",

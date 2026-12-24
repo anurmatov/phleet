@@ -39,7 +39,7 @@ public static class NorthEndpoints
     }
 
     private static async Task<IResult> GetSessionAsync(
-        HttpContext http, ISignInCheck signIn, CancellationToken ct)
+        HttpContext http, ISignInCheck signIn, Microsoft.Extensions.Options.IOptions<CommsOptions> options, CancellationToken ct)
     {
         var caller = await AuthenticateAsync(http, signIn, ct);
         if (caller is null)
@@ -56,6 +56,11 @@ public static class NorthEndpoints
                 CatchUpLimitMax = CommsLimits.CatchUpLimitMax,
                 IdentifierMaxLength = CommsLimits.IdentifierMaxLength,
                 OutboundBufferEvents = CommsLimits.OutboundBufferEvents,
+            },
+            Speech = new SessionSpeech
+            {
+                Stt = options.Value.SpeechToTextEnabled,
+                Tts = options.Value.TextToSpeechEnabled,
             },
         }, StatusCodes.Status200OK);
     }

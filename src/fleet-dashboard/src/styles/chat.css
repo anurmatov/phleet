@@ -513,6 +513,20 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
   border-radius: 50%;
 }
 .chat-stop { flex-shrink: 0; }
+.chat-mic { flex-shrink: 0; }
+.chat-recording {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--control);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.chat-recording-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: chat-recording 1.2s ease-in-out infinite; }
+@keyframes chat-recording { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .chat-recording-dot { animation: none; } }
+.chat-mic-stop { flex-shrink: 0; }
 .chat-draft-files { display: flex; flex-wrap: wrap; gap: 8px; }
 .chat-draft-file {
   position: relative;
@@ -599,13 +613,16 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
 .copy-btn--copied { color: var(--accent); }
 .copy-btn--failed { color: var(--danger); }
 .copy-btn-said:empty { display: none; }
+.chat-listen-btn--on { color: var(--accent); }
+.chat-listen-failed { color: var(--danger); }
 /* With a pointer the button waits until the message is pointed at; under a finger it is always there. */
 @media (hover: hover) {
   .chat-row .chat-meta .copy-btn { opacity: 0; }
   .chat-row:hover .chat-meta .copy-btn,
   .chat-row .chat-meta .copy-btn:focus-visible,
   .chat-row .chat-meta .copy-btn--copied,
-  .chat-row .chat-meta .copy-btn--failed { opacity: 1; }
+  .chat-row .chat-meta .copy-btn--failed,
+  .chat-row .chat-meta .chat-listen-btn--on { opacity: 1; }
 }
 
 /* ── what an agent wrote ─────────────────────────────────────────────────── */

@@ -140,6 +140,25 @@ public sealed class CommsOptions
         ConversationsEnabled && !string.IsNullOrWhiteSpace(AttachmentRootPath);
 
     /// <summary>
+    /// The speech-to-text service (<c>fleet-whisper</c>, #827). Empty, the default, maps no
+    /// transcribe route: <c>POST /v1/speech/transcribe</c> is a router 404.
+    /// </summary>
+    public string WhisperServiceUrl { get; set; } = "";
+
+    /// <summary>
+    /// The text-to-speech service (<c>fleet-kokoro-tts</c>, #827). Empty, the default, maps no
+    /// synthesize route: <c>POST /v1/speech/synthesize</c> is a router 404.
+    /// </summary>
+    public string KokoroServiceUrl { get; set; } = "";
+
+    /// <summary>The Kokoro voice replies are read in.</summary>
+    public string KokoroVoice { get; set; } = "af_heart";
+
+    public bool SpeechToTextEnabled => ConversationsEnabled && !string.IsNullOrWhiteSpace(WhisperServiceUrl);
+
+    public bool TextToSpeechEnabled => ConversationsEnabled && !string.IsNullOrWhiteSpace(KokoroServiceUrl);
+
+    /// <summary>
     /// Fails fast on a configuration that cannot work, naming the missing key and never its value.
     /// </summary>
     /// <remarks>

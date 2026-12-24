@@ -209,10 +209,21 @@ All routes are under `/v1/`. Every request and response body carries
 | `POST` | `/v1/conversations/{id}/attachments` | Reserve an attachment slot (#308) |
 | `PUT` | `/v1/attachments/{attachmentId}/content` | Upload bytes — **upload capability, single-use** |
 | `GET` | `/v1/attachments/{attachmentId}/content` | Download bytes — **the client's credential** |
+| `POST` | `/v1/speech/transcribe` | Dictation: multipart `audio` (≤ 8 MiB) → `{ "text" }` (#827) |
+| `POST` | `/v1/speech/synthesize` | Read aloud: `{ "text" }` (≤ 2000 chars) → `audio/mpeg` (#827) |
 
 The last three are mapped only when an attachment root is configured. Without one they are absent
 from the router entirely, and a non-empty `attachments` array on a submission is refused with
 `unsupported_attachments` exactly as it was before #308.
+
+**Speech is optional, one route per service.** `transcribe` is mapped only when
+`Comms:WhisperServiceUrl` is set and `synthesize` only when `Comms:KokoroServiceUrl` is; otherwise
+each is a router `404`, and `session.speech.stt` / `session.speech.tts` say which exist. Both take the
+session credential and the conversation limiter. A missing or empty recording, or empty or over-long
+text, is `400 unsupported_kind`; a recording over 8 MiB is `413 payload_too_large`; a speech service
+that fails or times out (60 s) is `502 executor_error`, which never names the service. Markdown is
+stripped before synthesis, and the audio is sent `Cache-Control: no-store`. Whole utterances only:
+there is no streaming.
 
 **Two different credentials on the attachment pair, deliberately.** `PUT` takes the short-lived,
 single-use upload capability issued by the reservation and **never** calls the session
@@ -253,7 +264,8 @@ Authorization: Bearer <token>
     "catchUpLimitMax": 1000,
     "identifierMaxLength": 128,
     "outboundBufferEvents": 256
-  }
+  },
+  "speech": { "stt": true, "tts": false }
 }
 ```
 

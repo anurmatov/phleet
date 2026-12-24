@@ -759,8 +759,9 @@ public sealed class SubmissionTranscriptTests(MySqlFixture fixture)
         Assert.True(middle.HasNewer);
         Assert.Equal(seqs[5], middle.NextAfterSeq);
 
+        // Nothing below the first message: its half of the window stays empty rather than borrowed.
         var start = await ReadAroundAsync(conversation.ConversationId, seqs[0], 4);
-        Assert.Equal(["m0", "m1", "m2"], start.Events.Select(TextOf));
+        Assert.Equal(["m0", "m1"], start.Events.Select(TextOf));
         Assert.False(start.HasOlder);
         Assert.True(start.HasNewer);
 

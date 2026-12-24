@@ -134,6 +134,43 @@ export function olderEventsUrl(conversationId: string, beforeSeq: number, limit:
   return `${conversationPath(conversationId)}/events?beforeSeq=${beforeSeq}&limit=${limit}`
 }
 
+/** A window centred on `aroundSeq` (#833): an old message and what was said either side of it. */
+export function aroundEventsUrl(conversationId: string, aroundSeq: number, limit: number): string {
+  return `${conversationPath(conversationId)}/events?aroundSeq=${aroundSeq}&limit=${limit}`
+}
+
+/** Messages of this conversation containing `q`, newest first; the next page is below `beforeSeq`. */
+export function searchUrl(conversationId: string, q: string, beforeSeq: number | null, limit: number): string {
+  const query = new URLSearchParams({ q, limit: String(limit) })
+  if (beforeSeq !== null) query.set('beforeSeq', String(beforeSeq))
+  return `${conversationPath(conversationId)}/search?${query.toString()}`
+}
+
+/** One search match: where it is, and the words around it. */
+export interface SearchMatch {
+  seq: number
+  eventId: string
+  kind: string
+  emittedAt: number | null
+  snippet: string
+}
+
+/** A page of search matches, or null when the answer cannot be read. Matches it cannot place are dropped. */
+export function readSearch(body: unknown): { matches: SearchMatch[]; hasMore: boolean } | null {
+  const fields = record(body)
+  if (!fields || !Array.isArray(fields.matches)) return null
+  const matches: SearchMatch[] = []
+  for (const value of fields.matches) {
+    const match = record(value)
+    const seq = count(match?.seq)
+    const eventId = text(match?.eventId)
+    if (seq === null || seq < 1 || !eventId) continue
+    const emittedAt = Date.parse(text(match?.emittedAt))
+    matches.push({ seq, eventId, kind: text(match?.kind), emittedAt: Number.isFinite(emittedAt) ? emittedAt : null, snippet: text(match?.snippet) })
+  }
+  return { matches, hasMore: fields.hasMore === true }
+}
+
 /** `ws:` or `wss:` on this page's own host, so nginx carries the upgrade to the chat service. */
 export function wsBaseFor(location: { protocol: string; host: string }): string {
   return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`
@@ -239,6 +276,9 @@ export interface CatchUpPage {
   hasMore: boolean
   /** The cursor after this page, when the answer said. A backward page's is `beforeSeq - 1`. */
   nextAfterSeq: number | null
+  /** A window page only (#833): more is above it, and more is below it. */
+  hasOlder: boolean | null
+  hasNewer: boolean | null
 }
 
 /** One event, or null when it is not a sequenced event this page can place. */
@@ -277,6 +317,8 @@ export function readCatchUp(body: unknown): CatchUpPage | null {
     events,
     hasMore: fields.hasMore === true,
     nextAfterSeq: count(fields.nextAfterSeq),
+    hasOlder: typeof fields.hasOlder === 'boolean' ? fields.hasOlder : null,
+    hasNewer: typeof fields.hasNewer === 'boolean' ? fields.hasNewer : null,
   }
 }
 

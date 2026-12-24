@@ -24,7 +24,7 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
     /// <summary>The channel first-party clients open conversations on.</summary>
     public const string ClientChannelId = "client";
 
-    private const string TextExpression = "JSON_UNQUOTE(JSON_EXTRACT(e.payload_json, '$.text'))";
+    internal const string TextExpression = "JSON_UNQUOTE(JSON_EXTRACT(e.payload_json, '$.text'))";
 
     private readonly string _connectionString;
     private readonly ILogger _logger;
@@ -38,7 +38,7 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
         _logger = logger;
     }
 
-    private static string KindList { get; } =
+    internal static string KindList { get; } =
         string.Join(", ", ReplyTarget.Kinds.Order(StringComparer.Ordinal).Select(kind => $"'{kind}'"));
 
     public async Task<ChatHistoryPage> SearchAsync(string agentName, ChatHistoryQuery query, CancellationToken ct = default)

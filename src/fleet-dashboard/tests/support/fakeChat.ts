@@ -99,6 +99,20 @@ export class FakeChat {
       let m = path.match(/^\/v1\/conversations\/([^/]+)\/events$/)
       if (method === 'GET' && m) {
         const list = this.events[m[1]] ?? []
+        // A window around one seq (#833): half the limit below it, the rest from it.
+        if (url.searchParams.has('aroundSeq')) {
+          const around = Number(url.searchParams.get('aroundSeq'))
+          const limit = Number(url.searchParams.get('limit') ?? 200)
+          const below = list.filter(e => (e.seq as number) < around)
+          const from = list.filter(e => (e.seq as number) >= around)
+          const older = below.slice(below.length - Math.min(below.length, Math.floor(limit / 2)))
+          const newer = from.slice(0, limit - Math.floor(limit / 2))
+          const window = [...older, ...newer]
+          return json(200, {
+            events: window, nextAfterSeq: window.length ? window[window.length - 1].seq as number : around - 1,
+            hasMore: from.length > newer.length, hasOlder: below.length > older.length, hasNewer: from.length > newer.length,
+          })
+        }
         // Backwards (#832): the newest page below beforeSeq, oldest first.
         if (url.searchParams.has('beforeSeq')) {
           const before = Number(url.searchParams.get('beforeSeq'))
@@ -107,7 +121,25 @@ export class FakeChat {
           return json(200, { events: page, nextAfterSeq: before - 1, hasMore: below.length > page.length })
         }
         const after = Number(url.searchParams.get('afterSeq'))
-        return json(200, { events: list.filter(e => (e.seq as number) > after), nextAfterSeq: 0, hasMore: false })
+        const rest = list.filter(e => (e.seq as number) > after)
+        const page = rest.slice(0, Number(url.searchParams.get('limit') ?? rest.length))
+        return json(200, { events: page, nextAfterSeq: 0, hasMore: rest.length > page.length })
+      }
+      // Search (#833), as the chat service matches: the message kinds, case-insensitive, newest first.
+      m = path.match(/^\/v1\/conversations\/([^/]+)\/search$/)
+      if (method === 'GET' && m) {
+        const q = (url.searchParams.get('q') ?? '').trim().toLowerCase()
+        const before = Number(url.searchParams.get('beforeSeq') ?? Number.MAX_SAFE_INTEGER)
+        const limit = Number(url.searchParams.get('limit') ?? 20)
+        const found = (this.events[m[1]] ?? [])
+          .filter(e => ['submission.text', 'turn.final', 'turn.message'].includes(e.kind as string) && (e.seq as number) < before)
+          .filter(e => String((e.payload as { text?: string }).text ?? '').toLowerCase().includes(q))
+          .reverse()
+        const page = found.slice(0, limit)
+        return json(200, {
+          matches: page.map(e => ({ seq: e.seq, eventId: e.eventId, kind: e.kind, emittedAt: e.emittedAt, snippet: (e.payload as { text: string }).text })),
+          hasMore: found.length > page.length,
+        })
       }
       m = path.match(/^\/v1\/conversations\/c-([^/]+)\/submissions$/)
       if (method === 'POST' && m) {

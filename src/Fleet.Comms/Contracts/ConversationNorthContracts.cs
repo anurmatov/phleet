@@ -94,6 +94,33 @@ public sealed record CatchUpResponse
     public required IReadOnlyList<ConversationEvent> Events { get; init; }
     public required ulong NextAfterSeq { get; init; }
     public required bool HasMore { get; init; }
+
+    /// <summary>An <c>aroundSeq</c> window only (#833): retained events remain above it.</summary>
+    public bool? HasOlder { get; init; }
+
+    /// <summary>An <c>aroundSeq</c> window only (#833): events remain below it.</summary>
+    public bool? HasNewer { get; init; }
+}
+
+/// <summary>`GET /v1/conversations/{id}/search` response (#833): newest match first.</summary>
+public sealed record SearchResponse
+{
+    public string Protocol { get; init; } = ProtocolVersion.Current;
+    public required IReadOnlyList<SearchMatchBody> Matches { get; init; }
+
+    /// <summary>More matches exist; ask again with <c>beforeSeq</c> = the last match's seq.</summary>
+    public required bool HasMore { get; init; }
+}
+
+public sealed record SearchMatchBody
+{
+    public required ulong Seq { get; init; }
+    public required string EventId { get; init; }
+    public required string Kind { get; init; }
+    public required DateTimeOffset EmittedAt { get; init; }
+
+    /// <summary>The words around the first match, on one line, cut at a whole character.</summary>
+    public required string Snippet { get; init; }
 }
 
 /// <summary>`POST /v1/conversations/{id}/submissions` request. One route, two types.</summary>

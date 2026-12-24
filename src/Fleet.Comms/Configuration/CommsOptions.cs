@@ -558,6 +558,13 @@ public static class CommsLimits
     /// <summary>§5.1 catch-up maximum page size. Above it is `unsupported_kind`, never a clamp.</summary>
     public const int CatchUpLimitMax = 1000;
 
+    /// <summary>In-conversation search (#833): matches per page by default, and at most.</summary>
+    public const int SearchLimitDefault = 20;
+    public const int SearchLimitMax = 100;
+
+    /// <summary>The longest search query accepted, in characters after trimming.</summary>
+    public const int SearchQueryMaxLength = 200;
+
     /// <summary>§4 identifier length bound, shared by all four client-chosen identifiers.</summary>
     public const int IdentifierMaxLength = 128;
 

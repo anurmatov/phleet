@@ -691,6 +691,9 @@ public sealed partial class MySqlConversationStore : IConversationStore
         if (request.BeforeSeq is { } beforeSeq)
             return await ReadBackwardAsync(connection, transaction, request, conversation, beforeSeq, ct);
 
+        if (request.AroundSeq is { } aroundSeq)
+            return await ReadAroundAsync(connection, transaction, request, conversation, aroundSeq, ct);
+
         // A cursor at or beyond next_seq means client corruption or a restored backup. Rejected,
         // never clamped — clamping hides exactly the condition worth knowing about.
         if (request.AfterSeq >= conversation.NextSeq)
@@ -818,6 +821,153 @@ public sealed partial class MySqlConversationStore : IConversationStore
             NextSeq = conversation.NextSeq,
             RetainedFloorSeq = conversation.RetainedFloorSeq,
         };
+    }
+
+    /// <summary>
+    /// A window centred on <paramref name="aroundSeq"/> (#833): up to half the limit below it, then
+    /// it and what follows, oldest first — so a client can jump to an old message and page both ways
+    /// from there. Two range scans of the primary key, each bounded by its share of the limit.
+    /// </summary>
+    private static async Task<ReadConversationResult> ReadAroundAsync(
+        MySqlConnection connection, MySqlTransaction transaction, ReadConversationRequest request,
+        ConversationRow conversation, ulong aroundSeq, CancellationToken ct)
+    {
+        // An event's seq is below next_seq; anything else names no event. Rejected, never clamped.
+        if (aroundSeq < 1 || aroundSeq >= conversation.NextSeq)
+            throw new InvalidCursorException("aroundSeq is outside this conversation");
+
+        var olderShare = request.Limit / 2;
+        var newerShare = request.Limit - olderShare;
+
+        var older = new List<StoredEvent>();
+        await using (var command = Command(
+            """
+            SELECT seq, event_id, kind, emitted_at, payload_json, is_terminal, retention_class,
+                   submission_id, attempt_id
+            FROM conversation_events
+            WHERE conversation_id = @conv AND seq < @around AND seq >= @floor
+            ORDER BY seq DESC
+            LIMIT @limit
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue("@conv", request.ConversationId);
+            command.Parameters.AddWithValue("@around", aroundSeq);
+            command.Parameters.AddWithValue("@floor", conversation.RetainedFloorSeq);
+            command.Parameters.AddWithValue("@limit", olderShare + 1);
+            await ReadEventRowsAsync(command, older, ct);
+        }
+
+        var newer = new List<StoredEvent>();
+        await using (var command = Command(
+            """
+            SELECT seq, event_id, kind, emitted_at, payload_json, is_terminal, retention_class,
+                   submission_id, attempt_id
+            FROM conversation_events
+            WHERE conversation_id = @conv AND seq >= @around AND seq >= @floor
+            ORDER BY seq
+            LIMIT @limit
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue("@conv", request.ConversationId);
+            command.Parameters.AddWithValue("@around", aroundSeq);
+            command.Parameters.AddWithValue("@floor", conversation.RetainedFloorSeq);
+            command.Parameters.AddWithValue("@limit", newerShare + 1);
+            await ReadEventRowsAsync(command, newer, ct);
+        }
+
+        await transaction.CommitAsync(ct);
+
+        var hasOlder = older.Count > olderShare;
+        if (hasOlder) older.RemoveAt(older.Count - 1);
+        older.Reverse();
+        var hasNewer = newer.Count > newerShare;
+        if (hasNewer) newer.RemoveAt(newer.Count - 1);
+
+        var events = older.Concat(newer).ToList();
+        return new ReadConversationResult
+        {
+            Events = events,
+            NextAfterSeq = events.Count > 0 ? events[^1].Seq : aroundSeq - 1,
+            HasMore = hasNewer,
+            HasOlder = hasOlder,
+            HasNewer = hasNewer,
+            NextSeq = conversation.NextSeq,
+            RetainedFloorSeq = conversation.RetainedFloorSeq,
+        };
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// <para>
+    /// The same match the agents' chat history tools use (<see cref="MySqlChatHistoryReadStore"/>):
+    /// a case-insensitive, literal substring of the text of the four message kinds, with no new
+    /// index and no second copy of anything. One conversation and its retained history bound the
+    /// scan; newest first by seq, paged by seq.
+    /// </para>
+    /// <para>
+    /// Ownership is checked inside the same transaction, and another principal's conversation is not
+    /// found, as for every read.
+    /// </para>
+    /// </remarks>
+    public async Task<SearchConversationResult> SearchAsync(
+        SearchConversationRequest request, CancellationToken ct = default)
+    {
+        if (request.Limit < 1 || request.Limit > _options.MaxReadLimit)
+            throw new InvalidCursorException($"limit must be between 1 and {_options.MaxReadLimit}");
+
+        await using var connection = await OpenAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+
+        var conversation = await LockConversationAsync(connection, transaction, request.ConversationId, ct)
+            ?? throw new ConversationNotFoundException();
+        if (!string.Equals(conversation.PrincipalId, request.PrincipalId, StringComparison.Ordinal))
+            throw new ConversationNotFoundException();
+
+        if (request.BeforeSeq is { } before && (before < 1 || before > conversation.NextSeq))
+            throw new InvalidCursorException("beforeSeq is outside this conversation");
+
+        var matches = new List<SearchMatch>(request.Limit + 1);
+        await using (var command = Command(
+            $"""
+             SELECT e.seq, e.event_id, e.kind, e.emitted_at, {MySqlChatHistoryReadStore.TextExpression}
+               FROM conversation_events e
+              WHERE e.conversation_id = @conv
+                AND e.seq >= @floor
+                AND e.seq < @before
+                AND e.kind IN ({MySqlChatHistoryReadStore.KindList})
+                AND LOWER({MySqlChatHistoryReadStore.TextExpression}) LIKE @pattern ESCAPE '!'
+              ORDER BY e.seq DESC
+              LIMIT @limit
+             """, connection, transaction))
+        {
+            command.Parameters.AddWithValue("@conv", request.ConversationId);
+            command.Parameters.AddWithValue("@floor", conversation.RetainedFloorSeq);
+            command.Parameters.AddWithValue("@before", request.BeforeSeq ?? conversation.NextSeq);
+            command.Parameters.AddWithValue("@pattern",
+                "%" + MySqlChatHistoryReadStore.EscapeLike(request.Query.ToLowerInvariant()) + "%");
+
+            // One more than asked, so hasMore is observed rather than guessed.
+            command.Parameters.AddWithValue("@limit", request.Limit + 1);
+
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                matches.Add(new SearchMatch
+                {
+                    Seq = reader.GetUInt64(0),
+                    EventId = reader.GetString(1),
+                    Kind = reader.GetString(2),
+                    EmittedAt = new DateTimeOffset(reader.GetDateTime(3), TimeSpan.Zero),
+                    Text = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+                });
+            }
+        }
+
+        await transaction.CommitAsync(ct);
+
+        var hasMore = matches.Count > request.Limit;
+        if (hasMore) matches.RemoveAt(matches.Count - 1);
+        return new SearchConversationResult { Matches = matches, HasMore = hasMore };
     }
 
     private static async Task ReadEventRowsAsync(MySqlCommand command, List<StoredEvent> events, CancellationToken ct)

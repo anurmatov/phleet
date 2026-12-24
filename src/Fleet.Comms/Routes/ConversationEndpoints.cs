@@ -39,6 +39,7 @@ public static class ConversationEndpoints
         "GET /v1/conversations",
         "POST /v1/conversations",
         "GET /v1/conversations/{id}/events",
+        "GET /v1/conversations/{id}/search",
         "POST /v1/conversations/{id}/submissions",
         "POST /v1/conversations/{id}:cancel",
         "POST /v1/conversations/{id}/cursor",
@@ -74,6 +75,9 @@ public static class ConversationEndpoints
             .RequireRateLimiting(ConversationRateLimits.PolicyName);
 
         app.MapGet("/v1/conversations/{id}/events", CatchUpAsync)
+            .RequireRateLimiting(ConversationRateLimits.PolicyName);
+
+        app.MapGet("/v1/conversations/{id}/search", SearchAsync)
             .RequireRateLimiting(ConversationRateLimits.PolicyName);
 
         app.MapPost("/v1/conversations/{id}/submissions", SubmitAsync)
@@ -264,6 +268,16 @@ public static class ConversationEndpoints
             beforeSeq = before;
         }
 
+        // A window around one seq (#833), for jumping to an old message. Exclusive with both.
+        ulong? aroundSeq = null;
+        if (http.Request.Query.ContainsKey("aroundSeq"))
+        {
+            if (http.Request.Query.ContainsKey("afterSeq") || http.Request.Query.ContainsKey("beforeSeq")
+                || !TryParseCursor(http.Request.Query["aroundSeq"], out var around) || around < 1)
+                return Error(ProtocolErrorCode.InvalidCursor, StatusCodes.Status400BadRequest);
+            aroundSeq = around;
+        }
+
         if (!TryParseLimit(http.Request.Query["limit"], out var limit))
             return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
 
@@ -274,6 +288,7 @@ public static class ConversationEndpoints
                 ConversationId = id,
                 AfterSeq = afterSeq,
                 BeforeSeq = beforeSeq,
+                AroundSeq = aroundSeq,
                 Limit = limit,
                 PrincipalId = caller.PrincipalId,
             }, ct);
@@ -284,8 +299,86 @@ public static class ConversationEndpoints
                 Events = result.Events.Select(e => ToEnvelope(e, caller.PrincipalId, id)).ToList(),
                 NextAfterSeq = result.NextAfterSeq,
                 HasMore = result.HasMore,
+                HasOlder = aroundSeq is null ? null : result.HasOlder,
+                HasNewer = aroundSeq is null ? null : result.HasNewer,
             }, StatusCodes.Status200OK);
         });
+    }
+
+    // ── search (#833) ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The caller's own conversation, searched: messages whose text contains <c>q</c>, newest first.
+    /// </summary>
+    /// <remarks>
+    /// A query that is empty after trimming, or longer than <see cref="CommsLimits.SearchQueryMaxLength"/>,
+    /// is refused rather than shortened; so is a <c>limit</c> outside 1 to
+    /// <see cref="CommsLimits.SearchLimitMax"/>. The query is matched literally — <c>%</c> and
+    /// <c>_</c> are characters, not wildcards — and appears in no log line.
+    /// </remarks>
+    private static async Task<IResult> SearchAsync(
+        HttpContext http, string id, ISignInCheck signIn, IConversationStore store, CancellationToken ct)
+    {
+        var caller = await NorthEndpoints.AuthenticateAsync(http, signIn, ct);
+        if (caller is null) return Unauthorized();
+
+        var query = ((string?)http.Request.Query["q"])?.Trim() ?? string.Empty;
+        if (query.Length == 0 || query.Length > CommsLimits.SearchQueryMaxLength)
+            return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
+
+        ulong? beforeSeq = null;
+        if (http.Request.Query.ContainsKey("beforeSeq"))
+        {
+            if (!TryParseCursor(http.Request.Query["beforeSeq"], out var before) || before < 1)
+                return Error(ProtocolErrorCode.InvalidCursor, StatusCodes.Status400BadRequest);
+            beforeSeq = before;
+        }
+
+        var limit = CommsLimits.SearchLimitDefault;
+        var rawLimit = (string?)http.Request.Query["limit"];
+        if (!string.IsNullOrEmpty(rawLimit)
+            && (!int.TryParse(rawLimit, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out limit)
+                || limit < 1 || limit > CommsLimits.SearchLimitMax))
+            return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
+
+        return await GuardAsync(async () =>
+        {
+            var result = await store.SearchAsync(new SearchConversationRequest
+            {
+                ConversationId = id,
+                PrincipalId = caller.PrincipalId,
+                Query = query,
+                BeforeSeq = beforeSeq,
+                Limit = limit,
+            }, ct);
+
+            return Json(new SearchResponse
+            {
+                Matches = result.Matches.Select(m => new SearchMatchBody
+                {
+                    Seq = m.Seq, EventId = m.EventId, Kind = m.Kind, EmittedAt = m.EmittedAt,
+                    Snippet = Snippet(m.Text, query),
+                }).ToList(),
+                HasMore = result.HasMore,
+            }, StatusCodes.Status200OK);
+        });
+    }
+
+    /// <summary>
+    /// The words around the first match: some before, more after, on one line, with an ellipsis
+    /// where it was cut, and never through a character.
+    /// </summary>
+    internal static string Snippet(string text, string query)
+    {
+        const int Before = 40, After = 100;
+        var flat = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        var at = Math.Max(0, flat.IndexOf(query, StringComparison.OrdinalIgnoreCase));
+        var start = Math.Max(0, at - Before);
+        if (start > 0) start = Fleet.Shared.TextTruncation.SafeCutIndex(flat, start);
+        var end = Math.Min(flat.Length, at + query.Length + After);
+        if (end < flat.Length) end = Fleet.Shared.TextTruncation.SafeCutIndex(flat, end);
+        return (start > 0 ? "…" : "") + flat[start..end] + (end < flat.Length ? "…" : "");
     }
 
     /// <summary>

@@ -12,11 +12,11 @@
 import {
   AGENT_UNAVAILABLE, BACKOFF_RESET_MS, DEFAULT_LIMITS, LIVENESS_TIMEOUT_MS, NO_SPEECH, PONG_FRAME,
   cancelBody, closeAction, conversationPath, errorCode, eventsUrl, failureAction, newIdentifier, openBody,
-  olderEventsUrl, parseFrame, readAcceptedSeq, readCatchUp, readLimits, readNextSeq, readOpen, readReservation, readSpeech,
+  aroundEventsUrl, olderEventsUrl, parseFrame, readSearch, searchUrl, readAcceptedSeq, readCatchUp, readLimits, readNextSeq, readOpen, readReservation, readSpeech,
   reconnectDelayMs, reserveBody,
   sendProblem, streamUrl, submitBody, uploadProblem, utf8Bytes, MAX_ATTACHMENTS,
 } from './chatProtocol.ts'
-import type { AttachmentRef, ChatLimits, ChatSpeech, FailureAction, Refusal, WireEvent } from './chatProtocol'
+import type { AttachmentRef, ChatLimits, ChatSpeech, FailureAction, Refusal, SearchMatch, WireEvent } from './chatProtocol'
 import { sha256Hex } from './sha256.ts'
 import {
   applyEvents, applyGap, emptyTranscript, isTurnRunning, prependEvents, tailTranscript, type Transcript,
@@ -123,6 +123,28 @@ export interface ChatState {
    * opened again read that page too instead of the whole history from its start.
    */
   pendingTail: number | null
+  /**
+   * An older stretch of the thread the person jumped to (#833), shown instead of the live end while
+   * the live transcript goes on following the stream underneath. It pages up and down; once it
+   * reaches what the live transcript holds the two are one again. Null at the live end.
+   */
+  jump: { transcript: Transcript; hasNewer: boolean } | null
+  /** Reading the page below a jumped-to stretch (#833). */
+  newer: 'idle' | 'loading' | 'failed'
+}
+
+/** A page of search matches, newest first (#833). */
+export interface SearchPage {
+  matches: SearchMatch[]
+  hasMore: boolean
+}
+
+/** How many matches a search page holds. */
+export const SEARCH_PAGE = 20
+
+/** Whether a transcript holds the event at `seq`. */
+function holds(transcript: Transcript, seq: number): boolean {
+  return transcript.firstSeq > 0 && seq >= transcript.firstSeq && seq <= transcript.lastSeq
 }
 
 /** A hard stop on paging, so an answer that always says `hasMore` cannot spin the page. */
@@ -155,10 +177,10 @@ export class ChatConnection {
     this.deps = deps
     this.onChange = onChange
     this.newId = deps.newId ?? (() => newIdentifier())
-    this.state = retained ? { ...retained, phase: 'connecting', stopping: false, older: 'idle' } : {
+    this.state = retained ? { ...retained, phase: 'connecting', stopping: false, older: 'idle', newer: 'idle' } : {
       phase: 'connecting', connectedOnce: false, stopReason: null, problem: null, conversationId: null,
       transcript: emptyTranscript(), pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, notice: null, filesOff: false,
-      older: 'idle', pendingTail: null,
+      older: 'idle', pendingTail: null, jump: null, newer: 'idle',
     }
   }
 
@@ -400,19 +422,95 @@ export class ChatConnection {
    */
   async loadOlder(): Promise<void> {
     const conversationId = this.state.conversationId
-    const firstSeq = this.state.transcript.firstSeq
-    if (this.disposed || !conversationId || !this.state.transcript.hasOlder || firstSeq < 1 || this.state.older === 'loading') return
+    // Above what is shown: the jumped-to stretch when there is one (#833), else the live end.
+    const shown = this.state.jump?.transcript ?? this.state.transcript
+    const firstSeq = shown.firstSeq
+    if (this.disposed || !conversationId || !shown.hasOlder || firstSeq < 1 || this.state.older === 'loading') return
     this.update({ older: 'loading' })
     const answer = await this.request(olderEventsUrl(conversationId, firstSeq, HISTORY_PAGE))
     if (this.disposed) return
-    if (this.state.conversationId !== conversationId || this.state.transcript.firstSeq !== firstSeq) {
+    const now = this.state.jump?.transcript ?? this.state.transcript
+    if (this.state.conversationId !== conversationId || now.firstSeq !== firstSeq) {
       this.update({ older: 'idle' })
       return
     }
     const read = answer.status === 200 ? readCatchUp(answer.body) : null
     if (!read) { this.update({ older: 'failed' }); return }
-    this.setTranscript(prependEvents(this.state.transcript, read.events, read.hasMore))
-    this.update({ older: 'idle' })
+    const transcript = prependEvents(now, read.events, read.hasMore)
+    if (this.state.jump) this.update({ jump: { ...this.state.jump, transcript }, older: 'idle' })
+    else { this.setTranscript(transcript); this.update({ older: 'idle' }) }
+  }
+
+  /**
+   * Search this conversation (#833): a page of matches, newest first, below `beforeSeq` when given.
+   * Null when it could not be answered.
+   */
+  async search(q: string, beforeSeq: number | null = null): Promise<SearchPage | null> {
+    const conversationId = this.state.conversationId
+    if (this.disposed || !conversationId || q.trim() === '') return null
+    const answer = await this.request(searchUrl(conversationId, q.trim(), beforeSeq, SEARCH_PAGE))
+    return answer.status === 200 ? readSearch(answer.body) : null
+  }
+
+  /**
+   * Show the message at `seq` (#833). One the page already holds is shown where it is; any other is
+   * read as a window around it, which joins the live end straight away when it reaches it. False
+   * when the window could not be read.
+   */
+  async jumpTo(seq: number): Promise<boolean> {
+    const conversationId = this.state.conversationId
+    if (this.disposed || !conversationId) return false
+    if (holds(this.state.transcript, seq)) {
+      if (this.state.jump) this.update({ jump: null })
+      return true
+    }
+    if (this.state.jump && holds(this.state.jump.transcript, seq)) return true
+
+    const answer = await this.request(aroundEventsUrl(conversationId, seq, HISTORY_PAGE))
+    if (this.disposed || this.state.conversationId !== conversationId) return false
+    const read = answer.status === 200 ? readCatchUp(answer.body) : null
+    if (!read) return false
+    const window = tailTranscript(read.events, read.hasOlder === true)
+    this.showStretch(window, read.hasNewer === true)
+    return true
+  }
+
+  /** Read the page below a jumped-to stretch (#833), and rejoin the live end when it gets there. */
+  async loadNewer(): Promise<void> {
+    const conversationId = this.state.conversationId
+    const jump = this.state.jump
+    if (this.disposed || !conversationId || !jump || !jump.hasNewer || this.state.newer === 'loading') return
+    this.update({ newer: 'loading' })
+    const lastSeq = jump.transcript.lastSeq
+    const answer = await this.request(eventsUrl(conversationId, lastSeq, HISTORY_PAGE))
+    if (this.disposed) return
+    if (this.state.jump?.transcript.lastSeq !== lastSeq) { this.update({ newer: 'idle' }); return }
+    const read = answer.status === 200 ? readCatchUp(answer.body) : null
+    if (!read) { this.update({ newer: 'failed' }); return }
+    this.showStretch(applyEvents(this.state.jump.transcript, read.events), read.hasMore)
+    this.update({ newer: 'idle' })
+  }
+
+  /** Back to the live end (#833). */
+  leaveJump(): void {
+    if (this.state.jump) this.update({ jump: null, newer: 'idle' })
+  }
+
+  /**
+   * Show a stretch of the thread: on its own while there is a hole between it and the live end, or
+   * folded into the live transcript once it reaches it — then there is one transcript again.
+   */
+  private showStretch(stretch: Transcript, hasNewer: boolean): void {
+    const live = this.state.transcript
+    const reaches = !hasNewer || (live.firstSeq > 0 && stretch.lastSeq + 1 >= live.firstSeq)
+    if (reaches && stretch.firstSeq > 0 && (live.firstSeq === 0 || stretch.firstSeq < live.firstSeq)) {
+      this.setTranscript(prependEvents(live, stretch.events, stretch.hasOlder))
+      this.update({ jump: null })
+    } else if (reaches) {
+      this.update({ jump: null })
+    } else {
+      this.update({ jump: { transcript: stretch, hasNewer } })
+    }
   }
 
   // ── the transcript ────────────────────────────────────────────────────────

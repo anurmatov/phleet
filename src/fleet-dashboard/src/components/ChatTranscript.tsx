@@ -64,8 +64,8 @@ function Quote({ quoted, agentLabel }: { quoted: Quoted; agentLabel: string }) {
   )
 }
 
-/** The id of a message's row, so a reply can scroll to what it answers. */
-function entryElementId(key: string): string {
+/** The id of a message's row, so a reply or a search match can scroll to it. */
+export function entryElementId(key: string): string {
   return `chat-e-${key}`
 }
 

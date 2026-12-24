@@ -215,6 +215,180 @@ public class ConversationRouteTests
         await AssertFixedBodyAsync(theirs, ProtocolErrorCode.ConversationNotFound);
     }
 
+    // ── #833: a window around one seq ────────────────────────────────────────
+
+    /// <summary>
+    /// <c>aroundSeq</c> is half a limit below and the rest from it, oldest first, saying whether
+    /// more is on either side; the forward cursor is the window's last seq.
+    /// </summary>
+    [Theory]
+    [InlineData(20UL, new long[] { 17, 18, 19, 20, 21, 22 }, true, true)]
+    [InlineData(11UL, new long[] { 10, 11, 12, 13 }, false, true)]
+    [InlineData(30UL, new long[] { 27, 28, 29, 30 }, true, false)]
+    public async Task AroundSeq_reads_a_window_centred_on_it_with_both_flags(ulong around, long[] seqs, bool older, bool newer)
+    {
+        var store = new FakeConversationStore { NextSeq = 31, RetainedFloorSeq = 10 };
+        for (ulong seq = 8; seq <= 30; seq++) store.Events.Add(FakeConversationStore.Stored(seq));
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var response = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/events?aroundSeq={around}&limit=6", token));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+
+        Assert.Equal(seqs, body["events"]!.AsArray().Select(e => e!["seq"]!.GetValue<long>()).ToArray());
+        Assert.Equal(older, body["hasOlder"]!.GetValue<bool>());
+        Assert.Equal(newer, body["hasNewer"]!.GetValue<bool>());
+        Assert.Equal((ulong)seqs[^1], body["nextAfterSeq"]!.GetValue<ulong>());
+    }
+
+    [Fact]
+    public async Task A_forward_or_backward_page_carries_no_window_flags()
+    {
+        var store = new FakeConversationStore();
+        store.Events.Add(FakeConversationStore.Stored(20));
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        foreach (var query in new[] { "afterSeq=0", $"beforeSeq={store.NextSeq}" })
+        {
+            var json = await (await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/events?{query}", token))).Content.ReadAsStringAsync();
+            Assert.DoesNotContain("hasOlder", json, StringComparison.Ordinal);
+            Assert.DoesNotContain("hasNewer", json, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("aroundSeq=20&afterSeq=0")]
+    [InlineData("aroundSeq=20&beforeSeq=30")]
+    [InlineData("beforeSeq=30&aroundSeq=20")]
+    [InlineData("aroundSeq=0")]
+    [InlineData("aroundSeq=-1")]
+    [InlineData("aroundSeq=x")]
+    [InlineData("aroundSeq=41")]
+    public async Task An_aroundSeq_with_another_cursor_or_naming_no_event_is_refused(string query)
+    {
+        var store = new FakeConversationStore();
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var response = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/events?{query}", token));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertFixedBodyAsync(response, ProtocolErrorCode.InvalidCursor);
+    }
+
+    // ── #833: search ─────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Search_asks_the_store_for_the_trimmed_query_and_answers_newest_first_with_snippets()
+    {
+        var store = new FakeConversationStore
+        {
+            SearchResult = new SearchConversationResult
+            {
+                Matches =
+                [
+                    new SearchMatch { Seq = 30, EventId = "e30", Kind = ConversationEventKind.TurnFinal, EmittedAt = DateTimeOffset.UnixEpoch, Text = "The logs are\nclean now." },
+                    new SearchMatch { Seq = 12, EventId = "e12", Kind = ConversationEventKind.SubmissionText, EmittedAt = DateTimeOffset.UnixEpoch, Text = "check the LOGS" },
+                ],
+                HasMore = true,
+            },
+        };
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var response = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/search?q=%20logs%20&beforeSeq=31", token));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var asked = Assert.Single(store.Searches);
+        Assert.Equal(("logs", 31UL, CommsLimits.SearchLimitDefault, OwnerPrincipal(store)), (asked.Query, asked.BeforeSeq!.Value, asked.Limit, asked.PrincipalId));
+        var body = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+        var matches = body["matches"]!.AsArray();
+        Assert.Equal([30L, 12L], matches.Select(m => m!["seq"]!.GetValue<long>()));
+        Assert.Equal("The logs are clean now.", matches[0]!["snippet"]!.GetValue<string>());
+        Assert.Equal("e12", matches[1]!["eventId"]!.GetValue<string>());
+        Assert.Equal("turn.final", matches[0]!["kind"]!.GetValue<string>());
+        Assert.True(body["hasMore"]!.GetValue<bool>());
+    }
+
+    [Theory]
+    [InlineData("", ProtocolErrorCode.UnsupportedKind)]
+    [InlineData("q=", ProtocolErrorCode.UnsupportedKind)]
+    [InlineData("q=%20%20", ProtocolErrorCode.UnsupportedKind)]
+    [InlineData("q=logs&limit=0", ProtocolErrorCode.UnsupportedKind)]
+    [InlineData("q=logs&limit=101", ProtocolErrorCode.UnsupportedKind)]
+    [InlineData("q=logs&limit=ten", ProtocolErrorCode.UnsupportedKind)]
+    [InlineData("q=logs&beforeSeq=0", ProtocolErrorCode.InvalidCursor)]
+    [InlineData("q=logs&beforeSeq=-3", ProtocolErrorCode.InvalidCursor)]
+    public async Task A_search_without_a_query_or_with_a_bad_bound_is_refused_and_asks_nothing(string query, ProtocolErrorCode code)
+    {
+        var store = new FakeConversationStore();
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var response = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/search?{query}", token));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertFixedBodyAsync(response, code);
+        Assert.Empty(store.Searches);
+    }
+
+    [Fact]
+    public async Task A_query_over_the_bound_is_refused_not_shortened()
+    {
+        var store = new FakeConversationStore();
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var tooLong = new string('a', CommsLimits.SearchQueryMaxLength + 1);
+        var response = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/search?q={tooLong}", token));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(store.Searches);
+
+        var atBound = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/search?q={tooLong[1..]}", token));
+        Assert.Equal(HttpStatusCode.OK, atBound.StatusCode);
+    }
+
+    [Fact]
+    public async Task Searching_another_principals_conversation_is_not_found()
+    {
+        var store = new FakeConversationStore { OwnerPrincipalId = "p_somebody_else" };
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var theirs = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/search?q=logs", token));
+
+        Assert.Equal(HttpStatusCode.NotFound, theirs.StatusCode);
+        await AssertFixedBodyAsync(theirs, ProtocolErrorCode.ConversationNotFound);
+    }
+
+    [Theory]
+    [InlineData("short text", "text", "short text")]
+    [InlineData("line one\n\nline   two", "two", "line one line two")]
+    public void A_snippet_is_the_text_around_the_match_on_one_line(string text, string query, string snippet) =>
+        Assert.Equal(snippet, ConversationEndpoints.Snippet(text, query));
+
+    [Fact]
+    public void A_long_text_is_cut_around_the_match_with_an_ellipsis_and_never_through_a_character()
+    {
+        var text = new string('a', 100) + " needle " + new string('b', 200);
+        var snippet = ConversationEndpoints.Snippet(text, "NEEDLE");
+        Assert.StartsWith("…", snippet);
+        Assert.EndsWith("…", snippet);
+        Assert.Contains("needle", snippet);
+        Assert.True(snippet.Length <= 40 + "needle".Length + 100 + 2);
+
+        // 40 before the match falls on the second half of a surrogate pair: the cut moves to a whole
+        // character, so the snippet starts with the emoji rather than half of it.
+        var emoji = new string('a', 59) + "😀" + new string('a', 39) + "needle";
+        Assert.True(char.IsLowSurrogate(emoji[100 - 40]));
+        var cut = ConversationEndpoints.Snippet(emoji, "needle");
+        Assert.StartsWith("…😀", cut);
+    }
+
+    private static string OwnerPrincipal(FakeConversationStore store) => store.OwnerPrincipalId;
+
     private sealed record Page(long[] Seqs, bool HasMore, ulong NextAfterSeq);
 
     private static async Task<Page> ReadPageAsync(NorthTestHost host, string token, FakeConversationStore store, string query)
@@ -645,6 +819,7 @@ public class ConversationRouteTests
         { "GET", "/v1/conversations" },
         { "POST", "/v1/conversations" },
         { "GET", "/v1/conversations/c_1/events" },
+        { "GET", "/v1/conversations/c_1/search?q=logs" },
         { "POST", "/v1/conversations/c_1/submissions" },
         { "POST", "/v1/conversations/c_1:cancel" },
         { "POST", "/v1/conversations/c_1/cursor" },

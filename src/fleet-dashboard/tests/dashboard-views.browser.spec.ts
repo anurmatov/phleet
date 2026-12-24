@@ -2040,6 +2040,66 @@ test('chat: Jump to latest leaves an old stretch for the live end at its bottom'
   expect(await log.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThan(40)
 })
 
+/** A thread of 150 exchanges with a needle in three of them: one on the live page, two further up. */
+async function openNeedles(page: Page) {
+  const opened = await openChat(page, 'chat/alpha', c => {
+    for (let i = 1; i <= 150; i++) {
+      const question = i === 130 ? 'needle on the live page' : i === 70 ? 'needle in the middle' : i === 20 ? 'needle near the start' : `question ${i}`
+      c.push('alpha', 'submission.text', `s${i}`, { text: question })
+      c.push('alpha', 'turn.final', `s${i}`, { text: `answer ${i}`, completion: 'completed' })
+    }
+  })
+  await page.getByRole('button', { name: 'Search this chat' }).click()
+  const input = page.getByRole('searchbox', { name: 'Search this chat' })
+  await input.fill('needle')
+  await input.press('Enter')
+  await expect(page.locator('.chat-search-count')).toHaveText('1 of 3')
+  return opened
+}
+
+const needleBubble = (page: Page, text: string) => page.locator('.chat-bubble', { hasText: new RegExp(`: ${text}$`) })
+
+test('chat: a slow jump to an old match does not undo pressing Newer', async ({ page }) => {
+  const { chat } = await openNeedles(page)
+  let release = () => {}
+  chat.aroundGate = new Promise<void>(resolve => { release = resolve })
+
+  await page.getByRole('button', { name: 'Older match' }).click()
+  await expect.poll(() => chat.calls.some(c => c.search.startsWith('?aroundSeq='))).toBe(true)
+  await page.getByRole('button', { name: 'Newer match' }).click()
+  await expect(page.locator('.chat-search-count')).toHaveText('1 of 3')
+  await expect(needleBubble(page, 'needle on the live page')).toBeInViewport()
+
+  release()
+  // Give the held answer every chance to land; the choice made after it stands.
+  await page.waitForTimeout(300)
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0)
+  await expect(needleBubble(page, 'needle in the middle')).toHaveCount(0)
+  await expect(page.locator('.chat-search-count')).toHaveText('1 of 3')
+})
+
+test('chat: a slow jump to an old match does not undo Jump to latest', async ({ page }) => {
+  const { chat } = await openNeedles(page)
+  await page.getByRole('button', { name: 'Older match' }).click()
+  await expect(needleBubble(page, 'needle in the middle')).toBeInViewport()
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
+
+  let release = () => {}
+  chat.aroundGate = new Promise<void>(resolve => { release = resolve })
+  const reads = () => chat.calls.filter(c => c.search.startsWith('?aroundSeq=')).length
+  const before = reads()
+  await page.getByRole('button', { name: 'Older match' }).click()
+  await expect.poll(reads).toBe(before + 1)
+  await page.getByRole('button', { name: 'Jump to latest' }).click()
+  await expect(needleBubble(page, 'answer 150')).toBeInViewport()
+
+  release()
+  await page.waitForTimeout(300)
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0)
+  await expect(needleBubble(page, 'needle near the start')).toHaveCount(0)
+  await expect(needleBubble(page, 'answer 150')).toBeInViewport()
+})
+
 test('chat: what was typed and not sent is still there after a reload', async ({ page }) => {
   await openChat(page, 'chat/alpha')
   await page.getByLabel('Message Alpha').fill('half a thought')

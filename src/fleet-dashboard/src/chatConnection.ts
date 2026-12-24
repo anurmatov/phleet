@@ -164,6 +164,8 @@ export class ChatConnection {
   private cancelTimer: (() => void) | null = null
   private cancelWatchdog: (() => void) | null = null
   private limitsRead = false
+  /** Bumped by every jump and by leaving one (#833): a window read for an earlier one is dropped. */
+  private jumpGeneration = 0
   private stopAskedAtSeq = 0
   private readonly newId: () => string
   // Plain fields rather than constructor parameter properties: `npm test` runs this file through
@@ -454,25 +456,28 @@ export class ChatConnection {
 
   /**
    * Show the message at `seq` (#833). One the page already holds is shown where it is; any other is
-   * read as a window around it, which joins the live end straight away when it reaches it. False
-   * when the window could not be read.
+   * read as a window around it, which joins the live end straight away when it reaches it.
+   * `failed` when the window could not be read; `superseded` when another jump, or leaving the
+   * stretch, came first — its window is then dropped, so a slow answer never undoes a later choice.
    */
-  async jumpTo(seq: number): Promise<boolean> {
+  async jumpTo(seq: number): Promise<'shown' | 'failed' | 'superseded'> {
     const conversationId = this.state.conversationId
-    if (this.disposed || !conversationId) return false
+    if (this.disposed || !conversationId) return 'failed'
+    const generation = ++this.jumpGeneration
     if (holds(this.state.transcript, seq)) {
-      if (this.state.jump) this.update({ jump: null })
-      return true
+      if (this.state.jump) this.update({ jump: null, newer: 'idle' })
+      return 'shown'
     }
-    if (this.state.jump && holds(this.state.jump.transcript, seq)) return true
+    if (this.state.jump && holds(this.state.jump.transcript, seq)) return 'shown'
 
     const answer = await this.request(aroundEventsUrl(conversationId, seq, HISTORY_PAGE))
-    if (this.disposed || this.state.conversationId !== conversationId) return false
+    if (this.disposed || this.state.conversationId !== conversationId) return 'failed'
+    if (generation !== this.jumpGeneration) return 'superseded'
     const read = answer.status === 200 ? readCatchUp(answer.body) : null
-    if (!read) return false
+    if (!read) return 'failed'
     const window = tailTranscript(read.events, read.hasOlder === true)
     this.showStretch(window, read.hasNewer === true)
-    return true
+    return 'shown'
   }
 
   /** Read the page below a jumped-to stretch (#833), and rejoin the live end when it gets there. */
@@ -493,6 +498,8 @@ export class ChatConnection {
 
   /** Back to the live end (#833). */
   leaveJump(): void {
+    // A window still on its way belongs to the jump being left.
+    this.jumpGeneration++
     if (this.state.jump) this.update({ jump: null, newer: 'idle' })
   }
 

@@ -468,6 +468,9 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   const [search, setSearch] = useState<SearchState | null>(null)
   const searchInput = useRef<HTMLInputElement>(null)
   useEffect(() => { if (searchOpen) searchInput.current?.focus() }, [searchOpen])
+  // Bumped by every search, every move between matches, Jump to latest and closing the bar: an
+  // answer that arrives for an earlier one is dropped rather than overwriting what came after it.
+  const searchTurn = useRef(0)
   // The match to bring into view once it is on the page: set when a jump is done, used when the row
   // it names has been rendered, and then cleared.
   const focusTarget = useRef<string | null>(null)
@@ -530,6 +533,7 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   const dictating = dictation.phase !== 'idle'
 
   function toLatest() {
+    searchTurn.current++
     chat?.leaveJump()
     const el = scroller.current
     if (el) el.scrollTop = el.scrollHeight
@@ -539,22 +543,26 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   }
 
   /** Bring a match into view: where it is when the page holds it, else read the stretch around it. */
-  async function showMatch(match: SearchMatch) {
+  async function showMatch(match: SearchMatch, turn: number) {
     if (!chat) return
-    if (!(await chat.jumpTo(match.seq))) { setSearch(s => s && { ...s, status: 'failed' }); return }
+    const shown = await chat.jumpTo(match.seq)
+    if (turn !== searchTurn.current || shown === 'superseded') return
+    if (shown === 'failed') { setSearch(s => s && { ...s, status: 'failed' }); return }
     pinned.current = false
     focusTarget.current = match.eventId
     setFocusTick(t => t + 1)
   }
 
   async function runSearch(q: string) {
+    const turn = ++searchTurn.current
     const trimmed = q.trim()
     if (!chat || trimmed === '') { setSearch(null); return }
     setSearch({ q: trimmed, matches: [], hasMore: false, index: -1, status: 'loading' })
     const page = await chat.search(trimmed)
+    if (turn !== searchTurn.current) return
     if (!page) { setSearch({ q: trimmed, matches: [], hasMore: false, index: -1, status: 'failed' }); return }
     setSearch({ q: trimmed, matches: page.matches, hasMore: page.hasMore, index: page.matches.length > 0 ? 0 : -1, status: 'idle' })
-    if (page.matches.length > 0) void showMatch(page.matches[0])
+    if (page.matches.length > 0) void showMatch(page.matches[0], turn)
   }
 
   /** The next match up (older) or down (newer); the next page of matches is read when needed. */
@@ -562,18 +570,20 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
     if (!chat || !search || search.status === 'loading') return
     const index = search.index + (older ? 1 : -1)
     if (index < 0) return
+    const turn = ++searchTurn.current
     let { matches, hasMore } = search
     if (index >= matches.length) {
       if (!hasMore || matches.length === 0) return
       setSearch({ ...search, status: 'loading' })
       const page = await chat.search(search.q, matches[matches.length - 1].seq)
+      if (turn !== searchTurn.current) return
       if (!page) { setSearch({ ...search, status: 'failed' }); return }
       matches = [...matches, ...page.matches]
       hasMore = page.hasMore
       if (index >= matches.length) { setSearch({ ...search, matches, hasMore, status: 'idle' }); return }
     }
     setSearch({ q: search.q, matches, hasMore, index, status: 'idle' })
-    void showMatch(matches[index])
+    void showMatch(matches[index], turn)
   }
 
   function openSearch() {
@@ -583,6 +593,7 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   }
 
   function closeSearch() {
+    searchTurn.current++
     setSearchOpen(false)
     setSearch(null)
     setQuery('')

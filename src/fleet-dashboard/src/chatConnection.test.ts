@@ -594,11 +594,11 @@ test('a match the page holds is shown where it is; an older one is read as a win
   await settle()
   stream().hello()
 
-  assert.equal(await chat.jumpTo(200), true)
+  assert.equal(await chat.jumpTo(200), 'shown')
   assert.equal(last().jump, null)
   assert.equal(server.callsTo('GET', /aroundSeq/).length, 0)
 
-  assert.equal(await chat.jumpTo(40), true)
+  assert.equal(await chat.jumpTo(40), 'shown')
   assert.equal(server.callsTo('GET', /aroundSeq/)[0].url.split('?')[1], 'aroundSeq=40&limit=100')
   const jump = last().jump!
   assert.deepEqual([jump.transcript.firstSeq, jump.transcript.lastSeq, jump.transcript.hasOlder, jump.hasNewer], [1, 89, false, true])
@@ -609,7 +609,7 @@ test('a match the page holds is shown where it is; an older one is read as a win
   assert.equal(last().jump!.transcript.lastSeq, 89)
 
   // A match inside the stretch needs nothing read.
-  assert.equal(await chat.jumpTo(60), true)
+  assert.equal(await chat.jumpTo(60), 'shown')
   assert.equal(server.callsTo('GET', /aroundSeq/).length, 1)
 
   chat.leaveJump()
@@ -665,11 +665,53 @@ test('a window that already reaches the live end is folded into it at once', asy
   await settle()
   stream().hello()
 
-  assert.equal(await chat.jumpTo(140), true)
+  assert.equal(await chat.jumpTo(140), 'shown')
   assert.equal(last().jump, null)
   assert.equal(last().transcript.firstSeq, 90)
   assert.equal(last().transcript.hasOlder, true)
   assert.equal(last().transcript.entries.length, 161)
+  chat.dispose()
+})
+
+test('a slow window for a stretch already left, or for an earlier jump, is dropped when it arrives', async () => {
+  const history = longHistory()
+  const held: Array<{ url: string; answer: (reply: Reply) => void }> = []
+  const server = chatService(history).on('GET', /aroundSeq/, call =>
+    new Promise<Reply>(resolve => { held.push({ url: call.url, answer: resolve }) }))
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  const release = (i: number) => held[i].answer(eventsAnswer(history, held[i].url) as Reply)
+
+  // Jump to latest while the window is on its way: the window must not pull the page back.
+  const left = chat.jumpTo(40)
+  await settle()
+  chat.leaveJump()
+  release(0)
+  assert.equal(await left, 'superseded')
+  assert.equal(last().jump, null)
+
+  // A newer match on the live page while an older one is on its way: the newer choice stands.
+  const older = chat.jumpTo(40)
+  await settle()
+  assert.equal(await chat.jumpTo(200), 'shown')
+  release(1)
+  assert.equal(await older, 'superseded')
+  assert.equal(last().jump, null)
+
+  // Two old matches, answered in the wrong order: the later choice is what is shown.
+  const first = chat.jumpTo(20)
+  await settle()
+  const second = chat.jumpTo(60)
+  await settle()
+  release(3)
+  assert.equal(await second, 'shown')
+  release(2)
+  assert.equal(await first, 'superseded')
+  const shown = last().jump!.transcript
+  assert.equal(shown.firstSeq <= 60 && shown.lastSeq >= 60, true)
+  assert.equal(shown.firstSeq, 10)
   chat.dispose()
 })
 
@@ -681,7 +723,7 @@ test('a window that cannot be read changes nothing and says so', async () => {
   stream().hello()
   const before = last().transcript
 
-  assert.equal(await chat.jumpTo(40), false)
+  assert.equal(await chat.jumpTo(40), 'failed')
   assert.equal(last().jump, null)
   assert.equal(last().transcript, before)
   chat.dispose()

@@ -389,7 +389,9 @@ Matches are the conversation's messages (`submission.text`, `turn.final`, `turn.
 `limit` 1 to 100 (default 20); anything else is `400 unsupported_kind`, never shortened or clamped.
 The snippet is the text around the first match on one line. Another principal's conversation is
 `404 conversation_not_found`. It is the same match the agents' chat history tools use, over the same
-table, so it needs no index or copy of its own.
+table, so it needs no index or copy of its own. The words searched for travel in the query string, so
+the dashboard's proxy does not write search requests to its access log (`tests/dashboard-proxy`
+checks this with a sentinel query); a reverse proxy of your own in front should do the same.
 
 The dashboard's chat has a search bar (the header's search button, or Ctrl/⌘+F in a thread) with the
 match count and older/newer arrows. A match the page holds is scrolled to; any other is read as an

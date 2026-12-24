@@ -25,6 +25,8 @@ export class FakeChat {
   speech = { stt: false, tts: false }
   heard = 'dictated words'
   speechFails = false
+  /** While set, a window read (#833) waits for it: a slow answer, released by the test. */
+  aroundGate: Promise<void> | null = null
   private sockets: Record<string, WebSocketRoute> = {}
   private uploads: Record<string, { kind: string; contentType: string; byteSize: number; fileName: string }> = {}
   private reserved = 0
@@ -101,6 +103,7 @@ export class FakeChat {
         const list = this.events[m[1]] ?? []
         // A window around one seq (#833): half the limit below it, the rest from it.
         if (url.searchParams.has('aroundSeq')) {
+          if (this.aroundGate) await this.aroundGate
           const around = Number(url.searchParams.get('aroundSeq'))
           const limit = Number(url.searchParams.get('limit') ?? 200)
           const below = list.filter(e => (e.seq as number) < around)

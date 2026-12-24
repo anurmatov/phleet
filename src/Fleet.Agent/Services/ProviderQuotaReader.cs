@@ -32,8 +32,11 @@ internal static class ProviderQuotaReader
         AddCodexWindow(windows, snapshot["primary"] as JsonObject, "primary");
         AddCodexWindow(windows, snapshot["secondary"] as JsonObject, "secondary");
         AddCodexSpendLimit(windows, snapshot["individualLimit"] as JsonObject);
-        var reached = StringOf(snapshot["rateLimitReachedType"]) is not null || BoolOf(snapshot["spendControlReached"]) == true;
-        if (windows.Count == 0 && !reached)
+        var spendReached = BoolOf(snapshot["spendControlReached"]);
+        var reached = StringOf(snapshot["rateLimitReachedType"]) is not null || spendReached == true;
+        // An explicit false is a recovered spend control (#820), even on an unlimited cap with no window:
+        // an ok snapshot replaces the limited one. Null is unavailable and says nothing.
+        if (windows.Count == 0 && !reached && spendReached != false)
             return null;
 
         var status = reached || windows.Any(w => w.UsedPercent >= 100) ? ProviderQuota.Limited

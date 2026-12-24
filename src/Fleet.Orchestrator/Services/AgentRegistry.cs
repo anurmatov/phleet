@@ -59,6 +59,10 @@ public sealed class AgentRegistry
             LastSeen      = DateTimeOffset.MinValue,
             RegisteredAt  = now,
             IsDbOnly      = true,
+            // #820: until its first heartbeat (say, after an orchestrator restart) the agent stands for
+            // its saved login; the heartbeat then says which one it runs on, default included.
+            CredentialProfile  = dbAgent.CredentialProfile,
+            CredentialProvider = dbAgent.CredentialProfile is null ? null : Fleet.Shared.AgentProviders.Normalize(dbAgent.Provider),
         };
         // Only add if not already present (heartbeat may have arrived first)
         if (_agents.TryAdd(dbAgent.Name, state))

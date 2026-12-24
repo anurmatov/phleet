@@ -149,9 +149,15 @@ public sealed class ProviderQuotaReaderTests
     [Fact]
     public void Codex_AnUnlimitedSpendLimit_IsNotShown_NorWarnedOn()
     {
-        // remainingPercent is 100 for an unlimited cap only for compatibility: no window, no snapshot.
-        Assert.Null(ProviderQuotaReader.FromCodex(UsageBased("unlimited", 100), Now));
-        Assert.Null(ProviderQuotaReader.FromCodex(UsageBased("unlimited", 0), Now));
+        // remainingPercent is 100 for an unlimited cap only for compatibility: no window, never a warning.
+        foreach (var remaining in new[] { 100, 0 })
+        {
+            var quota = ProviderQuotaReader.FromCodex(UsageBased("unlimited", remaining), Now)!;
+            Assert.Equal("ok", quota.Status);
+            Assert.Empty(quota.Windows);
+        }
+        // With spend control unavailable (null) there is nothing to say at all.
+        Assert.Null(ProviderQuotaReader.FromCodex(UsageBased("unlimited", 0, spendReached: null), Now));
     }
 
     [Fact]

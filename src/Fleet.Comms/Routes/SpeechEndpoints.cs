@@ -204,6 +204,14 @@ public sealed class SpeechClient(HttpClient http, ILogger<SpeechClient>? logger 
                 logger?.LogWarning("Speech synthesis failed: upstream status {Status}", (int)response.StatusCode);
                 return null;
             }
+            // A 200 that says it is not audio (an error page, a JSON body) is never sent on as audio/mpeg.
+            if (response.Content.Headers.ContentType?.MediaType is { } type
+                && !type.StartsWith("audio/", StringComparison.OrdinalIgnoreCase)
+                && !type.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
+            {
+                logger?.LogWarning("Speech synthesis failed: upstream answered {Type}", type);
+                return null;
+            }
             var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
             return bytes.Length == 0 ? null : bytes;
         }

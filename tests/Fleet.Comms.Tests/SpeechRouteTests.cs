@@ -171,7 +171,7 @@ public sealed class SpeechRouteTests
     {
         var (host, upstream, token) = await StartAsync();
         await using var _ = host;
-        upstream.Respond = _ => new(HttpStatusCode.OK) { Content = new ByteArrayContent([0x49, 0x44, 0x33, 0x04]) };
+        upstream.Respond = _ => new(HttpStatusCode.OK) { Content = Audio([0x49, 0x44, 0x33, 0x04], "audio/mpeg") };
 
         using var response = await host.Client.SendAsync(Synthesize(token, new { text = "## Done\n**Merged** [the PR](https://example.invalid/1).\n```\ncode\n```" }));
 
@@ -185,6 +185,45 @@ public sealed class SpeechRouteTests
         Assert.Equal(("kokoro", "af_heart", "mp3"),
             (sent.GetProperty("model").GetString(), sent.GetProperty("voice").GetString(), sent.GetProperty("response_format").GetString()));
         Assert.Equal("Done Merged the PR.", sent.GetProperty("input").GetString());
+    }
+
+    private static ByteArrayContent Audio(byte[] bytes, string? type)
+    {
+        var content = new ByteArrayContent(bytes);
+        if (type is not null) content.Headers.ContentType = new MediaTypeHeaderValue(type);
+        return content;
+    }
+
+    [Theory]
+    [InlineData("application/json", """{"detail":"voice not found"}""")]
+    [InlineData("text/html", "<html>error</html>")]
+    public async Task A_success_that_is_not_audio_is_a_bad_gateway_not_audio(string type, string body)
+    {
+        var (host, upstream, token) = await StartAsync();
+        await using var _ = host;
+        upstream.Respond = _ => new(HttpStatusCode.OK) { Content = Audio(Encoding.UTF8.GetBytes(body), type) };
+
+        using var response = await host.Client.SendAsync(Synthesize(token, new { text = "hi" }));
+
+        Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+        Assert.NotEqual("audio/mpeg", response.Content.Headers.ContentType?.MediaType);
+        Assert.DoesNotContain("voice not found", await response.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("audio/mpeg")]
+    [InlineData("application/octet-stream")]
+    [InlineData(null)]
+    public async Task Audio_or_an_unlabelled_body_is_passed_on_as_mp3(string? type)
+    {
+        var (host, upstream, token) = await StartAsync();
+        await using var _ = host;
+        upstream.Respond = _ => new(HttpStatusCode.OK) { Content = Audio([0x49, 0x44, 0x33], type) };
+
+        using var response = await host.Client.SendAsync(Synthesize(token, new { text = "hi" }));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("audio/mpeg", response.Content.Headers.ContentType?.MediaType);
     }
 
     [Theory]

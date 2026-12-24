@@ -123,31 +123,35 @@ function useDictation(onText: (text: string) => void, onProblem: (problem: strin
     if (current.canceled) { for (const track of current.stream.getTracks()) track.stop(); return }
 
     const chunks: Blob[] = []
-    let recorder: MediaRecorder
+    let made: MediaRecorder | null = null
     try {
-      recorder = new MediaRecorder(current.stream)
+      const recorder = new MediaRecorder(current.stream)
+      made = recorder
+      recorder.ondataavailable = event => { if (event.data.size > 0) chunks.push(event.data) }
+      recorder.onstop = async () => {
+        for (const track of current.stream?.getTracks() ?? []) track.stop()
+        if (current.canceled) { if (session.current === current) { session.current = null; setPhase('idle') } return }
+        setPhase('transcribing')
+        const audio = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
+        const result = audio.size > 0 ? await transcribe(apiFetch, audio) : { ok: false as const, problem: 'Nothing was recorded.' }
+        if (session.current !== current || current.canceled) return
+        session.current = null
+        setPhase('idle')
+        if (result.ok) callbacks.current.onText(result.text)
+        else callbacks.current.onProblem(result.problem)
+      }
+      recorder.start()
+      current.recorder = recorder
     } catch {
+      // A recorder that could not be made or started: nothing was recorded, so nothing goes up,
+      // and the microphone is let go so the next press starts clean.
+      if (made) { made.ondataavailable = null; made.onstop = null }
       for (const track of current.stream.getTracks()) track.stop()
-      session.current = null
+      if (session.current === current) session.current = null
       setPhase('idle')
-      callbacks.current.onProblem('This browser cannot record here.')
+      callbacks.current.onProblem('Recording could not start. Try again.')
       return
     }
-    current.recorder = recorder
-    recorder.ondataavailable = event => { if (event.data.size > 0) chunks.push(event.data) }
-    recorder.onstop = async () => {
-      for (const track of current.stream?.getTracks() ?? []) track.stop()
-      if (current.canceled) { if (session.current === current) { session.current = null; setPhase('idle') } return }
-      setPhase('transcribing')
-      const audio = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
-      const result = audio.size > 0 ? await transcribe(apiFetch, audio) : { ok: false as const, problem: 'Nothing was recorded.' }
-      if (session.current !== current || current.canceled) return
-      session.current = null
-      setPhase('idle')
-      if (result.ok) callbacks.current.onText(result.text)
-      else callbacks.current.onProblem(result.problem)
-    }
-    recorder.start()
     setPhase('recording')
   }, [])
 

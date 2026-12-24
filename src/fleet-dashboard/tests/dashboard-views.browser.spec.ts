@@ -1937,7 +1937,7 @@ test('chat: what was typed and not sent is still there after a reload', async ({
 async function fakeSpeechBrowser(page: Page) {
   await page.addInitScript(() => {
     type Handler = ((event?: unknown) => void) | null
-    const speech = { denied: false, tracksStopped: 0, played: [] as string[], paused: [] as string[], revoked: [] as string[],
+    const speech = { denied: false, failStart: false, tracksStopped: 0, played: [] as string[], paused: [] as string[], revoked: [] as string[],
       audios: [] as Array<{ src: string; onended: Handler }> }
     Object.assign(window, { __speech: speech })
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
@@ -1953,7 +1953,7 @@ async function fakeSpeechBrowser(page: Page) {
       mimeType = 'audio/webm'
       ondataavailable: Handler = null
       onstop: Handler = null
-      start() { this.state = 'recording' }
+      start() { if (speech.failStart) throw new DOMException('cannot start', 'NotSupportedError'); this.state = 'recording' }
       stop() {
         if (this.state === 'inactive') return
         this.state = 'inactive'
@@ -2033,6 +2033,28 @@ test('chat: a refused microphone or a failed dictation says so and keeps the dra
   expect(chat.writes('POST', /^\/v1\/speech\/transcribe$/)).toHaveLength(1)
 })
 
+test('chat: a recorder that will not start uploads nothing, lets the microphone go, and the next press records', async ({ page }) => {
+  await fakeSpeechBrowser(page)
+  const { chat } = await openChat(page, 'chat/alpha', c => { c.speech = { stt: true, tts: false } })
+  const input = page.getByLabel('Message Alpha')
+
+  await page.evaluate(() => { (window as unknown as { __speech: { failStart: boolean } }).__speech.failStart = true })
+  await page.getByRole('button', { name: 'Dictate' }).click()
+  await expect(page.locator('.chat-composer-note--error')).toHaveText('Recording could not start. Try again.')
+  await expect(page.getByRole('button', { name: 'Dictate' })).toBeEnabled()
+  expect((await speechSeen(page)).tracksStopped).toBe(1)
+  expect(chat.writes('POST', /^\/v1\/speech\/transcribe$/)).toHaveLength(0)
+
+  await page.evaluate(() => { (window as unknown as { __speech: { failStart: boolean } }).__speech.failStart = false })
+  await page.getByRole('button', { name: 'Dictate' }).click()
+  await expect(page.locator('.chat-recording')).toContainText('Recording…')
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(input).toHaveValue('dictated words')
+  await expect(page.locator('.chat-composer-note--error')).toHaveCount(0)
+  expect(chat.writes('POST', /^\/v1\/speech\/transcribe$/)).toHaveLength(1)
+  expect((await speechSeen(page)).tracksStopped).toBe(2)
+})
+
 test('chat: Listen reads one finished reply at a time and lets its audio go when it ends', async ({ page }) => {
   await fakeSpeechBrowser(page)
   const { chat } = await openChat(page, 'chat/alpha', c => {
@@ -2047,6 +2069,8 @@ test('chat: Listen reads one finished reply at a time and lets its audio go when
   await listen.first().click()
   await expect(page.getByRole('button', { name: 'Stop reading' })).toHaveCount(1)
   expect(chat.writes('POST', /^\/v1\/speech\/synthesize$/).map(c => c.body)).toEqual([{ text: 'answer **one**' }])
+  // Stop is offered while the audio loads; it plays once it has arrived.
+  await expect.poll(async () => (await speechSeen(page)).played.length).toBe(1)
   const first = (await speechSeen(page)).played[0]
   expect(first).toMatch(/^blob:/)
 

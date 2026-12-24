@@ -69,18 +69,19 @@ public sealed class ConsultationTokenTests
         using var unprovisioned = await Validate();
         Assert.Equal(HttpStatusCode.Conflict, unprovisioned.StatusCode);
         var registry = host.Services.GetRequiredService<AgentRegistry>();
-        registry.UpdateAgent(new AgentHeartbeat(a.Name, "idle", DateTimeOffset.UtcNow));
+        var heartbeatName = a.ShortName.ToLowerInvariant();
+        registry.UpdateAgent(new AgentHeartbeat(heartbeatName, "idle", DateTimeOffset.UtcNow));
         runtime.Status = "exited";
         using var stopped = await Validate();
         Assert.Equal(HttpStatusCode.Conflict, stopped.StatusCode);
         Assert.Null((await db.ConsultationTokens.AsNoTracking().SingleAsync()).LastUsedAt);
         runtime.Status = "running";
-        registry.UpdateAgent(new AgentHeartbeat(a.Name, "idle", DateTimeOffset.UtcNow.AddMinutes(-2)));
+        registry.UpdateAgent(new AgentHeartbeat(heartbeatName, "idle", DateTimeOffset.UtcNow.AddMinutes(-2)));
         using var stale = await Validate();
         Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
-        registry.UpdateAgent(new AgentHeartbeat(a.Name, "idle", DateTimeOffset.UtcNow));
+        registry.UpdateAgent(new AgentHeartbeat(heartbeatName, "idle", DateTimeOffset.UtcNow));
 
-        using var correct = await Validate();
+        using var correct = await Validate(a.Name);
         Assert.Equal(HttpStatusCode.OK, correct.StatusCode);
         Assert.Equal(new ConsultationDestination("work", null), await correct.Content.ReadFromJsonAsync<ConsultationDestination>());
         Assert.NotNull((await db.ConsultationTokens.AsNoTracking().SingleAsync()).LastUsedAt);

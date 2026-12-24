@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Long chats open at their end:** Web chat now loads only the newest messages when it opens a thread and loads older ones when you scroll up (or press **Load older messages**), without moving what you were reading. A turn that started before the loaded messages still shows as running. `GET /v1/conversations/{id}/events` takes `beforeSeq` for this. Upgrade Comms with or before the dashboard: a dashboard talking to an older Comms reads threads from the start as before. See [Read backwards](docs/first-party-api.md).
+
 - **Dictated chat messages are marked:** A message dictated with the chat **Mic** is sent with `transcribed: true`, kept on its transcript entry, and reaches the agent with the same speech-to-text marker as a Telegram voice message, so mis-heard names, paths and commands are treated with care. Typed messages are unchanged. Clients that never send the field are unaffected. See [Dictated text](docs/first-party-api.md).
 
 ## [0.4.0] - 2026-12-24

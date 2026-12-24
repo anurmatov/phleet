@@ -48,6 +48,9 @@ internal sealed class FakeConversationStore : IConversationStore
     /// <summary>Events catch-up returns. Empty unless a test sets them.</summary>
     public List<StoredEvent> Events { get; } = [];
 
+    /// <summary>Every read asked of the store, in order.</summary>
+    public List<ReadConversationRequest> Reads { get; } = [];
+
     public ConversationReplayGapPayload? Gap { get; set; }
 
     /// <summary>When set, every read fails as an unreachable database would.</summary>
@@ -142,6 +145,26 @@ internal sealed class FakeConversationStore : IConversationStore
         // someone else is reported exactly as one that does not exist.
         if (!string.Equals(request.PrincipalId, OwnerPrincipalId, StringComparison.Ordinal))
             throw new Fleet.Conversations.ConversationNotFoundException();
+
+        Reads.Add(request);
+
+        // Backwards (#832), as the real store reads: the newest retained events below beforeSeq,
+        // oldest first, and whether retained events remain below them.
+        if (request.BeforeSeq is { } before)
+        {
+            if (before < 1 || before > NextSeq)
+                throw new Fleet.Conversations.InvalidCursorException("beforeSeq is outside this conversation");
+            var below = Events.Where(e => e.Seq < before && e.Seq >= RetainedFloorSeq).OrderBy(e => e.Seq).ToList();
+            var page = below.TakeLast(request.Limit).ToList();
+            return Task.FromResult(new ReadConversationResult
+            {
+                Events = page,
+                NextAfterSeq = before - 1,
+                HasMore = below.Count > page.Count,
+                NextSeq = NextSeq,
+                RetainedFloorSeq = RetainedFloorSeq,
+            });
+        }
 
         if (request.AfterSeq >= NextSeq)
             throw new Fleet.Conversations.InvalidCursorException("cursor is at or beyond nextSeq");

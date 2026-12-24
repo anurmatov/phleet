@@ -6,7 +6,7 @@ import type { Page, WebSocketRoute } from '@playwright/test'
 
 const PROTOCOL = 'fleet.conversation.v1'
 
-export interface ChatCall { method: string; path: string; body: unknown; headers: Record<string, string> }
+export interface ChatCall { method: string; path: string; body: unknown; headers: Record<string, string>; search: string }
 
 /** A four-pixel-square PNG: what every file in this chat service turns out to be. */
 export const PIXEL = Buffer.from(
@@ -62,7 +62,7 @@ export class FakeChat {
       const path = decodeURIComponent(url.pathname)
       let body: unknown
       try { body = request.postDataJSON() } catch { body = request.postDataBuffer()?.length ?? null }
-      this.calls.push({ method, path, body, headers: request.headers() })
+      this.calls.push({ method, path, body, headers: request.headers(), search: url.search })
 
       const json = (status: number, value: Record<string, unknown>) => route.fulfill({ status, json: { protocol: PROTOCOL, ...value } })
 
@@ -98,8 +98,16 @@ export class FakeChat {
       }
       let m = path.match(/^\/v1\/conversations\/([^/]+)\/events$/)
       if (method === 'GET' && m) {
+        const list = this.events[m[1]] ?? []
+        // Backwards (#832): the newest page below beforeSeq, oldest first.
+        if (url.searchParams.has('beforeSeq')) {
+          const before = Number(url.searchParams.get('beforeSeq'))
+          const below = list.filter(e => (e.seq as number) < before)
+          const page = below.slice(-Number(url.searchParams.get('limit') ?? 200))
+          return json(200, { events: page, nextAfterSeq: before - 1, hasMore: below.length > page.length })
+        }
         const after = Number(url.searchParams.get('afterSeq'))
-        return json(200, { events: (this.events[m[1]] ?? []).filter(e => (e.seq as number) > after), nextAfterSeq: 0, hasMore: false })
+        return json(200, { events: list.filter(e => (e.seq as number) > after), nextAfterSeq: 0, hasMore: false })
       }
       m = path.match(/^\/v1\/conversations\/c-([^/]+)\/submissions$/)
       if (method === 'POST' && m) {

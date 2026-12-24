@@ -252,6 +252,18 @@ public static class ConversationEndpoints
         if (!TryParseCursor(http.Request.Query["afterSeq"], out var afterSeq))
             return Error(ProtocolErrorCode.InvalidCursor, StatusCodes.Status400BadRequest);
 
+        // Backwards (#832): the newest page below beforeSeq, for opening a long conversation at its
+        // end and paging up. One direction per request — both cursors at once is a client error,
+        // and so is a beforeSeq that names nothing (0, negative, not an integer).
+        ulong? beforeSeq = null;
+        if (http.Request.Query.ContainsKey("beforeSeq"))
+        {
+            if (http.Request.Query.ContainsKey("afterSeq")
+                || !TryParseCursor(http.Request.Query["beforeSeq"], out var before) || before < 1)
+                return Error(ProtocolErrorCode.InvalidCursor, StatusCodes.Status400BadRequest);
+            beforeSeq = before;
+        }
+
         if (!TryParseLimit(http.Request.Query["limit"], out var limit))
             return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
 
@@ -261,6 +273,7 @@ public static class ConversationEndpoints
             {
                 ConversationId = id,
                 AfterSeq = afterSeq,
+                BeforeSeq = beforeSeq,
                 Limit = limit,
                 PrincipalId = caller.PrincipalId,
             }, ct);

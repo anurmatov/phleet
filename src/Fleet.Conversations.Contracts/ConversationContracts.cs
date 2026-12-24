@@ -522,6 +522,25 @@ public sealed record ReadConversationRequest
     public required int Limit { get; init; }
 
     /// <summary>
+    /// Read backwards (#832): the newest <see cref="Limit"/> retained events below this seq, returned
+    /// in ascending order. Null for the forward read from <see cref="AfterSeq"/>; when set,
+    /// <see cref="AfterSeq"/> is not used.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// At least 1 and at most the conversation's <c>next_seq</c>; anything else is an invalid
+    /// cursor, never clamped. <c>next_seq</c> itself reads the tail.
+    /// </para>
+    /// <para>
+    /// The page has no gap (history below the floor is simply not there to page into), its
+    /// <c>HasMore</c> says whether retained events remain below its first one, and its
+    /// <c>NextAfterSeq</c> is <c>BeforeSeq - 1</c>: the forward cursor a client that read the tail
+    /// attaches the stream from, so nothing appended after the read is missed.
+    /// </para>
+    /// </remarks>
+    public ulong? BeforeSeq { get; init; }
+
+    /// <summary>
     /// The caller's principal. A conversation belonging to someone else is reported as
     /// not-found, byte-identically to one that does not exist, so there is no existence oracle.
     /// </summary>

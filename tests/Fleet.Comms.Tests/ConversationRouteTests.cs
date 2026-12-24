@@ -149,6 +149,85 @@ public class ConversationRouteTests
         await AssertFixedBodyAsync(response, ProtocolErrorCode.InvalidCursor);
     }
 
+    // ── #832: reading backwards ──────────────────────────────────────────────
+
+    /// <summary>
+    /// <c>beforeSeq=nextSeq</c> reads the tail: the newest page, oldest first, saying older history
+    /// remains; the next page up starts below it and says when it reached the floor.
+    /// </summary>
+    [Fact]
+    public async Task BeforeSeq_reads_the_newest_page_oldest_first_and_pages_up_to_the_floor()
+    {
+        var store = new FakeConversationStore { NextSeq = 26, RetainedFloorSeq = 20 };
+        for (ulong seq = 18; seq <= 25; seq++) store.Events.Add(FakeConversationStore.Stored(seq));
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var tail = await ReadPageAsync(host, token, store, $"beforeSeq={store.NextSeq}&limit=4");
+        Assert.Equal([22L, 23L, 24L, 25L], tail.Seqs);
+        Assert.True(tail.HasMore);
+        Assert.Equal(25UL, tail.NextAfterSeq);
+        Assert.Equal(26UL, Assert.Single(store.Reads.Where(r => r.BeforeSeq is not null)).BeforeSeq);
+
+        // Seqs 18 and 19 are below the retained floor: the page stops at 20 and says it is the last.
+        var older = await ReadPageAsync(host, token, store, "beforeSeq=22&limit=4");
+        Assert.Equal([20L, 21L], older.Seqs);
+        Assert.False(older.HasMore);
+
+        var exact = await ReadPageAsync(host, token, store, "beforeSeq=24&limit=4");
+        Assert.Equal([20L, 21L, 22L, 23L], exact.Seqs);
+        Assert.False(exact.HasMore);
+    }
+
+    [Theory]
+    [InlineData("beforeSeq=10&afterSeq=0")]
+    [InlineData("afterSeq=0&beforeSeq=10")]
+    [InlineData("beforeSeq=0")]
+    [InlineData("beforeSeq=")]
+    [InlineData("beforeSeq=-1")]
+    [InlineData("beforeSeq=1.5")]
+    [InlineData("beforeSeq=not-a-number")]
+    [InlineData("beforeSeq=42")]
+    public async Task A_beforeSeq_with_afterSeq_or_naming_nothing_is_refused(string query)
+    {
+        var store = new FakeConversationStore();
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var response = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/events?{query}", token));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertFixedBodyAsync(response, ProtocolErrorCode.InvalidCursor);
+    }
+
+    [Fact]
+    public async Task A_backward_read_of_another_principals_conversation_is_not_found()
+    {
+        var store = new FakeConversationStore { OwnerPrincipalId = "p_somebody_else" };
+        store.Events.Add(FakeConversationStore.Stored(20));
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var theirs = await host.Client.SendAsync(
+            Get($"/v1/conversations/{store.ConversationId}/events?beforeSeq={store.NextSeq}", token));
+
+        Assert.Equal(HttpStatusCode.NotFound, theirs.StatusCode);
+        await AssertFixedBodyAsync(theirs, ProtocolErrorCode.ConversationNotFound);
+    }
+
+    private sealed record Page(long[] Seqs, bool HasMore, ulong NextAfterSeq);
+
+    private static async Task<Page> ReadPageAsync(NorthTestHost host, string token, FakeConversationStore store, string query)
+    {
+        var response = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/events?{query}", token));
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
+        return new Page(
+            body["events"]!.AsArray().Select(e => e!["seq"]!.GetValue<long>()).ToArray(),
+            body["hasMore"]!.GetValue<bool>(),
+            body["nextAfterSeq"]!.GetValue<ulong>());
+    }
+
     // ── AC5 and AC6 ──────────────────────────────────────────────────────────
 
     [Fact]

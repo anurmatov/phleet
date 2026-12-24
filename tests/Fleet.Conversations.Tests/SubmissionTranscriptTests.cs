@@ -691,6 +691,57 @@ public sealed class SubmissionTranscriptTests(MySqlFixture fixture)
             Owner = owner,
         });
 
+    // ── reading backwards (#832) ─────────────────────────────────────────────
+
+    /// <summary>
+    /// <c>beforeSeq = nextSeq</c> is the newest page, oldest first; the page above it starts below
+    /// its first event; <c>hasMore</c> turns false at the retained floor, and nothing beneath the
+    /// floor is ever returned even while its rows still exist.
+    /// </summary>
+    [Fact]
+    public async Task BeforeSeq_reads_the_newest_page_oldest_first_and_pages_up_to_the_floor()
+    {
+        var conversation = await OpenAsync();
+        var seqs = new List<ulong>();
+        for (var i = 0; i < 6; i++)
+            seqs.Add((await AcceptAsync(conversation.ConversationId, $"m{i}")).AcceptedSeq!.Value);
+        var nextSeq = (await ReadFromAsync(conversation.ConversationId, 0)).NextSeq;
+
+        var tail = await ReadBeforeAsync(conversation.ConversationId, nextSeq, 4);
+        Assert.Equal(["m2", "m3", "m4", "m5"], tail.Events.Where(IsText).Select(TextOf));
+        Assert.Equal(tail.Events.Select(e => e.Seq).Order(), tail.Events.Select(e => e.Seq));
+        Assert.True(tail.HasMore);
+        Assert.Null(tail.Gap);
+        Assert.Equal(nextSeq - 1, tail.NextAfterSeq);
+
+        var older = await ReadBeforeAsync(conversation.ConversationId, tail.Events[0].Seq, 4);
+        Assert.Equal(["m0", "m1"], older.Events.Where(IsText).Select(TextOf));
+        Assert.False(older.HasMore);
+
+        // The floor moves past m0. Its row is still there until collection; it is never read.
+        await fixture.ExecuteAsync(
+            $"UPDATE conversations SET retained_floor_seq = {seqs[1]} WHERE id = '{conversation.ConversationId}'");
+        var floored = await ReadBeforeAsync(conversation.ConversationId, tail.Events[0].Seq, 4);
+        Assert.Equal(["m1"], floored.Events.Where(IsText).Select(TextOf));
+        Assert.False(floored.HasMore);
+        Assert.Empty((await ReadBeforeAsync(conversation.ConversationId, seqs[1], 4)).Events);
+    }
+
+    [Fact]
+    public async Task A_beforeSeq_outside_the_conversation_is_refused_and_another_principal_finds_nothing()
+    {
+        var conversation = await OpenAsync();
+        await AcceptAsync(conversation.ConversationId, "hello");
+        var nextSeq = (await ReadFromAsync(conversation.ConversationId, 0)).NextSeq;
+
+        await Assert.ThrowsAsync<InvalidCursorException>(() => ReadBeforeAsync(conversation.ConversationId, 0, 10));
+        await Assert.ThrowsAsync<InvalidCursorException>(() => ReadBeforeAsync(conversation.ConversationId, nextSeq + 1, 10));
+        await Assert.ThrowsAsync<ConversationNotFoundException>(
+            () => ReadBeforeAsync(conversation.ConversationId, nextSeq, 10, principal: "p_someone_else"));
+    }
+
+    private static bool IsText(StoredEvent stored) => stored.Kind == ConversationEventKind.SubmissionText;
+
     // ── dictated text (#831) ─────────────────────────────────────────────────
 
     /// <summary>
@@ -785,6 +836,16 @@ public sealed class SubmissionTranscriptTests(MySqlFixture fixture)
         Assert.Equal(reply.AcceptedSeq!.Value, entries[1].Seq);
         Assert.NotNull(first.SubmissionId);
     }
+
+    private Task<ReadConversationResult> ReadBeforeAsync(string conversationId, ulong beforeSeq, int limit, string principal = Owner) =>
+        _store.ReadAsync(new ReadConversationRequest
+        {
+            ConversationId = conversationId,
+            AfterSeq = 0,
+            BeforeSeq = beforeSeq,
+            Limit = limit,
+            PrincipalId = principal,
+        });
 
     private Task<ReadConversationResult> ReadFromAsync(string conversationId, ulong afterSeq) =>
         _store.ReadAsync(new ReadConversationRequest

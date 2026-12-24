@@ -129,6 +129,11 @@ export function eventsUrl(conversationId: string, afterSeq: number, limit: numbe
   return `${conversationPath(conversationId)}/events?afterSeq=${afterSeq}&limit=${limit}`
 }
 
+/** The newest page below `beforeSeq` (#832): the end of a thread, or the page above what is held. */
+export function olderEventsUrl(conversationId: string, beforeSeq: number, limit: number): string {
+  return `${conversationPath(conversationId)}/events?beforeSeq=${beforeSeq}&limit=${limit}`
+}
+
 /** `ws:` or `wss:` on this page's own host, so nginx carries the upgrade to the chat service. */
 export function wsBaseFor(location: { protocol: string; host: string }): string {
   return `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`
@@ -200,6 +205,12 @@ export function readSpeech(body: unknown): ChatSpeech {
   return { stt: speech?.stt === true, tts: speech?.tts === true }
 }
 
+/** The seq the conversation's next event takes, as `POST /v1/conversations` said, or null. */
+export function readNextSeq(body: unknown): number | null {
+  const seq = count(record(body)?.nextSeq)
+  return seq !== null && seq >= 1 ? seq : null
+}
+
 /** The conversation id `POST /v1/conversations` answered with, or null. */
 export function readOpen(body: unknown): string | null {
   const id = record(body)?.conversationId
@@ -226,6 +237,8 @@ export interface CatchUpPage {
   gap: Gap | null
   events: WireEvent[]
   hasMore: boolean
+  /** The cursor after this page, when the answer said. A backward page's is `beforeSeq - 1`. */
+  nextAfterSeq: number | null
 }
 
 /** One event, or null when it is not a sequenced event this page can place. */
@@ -263,6 +276,7 @@ export function readCatchUp(body: unknown): CatchUpPage | null {
     gap: fromSeq !== null && toSeq !== null ? { fromSeq, toSeq } : null,
     events,
     hasMore: fields.hasMore === true,
+    nextAfterSeq: count(fields.nextAfterSeq),
   }
 }
 

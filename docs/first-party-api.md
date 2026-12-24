@@ -339,6 +339,21 @@ Authorization: Bearer <token>
 `conversation.replay_gap` payload, which carries `seq: null` and is never stored (#276 D-16) — so in
 this response it is a field, not an element of `events`.
 
+**Read backwards (#832).** `beforeSeq` instead of `afterSeq` returns the newest `limit` retained
+events **below** `beforeSeq`, still in ascending `seq` order, so a long conversation can be opened at
+its end and paged up into. `beforeSeq = nextSeq` (from the open response) reads the tail; the page
+above it is `beforeSeq = ` the first `seq` returned. `hasMore` is `true` exactly when retained events
+remain below the page's first one, so it turns `false` at the retained floor. A backward page has no
+`gap`, and its `nextAfterSeq` is `beforeSeq - 1`: the cursor to attach the stream and catch up
+forward from, so nothing appended after the read is missed. `afterSeq` and `beforeSeq` together, or
+a `beforeSeq` of `0`, above `nextSeq` or not an unsigned integer, is `400 invalid_cursor`; `limit`
+is bounded exactly as for a forward read. The read is a backward range scan of the primary key
+`(conversation_id, seq)`, so it needs no extra index.
+
+The dashboard opens a thread it holds nothing of with `beforeSeq=<nextSeq>&limit=100`, reads forward
+from there as before, and loads the next page up when the reader scrolls near the top (or presses
+**Load older messages**), keeping the message on screen where it was.
+
 **Submit.**
 
 ```http
@@ -708,7 +723,7 @@ event up to and including this `seq`". It is **not opaque**; `seq` is already pa
 
 | # | Case | Behaviour |
 |---|---|---|
-| 1 | First connect, no cursor | `hello`, then live events. Client fetches history via catch-up if it wants it |
+| 1 | First connect, no cursor | `hello`, then live events. Client fetches history via catch-up if it wants it, or the newest page with `beforeSeq = nextSeq` (#832) |
 | 2 | Clean resume, `afterSeq` within retention | Catch-up returns the suffix; stream resumes after it |
 | 3 | Duplicate resume (same `afterSeq` twice) | Identical response. Catch-up is a pure read and must be safely repeatable |
 | 4 | Expired history, `afterSeq + 1 < retainedFloorSeq` | `gap { fromSeq, toSeq, retainedFloorSeq }` **first**, then the suffix from the floor |

@@ -250,6 +250,7 @@
   box-shadow: none;
   color: var(--text-2);
 }
+.chat-older { display: flex; justify-content: center; padding: 4px 0 12px; font-size: var(--fs-xs); }
 .chat-meta {
   display: flex;
   flex-wrap: wrap;

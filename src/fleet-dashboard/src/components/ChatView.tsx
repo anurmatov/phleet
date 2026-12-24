@@ -374,7 +374,7 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   useEffect(() => {
     if (!autoWelcome || autoWelcomeConsumed.current) return
     if (!state || state.phase !== 'live' || state.conversationId === null) return
-    if (state.transcript.entries.length > 0 || state.pending.length > 0) {
+    if (state.transcript.entries.length > 0 || state.pending.length > 0 || state.transcript.hasOlder) {
       autoWelcomeConsumed.current = true
       onAutoWelcomeSent?.()
       return
@@ -439,13 +439,23 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
 
   // Follow new messages while the reader is at the bottom; leave them alone when they scrolled up,
   // and say that something arrived.
+  //
+  // Older messages put in front (#832) are not news, and must not move what the reader is looking
+  // at: the distance from the bottom is kept, so the same message stays under their eyes.
   const rows = (state?.transcript.entries.length ?? 0) + (state?.pending.length ?? 0)
+  const firstSeq = state?.transcript.firstSeq ?? 0
+  const shownFirst = useRef(firstSeq)
+  const fromBottom = useRef(0)
   useLayoutEffect(() => {
     const el = scroller.current
+    const prepended = firstSeq > 0 && shownFirst.current > 0 && firstSeq < shownFirst.current
+    shownFirst.current = firstSeq
     if (el && pinned.current) el.scrollTop = el.scrollHeight
+    else if (el && prepended) el.scrollTop = el.scrollHeight - fromBottom.current
     else if (rows > shown.current) setFresh(true)
     shown.current = rows
-  }, [state?.transcript, state?.pending, rows])
+    if (el) fromBottom.current = el.scrollHeight - el.scrollTop
+  }, [state?.transcript, state?.pending, rows, firstSeq])
 
   // The same when the window is resized or a phone turned: narrower text is taller.
   const ready = state !== null
@@ -483,7 +493,8 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   const canSend = state.conversationId !== null && state.phase !== 'stopped'
   const note = sizeNote(utf8Bytes(draft), state.limits.inboundTextBytes)
   const tooLong = note?.tooLong === true
-  const empty = state.transcript.entries.length === 0 && state.pending.length === 0
+  // Not empty while older messages are above: the newest page can hold nothing worth a row.
+  const empty = state.transcript.entries.length === 0 && state.pending.length === 0 && !state.transcript.hasOlder
   const standing = agentStanding(fleetAgent)
   const nothingToSend = draft.trim() === '' && files.length === 0
   const canAttach = canSend && !state.filesOff && files.length + preparing < MAX_ATTACHMENTS
@@ -601,9 +612,22 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
             const el = e.currentTarget
             const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40
             pinned.current = atBottom
+            fromBottom.current = el.scrollHeight - el.scrollTop
             setAway(!atBottom)
             if (atBottom) setFresh(false)
+            // Near the top with more above: read the next page up. A failed page waits for the button.
+            if (el.scrollTop < 200 && state.transcript.hasOlder && state.older === 'idle') void chat?.loadOlder()
           }}>
+          {state.transcript.hasOlder && (
+            <div className="chat-older">
+              <button type="button" className="chat-link-btn" disabled={state.older === 'loading'}
+                onClick={() => void chat?.loadOlder()}>
+                {state.older === 'loading' ? 'Loading older messages…'
+                  : state.older === 'failed' ? 'Older messages could not be loaded. Try again'
+                  : 'Load older messages'}
+              </button>
+            </div>
+          )}
           {empty && state.connectedOnce && (
             <div className="chat-empty">
               <Icon name="chat" size={28} />

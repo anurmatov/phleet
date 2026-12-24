@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { LIVENESS_TIMEOUT_MS, PONG_FRAME, PROTOCOL } from './chatProtocol.ts'
 import { ChatConnection, pendingToShow, type ChatState, type OutgoingFile, type PendingSend, type StreamHandlers } from './chatConnection.ts'
 import { sha256Hex } from './sha256.ts'
-import { emptyTranscript as emptyTranscriptForTest } from './chatTranscript.ts'
+import { GAP_TEXT, emptyTranscript as emptyTranscriptForTest } from './chatTranscript.ts'
 
 // ── fakes ───────────────────────────────────────────────────────────────────
 
@@ -94,13 +94,25 @@ function chatService(history: unknown[] = []) {
   return new FakeServer()
     .on('GET', /^\/v1\/session$/, { status: 200, body: { protocol: PROTOCOL, principalId: 'owner', limits: { inboundTextBytes: 64, catchUpLimitDefault: 200, catchUpLimitMax: 1000, identifierMaxLength: 128, outboundBufferEvents: 256 }, speech: { stt: true, tts: false } } })
     .on('POST', /^\/v1\/conversations$/, { status: 200, body: { protocol: PROTOCOL, conversationId: 'C1', agent: 'cto', nextSeq: history.length + 1, retainedFloorSeq: 1 } })
-    .on('GET', /^\/v1\/conversations\/C1\/events/, call => {
-      const after = Number(new URL(call.url, 'http://x').searchParams.get('afterSeq'))
-      return catchUp(history.filter(e => (e as { seq: number }).seq > after))
-    })
+    .on('GET', /^\/v1\/conversations\/C1\/events/, call => eventsAnswer(history, call.url))
 }
 
-function connect(server: FakeServer, options: { ids?: string[] } = {}) {
+/** What the chat service answers a catch-up read of `history` with, forward or backward. */
+function eventsAnswer(history: unknown[], url: string) {
+  const query = new URL(url, 'http://x').searchParams
+  const seqOf = (e: unknown) => (e as { seq: number }).seq
+  // Backwards (#832), as the chat service reads: the newest page below beforeSeq, oldest first.
+  if (query.has('beforeSeq')) {
+    const before = Number(query.get('beforeSeq'))
+    const below = history.filter(e => seqOf(e) < before)
+    const page = below.slice(-Number(query.get('limit')))
+    return { status: 200, body: { protocol: PROTOCOL, events: page, nextAfterSeq: before - 1, hasMore: below.length > page.length } }
+  }
+  const after = Number(query.get('afterSeq'))
+  return catchUp(history.filter(e => seqOf(e) > after))
+}
+
+function connect(server: FakeServer, options: { ids?: string[]; retained?: ChatState } = {}) {
   const clock = new Clock()
   const streams: FakeStream[] = []
   const states: ChatState[] = []
@@ -118,7 +130,7 @@ function connect(server: FakeServer, options: { ids?: string[] } = {}) {
     wsBase: 'wss://fleet.example',
     clientInstanceId: 'browser-1',
     newId: () => ids.shift() ?? 'sub-x',
-  }, state => states.push(state))
+  }, state => states.push(state), options.retained)
   return { chat, clock, streams, states, last: () => chat.current, stream: () => streams[streams.length - 1] }
 }
 
@@ -133,10 +145,12 @@ test('first connection: limits, the "main" thread with this agent, catch-up from
   chat.start()
   await settle()
 
+  // The thread opens at its end (#832), then reads forward from there for anything appended since.
   assert.deepEqual(server.calls.map(c => `${c.method} ${c.url}`), [
     'GET /v1/session',
     'POST /v1/conversations',
-    'GET /v1/conversations/C1/events?afterSeq=0&limit=1000',
+    'GET /v1/conversations/C1/events?beforeSeq=3&limit=100',
+    'GET /v1/conversations/C1/events?afterSeq=2&limit=1000',
   ])
   assert.deepEqual(server.calls[1].body, { protocol: PROTOCOL, externalRef: 'main', agent: 'cto', clientInstanceId: 'browser-1' })
   assert.equal(stream().url, 'wss://fleet.example/v1/conversations/C1/stream?clientInstanceId=browser-1&afterSeq=2')
@@ -385,6 +399,155 @@ test('a conversation that is gone is opened again from nothing', async () => {
 })
 
 // ── sending ─────────────────────────────────────────────────────────────────
+
+// ── opening at the end, and paging up (#832) ────────────────────────────────
+
+/** A long thread: 250 messages, one event each. */
+const longHistory = () => Array.from({ length: 250 }, (_, i) => event(i + 1, 'submission.text', `S${i + 1}`, { text: `m${i + 1}` }))
+
+test('a long thread opens at its last page, attaches the stream at the end, and pages up to its start', async () => {
+  const server = chatService(longHistory())
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+
+  const events = () => server.callsTo('GET', /\/events/).map(c => c.url.split('?')[1])
+  assert.deepEqual(events(), ['beforeSeq=251&limit=100', 'afterSeq=250&limit=1000'])
+  assert.equal(stream().url, 'wss://fleet.example/v1/conversations/C1/stream?clientInstanceId=browser-1&afterSeq=250')
+  assert.equal(last().transcript.entries.length, 100)
+  assert.equal(last().transcript.firstSeq, 151)
+  assert.equal(last().transcript.hasOlder, true)
+  stream().hello()
+
+  await chat.loadOlder()
+  assert.equal(events()[2], 'beforeSeq=151&limit=100')
+  assert.equal(last().transcript.firstSeq, 51)
+  assert.equal(last().transcript.entries.length, 200)
+  assert.equal(last().older, 'idle')
+
+  // A message arriving live while the page above is read lands at the end, once.
+  stream().deliver(event(251, 'submission.text', 'S251', { text: 'm251' }))
+  await chat.loadOlder()
+  const texts = last().transcript.entries.map(e => (e.type === 'you' ? e.text : ''))
+  assert.equal(texts.length, 251)
+  assert.deepEqual([texts[0], texts[249], texts[250]], ['m1', 'm250', 'm251'])
+  assert.equal(new Set(texts).size, 251)
+  assert.equal(last().transcript.hasOlder, false)
+
+  // Nothing further up: no request.
+  await chat.loadOlder()
+  assert.equal(events().length, 4)
+  chat.dispose()
+})
+
+test('a newest page that could not be read is asked for again, not replaced by the whole history', async () => {
+  const history = longHistory()
+  let tries = 0
+  const server = chatService(history).on('GET', /^\/v1\/conversations\/C1\/events/, call =>
+    call.url.includes('beforeSeq') && tries++ === 0 ? { status: 503 } : eventsAnswer(history, call.url))
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  assert.equal(last().phase, 'waiting')
+  assert.equal(last().pendingTail, 251)
+
+  chat.reconnectNow()
+  await settle()
+  const reads = server.callsTo('GET', /\/events/).map(c => c.url.split('?')[1])
+  assert.deepEqual(reads, ['beforeSeq=251&limit=100', 'beforeSeq=251&limit=100', 'afterSeq=250&limit=1000'])
+  assert.equal(last().transcript.entries.length, 100)
+  assert.equal(last().pendingTail, null)
+  assert.equal(stream().url, 'wss://fleet.example/v1/conversations/C1/stream?clientInstanceId=browser-1&afterSeq=250')
+  chat.dispose()
+})
+
+test('a thread left while its newest page was on its way reads that page again when it is opened again', async () => {
+  const history = longHistory()
+  let held = true
+  const server = chatService(history).on('GET', /^\/v1\/conversations\/C1\/events/, call =>
+    held && call.url.includes('beforeSeq') ? new Promise<Reply>(() => {}) : eventsAnswer(history, call.url))
+  const first = connect(server)
+  first.chat.start()
+  await settle()
+  // Another thread was picked: this connection goes, its state is kept for the way back.
+  first.chat.dispose()
+  const retained = first.last()
+  assert.equal(retained.conversationId, 'C1')
+  assert.equal(retained.pendingTail, 251)
+
+  held = false
+  const again = connect(server, { retained })
+  again.chat.start()
+  await settle()
+  const reads = server.callsTo('GET', /\/events/).map(c => c.url.split('?')[1])
+  assert.deepEqual(reads, ['beforeSeq=251&limit=100', 'beforeSeq=251&limit=100', 'afterSeq=250&limit=1000'])
+  assert.equal(server.callsTo('POST', /^\/v1\/conversations$/).length, 1)
+  assert.equal(again.last().transcript.entries.length, 100)
+  assert.equal(again.stream().url, 'wss://fleet.example/v1/conversations/C1/stream?clientInstanceId=browser-1&afterSeq=250')
+  again.chat.dispose()
+})
+
+test('an older chat service\'s first page keeps its expired-history line', async () => {
+  // Retention has moved the floor to 10. A service from before #832 ignores beforeSeq and answers
+  // from the start: the gap first, then its first page — two events, so its cursor is plainly not
+  // beforeSeq - 1.
+  const history = Array.from({ length: 5 }, (_, i) => event(i + 10, 'submission.text', `S${i}`, { text: `m${i}` }))
+  const server = chatService(history)
+    .on('POST', /^\/v1\/conversations$/, { status: 200, body: { protocol: PROTOCOL, conversationId: 'C1', agent: 'cto', nextSeq: 15, retainedFloorSeq: 10 } })
+    .on('GET', /^\/v1\/conversations\/C1\/events/, call => {
+      const query = new URL(call.url, 'http://x').searchParams
+      const after = Number(query.get('afterSeq'))
+      const rest = history.filter(e => e.seq > after)
+      const page = query.has('beforeSeq') ? rest.slice(0, 2) : rest
+      return {
+        status: 200, body: {
+          protocol: PROTOCOL, events: page, nextAfterSeq: page[page.length - 1]?.seq ?? after, hasMore: page.length < rest.length,
+          ...(after < 9 ? { gap: { fromSeq: after + 1, toSeq: 9, retainedFloorSeq: 10 } } : {}),
+        },
+      }
+    })
+  const { chat, last } = connect(server)
+  chat.start()
+  await settle()
+
+  const shown = last().transcript.entries.map(e => e.text)
+  assert.deepEqual(shown, [GAP_TEXT, 'm0', 'm1', 'm2', 'm3', 'm4'])
+  assert.equal(last().transcript.hasOlder, false)
+  chat.dispose()
+})
+
+test('a chat service from before beforeSeq answers the first page; the thread is then read forward from the start', async () => {
+  const history = longHistory()
+  const server = chatService(history).on('GET', /^\/v1\/conversations\/C1\/events/, call => {
+    const after = Number(new URL(call.url, 'http://x').searchParams.get('afterSeq'))
+    const rest = history.filter(e => e.seq > after)
+    const page = rest.slice(0, 100)
+    return { status: 200, body: { protocol: PROTOCOL, events: page, nextAfterSeq: page[page.length - 1]?.seq ?? after, hasMore: rest.length > 100 } }
+  })
+  const { chat, last } = connect(server)
+  chat.start()
+  await settle()
+
+  assert.equal(last().transcript.entries.length, 250)
+  assert.equal(last().transcript.firstSeq, 1)
+  assert.equal(last().transcript.hasOlder, false)
+  chat.dispose()
+})
+
+test('a page above that cannot be read says so and changes nothing', async () => {
+  const server = chatService(longHistory())
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  const before = last().transcript
+
+  server.on('GET', /beforeSeq=151/, { status: 503 })
+  await chat.loadOlder()
+  assert.equal(last().older, 'failed')
+  assert.equal(last().transcript, before)
+  chat.dispose()
+})
 
 async function live(server = chatService()) {
   const harness = connect(server)

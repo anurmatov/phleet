@@ -108,7 +108,7 @@ public class BuildPropsDependencyTests
     [InlineData("Dockerfile", "Fleet.Agent")]
     [InlineData("Dockerfile.temporal", "Fleet.Temporal")]
     [InlineData("src/Fleet.Orchestrator/Dockerfile", "Fleet.Orchestrator")]
-    [InlineData("src/Fleet.Bridge/Dockerfile", "Fleet.Bridge")]
+    [InlineData("src/Fleet.Consultation/Dockerfile", "Fleet.Consultation")]
     [InlineData("src/Fleet.Telegram/Dockerfile", "Fleet.Telegram")]
     [InlineData("src/Fleet.Memory/Dockerfile", "Fleet.Memory")]
     [InlineData("src/Fleet.Comms/Dockerfile", "Fleet.Comms")]

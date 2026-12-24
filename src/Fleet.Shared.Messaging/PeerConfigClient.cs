@@ -9,7 +9,7 @@ using RabbitMQ.Client.Events;
 namespace Fleet.Shared;
 
 /// <summary>
-/// Shared peer-config client used by fleet-bridge, fleet-telegram, and fleet-temporal-bridge.
+/// Shared peer-config client used by fleet-consultation, fleet-telegram, and fleet-temporal-bridge.
 ///
 /// On startup each peer reads its <c>PEER_CONFIG_KEYS</c> (comma-separated raw .env key names)
 /// and optional <c>PEER_AGENT_DERIVED_KEYS</c> (comma-separated templates containing {SHORTNAME})
@@ -48,6 +48,8 @@ public sealed class PeerConfigClient : IAsyncDisposable
     /// Also invoked once after the initial bootstrap fetch succeeds.
     /// </summary>
     public Func<ConfigSnapshot, Task>? OnChanged { get; set; }
+    /// <summary>Observe change keys before fetching this peer's own literal config slice.</summary>
+    public Func<IReadOnlyList<string>, Task>? OnKeysChanged { get; set; }
 
     // ── State ─────────────────────────────────────────────────────────────────
 
@@ -250,6 +252,8 @@ public sealed class PeerConfigClient : IAsyncDisposable
             var changed = JsonSerializer.Deserialize<ConfigChangedEvent>(ea.Body.Span)
                 ?? throw new JsonException("config.changed carried no document");
             var changedKeys = changed.ChangedKeys.Select(key => key ?? "").ToList();
+            if (OnKeysChanged is not null)
+                await OnKeysChanged(changedKeys);
 
             if (!Matches(changedKeys))
             {

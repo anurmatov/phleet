@@ -25,7 +25,7 @@ You can talk to a single agent directly. When a task needs more than one agent, 
 - `fleet-secrets` — checks project access for GitHub, forwards HTTPS requests with [bound secrets](secret-placeholders.md) and signs SSH requests
 - `fleet-orchestrator` — agent registry, config generation, auth, and container lifecycle manager
 - `fleet-temporal-bridge` — Temporal workflow worker and MCP bridge
-- `fleet-bridge` — RabbitMQ relay
+- `fleet-consultation` — token-scoped MCP consultation over RabbitMQ
 - `fleet-dashboard` — web UI and reverse proxy at http://localhost:3700
 
 **Default-on and optional Compose profiles (`phleet enable <profile>`):**
@@ -51,7 +51,7 @@ You can talk to a single agent directly. When a task needs more than one agent, 
 
 The owner can use [Fleet → Containers](containers.md) to inspect this installation and manage individual services. The orchestrator verifies ownership and uses the inspected container ID for each operation.
 
-`fleet-orchestrator` mounts `/var/run/docker.sock` to provision and manage `fleet-*` containers. The credential-reload route can restart only `fleet-telegram`, `fleet-bridge`, and `fleet-temporal-bridge`. That route limit is not a Docker permission boundary: the orchestrator's socket grants control of the host Docker daemon.
+`fleet-orchestrator` mounts `/var/run/docker.sock` to provision and manage `fleet-*` containers. The credential-reload route can restart only `fleet-telegram`, `fleet-consultation`, and `fleet-temporal-bridge`. That route limit is not a Docker permission boundary: the orchestrator's socket grants control of the host Docker daemon.
 
 Agent containers do not mount the socket by default. **Mount Docker socket** is a per-agent opt-in that grants the agent the same host Docker access. Leave it off unless the agent must manage containers. By default, agents join `fleet-net`, not the separate Qdrant and Temporal networks. Secret-bound agents also join the internal secret proxy network; tool access is controlled by signed agent identity and grants. These controls do not sandbox a container with Docker socket access.
 

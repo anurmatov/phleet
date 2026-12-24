@@ -242,19 +242,31 @@ public sealed class GroupBehavior
 
         if (type == RelayMessageType.BridgeRequest)
         {
-            _logger.LogInformation("Bridge request from {Sender}, correlationId={CorrelationId}", sender, correlationId);
+            _logger.LogInformation("Bridge request received, correlationId={CorrelationId}", correlationId);
             CancelDebounce(chatId);
 
             _ = Task.Run(() =>
             {
                 try
                 {
-                    var buffer = GetGroupBuffer(chatId);
-                    var prompt = _prompts.ForRelayDirective(buffer, sender, text);
-                    buffer.MarkChecked();
-                    var displayText = $"[Bridge: {sender}] {TaskManager.TruncateText(text, 500)}";
-                    _taskManager.StartTaskDetached(chatId, prompt, displayText, isSessionTask: true,
-                        source: TaskSource.Bridge, relaySender: "bridge", correlationId: correlationId, taskId: taskId);
+                    if (chatId == 0)
+                    {
+                        // Consultations are one-shot and must not inherit chat context.
+                        // Reports have no correlation ID and must not send a relay completion.
+                        _taskManager.StartTaskDetached(0, $"[Consultation from {sender}]\n{text}", "[Consultation]", isSessionTask: false,
+                            source: TaskSource.Bridge, relaySender: correlationId is null ? null : "bridge",
+                            correlationId: correlationId, taskId: taskId);
+                    }
+                    else
+                    {
+                        // Preserve older bridge senders during a rolling upgrade.
+                        var buffer = GetGroupBuffer(chatId);
+                        var prompt = _prompts.ForRelayDirective(buffer, sender, text);
+                        buffer.MarkChecked();
+                        var displayText = $"[Bridge: {sender}] {TaskManager.TruncateText(text, 500)}";
+                        _taskManager.StartTaskDetached(chatId, prompt, displayText, isSessionTask: true,
+                            source: TaskSource.Bridge, relaySender: "bridge", correlationId: correlationId, taskId: taskId);
+                    }
                 }
                 catch (Exception ex)
                 {

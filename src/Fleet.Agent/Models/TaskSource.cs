@@ -18,7 +18,7 @@ public enum TaskSource
     /// <summary>Periodic check-in (debounce, proactive, supervision).</summary>
     CheckIn,
 
-    /// <summary>Request from external agent via Fleet.Bridge.</summary>
+    /// <summary>Request from external agent via Fleet.Consultation.</summary>
     Bridge,
 
     /// <summary>

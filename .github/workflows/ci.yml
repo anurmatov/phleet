@@ -1056,7 +1056,7 @@ jobs:
           - image: telegram
             dockerfile: src/Fleet.Telegram/Dockerfile
           - image: bridge
-            dockerfile: src/Fleet.Bridge/Dockerfile
+            dockerfile: src/Fleet.Consultation/Dockerfile
 
     steps:
       - name: Checkout

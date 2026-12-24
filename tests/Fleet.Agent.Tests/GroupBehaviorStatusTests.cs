@@ -142,6 +142,29 @@ public class GroupBehaviorStatusTests
         Assert.Equal("bridge-task", published.Payload.GetProperty("TaskId").GetString());
     }
 
+    [Theory]
+    [InlineData("consult-correlation")]
+    [InlineData(null)]
+    public async Task Consultation_is_relay_only_and_reports_have_no_response(string? correlation)
+    {
+        await using var harness = new Harness(finalResult: "private response");
+        harness.AttachRelayCompletionPublisher();
+        var finished = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.TaskManager.OnTaskCompleted += (_, _, sender, _, _, _, _, _) => finished.TrySetResult(sender);
+
+        harness.Behavior.OnRelayMessage(0, "bridge:sample", "private request",
+            RelayMessageType.BridgeRequest, correlationId: correlation, taskId: "consultation");
+
+        Assert.Equal(correlation is null ? null : "bridge", await finished.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Empty(harness.Sink.ReceivedCalls());
+        if (correlation is not null)
+        {
+            var completed = await harness.Published.DequeueAsync();
+            Assert.Equal("private response", completed.Payload.GetProperty("Text").GetString());
+            Assert.Equal(correlation, completed.Payload.GetProperty("CorrelationId").GetString());
+        }
+    }
+
     private static async IAsyncEnumerable<AgentProgress> BlockUntilReleased(
         TaskCompletionSource started,
         TaskCompletionSource release,

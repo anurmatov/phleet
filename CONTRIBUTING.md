@@ -43,7 +43,7 @@ Thank you for your interest in contributing to Phleet!
 | `src/Fleet.Agent/` | Core agent process |
 | `src/Fleet.Orchestrator/` | Agent registry + lifecycle manager |
 | `src/Fleet.Temporal/` | Temporal workflow engine bridge |
-| `src/Fleet.Bridge/` | RabbitMQ inter-agent relay |
+| `src/Fleet.Consultation/` | RabbitMQ inter-agent relay |
 | `src/Fleet.Memory/` | Semantic memory MCP server |
 | `src/Fleet.Contracts/` | What services send each other: message records, broker names, token format. No dependencies |
 | `src/Fleet.Shared/` | Rules several services apply the same way (models, harness, sign-in names). No dependencies |

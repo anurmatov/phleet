@@ -350,6 +350,7 @@ app.MapSetupEndpoints();
 
 // REST: connection status, service restarts and credential files with their mounts.
 app.MapCredentialEndpoints();
+app.MapConsultationTokenEndpoints();
 
 // REST: agent templates.
 app.MapAgentTemplateEndpoints();

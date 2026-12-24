@@ -363,6 +363,8 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
     /// peer filters on its own declared keys and ignores this one.
     /// </summary>
     public const string AclChangedKey = "AGENT_PROJECT_ACCESS";
+    internal Task NotifyConsultationTokensAsync(CancellationToken ct) =>
+        PublishConfigChangedAsync([ConsultationToken.ChangeKey], ct);
 
     /// <summary>
     /// Broadcasts <c>config.changed</c> unconditionally so fleet-memory invalidates its ACL cache

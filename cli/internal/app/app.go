@@ -914,7 +914,7 @@ type localBuildTarget struct {
 var localBuildTargets = []localBuildTarget{
 	{"agent", "Dockerfile", ".", ""},
 	{"orchestrator", "src/Fleet.Orchestrator/Dockerfile", ".", ""},
-	{"bridge", "src/Fleet.Bridge/Dockerfile", ".", ""},
+	{"bridge", "src/Fleet.Consultation/Dockerfile", ".", ""},
 	{"memory", "src/Fleet.Memory/Dockerfile", ".", ""},
 	{"temporal-bridge", "Dockerfile.temporal", ".", ""},
 	{"dashboard", "src/fleet-dashboard/Dockerfile", ".", ""},

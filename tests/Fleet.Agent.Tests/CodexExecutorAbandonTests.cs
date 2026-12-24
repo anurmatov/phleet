@@ -38,6 +38,20 @@ public class CodexExecutorAbandonTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_DoesNotLogConsultationBodyAtDebug()
+    {
+        const string body = "private-consultation-sentinel";
+        await using var server = new AbandonAppServer();
+        server.OnTurn = turn => server.NotifyAsync(AbandonAppServer.Completed(turn, "answer"));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await CollectAsync(server.Executor.ExecuteAsync(body, ct: deadline.Token));
+
+        Assert.Contains(server.Requests, request => request.ToJsonString().Contains(body));
+        Assert.Contains(server.Logs, line => line.Contains("codex turn/start"));
+        Assert.DoesNotContain(server.Logs, line => line.Contains(body));
+    }
+
+    [Fact]
     public async Task ExecuteAsync_CleanupInFlight_HoldsLockAndRefusesSteering()
     {
         await using var server = new AbandonAppServer();

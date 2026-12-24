@@ -291,8 +291,8 @@ public sealed class AgentCreator(
         // Visible in GET /api/agents and list_agents before provisioning or a first heartbeat.
         registry.PreloadFromDbConfig(agent);
 
-        // FLEET_CTO_AGENT goes to .env and config.changed is broadcast, so peers (fleet-bridge,
-        // fleet-temporal-bridge) route to the new CTO without a restart.
+        // FLEET_CTO_AGENT goes to .env and config.changed is broadcast, so peers
+        // such as fleet-temporal-bridge route to the new CTO without a restart.
         if (isFirstCoCto)
         {
             try

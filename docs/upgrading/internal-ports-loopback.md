@@ -10,17 +10,17 @@ Two changes in `docker-compose.example.yml` take effect the next time the stack 
 | 7233 | Temporal frontend | Start, signal and terminate workflows, including the approval gates |
 | 8080 | Temporal UI | The same, in a browser |
 | 3100 | fleet-memory | List, read, change and delete memories over its REST API |
-| 3300 | fleet-bridge | Send a prompt to the CTO agent |
+| 3300 | fleet-consultation | Consult an authorized agent (bearer required) |
 
-None of these services checks who is calling. They used to be published on every interface of the
-host; they are now published on `127.0.0.1` only, like RabbitMQ, MySQL and MinIO already were.
+Only consultation authenticates its callers. These ports bind to `127.0.0.1` by default,
+like RabbitMQ, MySQL and MinIO.
 
 Nothing inside Fleet changes. Agents, the orchestrator, the Temporal bridge and the dashboard reach
 these services over the Docker network (`temporal-server:7233`, `fleet-memory:3100` and so on) and
 never used the host ports.
 
 What does change: a browser or tool on **another machine** can no longer open
-`http://<host>:8080`, connect a Temporal client to `<host>:7233`, or call fleet-bridge's MCP endpoint
+`http://<host>:8080`, connect a Temporal client to `<host>:7233`, or call fleet-consultation's MCP endpoint
 at `<host>:3300`. On the host itself, `http://localhost:8080` works as before.
 
 Not changed: the dashboard (3700), the orchestrator (3600) and fleet-playwright (3200) stay
@@ -32,7 +32,7 @@ Prefer a tunnel, which leaves the port closed to the network and opens only the 
 
 ```bash
 ssh -L 8080:127.0.0.1:8080 <user>@<host>   # Temporal UI: then open http://localhost:8080
-ssh -L 3300:127.0.0.1:3300 <user>@<host>   # fleet-bridge: point the MCP client at localhost:3300
+ssh -L 3300:127.0.0.1:3300 <user>@<host>   # fleet-consultation: point the MCP client at localhost:3300
 ```
 
 A dashboard built with `VITE_TEMPORAL_UI_URL` links to that address from the browser, so the link
@@ -46,15 +46,15 @@ Add this to `fleet/.env` and recreate the stack:
 FLEET_INTERNAL_BIND_ADDRESS=0.0.0.0   # or the address of one interface
 ```
 
-One value moves all four ports: there is no per-service setting, so opening fleet-bridge this way
+One value moves all four ports: there is no per-service setting, so opening fleet-consultation this way
 opens Temporal and fleet-memory too. Do this only on a network where every machine is trusted: the
-services still take no credential. `phleet` ignores a value exported in the
+other services still take no credential. `phleet` ignores a value exported in the
 shell, so `.env` is the only place that decides it.
 
 To confirm what the running stack publishes:
 
 ```bash
-docker ps --format '{{.Names}}\t{{.Ports}}' | grep -E 'temporal|fleet-memory|fleet-bridge'
+docker ps --format '{{.Names}}\t{{.Ports}}' | grep -E 'temporal|fleet-memory|fleet-consultation'
 ```
 
 ## Pinned images

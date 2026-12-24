@@ -13,7 +13,7 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
 {
     private static readonly Dictionary<string, string> Groups = new(StringComparer.Ordinal)
     {
-        ["fleet-dashboard"] = "Core", ["fleet-orchestrator"] = "Core", ["fleet-bridge"] = "Core",
+        ["fleet-dashboard"] = "Core", ["fleet-orchestrator"] = "Core", ["fleet-consultation"] = "Core",
         ["fleet-memory"] = "Core", ["fleet-comms"] = "Core", ["fleet-temporal-bridge"] = "Core",
         ["rabbitmq"] = "Infrastructure", ["fleet-mysql"] = "Infrastructure", ["qdrant"] = "Infrastructure",
         ["temporal-postgresql"] = "Infrastructure", ["temporal-server"] = "Infrastructure",

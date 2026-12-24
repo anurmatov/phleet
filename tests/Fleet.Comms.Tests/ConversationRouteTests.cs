@@ -353,6 +353,42 @@ public class ConversationRouteTests
         Assert.DoesNotContain("replyTo", accepted.CommandPayloadJson, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// #831. Dictated text is carried as <c>transcribed: true</c> on the transcript entry and on the
+    /// agent's command; <c>false</c> and absent leave both exactly as a typed message's.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(null)]
+    public async Task Only_dictated_text_is_marked_transcribed_on_the_entry_and_the_command(bool? transcribed)
+    {
+        var store = new FakeConversationStore();
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var body = new JsonObject
+        {
+            ["protocol"] = ProtocolVersion.Current, ["type"] = "create", ["submissionId"] = "s_1", ["text"] = "open the logs",
+        };
+        if (transcribed is not null) body["transcribed"] = transcribed;
+        var response = await host.Client.SendAsync(Post($"/v1/conversations/{store.ConversationId}/submissions", token, body));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var accepted = Assert.Single(store.Accepted);
+        var payload = JsonNode.Parse(accepted.CommandPayloadJson)!["payload"]!;
+        if (transcribed == true)
+        {
+            Assert.True(accepted.Transcribed);
+            Assert.True(payload["transcribed"]!.GetValue<bool>());
+        }
+        else
+        {
+            Assert.Null(accepted.Transcribed);
+            Assert.DoesNotContain("transcribed", accepted.CommandPayloadJson, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task Text_above_the_inbound_bound_is_refused_and_creates_nothing()
     {

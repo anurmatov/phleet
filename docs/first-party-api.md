@@ -370,6 +370,13 @@ characters), ahead of the person's words; it holds no map from event ids to text
 cannot find the target among the events it holds (retention moved past it) shows the reply without
 the quotation.
 
+**Dictated text.** `transcribed: true` on a `create` or `steer` says the words came from
+`POST /v1/speech/transcribe` (#831), so a name, a path, a number or a command may be mis-heard. The
+transcript entry (`submission.text`) carries `transcribed: true`, and the agent's prompt gets the
+voice transcription marker Telegram voice messages get. `false` or absent changes nothing: the
+entry and the agent's command are a typed message's, with no `transcribed` key. The dashboard sends
+it when the draft holds dictated words, and stops when the draft is sent or emptied.
+
 Reply is offered only for a live runtime advertising `chat.reply-quote.v1` in its existing
 heartbeat capabilities: `/api/chat/agents` reports `replySupported` for each agent.
 The issuer inspects the configured container and requires a running instance whose ID matches

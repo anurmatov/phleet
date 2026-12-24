@@ -204,6 +204,21 @@ public class ProtocolContractTests
         Assert.Equal("what is open?", back.PayloadAs<SubmissionTextPayload>()!.Text);
     }
 
+    /// <summary>
+    /// #831. A dictated message's entry says so; a typed one keeps the payload it always had, with no
+    /// <c>transcribed</c> key at all.
+    /// </summary>
+    [Fact]
+    public void SubmissionText_CarriesTranscribedOnlyWhenTrue()
+    {
+        var dictated = FleetProtocolJson.Serialize(new SubmissionTextPayload { Text = "hi", Transcribed = true });
+        Assert.Equal("""{"text":"hi","transcribed":true}""", dictated);
+        Assert.True(FleetProtocolJson.Deserialize<SubmissionTextPayload>(dictated)!.Transcribed);
+
+        Assert.Equal("""{"text":"hi"}""", FleetProtocolJson.Serialize(new SubmissionTextPayload { Text = "hi" }));
+        Assert.Null(FleetProtocolJson.Deserialize<SubmissionTextPayload>("""{"text":"hi"}""")!.Transcribed);
+    }
+
     /// <summary>The four terminal kinds are exactly the ones that route through the outbox.</summary>
     [Fact]
     public void TerminalKinds_AreExactlyTheFour()

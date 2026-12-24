@@ -99,17 +99,20 @@ export function openBody(agent: string, clientInstanceId: string) {
  */
 export function submitBody(
   submissionId: string, text: string, attachments: readonly AttachmentRef[] = [], replyToEventId: string | null = null,
+  transcribed = false,
 ): {
   protocol: string; type: string; submissionId: string; idempotencyKey: string; text: string
   attachments?: { attachmentId: string; kind: string }[]
   replyToEventId?: string
+  transcribed?: true
 } {
-  // A message without files, answering nothing, keeps the body it always had: each key is left
-  // out, not sent empty.
+  // A message without files, answering nothing, typed rather than dictated, keeps the body it
+  // always had: each key is left out, not sent empty or false.
   return {
     protocol: PROTOCOL, type: 'create', submissionId, idempotencyKey: submissionId, text,
     ...(attachments.length === 0 ? {} : { attachments: attachments.map(a => ({ attachmentId: a.attachmentId, kind: a.kind })) }),
     ...(replyToEventId ? { replyToEventId } : {}),
+    ...(transcribed ? { transcribed: true as const } : {}),
   }
 }
 

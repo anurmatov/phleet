@@ -137,8 +137,8 @@ marker and never appears in `text`.
 | `kind` | Payload |
 |---|---|
 | `conversation.open` | `channelId`, `principalBinding`, `role?`, `externalConversationRef?` |
-| `submission.create` | `text`, `replyToEventId?`, `attachments?` |
-| `submission.steer` | `text`, `attachments?` |
+| `submission.create` | `text`, `replyToEventId?`, `attachments?`, `transcribed?` |
+| `submission.steer` | `text`, `attachments?`, `transcribed?` |
 
 `attachments` is an array of `AttachmentDescriptor`, each naming a `sealed`, still-unbound
 attachment of the caller's own conversation (#308). Bytes never travel on this path — they are moved
@@ -150,6 +150,10 @@ means the same thing omitting the key means.
 transcript entry, and reaches the agent as a short quotation of the message it names (who wrote
 it, and its first 600 characters) rendered ahead of the person's words. See
 `docs/first-party-api.md` §5.1.
+
+`transcribed: true` says the words were dictated (#831). It is echoed on the transcript entry and
+reaches the agent as the same `[voice_transcription: whisper; may_contain_errors=true]` marker a
+Telegram voice message gets. Only `true` is carried; absent and `false` are one answer and omitted.
 
 That is the complete Phase-0 client command set. There is **no** client equivalent of `/new`,
 `/reset`, `/stop`, `/run`, `/status`, `/tts` or `/cancel_bg` — see *Constraints* below.

@@ -186,7 +186,8 @@ public sealed class ConversationIntake
         string? replyToEventId = null, string? submissionId = null,
         IReadOnlyList<MessageImage>? images = null,
         ReplyQuote? replyQuote = null,
-        IReadOnlyList<MessageDocument>? documents = null)
+        IReadOnlyList<MessageDocument>? documents = null,
+        bool transcribed = false)
     {
         var reference = _registry.Lookup(runtimeKey);
         if (reference is null)
@@ -225,7 +226,9 @@ public sealed class ConversationIntake
         //                                  ChannelAnchorOverride, never a Telegram DM anchor
         //   replyToTelegramMessageId: null -> replyToEventId belongs to the client channel,
         //                                      never to the Telegram message-id namespace
-        //   isVoiceTranscription  -> there is no client voice path in Phase 0
+        //   isVoiceTranscription  -> the client dictated the text (#831): the same marker a
+        //                            Telegram voice message gets, so a mis-heard name or command
+        //                            is treated as one
         var prompt = _groupBehavior.BuildDmTask(
             chatId: runtimeKey,
             taskText: text,
@@ -233,7 +236,7 @@ public sealed class ConversationIntake
             telegramMessageId: 0,
             chatUsername: null,
             chatFirstName: null,
-            isVoiceTranscription: false);
+            isVoiceTranscription: transcribed);
         // The same prompt for a provider process restarted while this message waits its turn
         // (the same text, for a provider that keeps the conversation).
         var coldStartPrompt = _groupBehavior.BuildDmColdStartTask(
@@ -243,7 +246,7 @@ public sealed class ConversationIntake
             telegramMessageId: 0,
             chatUsername: null,
             chatFirstName: null,
-            isVoiceTranscription: false);
+            isVoiceTranscription: transcribed);
 
         // userId: 0 is a SAFETY BOUNDARY, not a default. StartTaskCore indexes a task into the
         // cross-chat user index only when userId != 0, so a client turn never enters that index

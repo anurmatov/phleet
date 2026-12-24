@@ -452,6 +452,28 @@ test('a send whose answer was lost can be retried, with the same ids, so it cann
   chat.dispose()
 })
 
+test('a dictated message is sent as transcribed, and a retry sends exactly the same body', async () => {
+  const server = chatService().on('POST', /\/submissions$/, 'network-error')
+  const { chat, last } = await live(server)
+  assert.equal(chat.send('open the logs', [], null, true), null)
+  await settle()
+  assert.equal(last().pending[0].transcribed, true)
+
+  server.on('POST', /\/submissions$/, { status: 201, body: { submissionId: 'sub-1', acceptedSeq: 4 } })
+  chat.retry('sub-1')
+  await settle()
+  const posts = server.callsTo('POST', /\/submissions$/)
+  assert.equal(posts.length, 2)
+  assert.equal((posts[0].body as { transcribed?: boolean }).transcribed, true)
+  assert.deepEqual(posts[1].body, posts[0].body)
+
+  // The next, typed message carries no such field.
+  chat.send('thanks')
+  await settle()
+  assert.equal('transcribed' in (server.callsTo('POST', /\/submissions$/)[2].body as object), false)
+  chat.dispose()
+})
+
 test('a retry of a message that was already durable (202) leaves it to the transcript', async () => {
   const server = chatService().on('POST', /\/submissions$/, 'network-error')
   const { chat, last } = await live(server)

@@ -2004,6 +2004,42 @@ test('chat: with dictation on, Mic records until Stop and adds the words to the 
   await expect(page.getByRole('button', { name: 'Listen to reply' })).toHaveCount(0)
 })
 
+test('chat: a dictated message is sent as transcribed; typed or re-typed words are not', async ({ page }) => {
+  await fakeSpeechBrowser(page)
+  const { chat } = await openChat(page, 'chat/alpha', c => { c.speech = { stt: true, tts: false } })
+  const input = page.getByLabel('Message Alpha')
+  const sent = () => chat.writes('POST', /\/submissions$/).map(c => c.body as { text: string; transcribed?: boolean })
+  const dictate = async () => {
+    // Exact: once sent, the agent list's caption reads "dictated words" too.
+    await page.getByRole('button', { name: 'Dictate', exact: true }).click()
+    await page.getByRole('button', { name: 'Stop', exact: true }).click()
+    await expect(input).toHaveValue(/dictated words$/)
+  }
+
+  // Dictated, kept across a reload with its words, then sent.
+  await dictate()
+  await page.reload()
+  await expect(input).toHaveValue('dictated words')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect.poll(() => sent().length).toBe(1)
+  expect(sent()[0]).toMatchObject({ text: 'dictated words', transcribed: true })
+
+  // Sending cleared it: the next, typed message is plain.
+  await input.fill('typed')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect.poll(() => sent().length).toBe(2)
+  expect('transcribed' in sent()[1]).toBe(false)
+
+  // Emptying a dictated draft clears it too.
+  await dictate()
+  await input.fill('')
+  await input.fill('retyped')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect.poll(() => sent().length).toBe(3)
+  expect(sent()[2]).toEqual(expect.not.objectContaining({ transcribed: true }))
+  expect(sent()[2].text).toBe('retyped')
+})
+
 test('chat: a refused microphone or a failed dictation says so and keeps the draft; leaving mid-recording lets the microphone go', async ({ page }) => {
   await fakeSpeechBrowser(page)
   const { chat } = await openChat(page, 'chat/alpha', c => { c.speech = { stt: true, tts: false } })

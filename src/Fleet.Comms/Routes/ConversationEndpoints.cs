@@ -399,6 +399,10 @@ public static class ConversationEndpoints
                     return Error(ProtocolErrorCode.ReplyTargetNotFound, StatusCodes.Status400BadRequest);
             }
 
+            // Dictated text (#831). Only true travels: false and absent are one answer, so a typed
+            // message's transcript entry and command are the ones they always were.
+            bool? transcribed = body.Transcribed == true ? true : null;
+
             var result = await store.AcceptSubmissionAsync(new AcceptSubmissionRequest
             {
                 ConversationId = id,
@@ -412,7 +416,7 @@ public static class ConversationEndpoints
                 CommandKind = kind,
                 CommandPayloadJson = CommandPayload(
                     kind, caller, id, body.SubmissionId!, body.IdempotencyKey, body.Text,
-                    body.ReplyToEventId, attachmentIds, replyTarget),
+                    body.ReplyToEventId, attachmentIds, replyTarget, transcribed),
                 AttachmentIds = attachmentIds.Count > 0 ? attachmentIds : null,
 
                 // #305. Every refusal above returns before this point, so a submission that is not
@@ -420,6 +424,7 @@ public static class ConversationEndpoints
                 // malformed 400 all leave the conversation exactly as they found it.
                 TranscriptText = body.Text,
                 ReplyToEventId = body.ReplyToEventId,
+                Transcribed = transcribed,
             }, ct);
 
             return result.Outcome switch
@@ -726,7 +731,7 @@ public static class ConversationEndpoints
     private static string CommandPayload(
         string kind, AuthenticatedPrincipal caller, string conversationId, string submissionId,
         string? idempotencyKey, string text, string? replyToEventId,
-        IReadOnlyList<string> attachmentIds, ReplyTarget? replyTarget = null) =>
+        IReadOnlyList<string> attachmentIds, ReplyTarget? replyTarget = null, bool? transcribed = null) =>
         JsonSerializer.Serialize(new
         {
             kind,
@@ -752,6 +757,10 @@ public static class ConversationEndpoints
                 // no map from event ids to text and no route to read one. Null when the message
                 // answers nothing, so that command is the envelope it always was.
                 replyTo = ReplyQuote(replyTarget),
+
+                // The words were dictated (#831): the agent marks them as speech-to-text. Null for
+                // typed text, so that command is the envelope it always was.
+                transcribed,
             },
         }, FleetProtocolJson.Options);
 

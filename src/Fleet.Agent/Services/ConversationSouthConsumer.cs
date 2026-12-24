@@ -467,7 +467,8 @@ public sealed class ConversationSouthConsumer : BackgroundService
                             FromUser: string.Equals(quoted.From, "user", StringComparison.Ordinal),
                             Text: quoted.Text ?? string.Empty,
                             Truncated: quoted.Truncated == true)
-                        : null);
+                        : null,
+                    transcribed: envelope.Payload?.Transcribed == true);
 
                 // A notice, not a failure, and emitted through the intake — which already owns the
                 // event publisher and the identity plumbing. A second publish path here would be a
@@ -1050,6 +1051,9 @@ public sealed class ConversationSouthConsumer : BackgroundService
     {
         [JsonPropertyName("text")] public string? Text { get; init; }
         [JsonPropertyName("replyToEventId")] public string? ReplyToEventId { get; init; }
+
+        /// <summary>The text was dictated (#831). Absent on a typed message and on any older envelope.</summary>
+        [JsonPropertyName("transcribed")] public bool? Transcribed { get; init; }
 
         /// <summary>
         /// Attachment ids this submission bound (#308 D7). <b>Descriptors only, never bytes and

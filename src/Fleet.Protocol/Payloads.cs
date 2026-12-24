@@ -75,6 +75,16 @@ public sealed record SubmissionTextPayload
     /// may later age out of retention; a client that cannot find it says so and shows the message.
     /// </remarks>
     public string? ReplyToEventId { get; init; }
+
+    /// <summary>
+    /// True when the words came from speech-to-text (#831): the client dictated them, so a name, a
+    /// path, a number or a command may be mis-heard.
+    /// </summary>
+    /// <remarks>
+    /// Only <c>true</c> is ever written; anything else is null and omitted, so a typed message keeps
+    /// the payload it always had and a client that never sends the field sees no change.
+    /// </remarks>
+    public bool? Transcribed { get; init; }
 }
 
 /// <summary>What dispatch did with the submission (D5).</summary>

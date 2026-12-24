@@ -21,6 +21,7 @@ import Icon from './Icon'
 
 const LAST_AGENT_KEY = 'fleet.chat.lastAgent'
 const DRAFT_KEY = 'fleet.chat.draft.'
+const DICTATED_KEY = 'fleet.chat.dictated.'
 
 /** Files picked and not sent yet, per agent, kept while the page is open. */
 const draftFiles = new Map<string, OutgoingFile[]>()
@@ -42,6 +43,18 @@ function writeDraft(agentName: string, text: string): void {
   try {
     if (text === '') storage()?.removeItem(DRAFT_KEY + agentName)
     else storage()?.setItem(DRAFT_KEY + agentName, text)
+  } catch { /* kept for this page only */ }
+}
+
+/** Whether the unsent words were dictated (#831), kept beside them so a reload keeps both. */
+function readDictated(agentName: string): boolean {
+  try { return storage()?.getItem(DICTATED_KEY + agentName) === '1' } catch { return false }
+}
+
+function writeDictated(agentName: string, dictated: boolean): void {
+  try {
+    if (dictated) storage()?.setItem(DICTATED_KEY + agentName, '1')
+    else storage()?.removeItem(DICTATED_KEY + agentName)
   } catch { /* kept for this page only */ }
 }
 
@@ -319,6 +332,13 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   const picker = useRef<HTMLInputElement>(null)
   const previews = useRef(new Set<string>())
   const autoWelcomeConsumed = useRef(false)
+  // The draft holds dictated words (#831): set when a transcript goes in, cleared when the draft
+  // is sent or emptied. Sent as `transcribed` so the agent knows the words may be mis-heard.
+  const [draftDictated, setDraftDictatedState] = useState(() => readDraft(agent.agentName).trim() !== '' && readDictated(agent.agentName))
+  const setDraftDictated = useCallback((value: boolean) => {
+    setDraftDictatedState(value)
+    writeDictated(agent.agentName, value)
+  }, [agent.agentName])
   const latestDraft = useRef(draft)
   useEffect(() => { latestDraft.current = draft }, [draft])
   const dictated = useCallback((text: string) => {
@@ -326,9 +346,10 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
     latestDraft.current = next
     setDraftState(next)
     writeDraft(agent.agentName, next)
+    setDraftDictated(true)
     setComposerError('')
     input.current?.focus()
-  }, [agent.agentName])
+  }, [agent.agentName, setDraftDictated])
   const dictation = useDictation(dictated, setComposerError)
   const [recordable] = useState(canRecord)
 
@@ -368,6 +389,7 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   const setDraft = (value: string) => {
     setDraftState(value)
     writeDraft(agent.agentName, value)
+    if (value.trim() === '') setDraftDictated(false)
     setComposerError('')
   }
 
@@ -483,7 +505,7 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
       return
     }
     if (!chat || tooLong || nothingToSend || preparing > 0) return
-    const problem = chat.send(draft, files, replyTo)
+    const problem = chat.send(draft, files, replyTo, draftDictated)
     if (problem) { setComposerError(problem); return }
     setDraft('')
     setFiles([])

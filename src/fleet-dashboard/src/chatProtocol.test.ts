@@ -331,6 +331,12 @@ test('a message without files keeps the body it always had; one with files names
   assert.deepEqual(submitBody('S1', '', [file]).attachments, [{ attachmentId: 'A1', kind: 'image' }])
 })
 
+test('only dictated words say so: `transcribed` is sent when true and left out otherwise', () => {
+  assert.equal(submitBody('S1', 'hello', [], null, true).transcribed, true)
+  assert.equal('transcribed' in submitBody('S1', 'hello', [], null, false), false)
+  assert.equal('transcribed' in submitBody('S1', 'hello'), false)
+})
+
 test('files in a transcript entry: read by id, shown as a picture by what the server recorded', () => {
   const read = readAttachments({
     attachments: [

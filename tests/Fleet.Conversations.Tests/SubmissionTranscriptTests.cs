@@ -742,6 +742,93 @@ public sealed class SubmissionTranscriptTests(MySqlFixture fixture)
 
     private static bool IsText(StoredEvent stored) => stored.Kind == ConversationEventKind.SubmissionText;
 
+    // ── a window around one seq (#833) ───────────────────────────────────────
+
+    [Fact]
+    public async Task AroundSeq_reads_half_below_and_the_rest_from_it_with_both_flags()
+    {
+        var conversation = await OpenAsync();
+        var seqs = new List<ulong>();
+        for (var i = 0; i < 9; i++)
+            seqs.Add((await AcceptAsync(conversation.ConversationId, $"m{i}")).AcceptedSeq!.Value);
+        var nextSeq = (await ReadFromAsync(conversation.ConversationId, 0)).NextSeq;
+
+        var middle = await ReadAroundAsync(conversation.ConversationId, seqs[4], 4);
+        Assert.Equal(["m2", "m3", "m4", "m5"], middle.Events.Select(TextOf));
+        Assert.True(middle.HasOlder);
+        Assert.True(middle.HasNewer);
+        Assert.Equal(seqs[5], middle.NextAfterSeq);
+
+        // Nothing below the first message: its half of the window stays empty rather than borrowed.
+        var start = await ReadAroundAsync(conversation.ConversationId, seqs[0], 4);
+        Assert.Equal(["m0", "m1"], start.Events.Select(TextOf));
+        Assert.False(start.HasOlder);
+        Assert.True(start.HasNewer);
+
+        var end = await ReadAroundAsync(conversation.ConversationId, seqs[8], 4);
+        Assert.Equal(["m6", "m7", "m8"], end.Events.Select(TextOf));
+        Assert.True(end.HasOlder);
+        Assert.False(end.HasNewer);
+
+        await Assert.ThrowsAsync<InvalidCursorException>(() => ReadAroundAsync(conversation.ConversationId, 0, 4));
+        await Assert.ThrowsAsync<InvalidCursorException>(() => ReadAroundAsync(conversation.ConversationId, nextSeq, 4));
+    }
+
+    // ── search (#833) ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Case-insensitive and literal: <c>%</c>, <c>_</c> and the escape character match only
+    /// themselves. Newest first, paged below a seq, never beneath the floor, and only the caller's
+    /// own conversation.
+    /// </summary>
+    [Fact]
+    public async Task Search_matches_literally_and_case_insensitively_newest_first_within_the_retained_history()
+    {
+        var conversation = await OpenAsync();
+        var seq = new Dictionary<string, ulong>();
+        foreach (var text in new[] { "old logs", "Check the LOGS", "100% done", "file_name here", "a!b", "reunion", "logs again" })
+            seq[text] = (await AcceptAsync(conversation.ConversationId, text)).AcceptedSeq!.Value;
+
+        var logs = await SearchAsync(conversation.ConversationId, "Logs", limit: 10);
+        Assert.Equal(["logs again", "Check the LOGS", "old logs"], logs.Matches.Select(m => m.Text));
+        Assert.Equal(seq["logs again"], logs.Matches[0].Seq);
+        Assert.Equal(ConversationEventKind.SubmissionText, logs.Matches[0].Kind);
+        Assert.False(logs.HasMore);
+
+        Assert.Equal(["100% done"], (await SearchAsync(conversation.ConversationId, "%")).Matches.Select(m => m.Text));
+        Assert.Equal(["file_name here"], (await SearchAsync(conversation.ConversationId, "e_n")).Matches.Select(m => m.Text));
+        Assert.Equal(["a!b"], (await SearchAsync(conversation.ConversationId, "!")).Matches.Select(m => m.Text));
+
+        // Paged: two at a time, then below the last one.
+        var first = await SearchAsync(conversation.ConversationId, "logs", limit: 2);
+        Assert.Equal(["logs again", "Check the LOGS"], first.Matches.Select(m => m.Text));
+        Assert.True(first.HasMore);
+        var next = await SearchAsync(conversation.ConversationId, "logs", limit: 2, beforeSeq: first.Matches[^1].Seq);
+        Assert.Equal(["old logs"], next.Matches.Select(m => m.Text));
+        Assert.False(next.HasMore);
+
+        // Beneath the floor is gone, even while its row remains.
+        await fixture.ExecuteAsync(
+            $"UPDATE conversations SET retained_floor_seq = {seq["old logs"] + 1} WHERE id = '{conversation.ConversationId}'");
+        Assert.Equal(["logs again", "Check the LOGS"], (await SearchAsync(conversation.ConversationId, "logs")).Matches.Select(m => m.Text));
+
+        await Assert.ThrowsAsync<ConversationNotFoundException>(
+            () => SearchAsync(conversation.ConversationId, "logs", principal: "p_someone_else"));
+    }
+
+    private Task<ReadConversationResult> ReadAroundAsync(string conversationId, ulong aroundSeq, int limit) =>
+        _store.ReadAsync(new ReadConversationRequest
+        {
+            ConversationId = conversationId, AfterSeq = 0, AroundSeq = aroundSeq, Limit = limit, PrincipalId = Owner,
+        });
+
+    private Task<SearchConversationResult> SearchAsync(
+        string conversationId, string query, int limit = 20, ulong? beforeSeq = null, string principal = Owner) =>
+        _store.SearchAsync(new SearchConversationRequest
+        {
+            ConversationId = conversationId, PrincipalId = principal, Query = query, Limit = limit, BeforeSeq = beforeSeq,
+        });
+
     // ── dictated text (#831) ─────────────────────────────────────────────────
 
     /// <summary>

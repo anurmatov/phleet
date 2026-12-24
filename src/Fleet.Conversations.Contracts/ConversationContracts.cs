@@ -541,6 +541,19 @@ public sealed record ReadConversationRequest
     public ulong? BeforeSeq { get; init; }
 
     /// <summary>
+    /// A window centred on this seq (#833): up to half of <see cref="Limit"/> retained events below
+    /// it, then it and the events after it, oldest first. For jumping to an old message without
+    /// reading everything between it and the end. Exclusive with <see cref="BeforeSeq"/>; when set,
+    /// <see cref="AfterSeq"/> is not used.
+    /// </summary>
+    /// <remarks>
+    /// At least 1 and below the conversation's <c>next_seq</c>; anything else is an invalid cursor.
+    /// The result says <c>HasOlder</c> and <c>HasNewer</c>, and its <c>NextAfterSeq</c> is the last
+    /// seq returned: the forward cursor to page down from.
+    /// </remarks>
+    public ulong? AroundSeq { get; init; }
+
+    /// <summary>
     /// The caller's principal. A conversation belonging to someone else is reported as
     /// not-found, byte-identically to one that does not exist, so there is no existence oracle.
     /// </summary>
@@ -580,6 +593,49 @@ public sealed record ReadConversationResult
     /// absence would conclude there was none.
     /// </remarks>
     public required ulong RetainedFloorSeq { get; init; }
+
+    /// <summary>A window read (#833): retained events remain below its first event.</summary>
+    public bool HasOlder { get; init; }
+
+    /// <summary>A window read (#833): events remain after its last event.</summary>
+    public bool HasNewer { get; init; }
+}
+
+/// <summary>In-conversation search (#833): the caller's own messages and the agent's answers.</summary>
+public sealed record SearchConversationRequest
+{
+    public required string ConversationId { get; init; }
+
+    /// <summary>The caller's principal. Another principal's conversation is not found.</summary>
+    public required string PrincipalId { get; init; }
+
+    /// <summary>Matched as a case-insensitive substring of the message text, literally.</summary>
+    public required string Query { get; init; }
+
+    /// <summary>Only matches below this seq: the next page after a page's last match.</summary>
+    public ulong? BeforeSeq { get; init; }
+
+    public required int Limit { get; init; }
+}
+
+public sealed record SearchConversationResult
+{
+    /// <summary>Newest first.</summary>
+    public required IReadOnlyList<SearchMatch> Matches { get; init; }
+
+    /// <summary>More matches exist below the last one.</summary>
+    public required bool HasMore { get; init; }
+}
+
+public sealed record SearchMatch
+{
+    public required ulong Seq { get; init; }
+    public required string EventId { get; init; }
+    public required string Kind { get; init; }
+    public required DateTimeOffset EmittedAt { get; init; }
+
+    /// <summary>The message's whole text; the route cuts the snippet from it.</summary>
+    public required string Text { get; init; }
 }
 
 public sealed record StoredEvent

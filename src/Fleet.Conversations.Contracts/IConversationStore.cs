@@ -135,6 +135,13 @@ public interface IConversationStore
         ReadConversationRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// <b>awaited</b> — the conversation's messages whose text contains the query, newest first
+    /// (#833). Scoped to the caller's own conversation and its retained history.
+    /// </summary>
+    Task<SearchConversationResult> SearchAsync(
+        SearchConversationRequest request, CancellationToken ct = default);
+
+    /// <summary>
     /// <b>awaited</b> — the message a reply points at, or null when <paramref name="eventId"/> is
     /// not a message of <paramref name="conversationId"/> (unknown, another conversation's, aged
     /// out, or an event that is not something anyone said). The caller has already established

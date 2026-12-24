@@ -166,6 +166,30 @@ internal sealed class FakeConversationStore : IConversationStore
             });
         }
 
+        // A window around one seq (#833), as the real store reads it.
+        if (request.AroundSeq is { } around)
+        {
+            if (around < 1 || around >= NextSeq)
+                throw new Fleet.Conversations.InvalidCursorException("aroundSeq is outside this conversation");
+            var retained = Events.Where(e => e.Seq >= RetainedFloorSeq).OrderBy(e => e.Seq).ToList();
+            var olderShare = request.Limit / 2;
+            var below = retained.Where(e => e.Seq < around).ToList();
+            var from = retained.Where(e => e.Seq >= around).ToList();
+            var older = below.TakeLast(olderShare).ToList();
+            var newer = from.Take(request.Limit - olderShare).ToList();
+            var window = older.Concat(newer).ToList();
+            return Task.FromResult(new ReadConversationResult
+            {
+                Events = window,
+                NextAfterSeq = window.Count > 0 ? window[^1].Seq : around - 1,
+                HasMore = from.Count > newer.Count,
+                HasOlder = below.Count > older.Count,
+                HasNewer = from.Count > newer.Count,
+                NextSeq = NextSeq,
+                RetainedFloorSeq = RetainedFloorSeq,
+            });
+        }
+
         if (request.AfterSeq >= NextSeq)
             throw new Fleet.Conversations.InvalidCursorException("cursor is at or beyond nextSeq");
 
@@ -178,6 +202,21 @@ internal sealed class FakeConversationStore : IConversationStore
             NextSeq = NextSeq,
             RetainedFloorSeq = RetainedFloorSeq,
         });
+    }
+
+    /// <summary>Every search asked of the store, in order (#833).</summary>
+    public List<SearchConversationRequest> Searches { get; } = [];
+
+    /// <summary>What a search answers with. The fake does not match; the real store's tests do.</summary>
+    public SearchConversationResult SearchResult { get; set; } = new() { Matches = [], HasMore = false };
+
+    public Task<SearchConversationResult> SearchAsync(SearchConversationRequest request, CancellationToken ct = default)
+    {
+        if (Unavailable) throw new InvalidOperationException("the conversation database is unreachable");
+        if (!string.Equals(request.PrincipalId, OwnerPrincipalId, StringComparison.Ordinal))
+            throw new Fleet.Conversations.ConversationNotFoundException();
+        Searches.Add(request);
+        return Task.FromResult(SearchResult);
     }
 
     public Task AckCursorAsync(AckCursorRequest request, CancellationToken ct = default)

@@ -172,6 +172,8 @@ test('catch-up page: events in order, the gap, hasMore; events that cannot be pl
     ],
     hasMore: true,
     nextAfterSeq: 11,
+    hasOlder: null,
+    hasNewer: null,
   })
   assert.equal(readCatchUp({ events: [], hasMore: false })?.gap, null)
   assert.equal(readCatchUp({ hasMore: false }), null)

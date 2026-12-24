@@ -101,6 +101,20 @@ function chatService(history: unknown[] = []) {
 function eventsAnswer(history: unknown[], url: string) {
   const query = new URL(url, 'http://x').searchParams
   const seqOf = (e: unknown) => (e as { seq: number }).seq
+  // A window around one seq (#833): half the limit below it, the rest from it.
+  if (query.has('aroundSeq')) {
+    const around = Number(query.get('aroundSeq'))
+    const limit = Number(query.get('limit'))
+    const below = history.filter(e => seqOf(e) < around)
+    const from = history.filter(e => seqOf(e) >= around)
+    const older = below.slice(below.length - Math.min(below.length, Math.floor(limit / 2)))
+    const newer = from.slice(0, limit - Math.floor(limit / 2))
+    const window = [...older, ...newer]
+    return { status: 200, body: {
+      protocol: PROTOCOL, events: window, nextAfterSeq: window.length ? seqOf(window[window.length - 1]) : around - 1,
+      hasMore: from.length > newer.length, hasOlder: below.length > older.length, hasNewer: from.length > newer.length,
+    } }
+  }
   // Backwards (#832), as the chat service reads: the newest page below beforeSeq, oldest first.
   if (query.has('beforeSeq')) {
     const before = Number(query.get('beforeSeq'))
@@ -109,7 +123,9 @@ function eventsAnswer(history: unknown[], url: string) {
     return { status: 200, body: { protocol: PROTOCOL, events: page, nextAfterSeq: before - 1, hasMore: below.length > page.length } }
   }
   const after = Number(query.get('afterSeq'))
-  return catchUp(history.filter(e => seqOf(e) > after))
+  const rest = history.filter(e => seqOf(e) > after)
+  const page = rest.slice(0, Number(query.get('limit')) || rest.length)
+  return catchUp(page, rest.length > page.length)
 }
 
 function connect(server: FakeServer, options: { ids?: string[]; retained?: ChatState } = {}) {
@@ -545,6 +561,196 @@ test('a page above that cannot be read says so and changes nothing', async () =>
   server.on('GET', /beforeSeq=151/, { status: 503 })
   await chat.loadOlder()
   assert.equal(last().older, 'failed')
+  assert.equal(last().transcript, before)
+  chat.dispose()
+})
+
+// ── search and jumping to a message (#833) ──────────────────────────────────
+
+test('search asks for the trimmed words, newest first, and pages below the last match', async () => {
+  const server = chatService(longHistory())
+    .on('GET', /^\/v1\/conversations\/C1\/search/, { status: 200, body: { protocol: PROTOCOL, matches: [
+      { seq: 200, eventId: 'e200', kind: 'submission.text', emittedAt: '2026-11-13T00:00:00Z', snippet: 'm200' },
+      { seq: 20, eventId: 'e20', kind: 'submission.text', emittedAt: 'nope', snippet: 'm20' },
+      { seq: 0, eventId: 'bad' },
+    ], hasMore: true } })
+  const { chat } = connect(server)
+  chat.start()
+  await settle()
+
+  const page = await chat.search('  m20 ')
+  assert.deepEqual(page?.matches.map(m => [m.seq, m.eventId, m.emittedAt === null]), [[200, 'e200', false], [20, 'e20', true]])
+  assert.equal(page?.hasMore, true)
+  await chat.search('m20', 20)
+  assert.deepEqual(server.callsTo('GET', /\/search/).map(c => c.url.split('?')[1]), ['q=m20&limit=20', 'q=m20&limit=20&beforeSeq=20'])
+  assert.equal(await chat.search('   '), null)
+  chat.dispose()
+})
+
+test('a match the page holds is shown where it is; an older one is read as a window beside the live end', async () => {
+  const server = chatService(longHistory())
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+
+  assert.equal(await chat.jumpTo(200), 'shown')
+  assert.equal(last().jump, null)
+  assert.equal(server.callsTo('GET', /aroundSeq/).length, 0)
+
+  assert.equal(await chat.jumpTo(40), 'shown')
+  assert.equal(server.callsTo('GET', /aroundSeq/)[0].url.split('?')[1], 'aroundSeq=40&limit=100')
+  const jump = last().jump!
+  assert.deepEqual([jump.transcript.firstSeq, jump.transcript.lastSeq, jump.transcript.hasOlder, jump.hasNewer], [1, 89, false, true])
+  // The live end still holds its own page and keeps following the stream underneath.
+  assert.equal(last().transcript.firstSeq, 151)
+  stream().deliver(event(251, 'submission.text', 'S251', { text: 'm251' }))
+  assert.equal(last().transcript.lastSeq, 251)
+  assert.equal(last().jump!.transcript.lastSeq, 89)
+
+  // A match inside the stretch needs nothing read.
+  assert.equal(await chat.jumpTo(60), 'shown')
+  assert.equal(server.callsTo('GET', /aroundSeq/).length, 1)
+
+  chat.leaveJump()
+  assert.equal(last().jump, null)
+  chat.dispose()
+})
+
+test('paging down from a stretch joins it to the live end, once, with nothing missing or twice', async () => {
+  const server = chatService(longHistory())
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  await chat.jumpTo(40)
+
+  // 90 to 189 reaches what the live end holds (151 on): one transcript again.
+  await chat.loadNewer()
+  assert.deepEqual(server.callsTo('GET', /afterSeq=89/).map(c => c.url.split('?')[1]), ['afterSeq=89&limit=100'])
+  assert.equal(last().jump, null)
+  const texts = last().transcript.entries.map(e => e.text)
+  assert.equal(texts.length, 250)
+  assert.equal(new Set(texts).size, 250)
+  assert.deepEqual([texts[0], texts[249]], ['m1', 'm250'])
+  assert.equal(last().transcript.hasOlder, false)
+  chat.dispose()
+})
+
+test('a stretch far from the live end pages down one page at a time until it reaches it', async () => {
+  const history = Array.from({ length: 450 }, (_, i) => event(i + 1, 'submission.text', `S${i + 1}`, { text: `m${i + 1}` }))
+  const server = chatService(history)
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  await chat.jumpTo(40)
+
+  await chat.loadNewer()
+  assert.equal(last().jump?.transcript.lastSeq, 189)
+  assert.equal(last().jump?.hasNewer, true)
+  await chat.loadNewer()
+  assert.equal(last().jump?.transcript.lastSeq, 289)
+  // 290 to 389 reaches the live end's page (351 on).
+  await chat.loadNewer()
+  assert.equal(last().jump, null)
+  assert.equal(last().transcript.entries.length, 450)
+  chat.dispose()
+})
+
+test('a window that already reaches the live end is folded into it at once', async () => {
+  const server = chatService(longHistory())
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+
+  assert.equal(await chat.jumpTo(140), 'shown')
+  assert.equal(last().jump, null)
+  assert.equal(last().transcript.firstSeq, 90)
+  assert.equal(last().transcript.hasOlder, true)
+  assert.equal(last().transcript.entries.length, 161)
+  chat.dispose()
+})
+
+test('a slow window for a stretch already left, or for an earlier jump, is dropped when it arrives', async () => {
+  const history = longHistory()
+  const held: Array<{ url: string; answer: (reply: Reply) => void }> = []
+  const server = chatService(history).on('GET', /aroundSeq/, call =>
+    new Promise<Reply>(resolve => { held.push({ url: call.url, answer: resolve }) }))
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  const release = (i: number) => held[i].answer(eventsAnswer(history, held[i].url) as Reply)
+
+  // Jump to latest while the window is on its way: the window must not pull the page back.
+  const left = chat.jumpTo(40)
+  await settle()
+  chat.leaveJump()
+  release(0)
+  assert.equal(await left, 'superseded')
+  assert.equal(last().jump, null)
+
+  // A newer match on the live page while an older one is on its way: the newer choice stands.
+  const older = chat.jumpTo(40)
+  await settle()
+  assert.equal(await chat.jumpTo(200), 'shown')
+  release(1)
+  assert.equal(await older, 'superseded')
+  assert.equal(last().jump, null)
+
+  // Two old matches, answered in the wrong order: the later choice is what is shown.
+  const first = chat.jumpTo(20)
+  await settle()
+  const second = chat.jumpTo(60)
+  await settle()
+  release(3)
+  assert.equal(await second, 'shown')
+  release(2)
+  assert.equal(await first, 'superseded')
+  const shown = last().jump!.transcript
+  assert.equal(shown.firstSeq <= 60 && shown.lastSeq >= 60, true)
+  assert.equal(shown.firstSeq, 10)
+  chat.dispose()
+})
+
+test('cancelling drops a window still on its way and keeps a stretch already shown', async () => {
+  const history = longHistory()
+  const held: Array<{ url: string; answer: (reply: Reply) => void }> = []
+  const server = chatService(history).on('GET', /aroundSeq/, call =>
+    held.length === 0 ? eventsAnswer(history, call.url) : new Promise<Reply>(resolve => { held.push({ url: call.url, answer: resolve }) }))
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+
+  held.push({ url: '', answer: () => {} })
+  const pending = chat.jumpTo(40)
+  await settle()
+  chat.cancelJump()
+  held[1].answer(eventsAnswer(history, held[1].url) as Reply)
+  assert.equal(await pending, 'superseded')
+  assert.equal(last().jump, null)
+
+  // A stretch on screen is the person's; cancelling what is on its way leaves it.
+  held.length = 0
+  assert.equal(await chat.jumpTo(40), 'shown')
+  chat.cancelJump()
+  assert.equal(last().jump?.transcript.firstSeq, 1)
+  chat.dispose()
+})
+
+test('a window that cannot be read changes nothing and says so', async () => {
+  const server = chatService(longHistory()).on('GET', /aroundSeq/, { status: 503 })
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  const before = last().transcript
+
+  assert.equal(await chat.jumpTo(40), 'failed')
+  assert.equal(last().jump, null)
   assert.equal(last().transcript, before)
   chat.dispose()
 })

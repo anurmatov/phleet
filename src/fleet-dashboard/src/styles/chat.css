@@ -251,6 +251,28 @@
   color: var(--text-2);
 }
 .chat-older { display: flex; justify-content: center; padding: 4px 0 12px; font-size: var(--fs-xs); }
+.chat-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px max(20px, calc((100% - 860px) / 2));
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.chat-search-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-m);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-s);
+}
+.chat-search-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-color: var(--accent); }
+.chat-search-count { flex-shrink: 0; min-width: 4.5em; color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; text-align: right; }
 .chat-meta {
   display: flex;
   flex-wrap: wrap;

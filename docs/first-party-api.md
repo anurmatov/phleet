@@ -66,6 +66,7 @@ This is the complete list. Anything not here is not reachable with a client cred
 | `GET` | `/v1/conversations` |
 | `POST` | `/v1/conversations` |
 | `GET` | `/v1/conversations/{id}/events` |
+| `GET` | `/v1/conversations/{id}/search` |
 | `POST` | `/v1/conversations/{id}/submissions` |
 | `POST` | `/v1/conversations/{id}:cancel` |
 | `POST` | `/v1/conversations/{id}/cursor` |
@@ -202,6 +203,7 @@ All routes are under `/v1/`. Every request and response body carries
 | `GET` | `/v1/conversations` | The caller's conversations, most recently active first |
 | `POST` | `/v1/conversations` | Open or resume with an `agent`, by `externalRef` |
 | `GET` | `/v1/conversations/{id}/events` | Catch-up |
+| `GET` | `/v1/conversations/{id}/search` | Search the conversation's messages, newest first (#833) |
 | `POST` | `/v1/conversations/{id}/submissions` | Create **or** steer |
 | `POST` | `/v1/conversations/{id}:cancel` | `scope: "current" \| "all"` |
 | `POST` | `/v1/conversations/{id}/cursor` | `conversation.ack { deliveredSeq, readSeq? }` |
@@ -353,6 +355,49 @@ is bounded exactly as for a forward read. The read is a backward range scan of t
 The dashboard opens a thread it holds nothing of with `beforeSeq=<nextSeq>&limit=100`, reads forward
 from there as before, and loads the next page up when the reader scrolls near the top (or presses
 **Load older messages**), keeping the message on screen where it was.
+
+**A window around one message (#833).** `aroundSeq` returns up to half of `limit` retained events
+below it, then it and the events after it, in ascending order, with `hasOlder` and `hasNewer` saying
+whether more lies on either side; `nextAfterSeq` is the window's last `seq`, the forward cursor to page
+down from. It lets a client jump to an old message without reading everything between it and the
+end. `aroundSeq` with `afterSeq` or `beforeSeq`, or one that names no event (`0`, at or above
+`nextSeq`, not an unsigned integer), is `400 invalid_cursor`. `hasOlder` and `hasNewer` appear only on
+a window.
+
+**Search (#833).**
+
+```http
+GET /v1/conversations/c_4Jd8Ls2w/search?q=release%20notes&limit=20
+Authorization: Bearer <token>
+```
+
+```json
+{
+  "protocol": "fleet.conversation.v1",
+  "matches": [
+    { "seq": 812, "eventId": "…", "kind": "turn.final", "emittedAt": "2026-12-20T09:14:00+00:00",
+      "snippet": "…the release notes are in the PR description, and the changelog entry…" }
+  ],
+  "hasMore": true
+}
+```
+
+Matches are the conversation's messages (`submission.text`, `turn.final`, `turn.message`,
+`turn.recovered_answer`) whose text contains `q` as a case-insensitive, literal substring — `%` and
+`_` match only themselves — newest first, within retained history. The next page is
+`beforeSeq = ` the last match's `seq`. `q` is trimmed and must then be 1 to 200 characters, and
+`limit` 1 to 100 (default 20); anything else is `400 unsupported_kind`, never shortened or clamped.
+The snippet is the text around the first match on one line. Another principal's conversation is
+`404 conversation_not_found`. It is the same match the agents' chat history tools use, over the same
+table, so it needs no index or copy of its own. The words searched for travel in the query string, so
+the dashboard's proxy does not write search requests to its access log (`tests/dashboard-proxy`
+checks this with a sentinel query); a reverse proxy of your own in front should do the same.
+
+The dashboard's chat has a search bar (the header's search button, or Ctrl/⌘+F in a thread) with the
+match count and older/newer arrows. A match the page holds is scrolled to; any other is read as an
+`aroundSeq` window shown in place of the live end, which keeps following the stream underneath. The
+window pages up and down and becomes one thread with the live end when it reaches it; **Jump to
+latest** goes straight back.
 
 **Submit.**
 

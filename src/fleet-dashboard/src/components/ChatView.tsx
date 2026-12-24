@@ -5,7 +5,7 @@ import {
 import { apiFetch } from '../utils'
 import {
   MAX_ATTACHMENTS, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, shouldSendOnKey, sizeNote, utf8Bytes,
-  wsBaseFor, type ChatAgent,
+  wsBaseFor, type ChatAgent, type SearchMatch,
 } from '../chatProtocol'
 import { ChatConnection, pendingToShow, type ChatDeps, type ChatState, type OutgoingFile } from '../chatConnection'
 import { agoLabel, foldTrail, formatElapsed, isTurnRunning, type Quoted, type Transcript } from '../chatTranscript'
@@ -16,7 +16,7 @@ import { chatActivity, useChatActivity } from '../hooks/useChatActivity'
 import { useTick } from '../hooks/useTick'
 import { WELCOME_GREETING_PROMPT } from '../setupWizard'
 import type { AgentState } from '../types'
-import ChatTranscript from './ChatTranscript'
+import ChatTranscript, { entryElementId } from './ChatTranscript'
 import Icon from './Icon'
 
 const LAST_AGENT_KEY = 'fleet.chat.lastAgent'
@@ -442,20 +442,52 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   //
   // Older messages put in front (#832) are not news, and must not move what the reader is looking
   // at: the distance from the bottom is kept, so the same message stays under their eyes.
-  const rows = (state?.transcript.entries.length ?? 0) + (state?.pending.length ?? 0)
-  const firstSeq = state?.transcript.firstSeq ?? 0
+  //
+  // A stretch jumped to from search (#833) is shown instead of the live end: nothing follows the
+  // bottom there, and what arrives live is not news on that screen.
+  const jumped = state?.jump != null
+  const visible = state?.jump?.transcript ?? state?.transcript
+  const rows = (visible?.entries.length ?? 0) + (jumped ? 0 : state?.pending.length ?? 0)
+  const firstSeq = visible?.firstSeq ?? 0
   const shownFirst = useRef(firstSeq)
   const fromBottom = useRef(0)
   useLayoutEffect(() => {
     const el = scroller.current
     const prepended = firstSeq > 0 && shownFirst.current > 0 && firstSeq < shownFirst.current
     shownFirst.current = firstSeq
-    if (el && pinned.current) el.scrollTop = el.scrollHeight
+    if (el && pinned.current && !jumped) el.scrollTop = el.scrollHeight
     else if (el && prepended) el.scrollTop = el.scrollHeight - fromBottom.current
-    else if (rows > shown.current) setFresh(true)
+    else if (rows > shown.current && !jumped) setFresh(true)
     shown.current = rows
     if (el) fromBottom.current = el.scrollHeight - el.scrollTop
-  }, [state?.transcript, state?.pending, rows, firstSeq])
+  }, [state?.transcript, state?.pending, rows, firstSeq, jumped])
+
+  // ── search (#833) ──
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [search, setSearch] = useState<SearchState | null>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
+  useEffect(() => { if (searchOpen) searchInput.current?.focus() }, [searchOpen])
+  // Two turns, so a late answer never overwrites what came after it. A new search or closing the
+  // bar starts a new search turn: a page of matches for an earlier one is dropped. Every move to a
+  // match, Jump to latest and closing the bar start a new view turn: a late jump never moves the view.
+  const searchTurn = useRef(0)
+  const viewTurn = useRef(0)
+  // The match to bring into view once it is on the page: set when a jump is done, used when the row
+  // it names has been rendered, and then cleared.
+  const focusTarget = useRef<string | null>(null)
+  const [focusTick, setFocusTick] = useState(0)
+  useLayoutEffect(() => {
+    const key = focusTarget.current
+    const target = key ? document.getElementById(entryElementId(key)) : null
+    if (!target) return
+    focusTarget.current = null
+    target.scrollIntoView({ block: 'center' })
+    target.classList.remove('chat-row--flash')
+    // Reading a layout property between the two makes the browser start the animation again.
+    void target.offsetWidth
+    target.classList.add('chat-row--flash')
+  }, [focusTick, visible])
 
   // The same when the window is resized or a phone turned: narrower text is taller.
   const ready = state !== null
@@ -489,6 +521,7 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   if (!state) return <div className="chat-thread chat-view-message">Connecting…</div>
 
   const chat = connection.current
+  const shownTranscript = state.jump?.transcript ?? state.transcript
   const running = isTurnRunning(state.transcript)
   const canSend = state.conversationId !== null && state.phase !== 'stopped'
   const note = sizeNote(utf8Bytes(draft), state.limits.inboundTextBytes)
@@ -502,11 +535,77 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   const dictating = dictation.phase !== 'idle'
 
   function toLatest() {
+    viewTurn.current++
+    chat?.leaveJump()
     const el = scroller.current
     if (el) el.scrollTop = el.scrollHeight
     pinned.current = true
     setAway(false)
     setFresh(false)
+  }
+
+  /** Bring a match into view: where it is when the page holds it, else read the stretch around it. */
+  async function showMatch(match: SearchMatch, turn: number) {
+    if (!chat || turn !== viewTurn.current) return
+    const shown = await chat.jumpTo(match.seq)
+    if (turn !== viewTurn.current || shown === 'superseded') return
+    if (shown === 'failed') { setSearch(s => s && { ...s, status: 'failed' }); return }
+    pinned.current = false
+    focusTarget.current = match.eventId
+    setFocusTick(t => t + 1)
+  }
+
+  async function runSearch(q: string) {
+    const turn = ++searchTurn.current
+    const view = ++viewTurn.current
+    // A window on its way for the previous search's match must not open now.
+    chat?.cancelJump()
+    const trimmed = q.trim()
+    if (!chat || trimmed === '') { setSearch(null); return }
+    setSearch({ q: trimmed, matches: [], hasMore: false, index: -1, status: 'loading' })
+    const page = await chat.search(trimmed)
+    if (turn !== searchTurn.current) return
+    if (!page) { setSearch({ q: trimmed, matches: [], hasMore: false, index: -1, status: 'failed' }); return }
+    setSearch({ q: trimmed, matches: page.matches, hasMore: page.hasMore, index: page.matches.length > 0 ? 0 : -1, status: 'idle' })
+    if (page.matches.length > 0) void showMatch(page.matches[0], view)
+  }
+
+  /** The next match up (older) or down (newer); the next page of matches is read when needed. */
+  async function stepMatch(older: boolean) {
+    if (!chat || !search || search.status === 'loading') return
+    const index = search.index + (older ? 1 : -1)
+    if (index < 0) return
+    const turn = searchTurn.current
+    const view = ++viewTurn.current
+    let { matches, hasMore } = search
+    if (index >= matches.length) {
+      if (!hasMore || matches.length === 0) return
+      setSearch({ ...search, status: 'loading' })
+      const page = await chat.search(search.q, matches[matches.length - 1].seq)
+      if (turn !== searchTurn.current) return
+      if (!page) { setSearch({ ...search, status: 'failed' }); return }
+      matches = [...matches, ...page.matches]
+      hasMore = page.hasMore
+      if (index >= matches.length) { setSearch({ ...search, matches, hasMore, status: 'idle' }); return }
+    }
+    // Kept even when Jump to latest came first: the page is this search's, and only the view stays put.
+    setSearch({ q: search.q, matches, hasMore, index, status: 'idle' })
+    void showMatch(matches[index], view)
+  }
+
+  function openSearch() {
+    setSearchOpen(true)
+    searchInput.current?.focus()
+    searchInput.current?.select()
+  }
+
+  function closeSearch() {
+    searchTurn.current++
+    viewTurn.current++
+    chat?.cancelJump()
+    setSearchOpen(false)
+    setSearch(null)
+    setQuery('')
   }
 
   function submit(event?: FormEvent | KeyboardEvent<HTMLTextAreaElement>) {
@@ -583,6 +682,10 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
 
   return (
     <section className={`chat-thread${dragging ? ' chat-thread--drop' : ''}`} aria-label={`Chat with ${agent.displayName}`}
+      onKeyDown={event => {
+        // The browser's own find cannot see messages that are not loaded: this search can.
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f') { event.preventDefault(); openSearch() }
+      }}
       onDragOver={onDragOver} onDrop={onDrop}
       onDragLeave={event => { if (event.currentTarget === event.target) setDragging(false) }}>
       <header className="chat-thread-header">
@@ -598,6 +701,12 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
           )}
         </div>
         <ConnectionLine state={state} onReconnect={() => chat?.reconnectNow()} />
+        {state.conversationId && (
+          <button type="button" className="icon-btn" onClick={() => (searchOpen ? closeSearch() : openSearch())}
+            aria-label="Search this chat" title="Search this chat (Ctrl+F)" aria-pressed={searchOpen}>
+            <Icon name="search" />
+          </button>
+        )}
         {fleetAgent && (
           <button type="button" className="icon-btn" onClick={() => onOpenAgent(agent.agentName)}
             aria-label={`${agent.displayName} on the Agents page`} title="Open on the Agents page">
@@ -606,19 +715,50 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
         )}
       </header>
 
+      {searchOpen && (
+        <form className="chat-search" role="search"
+          onSubmit={event => {
+            event.preventDefault()
+            // Enter on the same words goes on to the next match up, as in the browser's own find.
+            if (search && search.q === query.trim() && search.matches.length > 0) void stepMatch(true)
+            else void runSearch(query)
+          }}>
+          <input ref={searchInput} className="chat-search-input" type="search" value={query} maxLength={200}
+            placeholder="Search this chat" aria-label="Search this chat"
+            onChange={event => setQuery(event.target.value)}
+            onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); closeSearch() } }} />
+          <span className="chat-search-count" role="status">{searchCount(search)}</span>
+          <button type="button" className="icon-btn icon-btn-s" aria-label="Older match" title="Older match"
+            disabled={!search || search.status === 'loading' || (search.index + 1 >= search.matches.length && !search.hasMore)}
+            onClick={() => void stepMatch(true)}>
+            <Icon name="chevronUp" size={16} />
+          </button>
+          <button type="button" className="icon-btn icon-btn-s" aria-label="Newer match" title="Newer match"
+            disabled={!search || search.status === 'loading' || search.index <= 0}
+            onClick={() => void stepMatch(false)}>
+            <Icon name="chevronDown" size={16} />
+          </button>
+          <button type="button" className="icon-btn icon-btn-s" aria-label="Close search" title="Close search" onClick={closeSearch}>
+            <Icon name="close" size={16} />
+          </button>
+        </form>
+      )}
+
       <div className="chat-scroll-frame">
         <div className="chat-scroll" ref={scroller} role="log" aria-live="polite"
           onScroll={e => {
             const el = e.currentTarget
             const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40
-            pinned.current = atBottom
+            pinned.current = atBottom && !state.jump
             fromBottom.current = el.scrollHeight - el.scrollTop
             setAway(!atBottom)
             if (atBottom) setFresh(false)
             // Near the top with more above: read the next page up. A failed page waits for the button.
-            if (el.scrollTop < 200 && state.transcript.hasOlder && state.older === 'idle') void chat?.loadOlder()
+            if (el.scrollTop < 200 && shownTranscript.hasOlder && state.older === 'idle') void chat?.loadOlder()
+            // Near the bottom of a stretch jumped to: the next page down, towards the live end.
+            if (state.jump?.hasNewer && el.scrollHeight - el.scrollTop - el.clientHeight < 200 && state.newer === 'idle') void chat?.loadNewer()
           }}>
-          {state.transcript.hasOlder && (
+          {shownTranscript.hasOlder && (
             <div className="chat-older">
               <button type="button" className="chat-link-btn" disabled={state.older === 'loading'}
                 onClick={() => void chat?.loadOlder()}>
@@ -639,13 +779,28 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
               </p>
             </div>
           )}
-          <ChatTranscript entries={state.transcript.entries} status={state.transcript.status} pending={pendingToShow(state.transcript, state.pending)}
+          <ChatTranscript entries={shownTranscript.entries} status={shownTranscript.status}
+            pending={state.jump ? [] : pendingToShow(state.transcript, state.pending)}
             onRetry={id => chat?.retry(id)} onDiscard={id => chat?.discard(id)} onRemoveReply={id => chat?.removeReply(id)}
             onReply={canSend && agent.replySupported === true ? startReply : undefined} agentLabel={agent.displayName}
             canListen={state.speech.tts} />
-          {running && <Working name={agent.displayName} transcript={state.transcript} />}
+          {state.jump?.hasNewer && (
+            <div className="chat-older">
+              <button type="button" className="chat-link-btn" disabled={state.newer === 'loading'}
+                onClick={() => void chat?.loadNewer()}>
+                {state.newer === 'loading' ? 'Loading newer messages…'
+                  : state.newer === 'failed' ? 'Newer messages could not be loaded. Try again'
+                  : 'Load newer messages'}
+              </button>
+            </div>
+          )}
+          {running && !state.jump && <Working name={agent.displayName} transcript={state.transcript} />}
         </div>
-        {away && (
+        {state.jump ? (
+          <button type="button" className="chat-latest" onClick={toLatest}>
+            <Icon name="chevronDown" size={16} />Jump to latest
+          </button>
+        ) : away && (
           <button type="button" className={`chat-latest${fresh ? ' chat-latest--fresh' : ''}`} onClick={toLatest}>
             <Icon name="chevronDown" size={16} />{fresh ? 'New messages' : 'Latest'}
           </button>
@@ -785,6 +940,25 @@ function Working({ name, transcript }: { name: string; transcript: Transcript })
       )}
     </div>
   )
+}
+
+/** A search of the thread (#833): its words, the matches read so far, and which one is shown. */
+interface SearchState {
+  q: string
+  matches: SearchMatch[]
+  hasMore: boolean
+  /** The match shown, 0 the newest; -1 for none. */
+  index: number
+  status: 'idle' | 'loading' | 'failed'
+}
+
+/** What the search bar says about where it stands. */
+function searchCount(search: SearchState | null): string {
+  if (!search) return ''
+  if (search.status === 'loading' && search.matches.length === 0) return 'Searching…'
+  if (search.status === 'failed') return 'Search failed'
+  if (search.matches.length === 0) return 'No results'
+  return `${search.index + 1} of ${search.matches.length}${search.hasMore ? '+' : ''}`
 }
 
 /** Where the connection stands, and what the person can do about it. */

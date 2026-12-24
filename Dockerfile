@@ -28,8 +28,14 @@ ARG GH_VERSION=2.108.0
 # diagrams agents render show their text, Latin and Cyrillic (#371); ffmpeg pulls both in today,
 # and naming them keeps them if ffmpeg changes. --no-install-recommends is scoped to this line
 # so ffmpeg's X11/GUI recommends stay out without changing what the other packages pull in.
+# NSS and its NSPR dependency let headless Chromium start for video rendering.
 RUN apt-get update && apt-get install -y curl git jq rsync cron openssh-client python3 && \
-    apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fontconfig && rm -rf /var/lib/apt/lists/*
+    apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fontconfig libnss3 && rm -rf /var/lib/apt/lists/*
+RUN libraries="$(ldconfig -p)" && \
+    for lib in libnss3.so libnspr4.so libnssutil3.so; do \
+      printf '%s\n' "$libraries" | awk -v soname="$lib" '$1 == soname { found = 1 } END { exit !found }' || \
+        { echo "ERROR: missing $lib in the agent image" >&2; exit 1; }; \
+    done
 RUN ffmpeg -version >/dev/null && ffprobe -version >/dev/null || \
     (echo "ERROR: ffmpeg/ffprobe not runnable in the agent image" && exit 1)
 # The FFmpeg packages this build installed, with their source package and version, for

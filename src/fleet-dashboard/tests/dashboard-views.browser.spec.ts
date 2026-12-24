@@ -1925,6 +1925,45 @@ test('chat: an incompatible runtime has no Reply action but still accepts a new 
   expect((chat.writes('POST', /\/submissions$/)[0].body as { replyToEventId?: string }).replyToEventId ?? null).toBeNull()
 })
 
+test('chat: a long thread opens at its end and reads older messages above without moving what is on screen', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    // 150 exchanges, two events each: seqs 1..300.
+    for (let i = 1; i <= 150; i++) {
+      c.push('alpha', 'submission.text', `s${i}`, { text: `question ${i}` })
+      c.push('alpha', 'turn.final', `s${i}`, { text: `answer ${i}`, completion: 'completed' })
+    }
+  })
+  const bubble = (text: string) => page.locator('.chat-bubble', { hasText: new RegExp(`: ${text}$`) })
+  await expect(bubble('answer 150')).toBeVisible()
+  // Only the newest page was read: exchanges 101 to 150.
+  await expect(bubble('question 101')).toHaveCount(1)
+  await expect(bubble('question 100')).toHaveCount(0)
+  const reads = () => chat.calls.filter(c => c.method === 'GET' && c.path.endsWith('/events')).map(c => c.search)
+  expect(reads()[0]).toBe('?beforeSeq=301&limit=100')
+
+  // Read a little way up, then ask for the page above: what was on screen stays where it was.
+  const log = page.locator('.chat-scroll')
+  await log.evaluate(el => { el.scrollTop = 400 })
+  const anchor = bubble('question 103')
+  const before = (await anchor.boundingBox())!.y
+  await page.evaluate(() => (document.querySelector('.chat-older button') as HTMLButtonElement).click())
+  await expect(bubble('question 51')).toHaveCount(1)
+  expect(Math.abs((await anchor.boundingBox())!.y - before)).toBeLessThan(3)
+  expect(reads()).toContain('?beforeSeq=201&limit=100')
+
+  // Up to the start: then there is nothing above and no control for it.
+  await page.evaluate(() => (document.querySelector('.chat-older button') as HTMLButtonElement).click())
+  await expect(bubble('question 1')).toHaveCount(1)
+  await expect(page.locator('.chat-older')).toHaveCount(0)
+  await expect(page.locator('.chat-bubble--you')).toHaveCount(150)
+
+  // A message arriving now is followed only by a reader at the bottom; this one is not yanked down.
+  await log.evaluate(el => { el.scrollTop = 0 })
+  chat.push('alpha', 'turn.final', 's150', { text: 'one more', completion: 'completed' })
+  await expect(page.getByRole('button', { name: 'New messages' })).toBeVisible()
+  expect(await log.evaluate(el => el.scrollTop)).toBeLessThan(50)
+})
+
 test('chat: what was typed and not sent is still there after a reload', async ({ page }) => {
   await openChat(page, 'chat/alpha')
   await page.getByLabel('Message Alpha').fill('half a thought')

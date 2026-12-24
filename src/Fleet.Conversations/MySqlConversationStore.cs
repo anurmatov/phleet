@@ -688,6 +688,9 @@ public sealed partial class MySqlConversationStore : IConversationStore
         if (!string.Equals(conversation.PrincipalId, request.PrincipalId, StringComparison.Ordinal))
             throw new ConversationNotFoundException();
 
+        if (request.BeforeSeq is { } beforeSeq)
+            return await ReadBackwardAsync(connection, transaction, request, conversation, beforeSeq, ct);
+
         // A cursor at or beyond next_seq means client corruption or a restored backup. Rejected,
         // never clamped — clamping hides exactly the condition worth knowing about.
         if (request.AfterSeq >= conversation.NextSeq)
@@ -727,22 +730,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
             // One more than asked, so hasMore is observed rather than guessed.
             command.Parameters.AddWithValue("@limit", request.Limit + 1);
 
-            await using var reader = await command.ExecuteReaderAsync(ct);
-            while (await reader.ReadAsync(ct))
-            {
-                events.Add(new StoredEvent
-                {
-                    Seq = reader.GetUInt64(0),
-                    EventId = reader.GetString(1),
-                    Kind = reader.GetString(2),
-                    EmittedAt = new DateTimeOffset(reader.GetDateTime(3), TimeSpan.Zero),
-                    PayloadJson = reader.IsDBNull(4) ? null : reader.GetString(4),
-                    IsTerminal = reader.GetBoolean(5),
-                    RetentionClass = ParseRetention(reader.GetString(6)),
-                    SubmissionId = reader.IsDBNull(7) ? null : reader.GetString(7),
-                    AttemptId = reader.IsDBNull(8) ? null : reader.GetString(8),
-                });
-            }
+            await ReadEventRowsAsync(command, events, ct);
         }
 
         await transaction.CommitAsync(ct);
@@ -766,6 +754,90 @@ public sealed partial class MySqlConversationStore : IConversationStore
             NextSeq = conversation.NextSeq,
             RetainedFloorSeq = conversation.RetainedFloorSeq,
         };
+    }
+
+    /// <summary>
+    /// The newest retained events below <paramref name="beforeSeq"/>, oldest first (#832): what a
+    /// client reads to open a long conversation at its end, and then to page up into it.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Served by the primary key <c>(conversation_id, seq)</c> read backwards — a range scan from
+    /// <c>beforeSeq</c> down that stops after <c>limit + 1</c> rows — so it needs no new index and
+    /// costs the same at the end of a long conversation as at the start of a short one.
+    /// </para>
+    /// <para>
+    /// Bounded below by the retained floor, so <c>hasMore</c> means "there is retained history
+    /// further up", never "there was once history further up". There is no gap here: a gap tells a
+    /// forward reader its cursor fell beneath the floor, and a backward reader has no cursor there.
+    /// </para>
+    /// </remarks>
+    private static async Task<ReadConversationResult> ReadBackwardAsync(
+        MySqlConnection connection, MySqlTransaction transaction, ReadConversationRequest request,
+        ConversationRow conversation, ulong beforeSeq, CancellationToken ct)
+    {
+        // Rejected, never clamped, exactly as a forward cursor beyond the end is: a beforeSeq past
+        // next_seq names events that do not exist yet.
+        if (beforeSeq < 1 || beforeSeq > conversation.NextSeq)
+            throw new InvalidCursorException("beforeSeq is outside this conversation");
+
+        var events = new List<StoredEvent>();
+        await using (var command = Command(
+            """
+            SELECT seq, event_id, kind, emitted_at, payload_json, is_terminal, retention_class,
+                   submission_id, attempt_id
+            FROM conversation_events
+            WHERE conversation_id = @conv AND seq < @before AND seq >= @floor
+            ORDER BY seq DESC
+            LIMIT @limit
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue("@conv", request.ConversationId);
+            command.Parameters.AddWithValue("@before", beforeSeq);
+            command.Parameters.AddWithValue("@floor", conversation.RetainedFloorSeq);
+
+            // One more than asked, so hasMore is observed rather than guessed.
+            command.Parameters.AddWithValue("@limit", request.Limit + 1);
+            await ReadEventRowsAsync(command, events, ct);
+        }
+
+        await transaction.CommitAsync(ct);
+
+        var hasMore = events.Count > request.Limit;
+        if (hasMore) events.RemoveAt(events.Count - 1);
+
+        // Read newest first to stop at the limit; returned oldest first, as every page is, so a
+        // client applies a backward page exactly as it applies a forward one.
+        events.Reverse();
+
+        return new ReadConversationResult
+        {
+            Events = events,
+            NextAfterSeq = beforeSeq - 1,
+            HasMore = hasMore,
+            NextSeq = conversation.NextSeq,
+            RetainedFloorSeq = conversation.RetainedFloorSeq,
+        };
+    }
+
+    private static async Task ReadEventRowsAsync(MySqlCommand command, List<StoredEvent> events, CancellationToken ct)
+    {
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            events.Add(new StoredEvent
+            {
+                Seq = reader.GetUInt64(0),
+                EventId = reader.GetString(1),
+                Kind = reader.GetString(2),
+                EmittedAt = new DateTimeOffset(reader.GetDateTime(3), TimeSpan.Zero),
+                PayloadJson = reader.IsDBNull(4) ? null : reader.GetString(4),
+                IsTerminal = reader.GetBoolean(5),
+                RetentionClass = ParseRetention(reader.GetString(6)),
+                SubmissionId = reader.IsDBNull(7) ? null : reader.GetString(7),
+                AttemptId = reader.IsDBNull(8) ? null : reader.GetString(8),
+            });
+        }
     }
 
     private static EventRetentionClass ParseRetention(string value) =>

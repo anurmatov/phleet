@@ -123,7 +123,7 @@ test('the connection line says where the thread stands and offers only actions t
     const base: ChatState = {
       phase: 'live', connectedOnce: true, stopReason: null, problem: null, conversationId: 'C1',
       transcript: emptyTranscript(), pending: [], limits: { inboundTextBytes: 32768, catchUpLimitMax: 1000 },
-      speech: { stt: false, tts: false }, stopping: false, notice: null, filesOff: false,
+      speech: { stt: false, tts: false }, stopping: false, notice: null, filesOff: false, older: 'idle',
     }
     const line = (patch: Partial<ChatState>) =>
       renderToStaticMarkup(createElement(ConnectionLine, { state: { ...base, ...patch }, onReconnect: () => {} }))

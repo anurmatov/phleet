@@ -12,12 +12,15 @@
 import {
   AGENT_UNAVAILABLE, BACKOFF_RESET_MS, DEFAULT_LIMITS, LIVENESS_TIMEOUT_MS, NO_SPEECH, PONG_FRAME,
   cancelBody, closeAction, conversationPath, errorCode, eventsUrl, failureAction, newIdentifier, openBody,
-  parseFrame, readAcceptedSeq, readCatchUp, readLimits, readOpen, readReservation, readSpeech, reconnectDelayMs, reserveBody,
+  olderEventsUrl, parseFrame, readAcceptedSeq, readCatchUp, readLimits, readNextSeq, readOpen, readReservation, readSpeech,
+  reconnectDelayMs, reserveBody,
   sendProblem, streamUrl, submitBody, uploadProblem, utf8Bytes, MAX_ATTACHMENTS,
 } from './chatProtocol.ts'
 import type { AttachmentRef, ChatLimits, ChatSpeech, FailureAction, Refusal, WireEvent } from './chatProtocol'
 import { sha256Hex } from './sha256.ts'
-import { applyEvents, applyGap, emptyTranscript, isTurnRunning, type Transcript } from './chatTranscript.ts'
+import {
+  applyEvents, applyGap, emptyTranscript, isTurnRunning, prependEvents, tailTranscript, type Transcript,
+} from './chatTranscript.ts'
 
 /** A stream as the connection uses it. The component adapts a browser WebSocket to this. */
 export interface StreamHandle {
@@ -112,10 +115,15 @@ export interface ChatState {
   notice: string | null
   /** The chat service said it takes no files: the composer stops offering them. */
   filesOff: boolean
+  /** Reading the page of messages above the oldest one shown (#832). */
+  older: 'idle' | 'loading' | 'failed'
 }
 
 /** A hard stop on paging, so an answer that always says `hasMore` cannot spin the page. */
 const MAX_CATCH_UP_PAGES = 200
+
+/** How many events a thread opens with, and how many each page above it adds (#832). */
+export const HISTORY_PAGE = 100
 
 interface Answer { status: number; body: unknown }
 
@@ -141,9 +149,10 @@ export class ChatConnection {
     this.deps = deps
     this.onChange = onChange
     this.newId = deps.newId ?? (() => newIdentifier())
-    this.state = retained ? { ...retained, phase: 'connecting', stopping: false } : {
+    this.state = retained ? { ...retained, phase: 'connecting', stopping: false, older: 'idle' } : {
       phase: 'connecting', connectedOnce: false, stopReason: null, problem: null, conversationId: null,
       transcript: emptyTranscript(), pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, notice: null, filesOff: false,
+      older: 'idle',
     }
   }
 
@@ -199,6 +208,7 @@ export class ChatConnection {
       this.update({ limits: readLimits(answer.body), speech: readSpeech(answer.body) })
     }
 
+    let openNextSeq: number | null = null
     if (!this.state.conversationId) {
       const answer = await this.request('/v1/conversations', {
         method: 'POST',
@@ -208,10 +218,27 @@ export class ChatConnection {
       if (generation !== this.generation) return null
       const conversationId = answer.status === 200 ? readOpen(answer.body) : null
       if (!conversationId) return this.refused('open', answer)
+      openNextSeq = readNextSeq(answer.body)
       this.update({ conversationId })
     }
 
     const conversationId = this.state.conversationId!
+
+    // A thread this page holds nothing of opens at its end (#832): the newest page, then forward
+    // from there as always, so whatever was appended after the open still arrives. History above it
+    // is read when the person scrolls up to it.
+    if (openNextSeq !== null && openNextSeq > 1 && this.state.transcript.lastSeq === 0) {
+      const answer = await this.request(olderEventsUrl(conversationId, openNextSeq, HISTORY_PAGE))
+      if (generation !== this.generation) return null
+      const read = answer.status === 200 ? readCatchUp(answer.body) : null
+      if (!read) return this.refused('catch-up', answer)
+      // A chat service from before #832 ignores beforeSeq and answers the first page instead. Its
+      // cursor gives it away; that page is then the start of an ordinary catch-up.
+      this.setTranscript(read.nextAfterSeq === openNextSeq - 1
+        ? tailTranscript(read.events, read.hasMore)
+        : applyEvents(this.state.transcript, read.events))
+    }
+
     let cursorReset = false
     for (let page = 0; page < MAX_CATCH_UP_PAGES; page++) {
       const answer = await this.request(eventsUrl(conversationId, this.state.transcript.lastSeq, this.state.limits.catchUpLimitMax))
@@ -356,6 +383,29 @@ export class ChatConnection {
     const stream = this.stream
     this.stream = null
     try { stream?.close() } catch { /* already gone */ }
+  }
+
+  /**
+   * Read the page above the oldest message shown and put it in front (#832). Nothing happens while
+   * a page is already on its way, or when the chat service said there is nothing further up. A page
+   * that arrives after the thread was read again from its start is dropped: it belongs above a
+   * transcript that is no longer there.
+   */
+  async loadOlder(): Promise<void> {
+    const conversationId = this.state.conversationId
+    const firstSeq = this.state.transcript.firstSeq
+    if (this.disposed || !conversationId || !this.state.transcript.hasOlder || firstSeq < 1 || this.state.older === 'loading') return
+    this.update({ older: 'loading' })
+    const answer = await this.request(olderEventsUrl(conversationId, firstSeq, HISTORY_PAGE))
+    if (this.disposed) return
+    if (this.state.conversationId !== conversationId || this.state.transcript.firstSeq !== firstSeq) {
+      this.update({ older: 'idle' })
+      return
+    }
+    const read = answer.status === 200 ? readCatchUp(answer.body) : null
+    if (!read) { this.update({ older: 'failed' }); return }
+    this.setTranscript(prependEvents(this.state.transcript, read.events, read.hasMore))
+    this.update({ older: 'idle' })
   }
 
   // ── the transcript ────────────────────────────────────────────────────────

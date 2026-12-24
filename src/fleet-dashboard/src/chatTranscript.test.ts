@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import type { WireEvent } from './chatProtocol'
 import {
   GAP_TEXT, agoLabel, applyEvents, attachmentWords, applyGap, dayKey, dayLabel, emptyTranscript, excerpt, foldTrail, formatElapsed, isTurnRunning,
-  quotedBy, replyNote, statusLabel, type Transcript,
+  prependEvents, quotedBy, replyNote, statusLabel, tailTranscript, type Transcript,
 } from './chatTranscript.ts'
 
 /** An event as catch-up or the stream delivers it. */
@@ -351,4 +351,64 @@ test('a message that was only files is named by what they are', () => {
   assert.equal(attachmentWords([image, image]), '2 pictures')
   assert.equal(attachmentWords([file]), 'A file')
   assert.equal(attachmentWords([image, file]), '2 files')
+})
+
+// ── opening at the end, and paging up (#832) ────────────────────────────────
+
+test('a thread opened in the middle of a turn shows it running, and its answer closes it', () => {
+  // turn.started for S1 is above the window; its progress and an interim message are in it.
+  const tail = tailTranscript([
+    ev(41, 'turn.progress', 'S1', { activity: 'tool', toolName: 'Bash' }),
+    ev(42, 'turn.message', 'S1', { text: 'Checking the logs.' }),
+  ], true)
+  assert.equal(isTurnRunning(tail), true)
+  assert.equal(tail.status.S1, 'working')
+  assert.equal(tail.firstSeq, 41)
+  assert.equal(tail.hasOlder, true)
+
+  const done = applyEvents(tail, [ev(43, 'turn.final', 'S1', { text: 'Fixed.', completion: 'completed' })])
+  assert.equal(isTurnRunning(done), false)
+  assert.equal(done.status.S1, 'answered')
+  assert.deepEqual(shapes(done), ['agent:Checking the logs.', 'agent:Fixed.'])
+})
+
+test('progress never reopens or relabels a submission the page already knows', () => {
+  const t = fold(ev(1, 'submission.text', 'S1', { text: 'hi' }), ev(2, 'submission.accepted', 'S1', { disposition: 'queued' }),
+    ev(3, 'turn.progress', 'S1', { activity: 'thinking' }))
+  assert.equal(t.status.S1, 'waiting')
+})
+
+test('an older page goes in front, once, and the held range reads as if it had been read from the start', () => {
+  // S1 queued on the older page, then folded into S2's answer on the newer one: the terminal names
+  // it only by mergedSubmissionIds, which a page that never saw S1 would have had to ignore.
+  const tail = tailTranscript([
+    ev(5, 'submission.text', 'S2', { text: 'and this' }),
+    ev(6, 'turn.started', 'S2'),
+    ev(7, 'turn.final', 'S2', { text: 'Both done.', completion: 'completed', mergedSubmissionIds: ['S1'] }),
+  ], true)
+  const older = [
+    ev(3, 'submission.text', 'S1', { text: 'do that' }),
+    ev(4, 'submission.accepted', 'S1', { disposition: 'queued' }),
+    ev(5, 'submission.text', 'S2', { text: 'and this' }),
+  ]
+  const both = prependEvents(tail, older, false)
+
+  assert.deepEqual(shapes(both), ['you:do that', 'you:and this', 'agent:Both done.'])
+  assert.deepEqual(both.events.map(e => e.seq), [3, 4, 5, 6, 7])
+  assert.equal(both.status.S1, 'answered')
+  assert.equal(both.firstSeq, 3)
+  assert.equal(both.lastSeq, 7)
+  assert.equal(both.hasOlder, false)
+  // The newer page alone could not close S1: it had never heard of it.
+  assert.equal(tail.status.S1, undefined)
+})
+
+test('a page with nothing new changes only whether more is above; an expired-history line stays where it was', () => {
+  const tail = tailTranscript([ev(10, 'submission.text', 'S1', { text: 'hi' })], true)
+  assert.equal(prependEvents(tail, [ev(10, 'submission.text', 'S1', { text: 'hi' })], true), tail)
+  assert.equal(prependEvents(tail, [], false).hasOlder, false)
+
+  const withGap = applyEvents(applyGap(tail, { fromSeq: 11, toSeq: 19 }), [ev(20, 'submission.text', 'S2', { text: 'later' })])
+  const paged = prependEvents(withGap, [ev(8, 'submission.text', 'S0', { text: 'first' })], false)
+  assert.deepEqual(shapes(paged), ['you:first', 'you:hi', `system:warn:${GAP_TEXT}`, 'you:later'])
 })

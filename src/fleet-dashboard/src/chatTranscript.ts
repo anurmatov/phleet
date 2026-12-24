@@ -72,10 +72,25 @@ export interface Transcript {
   trail: string[]
   /** The seq of the last cancel acknowledgement. */
   lastAckSeq: number
+  /**
+   * The events this transcript was folded from, oldest first (#832). An older page is folded in
+   * front of them, all over again, so a turn that began on one page and ended on the next reads as
+   * one turn.
+   */
+  events: WireEvent[]
+  /** History that expired beneath the cursor, kept so a fold puts its line back where it was. */
+  gaps: Gap[]
+  /** The seq of the oldest event held; 0 before any. */
+  firstSeq: number
+  /** The chat service holds older messages above the oldest one shown. */
+  hasOlder: boolean
 }
 
 export function emptyTranscript(): Transcript {
-  return { lastSeq: 0, entries: [], status: {}, host: null, attached: {}, attachedToUnknown: [], activity: null, turnStartedAt: null, trail: [], lastAckSeq: 0 }
+  return {
+    lastSeq: 0, entries: [], status: {}, host: null, attached: {}, attachedToUnknown: [], activity: null, turnStartedAt: null,
+    trail: [], lastAckSeq: 0, events: [], gaps: [], firstSeq: 0, hasOlder: false,
+  }
 }
 
 /** How many tool names the trail keeps. A long turn shows its latest, not all of them. */
@@ -98,11 +113,15 @@ export function statusLabel(status: SubmissionStatus | undefined): string | null
   }
 }
 
+function gapEntry(gap: Gap): Entry {
+  return { type: 'system', key: `gap:${gap.fromSeq}`, at: null, tone: 'warn', text: GAP_TEXT }
+}
+
 /** History expired beneath the cursor. Shown once, never dropped silently. */
 export function applyGap(transcript: Transcript, gap: Gap): Transcript {
-  const key = `gap:${gap.fromSeq}`
-  if (transcript.entries.some(entry => entry.key === key)) return transcript
-  return { ...transcript, entries: [...transcript.entries, { type: 'system', key, at: null, tone: 'warn', text: GAP_TEXT }] }
+  const entry = gapEntry(gap)
+  if (transcript.entries.some(e => e.key === entry.key)) return transcript
+  return { ...transcript, entries: [...transcript.entries, entry], gaps: [...transcript.gaps, gap] }
 }
 
 /** Apply events in order. Returns the same transcript when none of them was new. */
@@ -116,13 +135,57 @@ export function applyEvents(transcript: Transcript, events: readonly WireEvent[]
     attached: { ...transcript.attached },
     attachedToUnknown: [...transcript.attachedToUnknown],
     trail: [...transcript.trail],
+    events: [...transcript.events],
   }
-  for (const event of events) {
-    if (event.seq <= next.lastSeq) continue
-    next.lastSeq = event.seq
-    apply(next, event)
-  }
+  for (const event of events) applyOne(next, event)
   return next
+}
+
+/** One event into a transcript this module owns: at most once, in seq order. */
+function applyOne(t: Transcript, event: WireEvent): void {
+  if (event.seq <= t.lastSeq) return
+  t.lastSeq = event.seq
+  if (t.firstSeq === 0) t.firstSeq = event.seq
+  t.events.push(event)
+  apply(t, event)
+}
+
+/**
+ * The newest page of a thread, read first when it is opened (#832), so a long conversation opens
+ * at its end without replaying its start. `hasOlder` is what the chat service said about the rest.
+ */
+export function tailTranscript(events: readonly WireEvent[], hasOlder: boolean): Transcript {
+  const t = applyEvents(emptyTranscript(), events)
+  return { ...t, hasOlder }
+}
+
+/**
+ * An older page, in front of what is held. Everything held is folded again from the new oldest
+ * event, rather than the two folds stitched together: a turn that started on the older page and
+ * ended on the newer one, or a terminal naming a message only the older page holds, is then exactly
+ * what it would have been read from the start. Events already held are not taken twice.
+ */
+export function prependEvents(transcript: Transcript, older: readonly WireEvent[], hasOlder: boolean): Transcript {
+  const before = transcript.firstSeq > 0 ? transcript.firstSeq : Number.POSITIVE_INFINITY
+  const fresh = older.filter(event => event.seq < before).sort((a, b) => a.seq - b.seq)
+  if (fresh.length === 0) return transcript.hasOlder === hasOlder ? transcript : { ...transcript, hasOlder }
+
+  const t = emptyTranscript()
+  const gaps = [...transcript.gaps].sort((a, b) => a.toSeq - b.toSeq)
+  for (const event of [...fresh, ...transcript.events]) {
+    while (gaps.length > 0 && event.seq > gaps[0].toSeq) placeGap(t, gaps.shift()!)
+    applyOne(t, event)
+  }
+  for (const gap of gaps) placeGap(t, gap)
+  // What the page itself owns, not a property of the events: a cancel acknowledged is still that.
+  t.lastAckSeq = Math.max(t.lastAckSeq, transcript.lastAckSeq)
+  t.hasOlder = hasOlder
+  return t
+}
+
+function placeGap(t: Transcript, gap: Gap): void {
+  t.entries.push(gapEntry(gap))
+  t.gaps.push(gap)
 }
 
 function text(value: unknown): string {
@@ -173,6 +236,7 @@ function apply(t: Transcript, event: WireEvent): void {
       return
 
     case 'turn.progress': {
+      adoptRunning(t, submissionId)
       const tool = payload.activity === 'tool' ? text(payload.toolName) || null : null
       t.activity = { tool }
       if (tool) t.trail = [...t.trail.slice(-(MAX_TRAIL - 1)), tool]
@@ -184,6 +248,7 @@ function apply(t: Transcript, event: WireEvent): void {
       return
 
     case 'turn.message': {
+      adoptRunning(t, submissionId)
       // What the model said before going on to a tool. The answer comes later, in turn.final.
       const said = text(payload.text)
       if (said.trim() !== '') {
@@ -250,6 +315,17 @@ function apply(t: Transcript, event: WireEvent): void {
     default:
       return
   }
+}
+
+/**
+ * A turn this page never saw start is running (#832): a thread opened at its end can begin in the
+ * middle of one, after its `turn.started`. Its progress says it is still going; its terminal, when
+ * it comes, closes it as any other. A submission the page already knows keeps the state it has.
+ */
+function adoptRunning(t: Transcript, submissionId: string): void {
+  if (!submissionId || submissionId in t.status) return
+  t.status[submissionId] = 'working'
+  t.host = submissionId
 }
 
 function known(t: Transcript, submissionId: string): void {

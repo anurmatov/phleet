@@ -2,6 +2,7 @@ using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Models;
+using Fleet.Shared.Push;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 

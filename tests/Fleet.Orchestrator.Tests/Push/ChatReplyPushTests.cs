@@ -10,6 +10,7 @@ using Fleet.Orchestrator.Endpoints;
 using Fleet.Orchestrator.Services;
 using Fleet.Orchestrator.Services.Push;
 using Fleet.Shared;
+using Fleet.Shared.Push;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;

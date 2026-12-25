@@ -10,10 +10,35 @@ Off by default. When on, the orchestrator tells a registered phone when somethin
 | **An agent replied in chat** (#530) | An agent's answer commits and no client has that conversation open (Fleet.Comms with conversations) | Never for the same answer; a device that did not accept it is retried for 10 minutes |
 
 The phone is the [iOS app](https://github.com/anurmatov/phleet-ios), signed in as a device
-([sign-in](sign-in.md)). Notifications go through Apple's push service (APNs), which the orchestrator calls
-directly; there is no extra service.
+([sign-in](sign-in.md)). Notifications go to Apple's push service (APNs) in one of two mutually
+exclusive modes:
+
+- **Relay mode** (for public App Store installs): set `FLEET_PUSH_RELAY_URL` to a stateless
+  `Fleet.PushRelay` instance; no Apple developer account or `.p8` key is needed on your server.
+- **Direct APNs mode** (for self-signed builds): configure your own `.p8` key and bundle topic on
+  the orchestrator; it calls Apple directly with no extra service.
 
 ## Setting it up
+
+### Option A: Relay mode (App Store installs)
+
+In `.env`:
+
+```
+FLEET_PUSH_ENABLED=true
+FLEET_PUSH_RELAY_URL=https://push.example.com
+```
+
+Leave `FLEET_PUSH_APNS_*` empty. The relay URL must use `https://` (loopback `http://` is accepted
+for local development/tests) with no credentials, query string, or fragment. HTTP redirects are not
+followed.
+
+> **Transit privacy:** `Fleet.PushRelay` is stateless (no database, no payload/token logging) and
+> notifications never carry chat message text, comments, or task outputs. However, because the relay
+> signs and forwards requests to Apple, the relay operator can see device tokens, repository/workflow
+> identifiers, and agent/room display names in transit.
+
+### Option B: Direct APNs mode (self-signed builds)
 
 You need an Apple developer account with the app's identifier, and an APNs authentication key
 (a `.p8` file) for it. Apple shows the key identifier next to the key and lets you download the
@@ -31,6 +56,13 @@ FLEET_PUSH_APNS_TOPIC=<the app's bundle identifier>
 
 To produce the base64 value: `base64 -i AuthKey_XXXXXXXXXX.p8 | tr -d '\n'`.
 
+### Self-hosting `Fleet.PushRelay`
+
+The stateless relay lives in `src/Fleet.PushRelay` and is available in `docker-compose.example.yml`
+behind the optional `push-relay` profile (never started by default). Put a TLS reverse proxy in
+front of it and set `PushRelay__TrustForwardedHeaders=true` if the proxy sets a single-hop
+`X-Forwarded-For` header so per-IP rate limiting keys on client addresses rather than the proxy.
+
 Recreate the orchestrator. Then, in the app, turn notifications on from the connection sheet; the
 app registers its device with `PUT /api/push/devices/{deviceId}`.
 
@@ -40,6 +72,7 @@ device token.
 | Env var | Default | Purpose |
 |---|---|---|
 | `FLEET_PUSH_ENABLED` | `false` | Turns the sender on |
+| `FLEET_PUSH_RELAY_URL` | empty | Base URL of a `Fleet.PushRelay` instance (mutually exclusive with `FLEET_PUSH_APNS_*`) |
 | `FLEET_PUSH_APNS_KEY_BASE64` | empty | The `.p8` file, as base64 (PEM text also works) |
 | `FLEET_PUSH_APNS_KEY_ID` | empty | The key identifier |
 | `FLEET_PUSH_APNS_TEAM_ID` | empty | The Apple team identifier |
@@ -135,6 +168,8 @@ notification is caught here:
 
 | Logged | Meaning |
 |---|---|
+| `push_mode_ambiguous` | Both `FLEET_PUSH_RELAY_URL` and direct `FLEET_PUSH_APNS_*` settings are set |
+| `push_relay_url_invalid` | `FLEET_PUSH_RELAY_URL` is not a valid `https://` (or loopback `http://`) URL without userinfo/query/fragment |
 | `push_apns_key_missing`, `push_apns_key_id_missing`, `push_apns_team_id_missing`, `push_apns_topic_missing` | That setting is empty |
 | `push_apns_host_invalid` | `Push__ApnsHost` is not a bare host name |
 | `the APNs key …` | The key is not base64 of a `.p8` file, not PEM text, not a P-256 key, or a public key that cannot sign |
@@ -156,14 +191,14 @@ available rather than claim they are on. Both follow the same check as the sende
 
 ## Files and tests
 
-- `src/Fleet.Orchestrator/Services/Push/` — the provider token, the client, the event detector,
-  the message wording, the background service
+- `src/Fleet.Shared/Push/` — shared APNs ES256 provider token, HTTP/2 client, payload serializer, and relay wire contract
+- `src/Fleet.PushRelay/` — stateless open-source APNs push relay (`POST /v1/push`, `GET /health`, rate limiter, Dockerfile)
+- `src/Fleet.Orchestrator/Services/Push/` — relay client, event detector, message wording, background service
 - `src/Fleet.Orchestrator/Endpoints/PushEndpoints.cs` — device registration, and the chat service's
   reply route
 - `src/Fleet.Comms/ChatReplyNotifier.cs` — the chat service's side of a reply notification
 - Migration `AddPushDevices` — the `push_devices` table
-- `tests/Fleet.Orchestrator.Tests/Push/` — no network: the HTTP handler is a double and the key is
-  generated per test
+- `tests/Fleet.PushRelay.Tests/` and `tests/Fleet.Orchestrator.Tests/Push/` — no network: the HTTP handler is a double and the key is generated per test
 
 ## Exact-request approvals
 

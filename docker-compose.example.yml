@@ -516,9 +516,10 @@ services:
       # See docs/agent-identity.md.
       - AgentIdentity__Key=${FLEET_AGENT_IDENTITY_KEY:-}
       - Journal__ExcludedChatIds=${FLEET_GROUP_CHAT_ID:-},${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}
-      # Push notifications to the iOS app: off unless FLEET_PUSH_ENABLED=true and all four APNs
-      # values are set. See docs/push-notifications.md.
+      # Push notifications to the iOS app: off unless FLEET_PUSH_ENABLED=true with either
+      # FLEET_PUSH_RELAY_URL (relay mode) or all four direct APNs values. See docs/push-notifications.md.
       - Push__Enabled=${FLEET_PUSH_ENABLED:-false}
+      - Push__RelayUrl=${FLEET_PUSH_RELAY_URL:-}
       - Push__ApnsKeyBase64=${FLEET_PUSH_APNS_KEY_BASE64:-}
       - Push__ApnsKeyId=${FLEET_PUSH_APNS_KEY_ID:-}
       - Push__ApnsTeamId=${FLEET_PUSH_APNS_TEAM_ID:-}
@@ -939,6 +940,31 @@ services:
         condition: service_healthy
     networks:
       - fleet-net
+
+  # Optional stateless APNs push relay for operators hosting a shared relay for App Store builds.
+  # Behind a profile so default stacks never start it without a .p8 key. Put TLS in front of it.
+  fleet-push-relay:
+    profiles: ["push-relay"]
+    image: ghcr.io/anurmatov/phleet-push-relay:${PHLEET_VERSION:-v0.1.0}
+    container_name: fleet-push-relay
+    ports:
+      - "${FLEET_INTERNAL_BIND_ADDRESS:-127.0.0.1}:${FLEET_PUSH_RELAY_PORT:-8085}:8080"
+    environment:
+      - ASPNETCORE_URLS=http://0.0.0.0:8080
+      - PushRelay__ApnsKeyBase64=${FLEET_PUSH_APNS_KEY_BASE64:-}
+      - PushRelay__ApnsKeyId=${FLEET_PUSH_APNS_KEY_ID:-}
+      - PushRelay__ApnsTeamId=${FLEET_PUSH_APNS_TEAM_ID:-}
+      - PushRelay__ApnsTopic=${FLEET_PUSH_APNS_TOPIC:-}
+      - PushRelay__ApnsHost=${FLEET_PUSH_APNS_HOST:-api.push.apple.com}
+      - PushRelay__TrustForwardedHeaders=${FLEET_PUSH_RELAY_TRUST_FORWARDED_HEADERS:-false}
+    mem_limit: 128m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
 volumes:
   qdrant_data:

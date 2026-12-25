@@ -1,6 +1,7 @@
 using System.Net;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Services.Push;
+using Fleet.Shared.Push;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;

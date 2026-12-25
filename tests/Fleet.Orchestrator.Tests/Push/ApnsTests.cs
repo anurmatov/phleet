@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Services.Push;
+using Fleet.Shared.Push;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -171,8 +172,7 @@ public class ApnsTests
         var (_, base64) = NewKey();
         var handler = new Handler(answers);
         var token = new ApnsProviderToken(base64, "KEYID12345", "TEAMID1234");
-        var options = Options.Create(new PushOptions { Enabled = true, ApnsKeyBase64 = base64, ApnsKeyId = "KEYID12345", ApnsTeamId = "TEAMID1234", ApnsTopic = "com.example.app" });
-        return (new ApnsClient(new HttpClient(handler), options, token, new FixedTime(Now)), handler, token);
+        return (new ApnsClient(new HttpClient(handler), "api.push.apple.com", "com.example.app", token, new FixedTime(Now)), handler, token);
     }
 
     [Fact]

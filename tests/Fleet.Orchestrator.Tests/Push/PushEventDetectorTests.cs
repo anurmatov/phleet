@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Fleet.Orchestrator.Models;
 using Fleet.Orchestrator.Services.Push;
+using Fleet.Shared.Push;
 
 namespace Fleet.Orchestrator.Tests.Push;
 

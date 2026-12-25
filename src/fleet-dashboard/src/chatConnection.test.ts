@@ -526,7 +526,7 @@ test('an older chat service\'s first page keeps its expired-history line', async
   chat.start()
   await settle()
 
-  const shown = last().transcript.entries.map(e => e.text)
+  const shown = last().transcript.entries.map(e => 'text' in e && e.text)
   assert.deepEqual(shown, [GAP_TEXT, 'm0', 'm1', 'm2', 'm3', 'm4'])
   assert.equal(last().transcript.hasOlder, false)
   chat.dispose()
@@ -629,7 +629,7 @@ test('paging down from a stretch joins it to the live end, once, with nothing mi
   await chat.loadNewer()
   assert.deepEqual(server.callsTo('GET', /afterSeq=89/).map(c => c.url.split('?')[1]), ['afterSeq=89&limit=100'])
   assert.equal(last().jump, null)
-  const texts = last().transcript.entries.map(e => e.text)
+  const texts = last().transcript.entries.map(e => 'text' in e && e.text)
   assert.equal(texts.length, 250)
   assert.equal(new Set(texts).size, 250)
   assert.deepEqual([texts[0], texts[249]], ['m1', 'm250'])

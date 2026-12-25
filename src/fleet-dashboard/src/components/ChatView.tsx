@@ -8,7 +8,7 @@ import {
   wsBaseFor, type ChatAgent, type SearchMatch,
 } from '../chatProtocol'
 import { ChatConnection, pendingToShow, type ChatDeps, type ChatState, type OutgoingFile } from '../chatConnection'
-import { agoLabel, foldTrail, formatElapsed, isTurnRunning, type Quoted, type Transcript } from '../chatTranscript'
+import { agoLabel, cardHolding, cardId, isTurnRunning, linesOf, type Quoted, type TurnCard } from '../chatTranscript'
 import { agentStanding, isUnread, sortChatAgents, threadPreview } from '../chatActivity'
 import {
   readScopedDictated, readScopedDraft, readScopedLastAgent,
@@ -31,6 +31,8 @@ const draftReplies = new Map<string, Quoted>()
 const threads = new Map<string, ChatState>()
 /** Bumped by clearChatMemory so an unmounting thread's dispose() never writes stale state back. */
 let chatMemoryGeneration = 0
+/** A turn is running and nothing of it has been seen yet. */
+const STARTING: TurnCard = { submissionId: '', startedAt: null, steps: [], tool: null, partial: true }
 
 /** Discard all in-memory chat drafts, reply targets, and thread state on sign-out or account switch. */
 export function clearChatMemory(): void {
@@ -405,7 +407,7 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
   useEffect(() => {
     if (!autoWelcome || autoWelcomeConsumed.current) return
     if (!state || state.phase !== 'live' || state.conversationId === null) return
-    if (state.transcript.entries.length > 0 || state.pending.length > 0 || state.transcript.hasOlder) {
+    if (linesOf(state.transcript).length > 0 || state.pending.length > 0 || state.transcript.hasOlder) {
       autoWelcomeConsumed.current = true
       onAutoWelcomeSent?.()
       return
@@ -447,16 +449,15 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
   const lastSeq = state?.transcript.lastSeq ?? 0
   useEffect(() => {
     if (!conversationId || lastSeq === 0) return
-    const entries = connection.current?.current.transcript.entries ?? []
+    const transcript = connection.current?.current.transcript
     let at: number | null = null
-    for (let i = entries.length - 1; i >= 0 && at === null; i--) at = entries[i].at
     // The thread's newest message, for its line in the list: what someone said, not a notice.
-    let said: { fromUser: boolean; text: string } | undefined
-    for (let i = entries.length - 1; i >= 0 && !said; i--) {
-      const entry = entries[i]
-      if (entry.type !== 'system') said = { fromUser: entry.type === 'you', text: entry.text }
+    let said: { fromUser: boolean; text: string; seq: number } | undefined
+    for (const line of transcript ? linesOf(transcript) : []) {
+      if (line.at !== null && line.at > (at ?? 0)) at = line.at
+      if (line.type !== 'system' && line.seq > (said?.seq ?? 0)) said = { fromUser: line.type === 'you', text: line.text, seq: line.seq }
     }
-    chatActivity(principalId).noteThread(agent.agentName, conversationId, lastSeq, at, said)
+    chatActivity(principalId).noteThread(agent.agentName, conversationId, lastSeq, at, said && { fromUser: said.fromUser, text: said.text })
     if (document.visibilityState === 'visible') chatActivity(principalId).markSeen(agent.agentName, lastSeq)
   }, [principalId, agent.agentName, conversationId, lastSeq])
   useEffect(() => {
@@ -478,7 +479,7 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
   // bottom there, and what arrives live is not news on that screen.
   const jumped = state?.jump != null
   const visible = state?.jump?.transcript ?? state?.transcript
-  const rows = (visible?.entries.length ?? 0) + (jumped ? 0 : state?.pending.length ?? 0)
+  const rows = (visible ? linesOf(visible).length : 0) + (jumped ? 0 : state?.pending.length ?? 0)
   const firstSeq = visible?.firstSeq ?? 0
   const shownFirst = useRef(firstSeq)
   const fromBottom = useRef(0)
@@ -493,6 +494,21 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
     if (el) fromBottom.current = el.scrollHeight - el.scrollTop
   }, [state?.transcript, state?.pending, rows, firstSeq, jumped])
 
+  // The turn cards the reader opened or closed, by card id.
+  const [cards, setCards] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  const toggleCard = useCallback((id: string, open: boolean) => setCards(held => new Map(held).set(id, open)), [])
+  // One that opens moves the bottom away without a scroll: what is read in it must stay in view.
+  const measuredCards = useRef(cards)
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (!el || measuredCards.current === cards) return
+    measuredCards.current = cards
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+    pinned.current = atBottom && !jumped
+    fromBottom.current = el.scrollHeight - el.scrollTop
+    setAway(!atBottom)
+  }, [cards, jumped])
+
   // ── search (#833) ──
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -504,16 +520,30 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
   // match, Jump to latest and closing the bar start a new view turn: a late jump never moves the view.
   const searchTurn = useRef(0)
   const viewTurn = useRef(0)
-  // The match to bring into view once it is on the page: set when a jump is done, used when the row
-  // it names has been rendered, and then cleared.
-  const focusTarget = useRef<string | null>(null)
+  // The message to bring into view once it is on the page: set when a jump is done or a quote is
+  // pressed, used when the row it names has been rendered, and then cleared.
+  const focusTarget = useRef<{ key: string; behavior: ScrollBehavior } | null>(null)
   const [focusTick, setFocusTick] = useState(0)
+  /** Bring a message into view, opening the card it is in. */
+  const reveal = useCallback((key: string, behavior: ScrollBehavior) => {
+    const current = connection.current?.current
+    if (!current) return
+    const card = cardHolding(current.jump?.transcript ?? current.transcript, key)
+    if (card) toggleCard(cardId(card, card === current.transcript.turn && !current.jump), true)
+    focusTarget.current = { key, behavior }
+    setFocusTick(t => t + 1)
+  }, [toggleCard])
+  const goTo = useCallback((key: string) => {
+    const current = connection.current?.current
+    // A message no longer held is nowhere to go to.
+    if (current && linesOf(current.jump?.transcript ?? current.transcript).some(line => line.key === key)) reveal(key, 'smooth')
+  }, [reveal])
   useLayoutEffect(() => {
-    const key = focusTarget.current
-    const target = key ? document.getElementById(entryElementId(key)) : null
-    if (!target) return
+    const focus = focusTarget.current
+    const target = focus ? document.getElementById(entryElementId(focus.key)) : null
+    if (!focus || !target) return
     focusTarget.current = null
-    target.scrollIntoView({ block: 'center' })
+    target.scrollIntoView({ block: 'center', behavior: focus.behavior })
     target.classList.remove('chat-row--flash')
     // Reading a layout property between the two makes the browser start the animation again.
     void target.offsetWidth
@@ -558,7 +588,7 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
   const note = sizeNote(utf8Bytes(draft), state.limits.inboundTextBytes)
   const tooLong = note?.tooLong === true
   // Not empty while older messages are above: the newest page can hold nothing worth a row.
-  const empty = state.transcript.entries.length === 0 && state.pending.length === 0 && !state.transcript.hasOlder
+  const empty = linesOf(state.transcript).length === 0 && state.pending.length === 0 && !state.transcript.hasOlder
   const standing = agentStanding(fleetAgent)
   const nothingToSend = draft.trim() === '' && files.length === 0
   const canAttach = canSend && !state.filesOff && files.length + preparing < MAX_ATTACHMENTS
@@ -582,8 +612,7 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
     if (turn !== viewTurn.current || shown === 'superseded') return
     if (shown === 'failed') { setSearch(s => s && { ...s, status: 'failed' }); return }
     pinned.current = false
-    focusTarget.current = match.eventId
-    setFocusTick(t => t + 1)
+    reveal(match.eventId, 'auto')
   }
 
   async function runSearch(q: string) {
@@ -811,6 +840,8 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
             </div>
           )}
           <ChatTranscript entries={shownTranscript.entries} status={shownTranscript.status}
+            turn={shownTranscript.turn ?? (running && !state.jump ? STARTING : null)} live={!state.jump}
+            cards={cards} onToggleCard={toggleCard} onGoTo={goTo}
             pending={state.jump ? [] : pendingToShow(state.transcript, state.pending)}
             onRetry={id => chat?.retry(id)} onDiscard={id => chat?.discard(id)} onRemoveReply={id => chat?.removeReply(id)}
             onReply={canSend && agent.replySupported === true ? startReply : undefined} agentLabel={agent.displayName}
@@ -825,7 +856,6 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
               </button>
             </div>
           )}
-          {running && !state.jump && <Working name={agent.displayName} transcript={state.transcript} />}
         </div>
         {state.jump ? (
           <button type="button" className="chat-latest" onClick={toLatest}>
@@ -934,42 +964,6 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
         Enter to send, Shift+Enter for a new line.{!state.filesOff && ' Paste or drop files to attach them.'}
       </div>
     </section>
-  )
-}
-
-/**
- * What the agent is doing while a turn runs: how long it has been at it, and the tools it has
- * used so far. The answer itself arrives whole, at the end; this is what there is to watch until
- * then. The tools are those this page saw start while it was connected.
- */
-function Working({ name, transcript }: { name: string; transcript: Transcript }) {
-  useTick(1000)
-  const trail = foldTrail(transcript.trail)
-  const recent = trail.slice(-6)
-  const startedAt = transcript.turnStartedAt
-  return (
-    <div className="chat-working" role="status">
-      <div className="chat-working-line">
-        <span className="chat-working-dots" aria-hidden="true"><i /><i /><i /></span>
-        <span>
-          {transcript.activity?.tool ? `${name} is using ${transcript.activity.tool}…` : `${name} is working…`}
-        </span>
-        {startedAt !== null && (
-          // The clock is for eyes: read aloud every second it would drown everything else.
-          <span className="chat-working-time" aria-hidden="true">{formatElapsed(Date.now() - startedAt)}</span>
-        )}
-      </div>
-      {trail.length > 1 && (
-        <div className="chat-trail" aria-label="Tools used so far">
-          {trail.length > recent.length && <span className="chat-trail-more">…</span>}
-          {recent.map((step, index) => (
-            <span key={`${trail.length - recent.length + index}`} className="chat-trail-step">
-              {step.tool}{step.count > 1 && <span className="chat-trail-count"> ×{step.count}</span>}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
   )
 }
 

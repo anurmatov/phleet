@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { isActive, type ActivityDetail } from '../activityFeed'
 import { formatElapsed } from '../chatTranscript'
 import { useTick } from '../hooks/useTick'
@@ -24,6 +25,26 @@ interface ActivityCardProps {
   onViewLogs: (agentName: string) => void
 }
 
+/** A line that opens to what is behind it: a card of the fleet's activity, or a turn's in a chat. */
+export function CardFrame({ label, open, onToggle, head, children }: {
+  label: string
+  open: boolean
+  /** Absent while there is nothing to open. */
+  onToggle?: () => void
+  head: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <article className={`act-card${open ? ' is-open' : ''}`} aria-label={label}>
+      <button type="button" className="act-head" aria-expanded={open} disabled={!onToggle} onClick={onToggle}>
+        <Icon name={open ? 'chevronDown' : 'chevronRight'} size={16} />
+        {head}
+      </button>
+      {open && <div className="act-body">{children}</div>}
+    </article>
+  )
+}
+
 /** One agent turn or workflow run: a line that opens to its steps. */
 export default function ActivityCard({ card, details, onToggle, onOpenRun, onViewLogs }: ActivityCardProps) {
   const detail = details.get(card.id)
@@ -31,9 +52,8 @@ export default function ActivityCard({ card, details, onToggle, onOpenRun, onVie
   const who = card.kind === 'run' ? 'Workflow' : card.origin === 'relay' && card.sender ? `${card.sender} → ${card.agent}` : card.agent
 
   return (
-    <article className={`act-card${detail ? ' is-open' : ''}`} aria-label={`${who}: ${card.status}`}>
-      <button type="button" className="act-head" aria-expanded={Boolean(detail)} onClick={() => onToggle(card.id)}>
-        <Icon name={detail ? 'chevronDown' : 'chevronRight'} size={16} />
+    <CardFrame label={`${who}: ${card.status}`} open={Boolean(detail)} onToggle={() => onToggle(card.id)} head={
+      <>
         <span className="act-main">
           <span className="act-who">{who}</span>
           <span className="act-title">{card.title ?? ORIGIN_TITLE[card.origin]}</span>
@@ -45,10 +65,10 @@ export default function ActivityCard({ card, details, onToggle, onOpenRun, onVie
           <span>{card.stepCount === 1 ? '1 step' : `${card.stepCount} steps`}</span>
           <Elapsed from={card.startedAt} to={card.endedAt} />
         </span>
-      </button>
-
+      </>
+    }>
       {detail && (
-        <div className="act-body">
+        <>
           <div className="act-links">
             {card.runId && (
               <button type="button" className="btn btn-s" onClick={() => onOpenRun(card)}><Icon name="workflows" size={14} />Run</button>
@@ -58,7 +78,9 @@ export default function ActivityCard({ card, details, onToggle, onOpenRun, onVie
             )}
           </div>
           {detail.error && <p className="act-note act-error" role="alert">{detail.error}</p>}
-          {detail.steps.length > 0 && <ol className="act-steps">{detail.steps.map(step => <Step key={step.seq} step={step} />)}</ol>}
+          {detail.steps.length > 0 && <ol className="act-steps">{detail.steps.map(step => (
+            <Step key={step.seq} kind={step.kind} at={step.at}>{step.text}{step.truncated && <em> (shortened)</em>}</Step>
+          ))}</ol>}
           {detail.loading && <p className="act-note">Loading steps…</p>}
           {/* A card that is ahead of its steps is about to get them. */}
           {!detail.loading && !detail.error && detail.rev >= card.rev && <Missing card={card} steps={detail.steps} />}
@@ -69,18 +91,19 @@ export default function ActivityCard({ card, details, onToggle, onOpenRun, onVie
               ))}
             </section>
           )}
-        </div>
+        </>
       )}
-    </article>
+    </CardFrame>
   )
 }
 
-function Step({ step }: { step: ActivityStep }) {
+/** One step, with its time. `id` is what a link to it scrolls to. */
+export function Step({ kind, at, id, children }: { kind: ActivityStep['kind']; at: string | null; id?: string; children: ReactNode }) {
   return (
-    <li className={`act-step act-step-${step.kind}`}>
-      <time dateTime={step.at}>{formatTime(step.at)}</time>
-      <span className="act-step-kind">{step.kind}</span>
-      <span className="act-step-text">{step.text}{step.truncated && <em> (shortened)</em>}</span>
+    <li className={`act-step act-step-${kind}`} id={id}>
+      <time dateTime={at ?? undefined}>{at && formatTime(at)}</time>
+      <span className="act-step-kind">{kind}</span>
+      <div className="act-step-text">{children}</div>
     </li>
   )
 }
@@ -92,7 +115,8 @@ function Missing({ card, steps }: { card: ActivityItem; steps: ActivityStep[] })
   return steps.length === 0 ? <p className="act-note">No steps yet.</p> : null
 }
 
-function Elapsed({ from, to }: { from: string; to: string | null }) {
+/** How long it took, or has taken so far while `to` is null. */
+export function Elapsed({ from, to }: { from: string; to: string | null }) {
   return to ? <span>{elapsed(from, Date.parse(to))}</span> : <Running from={from} />
 }
 

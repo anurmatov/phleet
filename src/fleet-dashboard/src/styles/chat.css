@@ -439,18 +439,26 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
   font-size: var(--fs-xs);
 }
 
-/* While a turn runs. */
-.chat-working {
-  align-self: flex-start;
+/* What a turn did (#876): the activity card, as one quiet line above the answer. */
+.chat-turn { align-self: flex-start; min-width: 0; max-width: min(760px, 94%); }
+.chat-turn .act-head {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: min(760px, 94%);
+  gap: 8px;
+  width: auto;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 10px 4px 4px;
+  border-radius: var(--r-m);
   color: var(--text-2);
   font-size: var(--fs-s);
 }
-.chat-working-line { display: flex; align-items: center; gap: 8px; }
-.chat-working-time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.chat-turn .act-head:disabled { background: transparent; }
+.chat-turn .act-head:disabled .icon { visibility: hidden; }
+.chat-turn-count + .chat-turn-time::before { content: '· '; }
+.chat-turn-time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.chat-turn .act-body { padding: 4px 0 8px 10px; margin-left: 11px; border-left: 1px solid var(--border); }
+.chat-turn .act-step-message .act-step-text { max-height: none; font-size: var(--fs-m); white-space: normal; }
+.act-step.chat-row--flash > .act-step-text { border-radius: var(--r-s); animation: chat-flash 1.4s ease-out; }
 .chat-working-dots { display: inline-flex; gap: 3px; }
 .chat-working-dots i {
   width: 5px;
@@ -468,24 +476,6 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
 @media (prefers-reduced-motion: reduce) {
   .chat-working-dots i { animation: none; opacity: 0.7; }
 }
-.chat-trail {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  color: var(--text-3);
-}
-.chat-trail-step {
-  padding: 1px 7px;
-  border-radius: var(--r-pill);
-  background: var(--surface-2);
-  font-family: var(--mono);
-  font-size: var(--fs-2xs);
-}
-.chat-trail-step:last-child { background: var(--accent-soft); color: var(--accent); }
-.chat-trail-count { opacity: 0.75; }
-.chat-trail-more { font-size: var(--fs-xs); }
-
 /* Back to the newest message, for a reader who scrolled up. */
 .chat-latest {
   position: absolute;
@@ -704,6 +694,11 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
   .chat-row .chat-meta .copy-btn--copied,
   .chat-row .chat-meta .copy-btn--failed,
   .chat-row .chat-meta .chat-listen-btn--on { opacity: 1; }
+  .act-step .chat-meta .copy-btn { opacity: 0; }
+  .act-step:hover .chat-meta .copy-btn,
+  .act-step .chat-meta .copy-btn:focus-visible,
+  .act-step .chat-meta .copy-btn--copied,
+  .act-step .chat-meta .copy-btn--failed { opacity: 1; }
 }
 
 /* ── what an agent wrote ─────────────────────────────────────────────────── */

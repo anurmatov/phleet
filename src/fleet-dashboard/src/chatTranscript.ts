@@ -55,6 +55,23 @@ export type Entry =
     }
   /** A line that is neither: a notice, a failed or stopped turn, history that expired. */
   | { type: 'system'; key: string; at: number | null; tone: 'info' | 'warn' | 'error'; text: string }
+  /** What a turn that ended at `at` did on the way: a card right above its answer. */
+  | { type: 'turn'; key: string; at: number | null; turn: TurnCard }
+
+/** A tool the agent started, or something it said before going on to one. */
+export type TurnStep = { type: 'tool'; seq: number; at: number | null; tool: string } | Extract<Entry, { type: 'agent' }>
+
+/** What a turn did, folded from the events of its own conversation and nothing else (#876). */
+export interface TurnCard {
+  submissionId: string
+  /** When it started, in epoch milliseconds; null when that is above what this page holds. */
+  startedAt: number | null
+  steps: TurnStep[]
+  /** The tool it is using now; null when it is just working, and once it has ended. */
+  tool: string | null
+  /** It did more than `steps` says: the rest is on an older page, or expired (tools after a day). */
+  partial: boolean
+}
 
 export interface Transcript {
   /** The seq of the last event applied: the cursor. 0 before any. */
@@ -68,12 +85,8 @@ export interface Transcript {
   attached: Record<string, string[]>
   /** Submissions folded into a turn this page never saw start (it began before the history it has). */
   attachedToUnknown: string[]
-  /** What the running turn is doing: `tool` names a tool it started, null when it is just working. */
-  activity: { tool: string | null } | null
-  /** When the running turn started, in epoch milliseconds, when the event that started it said. */
-  turnStartedAt: number | null
-  /** The tools the running turn has started, oldest first, as far as this page saw them live. */
-  trail: string[]
+  /** The running turn's card, from its start or the first step this page saw. */
+  turn: TurnCard | null
   /** The seq of the last cancel acknowledgement. */
   lastAckSeq: number
   /**
@@ -92,13 +105,10 @@ export interface Transcript {
 
 export function emptyTranscript(): Transcript {
   return {
-    lastSeq: 0, entries: [], status: {}, host: null, attached: {}, attachedToUnknown: [], activity: null, turnStartedAt: null,
-    trail: [], lastAckSeq: 0, events: [], gaps: [], firstSeq: 0, hasOlder: false,
+    lastSeq: 0, entries: [], status: {}, host: null, attached: {}, attachedToUnknown: [], turn: null, lastAckSeq: 0,
+    events: [], gaps: [], firstSeq: 0, hasOlder: false,
   }
 }
-
-/** How many tool names the trail keeps. A long turn shows its latest, not all of them. */
-const MAX_TRAIL = 60
 
 export const GAP_TEXT = 'Earlier messages are no longer available.'
 
@@ -138,7 +148,7 @@ export function applyEvents(transcript: Transcript, events: readonly WireEvent[]
     status: { ...transcript.status },
     attached: { ...transcript.attached },
     attachedToUnknown: [...transcript.attachedToUnknown],
-    trail: [...transcript.trail],
+    turn: transcript.turn && { ...transcript.turn, steps: [...transcript.turn.steps] },
     events: [...transcript.events],
   }
   for (const event of events) applyOne(next, event)
@@ -148,6 +158,8 @@ export function applyEvents(transcript: Transcript, events: readonly WireEvent[]
 /** One event into a transcript this module owns: at most once, in seq order. */
 function applyOne(t: Transcript, event: WireEvent): void {
   if (event.seq <= t.lastSeq) return
+  // Only expired events leave a hole in the seqs, and a turn's progress expires first.
+  if (t.turn && event.seq > t.lastSeq + 1) t.turn.partial = true
   t.lastSeq = event.seq
   if (t.firstSeq === 0) t.firstSeq = event.seq
   t.events.push(event)
@@ -239,17 +251,21 @@ function apply(t: Transcript, event: WireEvent): void {
       known(t, submissionId)
       t.status[submissionId] = 'working'
       t.host = submissionId
-      // A new turn has done nothing yet; a tool named by an earlier one is not this one's.
-      t.activity = null
-      t.turnStartedAt = event.emittedAt
-      t.trail = []
+      // Started again for the same message is the same turn, resumed: its card goes on.
+      openCard(t, submissionId, { startedAt: event.emittedAt, partial: false })
       return
 
     case 'turn.progress': {
       adoptRunning(t, submissionId)
       const tool = payload.activity === 'tool' ? text(payload.toolName) || null : null
-      t.activity = { tool }
-      if (tool) t.trail = [...t.trail.slice(-(MAX_TRAIL - 1)), tool]
+      if (tool) {
+        const card = openCard(t, submissionId, { startedAt: null, partial: true })
+        card?.steps.push({ type: 'tool', seq: event.seq, at: event.emittedAt, tool })
+        if (card) card.tool = tool
+      } else if (t.turn?.submissionId === submissionId) {
+        // Typing opens no card: it can still name the message before the one being answered.
+        t.turn.tool = null
+      }
       return
     }
 
@@ -262,7 +278,8 @@ function apply(t: Transcript, event: WireEvent): void {
       // What the model said before going on to a tool. The answer comes later, in turn.final.
       const said = text(payload.text)
       if (said.trim() !== '') {
-        t.entries.push({
+        const into = openCard(t, submissionId, { startedAt: null, partial: true })?.steps ?? t.entries
+        into.push({
           type: 'agent', key: event.eventId, seq: event.seq, at: event.emittedAt, text: said,
           note: payload.truncated === true ? 'This message was shortened.' : null, interim: true,
         })
@@ -342,6 +359,30 @@ function adoptRunning(t: Transcript, submissionId: string): void {
   t.host = submissionId
 }
 
+/**
+ * The running card of the turn `submissionId` hosts, opened as `fresh` says when there is none.
+ * Null when that turn is over.
+ */
+function openCard(t: Transcript, submissionId: string, fresh: Pick<TurnCard, 'startedAt' | 'partial'>): TurnCard | null {
+  if (!submissionId || isClosed(t, submissionId)) return null
+  if (t.turn?.submissionId !== submissionId) {
+    // One turn runs at a time: the ending of the one before never came.
+    endCard(t, null)
+    t.turn = { submissionId, steps: [], tool: null, ...fresh }
+  }
+  return t.turn
+}
+
+/** The running card takes its place in the thread. One without steps leaves nothing. */
+function endCard(t: Transcript, at: number | null): void {
+  const turn = t.turn
+  t.turn = null
+  if (!turn || turn.steps.length === 0) return
+  t.entries.push({
+    type: 'turn', key: cardId(turn, false), at: at ?? turn.steps[turn.steps.length - 1].at, turn: { ...turn, tool: null },
+  })
+}
+
 function known(t: Transcript, submissionId: string): void {
   if (!(submissionId in t.status)) t.status[submissionId] = 'sent'
 }
@@ -372,9 +413,7 @@ function close(t: Transcript, event: WireEvent, outcome: SubmissionStatus): void
   if (host) t.attached[host] = []
   t.attachedToUnknown = []
   if (t.host && closing.has(t.host)) t.host = null
-  t.activity = null
-  t.turnStartedAt = null
-  t.trail = []
+  if (t.turn && closing.has(t.turn.submissionId)) endCard(t, event.emittedAt)
 }
 
 /** What qualifies an answer, if anything: shortened, partial, unfinished, or empty. */
@@ -389,13 +428,39 @@ export function replyNote(payload: Record<string, unknown>): string | null {
 
 // ── what the view derives ───────────────────────────────────────────────────
 
-/** The trail with runs of one tool folded: `Read, Read, Bash` is `Read ×2`, `Bash`. */
-export function foldTrail(trail: readonly string[]): { tool: string; count: number }[] {
-  const out: { tool: string; count: number }[] = []
-  for (const tool of trail) {
+/** A card's name on the page. The running card has its own, so a turn that ends starts out closed. */
+export function cardId(turn: TurnCard, live: boolean): string {
+  return `${live ? 'live' : 'turn'}:${turn.submissionId}`
+}
+
+/** Every message and line of a transcript, with what was said inside the cards. */
+export function linesOf({ entries, turn }: Pick<Transcript, 'entries' | 'turn'>): Exclude<Entry, { type: 'turn' }>[] {
+  const said = (card: TurnCard) => card.steps.filter(step => step.type === 'agent')
+  return [...entries.flatMap(entry => (entry.type === 'turn' ? said(entry.turn) : [entry])), ...(turn ? said(turn) : [])]
+}
+
+/** The card a message is in, by the message's `key`; null when it is in none. */
+export function cardHolding({ entries, turn }: Pick<Transcript, 'entries' | 'turn'>, key: string): TurnCard | null {
+  const cards = [...entries.flatMap(entry => (entry.type === 'turn' ? [entry.turn] : [])), ...(turn ? [turn] : [])]
+  return cards.find(card => card.steps.some(step => step.type === 'agent' && step.key === key)) ?? null
+}
+
+/**
+ * How much a turn did: `14 steps`, or `14+ steps` when it did more than this page holds. With its
+ * tools expired only the messages can be counted.
+ */
+export function stepsLabel({ steps, partial }: TurnCard): string {
+  if (partial && steps.every(step => step.type === 'agent')) return steps.length === 1 ? '1 message' : `${steps.length} messages`
+  return partial ? `${steps.length}+ steps` : steps.length === 1 ? '1 step' : `${steps.length} steps`
+}
+
+/** The steps with runs of one tool folded: `Read, Read, Bash` is `Read ×2`, `Bash`. */
+export function foldSteps(steps: readonly TurnStep[]): { step: TurnStep; count: number }[] {
+  const out: { step: TurnStep; count: number }[] = []
+  for (const step of steps) {
     const last = out[out.length - 1]
-    if (last && last.tool === tool) last.count++
-    else out.push({ tool, count: 1 })
+    if (step.type === 'tool' && last?.step.type === 'tool' && last.step.tool === step.tool) last.count++
+    else out.push({ step, count: 1 })
   }
   return out
 }
@@ -465,7 +530,7 @@ export interface Quoted {
 export function quotedBy(entry: Entry, byKey: ReadonlyMap<string, Entry>): Quoted | null {
   if (entry.type !== 'you' || !entry.replyTo) return null
   const target = byKey.get(entry.replyTo)
-  if (!target || target.type === 'system') return { key: entry.replyTo, who: 'agent', text: '' }
+  if (!target || target.type === 'system' || target.type === 'turn') return { key: entry.replyTo, who: 'agent', text: '' }
   const words = target.text.trim() !== '' ? target.text
     : target.type === 'you' ? attachmentWords(target.attachments)
     : ''

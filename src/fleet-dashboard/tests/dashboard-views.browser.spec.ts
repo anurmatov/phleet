@@ -2119,20 +2119,189 @@ test('chat: Enter sends; a running turn shows its tools and can be stopped; the 
   chat.push('alpha', 'turn.progress', id, { activity: 'tool', toolName: 'Grep' })
   chat.push('alpha', 'turn.progress', id, { activity: 'tool', toolName: 'Read' })
   chat.push('alpha', 'turn.progress', id, { activity: 'tool', toolName: 'Read' })
-  await expect(page.locator('.chat-working-line')).toContainText('Alpha is using Read…')
+  const card = page.locator('.chat-turn--live')
+  await expect(card.locator('.act-head')).toContainText('Alpha is using Read…')
   // What the agent says between tools shows while the turn still runs, apart from the answer.
   chat.push('alpha', 'turn.message', id, { text: 'Counting them now.' })
-  await expect(page.locator('.chat-bubble--interim')).toHaveText('Agent: Counting them now.')
-  await expect(page.locator('.chat-working')).toBeVisible()
-  await expect(page.locator('.chat-trail-step')).toHaveText(['Grep', 'Read ×2'])
+  await expect(card.locator('.act-step .act-step-text')).toHaveText(['Grep', 'Read ×2', /^Counting them now\./])
+  await expect(card.locator('.act-head')).toContainText('4 steps')
+  await expect(page.locator('.chat-bubble--agent')).toHaveCount(0)
 
   await page.getByRole('button', { name: 'Stop' }).click()
   await expect.poll(() => chat.writes('POST', /:cancel$/).length).toBe(1)
 
   chat.push('alpha', 'turn.final', id, { text: 'There are **330** tests.', completion: 'completed' })
-  await expect(page.locator('.chat-working')).toHaveCount(0)
+  await expect(card).toHaveCount(0)
   await expect(page.locator('.chat-bubble--agent strong')).toHaveText('330')
   await expect(page.getByRole('button', { name: 'Stop' })).toHaveCount(0)
+})
+
+// ── the turn's card (#876) ──────────────────────────────────────────────────
+
+const turnCard = (page: Page): Locator => page.locator('.chat-turn')
+
+test('chat: a turn’s card closes to one line above every ending, and opens again after a reload (AC16)', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha')
+  // The fake chat service streams only to a page that is attached; the real one replays.
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  const minute = (m: number) => new Date(Date.UTC(2026, 10, 12, 12, m)).toISOString()
+  const endings: [string, Record<string, unknown>, string][] = [
+    ['turn.final', { text: 'Here you are.', completion: 'completed' }, 'Here you are.'],
+    ['turn.error', { message: 'It broke.' }, 'It broke.'],
+    ['turn.canceled', { reason: 'user' }, 'Stopped.'],
+    ['turn.outcome_unknown', { reason: 'turn_reaped' }, 'The outcome could not be confirmed'],
+  ]
+  for (const [i, [kind, payload]] of endings.entries()) {
+    const id = `s${i}`
+    chat.push('alpha', 'submission.text', id, { text: `question ${i}` }, minute(0))
+    chat.push('alpha', 'turn.started', id, {}, minute(0))
+    chat.push('alpha', 'turn.message', id, { text: `Looking at ${i}.` }, minute(1))
+    chat.push('alpha', 'turn.progress', id, { activity: 'tool', toolName: 'Read' }, minute(1))
+    await expect(page.locator('.chat-turn--live .act-step')).toHaveCount(2)
+    // One the reader closed and opened again closes with its turn like any other.
+    await page.locator('.chat-turn--live .act-head').click()
+    await expect(page.locator('.act-step')).toHaveCount(0)
+    await page.locator('.chat-turn--live .act-head').click()
+    await expect(page.locator('.act-step')).toHaveCount(2)
+    chat.push('alpha', kind, id, payload, minute(2))
+    await expect(page.locator('.chat-turn--live')).toHaveCount(0)
+    await expect(turnCard(page)).toHaveCount(i + 1)
+    await expect(page.locator('.act-step')).toHaveCount(0)
+  }
+  // A turn that did nothing on the way leaves no line.
+  exchange(chat, 'alpha', 's9', 'and this?', 'At once.')
+  await expect(needleBubble(page, 'At once.')).toBeVisible()
+
+  await page.reload()
+  await expect(needleBubble(page, 'At once.')).toBeVisible()
+  await expect(turnCard(page).locator('.chat-turn-count')).toHaveText(['2 steps', '2 steps', '2 steps', '2 steps'])
+  await expect(turnCard(page).locator('.chat-turn-time')).toHaveText(['2:00', '2:00', '2:00', '2:00'])
+  await expect(page.locator('.act-step')).toHaveCount(0)
+  for (const [i, [, , said]] of endings.entries()) {
+    const card = turnCard(page).nth(i)
+    await expect(card.locator('xpath=following-sibling::*[1]')).toContainText(said)
+    await card.locator('.act-head').click()
+    await expect(card.locator('.act-step .act-step-text')).toHaveText([new RegExp(`^Looking at ${i}\\.`), 'Read'])
+    await card.locator('.act-head').click()
+    await expect(card.locator('.act-step')).toHaveCount(0)
+  }
+})
+
+test('chat: a card opened at the end of a thread is not scrolled away by what arrives next', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    c.push('alpha', 'submission.text', 's1', { text: 'go' })
+    c.push('alpha', 'turn.started', 's1')
+    for (let i = 0; i < 80; i++) c.push('alpha', 'turn.progress', 's1', { activity: 'tool', toolName: `Tool${i}` })
+    c.push('alpha', 'turn.final', 's1', { text: 'Done.', completion: 'completed' })
+  })
+  await turnCard(page).locator('.act-head').click()
+  await expect(page.locator('.act-step')).toHaveCount(80)
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  chat.push('alpha', 'turn.recovered_answer', '', { text: 'By the way.', proactive: true })
+  await expect(page.getByRole('button', { name: 'New messages' })).toBeVisible()
+  await expect(turnCard(page).locator('.act-head')).toBeInViewport()
+  // Closed again, the thread is at its end and follows what arrives.
+  await turnCard(page).locator('.act-head').click()
+  await expect(page.locator('.chat-latest')).toHaveCount(0)
+})
+
+test('chat: an older turn whose tools expired still opens to its messages', async ({ page }) => {
+  await openChat(page, 'chat/alpha', c => {
+    c.push('alpha', 'submission.text', 's1', { text: 'fix it' }, '2026-11-01T12:00:00Z')
+    c.push('alpha', 'turn.started', 's1', {}, '2026-11-01T12:00:00Z')
+    c.push('alpha', 'turn.message', 's1', { text: 'Reading it first.' }, '2026-11-01T12:00:05Z')
+    c.push('alpha', 'turn.progress', 's1', { activity: 'tool', toolName: 'Read' }, '2026-11-01T12:00:05Z')
+    c.push('alpha', 'turn.final', 's1', { text: 'Fixed.', completion: 'completed' }, '2026-11-01T12:02:10Z')
+    c.events['c-alpha'] = c.events['c-alpha'].filter(e => e.kind !== 'turn.progress')
+  })
+  await expect(turnCard(page).locator('.chat-turn-count')).toHaveText('1 message')
+  await expect(turnCard(page).locator('.chat-turn-time')).toHaveText('2:10')
+  await turnCard(page).locator('.act-head').click()
+  await expect(page.locator('.act-step .act-step-text')).toHaveText(/^Reading it first\./)
+})
+
+test('chat: a member’s page never asks for the fleet’s activity, and a thread shows no step of another (AC17)', async ({ page }) => {
+  const fleet = new FakeFleet()
+  const chat = new FakeChat()
+  await fleet.install(page)
+  await chat.install(page)
+  await page.route('**/api/auth/session', route => route.fulfill({ json: {
+    authRequired: true, signedIn: true, kind: 'browser', userId: 'u_m1', displayName: 'Member One', role: 'member', allowedAgents: ['alpha', 'beta'], deviceId: 'd2',
+  } }))
+  const asked: string[] = []
+  page.on('request', request => asked.push(new URL(request.url()).pathname))
+  chat.push('alpha', 'submission.text', 's1', { text: 'go' })
+  chat.push('alpha', 'turn.started', 's1')
+  chat.push('alpha', 'turn.message', 's1', { text: 'Only in alpha.' })
+  chat.push('alpha', 'turn.progress', 's1', { activity: 'tool', toolName: 'Grep' })
+  chat.push('beta', 'submission.text', 's1', { text: 'go on' })
+  chat.push('beta', 'turn.started', 's1')
+  chat.push('beta', 'turn.progress', 's1', { activity: 'tool', toolName: 'Edit' })
+
+  await page.goto('/#chat/alpha')
+  await expect(page.locator('.member-main')).toBeVisible()
+  await expect(page.locator('.act-step .act-step-text')).toHaveText([/^Only in alpha\./, 'Grep'])
+  await chatAgent(page, 'Beta').click()
+  await expect(page.locator('.act-step .act-step-text')).toHaveText(['Edit'])
+  await expect(page.locator('.chat-turn .act-head')).toContainText('Beta is using Edit…')
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  // Alpha goes on underneath: nothing of it comes here.
+  chat.push('alpha', 'turn.progress', 's1', { activity: 'tool', toolName: 'Bash' })
+  chat.push('beta', 'turn.final', 's1', { text: 'Edited.', completion: 'completed' })
+  await expect(turnCard(page).locator('.act-head')).toContainText('1 step')
+  await turnCard(page).locator('.act-head').click()
+  await expect(page.locator('.act-step .act-step-text')).toHaveText(['Edit'])
+
+  expect(asked).toContain('/api/chat/agents')
+  expect(asked.filter(path => path.includes('activity') && path.startsWith('/api'))).toEqual([])
+  expect(fleet.activitySocket).toBeUndefined()
+})
+
+test('chat: a search match or a quote inside a closed card opens it and scrolls to it (AC18)', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    const turn = (i: number, said: string, tools: number) => {
+      c.push('alpha', 'submission.text', `s${i}`, { text: `question ${i}` })
+      c.push('alpha', 'turn.started', `s${i}`)
+      c.push('alpha', 'turn.message', `s${i}`, { text: said })
+      for (let n = 0; n < tools; n++) c.push('alpha', 'turn.progress', `s${i}`, { activity: 'tool', toolName: n % 2 ? 'Read' : 'Bash' })
+      c.push('alpha', 'turn.final', `s${i}`, { text: `answer ${i}`, completion: 'completed' })
+    }
+    // The first turn is so long that a window around its message ends before the turn does.
+    turn(1, 'the early needle', 70)
+    for (let i = 2; i <= 60; i++) turn(i, i === 50 ? 'the late needle' : `step of ${i}`, 1)
+  })
+  await expect(needleBubble(page, 'answer 60')).toBeVisible()
+  await expect(page.locator('.act-step')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Search this chat' }).click()
+  const input = page.getByRole('searchbox', { name: 'Search this chat' })
+  await input.fill('needle')
+  await input.press('Enter')
+
+  const said = (text: string) => page.locator('.act-step', { hasText: text })
+  await expect(page.locator('.chat-search-count')).toHaveText('1 of 2')
+  await expect(said('the late needle')).toBeInViewport()
+  await expect(page.locator('.chat-row--flash')).toContainText('the late needle')
+  await expect(page.locator('.act-card.is-open')).toHaveCount(1)
+
+  await page.getByRole('button', { name: 'Older match' }).click()
+  await expect(said('the early needle')).toBeInViewport()
+  const early = page.locator('.act-card', { has: said('the early needle') })
+  await expect(page.locator('.chat-turn--live')).toHaveCount(0)
+  await expect(early.locator('.act-head')).toHaveText(/^\d+\+ steps$/)
+  // Reading on to where the turn ends leaves the card open.
+  await page.locator('.chat-scroll').evaluate(el => { el.scrollTop = el.scrollHeight })
+  await expect(needleBubble(page, 'answer 1')).toHaveCount(1)
+  await expect(early.locator('.act-head')).toContainText('71 steps')
+  await expect(said('the early needle')).toHaveCount(1)
+  await page.getByRole('button', { name: 'Close search' }).click()
+
+  // A reply to what was said inside a turn: its quote opens that turn.
+  chat.push('alpha', 'submission.text', 's90', { text: 'why that?', replyToEventId: `c-alpha-e${chat.events['c-alpha'].find(e => (e.payload as { text?: string }).text === 'step of 55')!.seq}` })
+  const latest = page.getByRole('button', { name: /Jump to latest|Latest|New messages/ })
+  if (await latest.count()) await latest.click()
+  await expect(said('step of 55')).toHaveCount(0)
+  await page.locator('.chat-quote', { hasText: 'step of 55' }).click()
+  await expect(said('step of 55')).toBeInViewport()
 })
 
 test('chat: a picture is reserved, sent up with its own token, named by the message, and shown from the thread', async ({ page }) => {

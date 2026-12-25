@@ -7,6 +7,7 @@ using Fleet.Protocol;
 using Fleet.Shared;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 
 namespace Fleet.Comms.Routes;
 
@@ -226,6 +227,164 @@ public static class SouthEndpoints
                     // The SNIFFED type from the row. There is no other type in this system.
                     return Results.Stream(bytes, row.ContentType);
                 });
+
+            // ── reply files, from the agent (#847) ───────────────────────────
+            //
+            // The agent's answer names files; it uploads each here before its /turns:commit, and
+            // the commit binds the ids. The row is origin='agent', so no submission can take it.
+            group.MapPut("/conversations/{conversationId}/attachments",
+                (HttpContext http, string conversationId, string? fileName, ILoggerFactory loggers, CancellationToken ct) =>
+                    UploadReplyFileAsync(http, store, attachments, conversationId, fileName, loggers, ct));
+        }
+    }
+
+    /// <summary>
+    /// Verify, type and store one reply file for the calling agent's own conversation (#847).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Read whole into memory, bounded by the 8 MiB cap, so everything is checked before a row
+    /// exists: the digest the agent declared, the sniffed type, and an image's pixel bound. Only then
+    /// is the row reserved — under the same per-conversation and deployment caps a client upload
+    /// meets — written through <see cref="AttachmentStore"/> and sealed.
+    /// </para>
+    /// <para>
+    /// The type is the service's own, from the bytes. The file name is a label, stored and echoed,
+    /// and never a path.
+    /// </para>
+    /// </remarks>
+    private static async Task<IResult> UploadReplyFileAsync(
+        HttpContext http, IConversationStore store, AttachmentStore files, string conversationId,
+        string? fileName, ILoggerFactory loggers, CancellationToken ct)
+    {
+        var owner = await store.FindAgentAsync(AgentTargetKind.Conversation, conversationId, ct);
+        if (!string.Equals(owner, (string)http.Items[AgentItem]!, StringComparison.Ordinal))
+            return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
+
+        var declared = http.Request.Headers[AttachmentFiles.ContentSha256Header].ToString();
+        if (declared.Length != 64 || !declared.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+            return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
+
+        if (http.Request.ContentLength > ProtocolLimits.MaxAttachmentBytes
+            || await ReadBoundedAsync(http.Request.Body, ProtocolLimits.MaxAttachmentBytes, ct) is not { } bytes)
+        {
+            Count("too_large");
+            return Error(ProtocolErrorCode.PayloadTooLarge, StatusCodes.Status413PayloadTooLarge);
+        }
+
+        if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                System.Text.Encoding.ASCII.GetBytes(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes))),
+                System.Text.Encoding.ASCII.GetBytes(declared)))
+        {
+            Count("digest_mismatch");
+            return Error(ProtocolErrorCode.AttachmentNotFound, StatusCodes.Status422UnprocessableEntity);
+        }
+
+        var (contentType, pixels) = AttachmentEndpoints.SniffServed(
+            bytes.AsSpan(0, Math.Min(bytes.Length, ImageSniffer.PrefixBytes)));
+
+        if (AttachmentEndpoints.IsImage(contentType))
+        {
+            pixels ??= contentType == "image/jpeg"
+                ? ImageSniffer.TryReadJpegPixels(new MemoryStream(bytes, writable: false))
+                : null;
+
+            if (pixels > ProtocolLimits.MaxAttachmentPixels)
+            {
+                Count("too_many_pixels");
+                return Error(ProtocolErrorCode.AttachmentNotFound, StatusCodes.Status422UnprocessableEntity);
+            }
+        }
+
+        var reserved = await store.ReserveAgentAttachmentAsync(new ReserveAgentAttachmentRequest
+        {
+            ConversationId = conversationId,
+            Kind = KindOf(contentType),
+            ContentType = contentType,
+            ByteSize = bytes.LongLength,
+            Sha256 = declared,
+            FileName = fileName,
+        }, ct);
+
+        switch (reserved.Outcome)
+        {
+            case ReserveOutcome.Reserved:
+                break;
+
+            case ReserveOutcome.QuotaExceeded:
+                Count(reserved.DeploymentCap ? "quota_deployment" : "quota_conversation");
+                if (reserved.DeploymentCap)
+                {
+                    loggers.CreateLogger(typeof(SouthEndpoints)).LogWarning(
+                        "agent reply file refused: the per-deployment live-byte cap is reached. "
+                        + "Attachment storage needs an operator.");
+                }
+                return Error(ProtocolErrorCode.AttachmentLimit, StatusCodes.Status409Conflict);
+
+            default:
+                Count("too_large");
+                return Error(ProtocolErrorCode.PayloadTooLarge, StatusCodes.Status413PayloadTooLarge);
+        }
+
+        var attachmentId = reserved.AttachmentId!;
+        var write = await files.WriteAsync(attachmentId, new MemoryStream(bytes, writable: false), bytes.LongLength, ct);
+
+        if (!write.Succeeded)
+        {
+            // The volume refused it: an attachment condition, never a turn failure (MUST NOT 17).
+            await store.FailAttachmentAsync(attachmentId, ct);
+            Count("volume_unavailable");
+            return Error(ProtocolErrorCode.Internal, StatusCodes.Status507InsufficientStorage);
+        }
+
+        var sealed_ = await store.SealAttachmentAsync(new SealAttachmentRequest
+        {
+            AttachmentId = attachmentId,
+            ByteSize = write.ByteSize,
+            Sha256 = write.Sha256,
+            SniffedContentType = contentType,
+        }, ct);
+
+        if (!sealed_)
+        {
+            files.Delete(attachmentId);
+            return Error(ProtocolErrorCode.AttachmentNotFound, StatusCodes.Status409Conflict);
+        }
+
+        Count("agent_sealed");
+        return Results.Json(new AgentAttachmentResult
+        {
+            AttachmentId = attachmentId,
+            ContentType = contentType,
+            ByteSize = write.ByteSize,
+        }, FleetProtocolJson.Options, statusCode: StatusCodes.Status201Created);
+
+        static void Count(string result) => ConversationMetrics.AttachmentSeal.Add(
+            1, new KeyValuePair<string, object?>("result", result));
+    }
+
+    /// <summary>The row kind for a sniffed type: what the file is, not what the marker said.</summary>
+    internal static AttachmentKind KindOf(string contentType) => contentType switch
+    {
+        _ when contentType.StartsWith("image/", StringComparison.Ordinal) => AttachmentKind.Image,
+        _ when contentType.StartsWith("video/", StringComparison.Ordinal) => AttachmentKind.Video,
+        _ when contentType.StartsWith("audio/", StringComparison.Ordinal) => AttachmentKind.Audio,
+        AttachmentFiles.PdfContentType => AttachmentKind.Document,
+        _ => AttachmentKind.Other,
+    };
+
+    /// <summary>The body, or null when it is longer than <paramref name="max"/>. Never reads past max + 1.</summary>
+    private static async Task<byte[]?> ReadBoundedAsync(Stream body, long max, CancellationToken ct)
+    {
+        using var buffer = new MemoryStream();
+        var chunk = new byte[64 * 1024];
+
+        while (true)
+        {
+            var read = await body.ReadAsync(chunk, ct);
+            if (read == 0) return buffer.ToArray();
+            if (buffer.Length + read > max) return null;
+            buffer.Write(chunk, 0, read);
         }
     }
 

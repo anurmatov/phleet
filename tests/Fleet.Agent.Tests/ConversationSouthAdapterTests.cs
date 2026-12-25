@@ -417,5 +417,41 @@ public sealed class ConversationSouthAdapterTests
         Assert.DoesNotContain(
             adapter.GetFields(all),
             f => f.FieldType == typeof(HttpClient) || f.FieldType == typeof(ConversationSouthClient));
+
+        // #847: nor a property, nor a method that takes or returns one — a reply-file upload written
+        // here would be exactly the cancelled-and-discarded retry D10 forbids.
+        Assert.DoesNotContain(
+            adapter.GetProperties(all),
+            p => p.PropertyType == typeof(HttpClient) || p.PropertyType == typeof(ConversationSouthClient));
+        Assert.DoesNotContain(
+            adapter.GetMethods(all),
+            m => m.ReturnType == typeof(HttpClient) || m.ReturnType == typeof(ConversationSouthClient)
+                || m.GetParameters().Any(p => p.ParameterType == typeof(HttpClient) || p.ParameterType == typeof(ConversationSouthClient)));
+    }
+
+    /// <summary>
+    /// #847 AC3: a <c>turn.final</c>'s reply files are handed to the consumer as they came — the
+    /// adapter opens nothing, so a path that does not exist is carried just the same.
+    /// </summary>
+    [Fact]
+    public async Task ATerminalsReplyFiles_AreCarriedWithoutBeingOpened()
+    {
+        var (adapter, handoff, _) = Build();
+        var media = new[] { new LocalReplyMedia(AttachmentKind.Video, "/nonexistent/clip.mp4", 4, new string('a', 64)) };
+        var evt = ConversationEvent.Create(
+            ConversationEventKind.TurnFinal,
+            Event(ConversationEventKind.TurnFinal).Identity,
+            eventId: Ulid.NewUlid(), seq: 8, emittedAt: DateTimeOffset.UtcNow,
+            payload: new TurnFinalPayload
+            {
+                Text = "here", Completion = TurnCompletion.Completed, IsPartial = false, Truncated = false,
+                MergedSubmissionIds = [], LocalMedia = media,
+            });
+
+        await adapter.DeliverAsync(evt, CancellationToken.None);
+
+        Assert.True(handoff.Reader(ConversationId).TryRead(out var item));
+        Assert.Same(media, item!.LocalMedia);
+        Assert.DoesNotContain("/nonexistent", item.Event.PayloadJson!, StringComparison.Ordinal);
     }
 }

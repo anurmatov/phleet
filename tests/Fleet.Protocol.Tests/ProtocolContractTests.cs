@@ -346,6 +346,29 @@ public class ProtocolContractTests
             Assert.Contains(name, allowed);
     }
 
+    /// <summary>
+    /// #847: a reply's local files ride on the event in-process and are never serialized — no path,
+    /// and no <c>localMedia</c> key — and an answer without files has no <c>attachments</c> key.
+    /// </summary>
+    [Fact]
+    public void ATurnFinalsLocalFiles_AreNeverSerialized()
+    {
+        var media = new[] { new LocalReplyMedia(AttachmentKind.Video, "/workspace/out/clip.mp4", 2048, new string('a', 64)) };
+        var evt = ConversationEvent.Create(ConversationEventKind.TurnFinal, SampleIdentity, "e_1", 1, DateTimeOffset.UnixEpoch,
+            new TurnFinalPayload
+            {
+                Text = "here", Completion = TurnCompletion.Completed, IsPartial = false, Truncated = false,
+                MergedSubmissionIds = [], LocalMedia = media,
+            });
+
+        Assert.Same(media, evt.LocalMedia);
+
+        var json = FleetProtocolJson.Serialize(evt);
+        Assert.DoesNotContain("/workspace", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("localMedia", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("attachments", json, StringComparison.Ordinal);
+    }
+
     private static IEnumerable<string> CollectPropertyNames(JsonNode? node)
     {
         switch (node)

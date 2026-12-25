@@ -227,11 +227,27 @@ public sealed partial class MySqlConversationStore
             ? ConversationEventKind.TurnRecoveredAnswer
             : request.TerminalEvent.Kind;
 
+        // #847. The agent's reply files, bound to the seq this terminal is about to take and
+        // written onto it. Bound before the append so the descriptors are the rows that actually
+        // bound; undone below if the append writes nothing new (a replayed event id, or a
+        // submission that is already terminal), so a row is never bound to an event it is not on.
+        var payloadJson = request.TerminalEvent.PayloadJson;
+        IReadOnlyList<AttachmentMetadata> boundFiles = [];
+
+        if (request.AttachmentIds is { Count: > 0 } attachmentIds)
+        {
+            boundFiles = await BindAgentAttachmentsAsync(
+                connection, transaction, conversation.Id, attempt.SubmissionId,
+                eventSeq: conversation.NextSeq, attachmentIds, ct);
+
+            if (boundFiles.Count > 0) payloadJson = WithAttachments(payloadJson, Describe(boundFiles));
+        }
+
         var seq = await AppendEventAsync(
             connection, transaction, conversation,
             eventId: request.TerminalEvent.EventId,
             kind: kind,
-            payloadJson: request.TerminalEvent.PayloadJson,
+            payloadJson: payloadJson,
             submissionId: attempt.SubmissionId,
             attemptId: request.AttemptId,
             retentionClass: EventRetentionClass.Durable,
@@ -239,6 +255,9 @@ public sealed partial class MySqlConversationStore
             epoch: request.Epoch,
             ordinal: request.Ordinal,
             ct);
+
+        if (boundFiles.Count > 0 && seq != conversation.NextSeq)
+            await UnbindAgentAttachmentsAsync(connection, transaction, conversation.NextSeq, conversation.Id, ct);
 
         if (!lateTerminal)
         {

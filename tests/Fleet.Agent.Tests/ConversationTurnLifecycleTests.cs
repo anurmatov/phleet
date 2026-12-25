@@ -485,4 +485,76 @@ public class ConversationTurnLifecycleTests
         await Task.Delay(Timeout.Infinite, ct);
         yield break;
     }
+
+    // ── reply files in first-party chat (#847) ────────────────────────────────
+
+    /// <summary>
+    /// AC1/AC2: in first-party chat the answer's accepted file markers travel in-process with the
+    /// terminal, a refused one is the fixed sentence, and the text carries neither marker nor path.
+    /// </summary>
+    [Fact]
+    public async Task AClientAnswersFileMarkers_TravelWithTheTerminal_AndLeaveNoPath()
+    {
+        var workDir = Path.Combine(Path.GetTempPath(), $"fleet-turn-files-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workDir);
+        var clip = Path.Combine(workDir, "clip.mp4");
+        await File.WriteAllBytesAsync(clip, [0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]);
+
+        try
+        {
+            var harness = ConversationHarness.Build(
+                ExecutorYielding(() => Yield($"Here. [VIDEO:{clip}] [FILE:/etc/passwd]")),
+                workDir: workDir, channelId: ConversationSouthAdapter.ClientChannel);
+            var (key, identity) = harness.OpenClientConversation();
+
+            await harness.Manager.StartTask(key, "task", "display", isSessionTask: true, identity: identity);
+            await WaitUntilIdleAsync(harness.Manager, key);
+
+            var final = Assert.Single(harness.Drain(), e => e.Kind == ConversationEventKind.TurnFinal);
+            var file = Assert.Single(final.LocalMedia!);
+            Assert.Equal((AttachmentKind.Video, clip, 8L), (file.Kind, file.Path, file.ByteSize));
+
+            var text = final.PayloadAs<TurnFinalPayload>()!.Text;
+            Assert.Equal($"Here.\n\n{Fleet.Agent.Interfaces.AgentTransport.FileUnconfirmedNotice}", text);
+            Assert.DoesNotContain(workDir, final.Payload!.ToJsonString(), StringComparison.Ordinal);
+            Assert.DoesNotContain("/etc", final.Payload!.ToJsonString(), StringComparison.Ordinal);
+        }
+        finally
+        {
+            Directory.Delete(workDir, recursive: true);
+        }
+    }
+
+    /// <summary>A reply at the final-text limit loses its tail to the sentence, never the sentence.</summary>
+    [Fact]
+    public async Task AMaxLengthClientAnswer_KeepsTheRefusalSentence()
+    {
+        var reply = new string('x', ProtocolLimits.MaxFinalTextChars) + " [FILE:/etc/passwd]";
+        var harness = ConversationHarness.Build(
+            ExecutorYielding(() => Yield(reply)), channelId: ConversationSouthAdapter.ClientChannel);
+        var (key, identity) = harness.OpenClientConversation();
+
+        await harness.Manager.StartTask(key, "task", "display", isSessionTask: true, identity: identity);
+        await WaitUntilIdleAsync(harness.Manager, key);
+
+        var payload = Assert.Single(harness.Drain(), e => e.Kind == ConversationEventKind.TurnFinal).PayloadAs<TurnFinalPayload>()!;
+        Assert.True(payload.Truncated);
+        Assert.True(payload.Text.Length <= ProtocolLimits.MaxFinalTextChars);
+        Assert.EndsWith($"x\n\n{Fleet.Agent.Interfaces.AgentTransport.FileUnconfirmedNotice}", payload.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>Any other channel is untouched: no file is read and no sentence is added.</summary>
+    [Fact]
+    public async Task AnotherChannelsAnswer_CarriesNoReplyFiles()
+    {
+        var harness = Build(ExecutorYielding(() => Yield("Here. [FILE:/etc/passwd]")));
+        var (key, identity) = OpenClientConversation(harness);
+
+        await harness.Manager.StartTask(key, "task", "display", isSessionTask: true, identity: identity);
+        await WaitUntilIdleAsync(harness.Manager, key);
+
+        var final = Assert.Single(harness.Drain(), e => e.Kind == ConversationEventKind.TurnFinal);
+        Assert.Null(final.LocalMedia);
+        Assert.Equal("Here.", final.PayloadAs<TurnFinalPayload>()!.Text);
+    }
 }

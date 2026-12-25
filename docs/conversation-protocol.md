@@ -89,8 +89,7 @@ a later phase can add it additively.
 `attachment.offered` was reserved here too, and #308 **deletes it rather than leaving it dangling**.
 It was held for an outbound attachment producer; that producer is now a field on the terminal event,
 so the kind would ship with no producer of its own — forbidden by the same rule that kept it out
-originally. Inbound attachments ride `submission.text`; outbound ones will ride `turn.final` when
-they land with their producer.
+originally. Inbound attachments ride `submission.text`; outbound ones ride `turn.final` (#847).
 
 ### Runtime → client
 
@@ -104,7 +103,7 @@ they land with their producer.
 | `turn.notice` | `text`, `truncated?` |
 | `turn.recovered_answer` | `text`, `truncated?` |
 | `turn.message` | `text`, `truncated?` — a whole assistant message written mid-turn, before a tool call (#286) |
-| `turn.final` | `text`, `completion` ∈ `completed`\|`incomplete`\|`idle`\|`failed`, `isPartial`, `truncated`, `mergedSubmissionIds[]` |
+| `turn.final` | `text`, `completion` ∈ `completed`\|`incomplete`\|`idle`\|`failed`, `isPartial`, `truncated`, `mergedSubmissionIds[]`, `attachments[]?` |
 | `turn.error` | `code`, `message` |
 | `turn.canceled` | `reason` ∈ `user`\|`operator`\|`bridge`\|`unknown`, `mergedSubmissionIds[]` |
 | `turn.outcome_unknown` | `reason` ∈ `turn_reaped`\|`terminal_event_oversize` |
@@ -116,6 +115,18 @@ they land with their producer.
 the workflow callback — every assistant text of the turn, concatenated. Those two genuinely differ,
 and a contract that assumed one canonical "final answer" would silently change one of the two
 consumers. The concatenated form is not a client event.
+
+**`turn.final.attachments` are the files the agent sent with its answer (#847).** In first-party
+chat (`client` channel) an answer's `[IMAGE:/path]`, `[VIDEO:/path]` and `[FILE:/path]` markers
+become attachments. Each file must be inside the agent's working directory or the temp directory,
+with every link resolved, and between 1 byte and 8 MiB. Its size and SHA-256 are taken when the turn
+ends. The south consumer reads it again before `/turns:commit`, sends nothing unless the bytes still
+match, and uploads exactly those bytes to `PUT /conversations/{id}/attachments`. The commit binds the
+ids, and the store writes their descriptors onto the terminal it appends. A file that is refused,
+changed or not uploaded adds Telegram's fixed sentence ("Video delivery could not be confirmed.")
+to `text`. The answer still commits. The markers and their paths are stripped as before, and no path
+leaves the agent. The field is omitted when there are none, and `turn.recovered_answer` carries it
+the same way. Other channels are unchanged.
 
 **`turn.message` is what the model said between tools, never the answer.** A text the model
 writes is ambiguous until something follows it: a tool call proves it was a mid-turn message, a
@@ -641,8 +652,8 @@ payload text.
 ## Out of scope
 
 Durable storage, outbox and consumer-claim; client authentication and device registration; push
-delivery; object storage and download capability URLs for attachments; outbound (agent-produced)
-attachments; voice and video as media a model is given (any file travels as a file: see
+delivery; object storage and download capability URLs for attachments; agent files on
+`turn.message`, on any channel but `client`, or over 8 MiB; voice and video as media a model is given (any file travels as a file: see
 `docs/first-party-api.md` §5.1); routing out-of-process MCP sends back through the
 runtime; WebRTC; client UI; multi-human context isolation. Each of those consumes the contracts
 defined here; none is designed here.

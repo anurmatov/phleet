@@ -381,7 +381,7 @@ export const MAX_ATTACHMENTS = 4
 /** The image types the chat service takes as they are. Anything else is converted to JPEG first. */
 export const IMAGE_TYPES: readonly string[] = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 
-/** The files a `submission.text` payload names. Entries without an id are dropped. */
+/** The files a `submission.text` or `turn.final` payload names. Entries without an id are dropped. */
 export function readAttachments(payload: Record<string, unknown>): AttachmentRef[] {
   const out: AttachmentRef[] = []
   for (const value of Array.isArray(payload.attachments) ? payload.attachments : []) {
@@ -407,6 +407,20 @@ export function attachmentContentPath(attachmentId: string): string {
 /** Whether a file is shown as a picture. Decided by what the server recorded, never by its name. */
 export function isImageAttachment(attachment: Pick<AttachmentRef, 'kind' | 'contentType'>): boolean {
   return attachment.kind === 'image' || IMAGE_TYPES.includes(attachment.contentType)
+}
+
+/** The videos a browser is promised to play, as the chat service records them. */
+const VIDEO_TYPES: readonly string[] = ['video/mp4', 'video/webm']
+
+/**
+ * How a file is shown: a picture, a player, or a card that saves it. Decided by the type the chat
+ * service sniffed from the bytes, never by the file's name. A PDF is a card.
+ */
+export function attachmentViewer(attachment: Pick<AttachmentRef, 'kind' | 'contentType'>): 'image' | 'video' | 'audio' | 'file' {
+  if (isImageAttachment(attachment)) return 'image'
+  if (VIDEO_TYPES.includes(attachment.contentType)) return 'video'
+  if (attachment.contentType.startsWith('audio/')) return 'audio'
+  return 'file'
 }
 
 export function reserveBody(file: { kind: 'image' | 'file'; contentType: string; byteSize: number; sha256: string; fileName: string }) {

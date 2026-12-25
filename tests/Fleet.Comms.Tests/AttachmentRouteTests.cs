@@ -537,6 +537,91 @@ public sealed class AttachmentRouteTests : IAsyncDisposable
     }
 
     /// <summary>
+    /// #847: a file a browser plays is recorded under its media type, so it can play; and bytes that
+    /// turn out to be an image are held to the image pixel bound, since they will be shown as one.
+    /// </summary>
+    [Fact]
+    public async Task Upload_AFileThatIsAVideo_IsSealedAsOne_AndOneThatIsAnOversizedImage_IsRefused()
+    {
+        var store = new FakeConversationStore();
+        await using var host = await StartAsync(store);
+        var (_, _, token) = await host.EnrolledDeviceAsync();
+
+        byte[] mp4 = [0, 0, 0, 0x18, .. "ftypisom"u8, 0, 0, 2, 0, .. "isommp41"u8, 0, 0, 0, 8, .. "mdat"u8];
+        var (video, videoToken) = await ReserveFor(host, store, mp4, token, declaredType: AttachmentFiles.GenericContentType);
+        store.Attachments[video] = store.Attachments[video] with { Kind = AttachmentKind.Other };
+
+        var sealedVideo = await UploadAsync(host, video, videoToken, mp4);
+        Assert.Equal(HttpStatusCode.Created, sealedVideo.StatusCode);
+        Assert.Equal("video/mp4", (await ReadAsync(sealedVideo)).GetProperty("contentType").GetString());
+
+        var png = Png(10_000, 5_001);
+        var (image, imageToken) = await ReserveFor(host, store, png, token, declaredType: AttachmentFiles.GenericContentType);
+        store.Attachments[image] = store.Attachments[image] with { Kind = AttachmentKind.Other };
+
+        var refused = await UploadAsync(host, image, imageToken, png);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, refused.StatusCode);
+        Assert.Contains(image, store.Failed);
+        Assert.False(File.Exists(PathFor(image)));
+        Assert.DoesNotContain(store.Seals, seal => seal.AttachmentId == image);
+    }
+
+    /// <summary>
+    /// #847 AC5: the download answers byte ranges, so a player can seek — and every answer, partial,
+    /// whole or refused, keeps the hardening headers.
+    /// </summary>
+    [Fact]
+    public async Task Download_AnswersRanges_WithTheHardeningHeadersOnEveryAnswer()
+    {
+        var store = new FakeConversationStore();
+        await using var host = await StartAsync(store);
+        var (_, _, token) = await host.EnrolledDeviceAsync();
+
+        var bytes = Enumerable.Range(0, 100).Select(i => (byte)i).ToArray();
+        var (id, uploadToken) = await ReserveFor(host, store, bytes, token, declaredType: AttachmentFiles.GenericContentType);
+        store.Attachments[id] = store.Attachments[id] with { Kind = AttachmentKind.Other };
+        Assert.Equal(HttpStatusCode.Created, (await UploadAsync(host, id, uploadToken, bytes)).StatusCode);
+
+        async Task<HttpResponseMessage> Fetch(string? range)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, $"/v1/attachments/{id}/content");
+            request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {token}");
+            if (range is not null) request.Headers.TryAddWithoutValidation("Range", range);
+            return await host.Client.SendAsync(request);
+        }
+
+        var partial = await Fetch("bytes=10-19");
+        Assert.Equal(HttpStatusCode.PartialContent, partial.StatusCode);
+        Assert.Equal("bytes 10-19/100", partial.Content.Headers.ContentRange?.ToString());
+        Assert.Equal(bytes[10..20], await partial.Content.ReadAsByteArrayAsync());
+
+        var first = await Fetch("bytes=0-99");
+        Assert.Equal(HttpStatusCode.PartialContent, first.StatusCode);
+        Assert.Equal("bytes 0-99/100", first.Content.Headers.ContentRange?.ToString());
+        Assert.Equal(100, (await first.Content.ReadAsByteArrayAsync()).Length);
+
+        var whole = await Fetch(null);
+        Assert.Equal(HttpStatusCode.OK, whole.StatusCode);
+        Assert.Equal("bytes", Header(whole, "Accept-Ranges"));
+        Assert.Equal(bytes, await whole.Content.ReadAsByteArrayAsync());
+
+        var unsatisfiable = await Fetch("bytes=500-");
+        Assert.Equal(HttpStatusCode.RequestedRangeNotSatisfiable, unsatisfiable.StatusCode);
+
+        foreach (var response in new[] { partial, first, whole, unsatisfiable })
+        {
+            Assert.Equal("nosniff", Header(response, "X-Content-Type-Options"));
+            Assert.Equal("attachment", Header(response, "Content-Disposition"));
+            Assert.Equal("default-src 'none'; sandbox", Header(response, "Content-Security-Policy"));
+            Assert.Contains("no-store", response.Headers.CacheControl?.ToString() ?? "");
+        }
+
+        // Another principal still learns nothing, ranged or not.
+        store.OwnerPrincipalId = "p_someone_else";
+        Assert.Equal(HttpStatusCode.NotFound, (await Fetch("bytes=0-9")).StatusCode);
+    }
+
+    /// <summary>
     /// A file is always saved, never shown in place, and the name offered for it is the reduced
     /// one: no path, nothing that could end the header, percent-encoded.
     /// </summary>

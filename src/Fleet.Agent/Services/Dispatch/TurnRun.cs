@@ -448,8 +448,8 @@ internal sealed class TurnRun(
                 // event belongs to a different turn and lists a different submission set.
                 if (!ProtocolSanitizer.IsIdleMarker(_lastResult))
                 {
-                    var (continuationText, continuationTruncated) = ProtocolSanitizer.SanitizeAndBound(
-                        _lastResult ?? "", ProtocolLimits.MaxFinalTextChars, _attachmentDir);
+                    var (continuationText, continuationTruncated, continuationFiles) =
+                        await PrepareFinalReplyAsync(_lastResult ?? "");
                     PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                         new TurnFinalPayload
                         {
@@ -458,6 +458,7 @@ internal sealed class TurnRun(
                             IsPartial = _errorResult,
                             Truncated = continuationTruncated,
                             MergedSubmissionIds = MergedIds(),
+                            LocalMedia = continuationFiles,
                         });
                 }
                 _lastResult = null;
@@ -587,8 +588,7 @@ internal sealed class TurnRun(
             // reply path delivers. The concatenated all-texts form above stays exclusive to
             // the relay callback — the two genuinely differ, and collapsing them into one
             // canonical string would silently change one of the two consumers.
-            var (finalText, finalTruncated) = ProtocolSanitizer.SanitizeAndBound(
-                _lastResult, ProtocolLimits.MaxFinalTextChars, _attachmentDir);
+            var (finalText, finalTruncated, replyFiles) = await PrepareFinalReplyAsync(_lastResult);
             PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                 new TurnFinalPayload
                 {
@@ -597,6 +597,7 @@ internal sealed class TurnRun(
                     IsPartial = _errorResult,
                     Truncated = finalTruncated,
                     MergedSubmissionIds = MergedIds(),
+                    LocalMedia = replyFiles,
                 });
         }
         else if (_lastError is not null)
@@ -641,6 +642,41 @@ internal sealed class TurnRun(
                     MergedSubmissionIds = MergedIds(),
                 });
         }
+    }
+
+    /// <summary>
+    /// A <c>turn.final</c>'s text and, in first-party chat, its reply files (#847). Both terminal
+    /// paths use it: the turn that closes, and the turn a queued follow-up continues.
+    /// </summary>
+    /// <remarks>
+    /// The files travel in-process to the south consumer, which uploads them before the commit; a
+    /// refused one is the same fixed sentence Telegram sends. The sanitizer strips every marker,
+    /// with its path, either way. Room for the sentences is kept before the reply is bounded, so a
+    /// reply at the limit loses its tail, never the sentence.
+    /// </remarks>
+    private async Task<(string Text, bool Truncated, IReadOnlyList<LocalReplyMedia>? Files)> PrepareFinalReplyAsync(string result)
+    {
+        IReadOnlyList<LocalReplyMedia>? files = null;
+        var suffix = "";
+        if (_identity.ChannelId == ConversationSouthAdapter.ClientChannel)
+        {
+            var (accepted, notices) = await Interfaces.ClientReplyFiles.ExtractAsync(
+                result, _agentConfig.WorkDir,
+                refusal => _logger.LogWarning("Client reply file marker refused ({Refusal})", refusal),
+                CancellationToken.None);
+            if (accepted.Count > 0) files = accepted;
+            suffix = string.Join("\n", notices);
+        }
+
+        if (suffix.Length == 0)
+        {
+            var (text, truncated) = ProtocolSanitizer.SanitizeAndBound(result, ProtocolLimits.MaxFinalTextChars, _attachmentDir);
+            return (text, truncated, files);
+        }
+
+        var (body, bodyTruncated) = ProtocolSanitizer.SanitizeAndBound(
+            result, Math.Max(0, ProtocolLimits.MaxFinalTextChars - suffix.Length - 2), _attachmentDir);
+        return (body.Length == 0 ? suffix : $"{body}\n\n{suffix}", bodyTruncated, files);
     }
 
     // Every submission this turn answers: its own, plus anything coalesced or injected into it.

@@ -108,6 +108,8 @@ public sealed class ConversationSouthAdapter : IChannelAdapter
             RetentionClass = RetentionFor(evt.Kind),
             SubmissionId = string.IsNullOrEmpty(evt.Identity.SubmissionId) ? null : evt.Identity.SubmissionId,
             TurnId = evt.Identity.TurnId,
+            // #847: the reference is copied, nothing is opened. The consumer uploads.
+            LocalMedia = evt.LocalMedia,
         };
 
         if (!_handoff.TryEnqueue(item))

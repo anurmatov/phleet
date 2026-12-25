@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Files and media in web chat:** In first-party chat an agent's answer can now send files with the same `[IMAGE:/path]`, `[VIDEO:/path]` and `[FILE:/path]` markers Telegram uses. Each file must be inside the agent's working directory or the temp directory and at most 8 MiB; a file that is refused or changes before it is sent gets the fixed "… delivery could not be confirmed." sentence instead. Web chat plays videos (MP4, WebM) and audio in place with a download link, for the agent's files and your own. A video, audio file or PDF you send is now stored under its real type instead of `application/octet-stream`, and downloads answer byte ranges. Comms adds migration `0008_attachment_origin` and the south route `PUT /conversations/{id}/attachments`. Upgrade Comms before the agents: an agent talking to an older Comms sends the sentence instead of the file. See [Files the agent sends](docs/first-party-api.md).
+
 - **Videos and files in Telegram replies:** An agent can send a local video with `[VIDEO:/absolute/path.mp4]` and any other file, such as a PDF, with `[FILE:/absolute/path]`, through its own bot. No shared storage credentials are needed. Only files inside the agent's working directory or the temp directory, of 1 byte to 50 MiB, are sent; anything else gets a fixed notice without the path. See [Telegram](docs/telegram.md).
 
 - **PDF tools in the agent image:** `pdftotext`, `pdfinfo` and `pdftoppm` (Poppler) are installed, so agents on any provider can read a PDF attachment offline. The build fails if any of them is missing. Poppler's packages are recorded per build in `/usr/share/doc/phleet/poppler-packages.txt` (see `THIRD-PARTY-NOTICES.md`).

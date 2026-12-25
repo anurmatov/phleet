@@ -1905,6 +1905,53 @@ test('chat: a file that is not a picture goes up as a file and is shown as a lin
   await expect(page.locator('.chat-row--you .chat-picture')).toHaveCount(0)
 })
 
+test('chat: files in messages and answers show by their type: a picture, a player with a save link, or a card; a gone one says so', async ({ page }) => {
+  const files = (prefix: string) => [
+    { attachmentId: `${prefix}img`, kind: 'image', contentType: 'image/png', byteSize: PIXEL.length, fileName: 'shot.png' },
+    { attachmentId: `${prefix}vid`, kind: 'video', contentType: 'video/mp4', byteSize: 2048, fileName: 'clip.mp4' },
+    { attachmentId: `${prefix}aud`, kind: 'audio', contentType: 'audio/mpeg', byteSize: 4096, fileName: 'note.mp3' },
+    { attachmentId: `${prefix}pdf`, kind: 'document', contentType: 'application/pdf', byteSize: 14, fileName: 'notes.pdf' },
+    { attachmentId: `${prefix}bin`, kind: 'other', contentType: 'application/octet-stream', byteSize: 3, fileName: 'data.bin' },
+  ]
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    for (const id of ['uvid', 'uaud', 'avid', 'aaud']) c.heldFiles.add(id)
+    c.push('alpha', 'submission.text', 's1', { text: 'mine', attachments: files('u') })
+    c.push('alpha', 'turn.started', 's1')
+    c.push('alpha', 'turn.final', 's1', { text: 'theirs', completion: 'completed', attachments: files('a') })
+  })
+
+  for (const [side, prefix] of [['you', 'u'], ['agent', 'a']]) {
+    const row = page.locator(`.chat-row--${side}`)
+    const path = (id: string) => `/v1/attachments/${prefix}${id}/content`
+    await expect(row.locator('.chat-picture img')).toHaveAttribute('src', path('img'))
+    const video = row.locator('video')
+    await expect(video).toHaveAttribute('src', path('vid'))
+    await expect(video).toHaveAttribute('controls', '')
+    await expect(video).toHaveAttribute('playsinline', '')
+    await expect(video).toHaveAttribute('preload', 'metadata')
+    const audio = row.locator('audio')
+    await expect(audio).toHaveAttribute('src', path('aud'))
+    await expect(audio).toHaveAttribute('controls', '')
+    await expect(audio).toHaveAttribute('preload', 'metadata')
+    // A player comes with a link that saves the file; a PDF and anything else are only that link.
+    await expect(row.locator('a.chat-media-save')).toHaveCount(2)
+    await expect(row.locator('a.chat-media-save').first()).toHaveAttribute('download', 'clip.mp4')
+    await expect(row.locator('a.chat-media-save').last()).toHaveAttribute('download', 'note.mp3')
+    await expect(row.locator('a.chat-file')).toHaveText([/notes\.pdf/, /data\.bin/])
+    await expect(row.locator('a.chat-file').first()).toHaveAttribute('href', path('pdf'))
+  }
+
+  // A file the chat service no longer has is said to be gone, in place of its player.
+  chat.goneFiles.add('gvid')
+  chat.push('alpha', 'submission.text', 's2', { text: 'again' })
+  chat.push('alpha', 'turn.final', 's2', {
+    text: 'an old one', completion: 'completed',
+    attachments: [{ attachmentId: 'gvid', kind: 'video', contentType: 'video/webm', byteSize: 9, fileName: 'old.webm' }],
+  })
+  await expect(page.locator('.chat-row--agent .chat-file--gone')).toHaveText('old.webm is no longer available')
+  await expect(page.locator('video[src="/v1/attachments/gvid/content"]')).toHaveCount(0)
+})
+
 test('chat: a deployment with files off says so once and stops offering them; the words are kept', async ({ page }) => {
   const { chat } = await openChat(page, 'chat/alpha', c => { c.filesOn = false })
   await page.getByLabel('Message Alpha').fill('look at this')

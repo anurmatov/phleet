@@ -10,9 +10,9 @@ namespace Fleet.Protocol;
 /// itself, and the agent gets it as a path it may open with its own tools.
 /// </para>
 /// <para>
-/// <b>Nothing the client declared is ever stored or served as a type.</b> A file is
-/// <see cref="GenericContentType"/>, or <see cref="PdfContentType"/> when its first bytes say so —
-/// both read from the bytes. The download route adds <c>Content-Disposition: attachment</c>,
+/// <b>Nothing the client declared is ever stored or served as a type.</b> A file is one of
+/// <see cref="ServedTypes"/>, chosen by <see cref="SniffFileType"/> from its first bytes, and
+/// <see cref="GenericContentType"/> when they are not recognised (#847). The download route adds <c>Content-Disposition: attachment</c>,
 /// <c>nosniff</c> and a sandboxing policy, so a file is saved, never rendered, in the one origin
 /// that holds the owner's session.
 /// </para>
@@ -47,6 +47,12 @@ public static class AttachmentFiles
     /// it already reports to the person, instead of a turn that fails on a picture that is not one.
     /// </summary>
     public const string AcceptsFilesHeader = "X-Fleet-Accepts-Files";
+
+    /// <summary>
+    /// South request header carrying the lowercase hex SHA-256 of an agent's reply-file upload
+    /// (#847). The service hashes what arrives and refuses a mismatch.
+    /// </summary>
+    public const string ContentSha256Header = "X-Content-SHA256";
 
     /// <summary>The extension of a file whose own is not on the list.</summary>
     public const string UnknownExtension = ".bin";
@@ -121,4 +127,99 @@ public static class AttachmentFiles
 
     /// <summary>True when the bytes begin as a PDF does.</summary>
     public static bool LooksLikePdf(ReadOnlySpan<byte> prefix) => prefix.StartsWith("%PDF-"u8);
+
+    /// <summary>
+    /// Every type an attachment is ever recorded or served as (#847): the four images, the media a
+    /// browser plays, PDF, and <see cref="GenericContentType"/> for everything else. Never HTML,
+    /// never SVG, never a type a client or an agent named.
+    /// </summary>
+    public static readonly IReadOnlySet<string> ServedTypes = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "image/png", "image/jpeg", "image/webp", "image/gif",
+        "video/mp4", "video/webm",
+        "audio/mpeg", "audio/ogg", "audio/wav", "audio/mp4",
+        PdfContentType, GenericContentType,
+    };
+
+    /// <summary>
+    /// The type of a file that is not one of the four images, from its first bytes alone (#847).
+    /// </summary>
+    /// <remarks>
+    /// Container magic only, never a decode. What is not recognised is
+    /// <see cref="GenericContentType"/>: HTML, SVG and Matroska included, so the one origin that
+    /// holds the owner's session never renders them. The caller sniffs images first.
+    /// </remarks>
+    public static string SniffFileType(ReadOnlySpan<byte> prefix)
+    {
+        if (LooksLikePdf(prefix)) return PdfContentType;
+
+        // ISO base media: a box size, "ftyp", then the major brand. HEIF and AVIF images share the
+        // container and are not a video.
+        if (prefix.Length >= 12 && prefix.Slice(4, 4).SequenceEqual("ftyp"u8))
+        {
+            var brand = prefix.Slice(8, 4);
+            if (brand.SequenceEqual("M4A "u8) || brand.SequenceEqual("M4B "u8)) return "audio/mp4";
+            foreach (var image in ImageBrands)
+                if (brand.SequenceEqual(image)) return GenericContentType;
+            return "video/mp4";
+        }
+
+        // EBML: WebM and Matroska share it and differ by the header's DocType. Only WebM is a type
+        // a browser is promised to play.
+        if (EbmlDocType(prefix) is { } docType)
+            return docType.AsSpan().SequenceEqual("webm"u8) ? "video/webm" : GenericContentType;
+
+        if (prefix.StartsWith("OggS"u8)) return "audio/ogg";
+
+        if (prefix.Length >= 12 && prefix.StartsWith("RIFF"u8) && prefix.Slice(8, 4).SequenceEqual("WAVE"u8))
+            return "audio/wav";
+
+        // MP3: an ID3 tag, or an MPEG audio frame sync with a defined version and layer (layer 00
+        // is AAC's ADTS, which is not MPEG audio).
+        if (prefix.StartsWith("ID3"u8)) return "audio/mpeg";
+        if (prefix.Length >= 2 && prefix[0] == 0xFF && (prefix[1] & 0xE0) == 0xE0
+            && ((prefix[1] >> 3) & 0x3) != 0x1 && ((prefix[1] >> 1) & 0x3) != 0x0)
+            return "audio/mpeg";
+
+        return GenericContentType;
+    }
+
+    private static readonly byte[][] ImageBrands =
+        ["heic"u8.ToArray(), "heix"u8.ToArray(), "mif1"u8.ToArray(), "msf1"u8.ToArray(), "avif"u8.ToArray(), "avis"u8.ToArray()];
+
+    /// <summary>The EBML header's DocType, or null when the bytes are not EBML or it is not in reach.</summary>
+    private static byte[]? EbmlDocType(ReadOnlySpan<byte> prefix)
+    {
+        if (prefix.Length < 5 || !prefix.StartsWith((ReadOnlySpan<byte>)[0x1A, 0x45, 0xDF, 0xA3])) return null;
+
+        var at = 4;
+        if (!TryReadVint(prefix, ref at, out _)) return null;
+
+        // The header's children all have two-byte ids starting 0x42; anything else ends the walk.
+        while (at + 2 < prefix.Length && prefix[at] == 0x42)
+        {
+            var id = prefix[at + 1];
+            at += 2;
+            if (!TryReadVint(prefix, ref at, out var size) || size > prefix.Length - at) return null;
+            if (id == 0x82) return prefix.Slice(at, (int)size).ToArray();
+            at += (int)size;
+        }
+
+        return null;
+    }
+
+    /// <summary>An EBML variable-length integer: its length is the leading zero bits of the first byte, plus one.</summary>
+    private static bool TryReadVint(ReadOnlySpan<byte> bytes, ref int at, out long value)
+    {
+        value = 0;
+        if (at >= bytes.Length || bytes[at] == 0) return false;
+
+        var length = System.Numerics.BitOperations.LeadingZeroCount((uint)bytes[at]) - 23;
+        if (at + length > bytes.Length) return false;
+
+        value = bytes[at] & (0xFF >> length);
+        for (var i = 1; i < length; i++) value = (value << 8) | bytes[at + i];
+        at += length;
+        return true;
+    }
 }

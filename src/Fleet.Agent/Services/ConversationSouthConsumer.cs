@@ -64,6 +64,9 @@ public sealed class ConversationSouthConsumer : BackgroundService
 
     private readonly ConversationsOptions _options;
     private readonly string _agentName;
+
+    /// <summary>The agent's working directory: with the temp directory, where a reply file may be (#847).</summary>
+    private readonly string _workDir;
     private readonly IAgentBrokerConnection _broker;
     private readonly ConversationSouthClient _client;
     private readonly ConversationSouthHandoff _handoff;
@@ -105,6 +108,7 @@ public sealed class ConversationSouthConsumer : BackgroundService
         // name, which is not unique, and not lowercased — a case fold applied on one side only is
         // exactly the divergence the pattern check exists to prevent.
         _agentName = agent.Value.Name;
+        _workDir = agent.Value.WorkDir;
         _broker = broker;
         _client = client;
         _handoff = handoff;
@@ -766,16 +770,21 @@ public sealed class ConversationSouthConsumer : BackgroundService
 
         var merged = state.EndTurn(item.SubmissionId);
 
+        // #847: the reply's files go up first, so the commit can bind them. One that cannot be sent
+        // costs the answer nothing: it commits without that file and says so in the fixed sentence.
+        var (attachmentIds, terminalEvent) = await UploadReplyFilesAsync(state.ConversationId, item, ct);
+
         try
         {
             var result = await _client.ExecuteWithRetryAsync(
                 token => _client.CommitTerminalAsync(new CommitTerminalRequest
                 {
                     AttemptId = owned.AttemptId,
-                    TerminalEvent = item.Event,
+                    TerminalEvent = terminalEvent,
                     MergedSubmissionIds = merged.Count == 0 ? null : merged,
                     Epoch = _allocator.Epoch,
                     Ordinal = _allocator.Next(state.ConversationId),
+                    AttachmentIds = attachmentIds,
                 }, token),
                 "turns:commit", CommitAttempts, ct);
 
@@ -815,6 +824,84 @@ public sealed class ConversationSouthConsumer : BackgroundService
             Forget(childDelivery);
             await AckAsync(childDelivery.DeliveryTag);
         }
+    }
+
+    /// <summary>
+    /// Upload a terminal's reply files (#847), and the terminal to commit: as it came, or with the
+    /// fixed sentence added to its text for each file that was not sent.
+    /// </summary>
+    /// <remarks>
+    /// Before every attempt the file is read again and checked against the fingerprint taken when
+    /// the turn ended — the same confined path, size and SHA-256 — and only those bytes are sent. A
+    /// file that changed, before the first attempt or between two, is not sent again and ends the
+    /// retries.
+    /// </remarks>
+    private async Task<(IReadOnlyList<string>? Ids, EventDescriptor Event)> UploadReplyFilesAsync(
+        string conversationId, SouthOutboundItem item, CancellationToken ct)
+    {
+        if (item.LocalMedia is not { Count: > 0 } files) return (null, item.Event);
+
+        var ids = new List<string>();
+        var notices = new List<string>();
+
+        foreach (var file in files)
+        {
+            try
+            {
+                // Null is "the file changed": a result, not a failure, so it is never retried.
+                var uploaded = await _client.ExecuteWithRetryAsync<AgentAttachmentResult?>(
+                    async token =>
+                    {
+                        var bytes = await Interfaces.ClientReplyFiles.ReadUnchangedAsync(file, _workDir, token);
+                        return bytes is null
+                            ? null
+                            : await _client.UploadAttachmentAsync(conversationId, Path.GetFileName(file.Path), bytes, file.Sha256, token);
+                    },
+                    "attachments:upload", RetryAttempts, ct);
+
+                if (uploaded is null)
+                {
+                    _logger.LogWarning("south reply file changed after the turn ended; not sent: kind={Kind}", file.Kind);
+                    notices.Add(Interfaces.ClientReplyFiles.NoticeFor(file.Kind));
+                    continue;
+                }
+
+                ids.Add(uploaded.AttachmentId);
+            }
+            catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                _logger.LogWarning(
+                    "south reply file upload failed after retries; committing without it: kind={Kind} error={Error}",
+                    file.Kind, e.GetType().Name);
+                notices.Add(Interfaces.ClientReplyFiles.NoticeFor(file.Kind));
+            }
+        }
+
+        var terminal = notices.Count == 0
+            ? item.Event
+            : item.Event with { PayloadJson = WithNotices(item.Event.PayloadJson, notices) };
+
+        return (ids.Count == 0 ? null : ids, terminal);
+    }
+
+    /// <summary>The payload with <paramref name="notices"/> after its text, still within the final-text bound.</summary>
+    internal static string? WithNotices(string? payloadJson, IReadOnlyList<string> notices)
+    {
+        if (payloadJson is null || System.Text.Json.Nodes.JsonNode.Parse(payloadJson) is not System.Text.Json.Nodes.JsonObject payload)
+            return payloadJson;
+
+        var suffix = string.Join("\n", notices);
+        var text = payload["text"]?.GetValue<string>() ?? "";
+        var room = ProtocolLimits.MaxFinalTextChars - suffix.Length - 2;
+
+        if (text.Length > room)
+        {
+            text = text[..Math.Max(0, room)];
+            payload["truncated"] = true;
+        }
+
+        payload["text"] = text.Length == 0 ? suffix : $"{text}\n\n{suffix}";
+        return payload.ToJsonString();
     }
 
     // ── broker acknowledgement ───────────────────────────────────────────────

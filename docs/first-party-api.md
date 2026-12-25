@@ -40,7 +40,8 @@ kinds of caller**, and conflating them is the single most expensive mistake avai
 
 `POST /conversations` · `POST /submissions` · `POST /events:append` · `POST /turns:start` ·
 `POST /leases:heartbeat` · `POST /turns:commit` · `POST /cursors` ·
-`GET /conversations/{id}/events` · `GET /conversations/{id}/tail`
+`GET /conversations/{id}/events` · `GET /conversations/{id}/tail` ·
+`PUT /conversations/{id}/attachments` (an agent's reply file, #847)
 
 **None of these is reachable from the north listener.** `/events:append` is why this is stated as a
 list rather than a principle: on a device-reachable listener it lets a client write arbitrary events
@@ -551,10 +552,12 @@ natively and cheaply.
 **Send any other file.** Reserve with `"kind": "file"` and the rest is the same three steps.
 What differs is what the service does with it:
 
-- **Its declared `contentType` is never stored or served**, and may be omitted. A file is recorded
-  as `application/octet-stream`, or `application/pdf` when its first bytes are a PDF's — both read
-  from the bytes at seal. Nothing is sniffed as an image and no pixel bound applies; the 8 MiB cap
-  and the digest check do.
+- **Its declared `contentType` is never stored or served**, and may be omitted. A file's type is
+  read from its first bytes at seal (#847): `video/mp4` (an `ftyp` box), `video/webm` (EBML with
+  DocType `webm`), `audio/mpeg`, `audio/ogg`, `audio/wav`, `audio/mp4`, `application/pdf`, one of
+  the four image types, or otherwise `application/octet-stream`. HTML, SVG and Matroska are always
+  `application/octet-stream`. Bytes that are an image are held to the same 50 MP bound an image
+  upload is. The 8 MiB cap and the digest check apply as before.
 - **It is always saved, never shown in place.** `GET …/content` answers
   `Content-Disposition: attachment` with the file's name in a reduced form (last path segment, no
   control or quoting characters, percent-encoded), `X-Content-Type-Options: nosniff` and
@@ -571,6 +574,22 @@ What differs is what the service does with it:
 `"kind"` may be `"image"` (or absent, as clients older than files send) or `"file"`. Any other
 value is `415 unsupported_media_type`. A chat service older than files answers the same `415` to
 `"file"`, which is how a client learns it takes pictures only.
+
+**Downloads answer byte ranges (#847).** `GET …/content` sends `Accept-Ranges: bytes`, answers
+`Range: bytes=0-99` with `206` and `Content-Range: bytes 0-99/<size>`, and an unsatisfiable range
+with `416`, so a player can seek. Every answer keeps the headers above. The served type is always
+one of the types listed above.
+
+**Files the agent sends (#847).** An agent's answer in first-party chat can carry files: its
+`turn.final` gains an `attachments` array of the same descriptors, fetched through the same
+`GET …/content`. The agent uploads each one over the south listener with
+`PUT /conversations/{id}/attachments?fileName=<name>`, the raw bytes as the body and their
+lowercase hex SHA-256 in `X-Content-SHA256`. The route answers `404 conversation_not_found` unless
+the conversation is the calling agent's, `413` over 8 MiB, `422` for a digest mismatch or an image
+over 50 MP, and `409 attachment_limit` over either live-byte cap. Otherwise it types the bytes as
+above, stores and seals them, and answers `201 { attachmentId, contentType, byteSize }`. The row is
+an agent row (`origin = 'agent'`): only that conversation's `/turns:commit`, naming it in
+`attachmentIds`, can bind it, and no submission can. A commit never binds a client upload.
 
 **One attachment binds to at most one submission.** A second submission naming the same id is
 `attachment_not_found`, and the first submission is untouched. That is not a detail: it is what makes

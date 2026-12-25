@@ -68,6 +68,46 @@ public sealed record ReserveAttachmentRequest
     public required string UploadTokenSha256 { get; init; }
 }
 
+/// <summary>
+/// Reserve a row for a file an agent's reply sends (#847). The south route has already read and
+/// verified the bytes, so the type here is the sniffed one.
+/// </summary>
+/// <remarks>
+/// The row is <c>origin='agent'</c>: only that conversation's <c>/turns:commit</c> can bind it, and
+/// no submission can. It has no upload capability — the south route writes the bytes itself.
+/// </remarks>
+public sealed record ReserveAgentAttachmentRequest
+{
+    /// <summary>A conversation the calling agent's own, checked by the route before this.</summary>
+    public required string ConversationId { get; init; }
+
+    public required AttachmentKind Kind { get; init; }
+
+    /// <summary>The type SNIFFED from the bytes, one of the served types.</summary>
+    public required string ContentType { get; init; }
+
+    public required long ByteSize { get; init; }
+
+    /// <summary>Lowercase hex SHA-256 of the bytes, already verified.</summary>
+    public required string Sha256 { get; init; }
+
+    /// <summary>A label. Stored, echoed, and NEVER used as a path.</summary>
+    public string? FileName { get; init; }
+}
+
+/// <summary>
+/// <c>201</c> from the south reply-file upload (#847): the sealed row the agent's commit names.
+/// </summary>
+public sealed record AgentAttachmentResult
+{
+    public required string AttachmentId { get; init; }
+
+    /// <summary>The type the service sniffed. Nothing the agent said.</summary>
+    public required string ContentType { get; init; }
+
+    public required long ByteSize { get; init; }
+}
+
 /// <summary>Why a reservation was refused. Each maps to exactly one documented status.</summary>
 public enum ReserveOutcome
 {

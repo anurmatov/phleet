@@ -10,7 +10,7 @@ using Microsoft.Extensions.Options;
 namespace Fleet.Agent.Services;
 
 /// <summary>
-/// Typed client for the seven south endpoints (#303).
+/// Typed client for the south endpoints (#303).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -146,6 +146,33 @@ public sealed class ConversationSouthClient
             : null;
 
         return (buffer.ToArray(), contentType, extension);
+    }
+
+    /// <summary>
+    /// Upload one reply file to the agent's own conversation (#847), before the commit that binds it.
+    /// </summary>
+    /// <remarks>
+    /// Sends exactly <paramref name="bytes"/>, the ones the caller verified, with their digest in
+    /// <c>X-Content-SHA256</c> for the service to check. A retry passes the same array, so it
+    /// resends the same bytes. The file name is a label; the exception names no path or file.
+    /// </remarks>
+    public async Task<AgentAttachmentResult> UploadAttachmentAsync(
+        string conversationId, string? fileName, byte[] bytes, string sha256, CancellationToken ct)
+    {
+        const string label = "/conversations/{conversationId}/attachments";
+        var path = $"/conversations/{Uri.EscapeDataString(conversationId)}/attachments"
+            + (string.IsNullOrEmpty(fileName) ? "" : $"?fileName={Uri.EscapeDataString(fileName)}");
+
+        using var message = new HttpRequestMessage(HttpMethod.Put, path) { Content = new ByteArrayContent(bytes) };
+        message.Content.Headers.ContentType = new MediaTypeHeaderValue(AttachmentFiles.GenericContentType);
+        message.Headers.TryAddWithoutValidation(AttachmentFiles.ContentSha256Header, sha256);
+
+        using var response = await _http.SendAsync(message, ct);
+
+        if (!response.IsSuccessStatusCode) throw new SouthCallException(label, response.StatusCode);
+
+        return FleetProtocolJson.Deserialize<AgentAttachmentResult>(await response.Content.ReadAsStringAsync(ct))
+            ?? throw new SouthCallException(label, response.StatusCode, "unreadable response body");
     }
 
     /// <summary>

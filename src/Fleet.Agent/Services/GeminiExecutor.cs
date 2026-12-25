@@ -120,6 +120,9 @@ public sealed class GeminiExecutor : IAgentExecutor
     private DateTimeOffset _lastProbeAt = DateTimeOffset.MinValue;  // under _quotaLock
     internal Task? QuotaProbeForTests { get; private set; }
     private bool _newSessionLinePending;
+    // The instructions hash of a new session not yet in the session file; saved with its first
+    // prompt. Under _sendLock.
+    private string? _unsavedSessionHash;
     private long _processGeneration;
     private int _messageCount;
     private DateTimeOffset _lastActivity = DateTimeOffset.MinValue;
@@ -250,6 +253,13 @@ public sealed class GeminiExecutor : IAgentExecutor
 
                 if (withNewSessionLine)
                     _newSessionLinePending = false;
+
+                // The session holds a prompt now, so it is one to go back to (#851).
+                if (_unsavedSessionHash is { } unsavedHash)
+                {
+                    _sessionFile.Save(sessionId, unsavedHash);
+                    _unsavedSessionHash = null;
+                }
             }
             catch (RpcErrorException ex)
             {
@@ -724,6 +734,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             _lastSessionId = null;
             _sessionOrigin = null;
             _newSessionLinePending = false;
+            _unsavedSessionHash = null;
         }
         finally
         {
@@ -834,6 +845,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                 _lastSessionId = _sessionId;
                 _sessionOrigin = "resumed";
                 _newSessionLinePending = false;
+                _unsavedSessionHash = null;
             }
             catch (RpcErrorException ex)
             {
@@ -878,7 +890,11 @@ public sealed class GeminiExecutor : IAgentExecutor
             _lastSessionId = createdId;
             _sessionOrigin = "new";
             _newSessionLinePending = true;
-            _sessionFile.Save(createdId, instructionsHash);
+            // Not saved until its first prompt (#851). A session that was never prompted — after a
+            // warmup that failed at its configuration, or a restart before the first turn, in this
+            // container or the next — is not resumed: the next start opens a new one, and its first
+            // prompt still carries the new-session line.
+            _unsavedSessionHash = instructionsHash;
         }
 
         // 3. Apply configured model (combined slugs such as gemini-4-neon-high set both model and thought_level)

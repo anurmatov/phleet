@@ -121,6 +121,16 @@ check 'url beats cwd' owner-a "$GH_TOKEN.owner-b/repo-b" pr comment https://gith
 GH_REPO=owner-a/widget check 'url beats GH_REPO' outside "$GH_TOKEN.owner-b/repo-b" issue view https://github.com/owner-b/repo-b/issues/1
 check 'url after boolean long flag' outside "$GH_TOKEN.owner-b/repo-b" pr view --web https://github.com/owner-b/repo-b/pull/123
 check 'url after boolean short flag' outside "$GH_TOKEN.owner-b/repo-b" pr view -w https://github.com/owner-b/repo-b/pull/123
+check 'url after pr view -c beats cwd' owner-a "$GH_TOKEN.owner-b/repo-b" pr view -c https://github.com/owner-b/repo-b/pull/123
+check 'url after issue view -c beats cwd' owner-a "$GH_TOKEN.owner-b/repo-b" issue view -c https://github.com/owner-b/repo-b/issues/456
+check 'url after pr review --comment beats cwd' owner-a "$GH_TOKEN.owner-b/repo-b" pr review --comment https://github.com/owner-b/repo-b/pull/123 --body hi
+check 'url after pr review -c beats cwd' owner-a "$GH_TOKEN.owner-b/repo-b" pr review -c https://github.com/owner-b/repo-b/pull/123 --body hi
+check 'url after pr review -ab body url skips body' owner-a "$GH_TOKEN.owner-b/repo-b" pr review -ab https://github.com/owner-c/repo-c/issues/1 https://github.com/owner-b/repo-b/pull/123
+check 'url after pr review -cb body url skips body' owner-a "$GH_TOKEN.owner-b/repo-b" pr review -cb https://github.com/owner-c/repo-c/issues/1 https://github.com/owner-b/repo-b/pull/123
+check 'url after pr review -rb body url skips body' owner-a "$GH_TOKEN.owner-b/repo-b" pr review -rb https://github.com/owner-c/repo-c/issues/1 https://github.com/owner-b/repo-b/pull/123
+check 'url after pr review -ab attached body' owner-a "$GH_TOKEN.owner-b/repo-b" pr review -abhttps://github.com/owner-c/repo-c/issues/1 https://github.com/owner-b/repo-b/pull/123
+check 'url in issue close -c ignored' owner-a "$GH_TOKEN.owner-a/repo" issue close 123 -c https://github.com/owner-b/repo-b/issues/1
+check 'url in pr close -dc ignored' owner-a "$GH_TOKEN.owner-a/repo" pr close 123 -dc https://github.com/owner-b/repo-b/issues/1
 check 'url after separator' outside "$GH_TOKEN.owner-b/repo-b" pr view -- https://github.com/owner-b/repo-b/pull/123
 check 'url after body value' outside "$GH_TOKEN.owner-b/repo-b" pr comment --body https://github.com/owner-a/repo-a/issues/1 https://github.com/owner-b/repo-b/pull/123
 check 'url after stdin dash value' outside "$GH_TOKEN.owner-b/repo-b" pr comment --body-file - https://github.com/owner-b/repo-b/pull/123

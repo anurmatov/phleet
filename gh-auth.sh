@@ -78,6 +78,7 @@ if [ -z "$REPO" ] && [ "${1:-}" = "api" ]; then
 fi
 
 if [ -z "$REPO" ] && [ "${1:-}" != "api" ]; then
+    CMD="${1:-} ${2:-}"
     AFTER_SEP=0
     SKIP_NEXT=0
     for arg in "$@"; do
@@ -85,21 +86,47 @@ if [ -z "$REPO" ] && [ "${1:-}" != "api" ]; then
             if [ "$SKIP_NEXT" -eq 1 ]; then
                 case "$arg" in
                     --) SKIP_NEXT=0; AFTER_SEP=1; continue ;;
-                    --*=*|-[!-]?*) SKIP_NEXT=0; continue ;;
-                    -?*) continue ;;
+                    --*=*) SKIP_NEXT=0; continue ;;
+                    --?*) continue ;;
+                    -[!-]*) ;;
                     *) SKIP_NEXT=0; continue ;;
                 esac
             fi
             case "$arg" in
                 --) AFTER_SEP=1; continue ;;
                 --*=*) continue ;;
+                --comment)
+                    [ "$CMD" = "pr review" ] || SKIP_NEXT=1
+                    continue
+                    ;;
                 --web|--comments|--approve|--request-changes|--draft|--fill|--fill-first|--fill-verbose|--merge|--squash|--rebase|--auto|--delete-branch|--admin|--edit-last|--create-if-none|--watch|--exit-status|--log|--log-failed|--fail-fast|--required|--no-browser|--name-only|--patch|--force|--detach|--yes|--help|--verbose)
                     continue
                     ;;
                 --?*) SKIP_NEXT=1; continue ;;
-                -w|-d|-h|-v|-y) continue ;;
-                -[!-]?*) continue ;;
-                -?) SKIP_NEXT=1; continue ;;
+                -[!-]*)
+                    cluster="${arg:1}"
+                    for ((j = 0; j < ${#cluster}; j++)); do
+                        ch="${cluster:j:1}"
+                        case "$ch" in
+                            w|d|h|v|y) continue ;;
+                            c)
+                                case "$CMD" in
+                                    "pr view"|"issue view"|"pr review") continue ;;
+                                esac
+                                ;;
+                            a|r)
+                                [ "$CMD" = "pr review" ] && continue
+                                ;;
+                        esac
+                        if ((j + 1 == ${#cluster})); then
+                            SKIP_NEXT=1
+                        else
+                            SKIP_NEXT=0
+                        fi
+                        break
+                    done
+                    continue
+                    ;;
             esac
         fi
         if [[ "$arg" =~ ^https://github\.com/([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100})([/?#][^[:space:]]*)?$ ]]; then

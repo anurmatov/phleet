@@ -125,6 +125,9 @@ builder.Services.AddRateLimiter(rl =>
 if (!string.IsNullOrEmpty(connectionString))
 {
     builder.Services.AddHostedService<AgentConfigService>();
+    // The owner's activity feed (#876) is kept in the database: without one there is none.
+    builder.Services.AddSingleton<ActivityFeedService>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<ActivityFeedService>());
 }
 
 // Temporal workflow poller (disabled if Temporal:Address is empty)
@@ -298,6 +301,7 @@ app.MapOutputStyleEndpoints();
 // REST: /api/push — device registration for push notifications to the iOS app.
 app.MapPushEndpoints();
 app.MapUsageEndpoints();
+app.MapActivityEndpoints();
 app.MapWidgetEndpoints();
 
 // Secret bindings: which .env keys agents hold only as placeholders, and the hosts each may reach.

@@ -10,6 +10,7 @@ env:
   Whisper__ServiceUrl=http://fleet-whisper:8080
   Tts__ServiceUrl=http://fleet-kokoro-tts:8880
   CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072
+  Activity__Enabled=true
   GH_TOKEN=<placeholder>
   GITHUB_TOKEN=<placeholder>
   NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/fleet-secrets.crt
@@ -55,6 +56,7 @@ POST /v1.41/containers/fleet-agent-local/start
     "Whisper__ServiceUrl=http://fleet-whisper:8080",
     "Tts__ServiceUrl=http://fleet-kokoro-tts:8880",
     "CLAUDE_CODE_MAX_CONTEXT_TOKENS=131072",
+    "Activity__Enabled=true",
     "GH_TOKEN=<placeholder>",
     "GITHUB_TOKEN=<placeholder>",
     "NODE_EXTRA_CA_CERTS=/usr/local/share/ca-certificates/fleet-secrets.crt",

@@ -672,3 +672,66 @@ public class AuthToken
     public DateTime ExpiresAt { get; set; }
     public DateTime? RevokedAt { get; set; }
 }
+
+/// <summary>
+/// One card of the owner's activity feed (#876): an agent turn or a workflow run. Written only by
+/// <see cref="Fleet.Orchestrator.Services.ActivityFeedService"/>, and deleted 14 days after it ended.
+/// </summary>
+public class ActivityItem
+{
+    /// <summary>Also the feed's cursor: a newer card always has a higher id.</summary>
+    public long Id { get; set; }
+
+    /// <summary><c>turn:{cardId}</c> or <c>run:{namespace}:{runId}</c>. Unique, so nothing is recorded twice.</summary>
+    public required string ItemKey { get; set; }
+
+    /// <summary><c>turn</c> or <c>run</c>.</summary>
+    public required string Kind { get; set; }
+
+    /// <summary>One of <see cref="AgentActivityOrigin"/>.</summary>
+    public required string Origin { get; set; }
+
+    /// <summary>The agent whose turn it is. Null for a run.</summary>
+    public string? Agent { get; set; }
+    public string? Sender { get; set; }
+    public string? Title { get; set; }
+
+    /// <summary>One of <see cref="ActivityStatus"/>.</summary>
+    public required string Status { get; set; }
+
+    /// <summary>The latest tool's name or the run's phase. Never a message's text.</summary>
+    public string? LastStep { get; set; }
+
+    /// <summary>How many steps there were, stored or not.</summary>
+    public int StepCount { get; set; }
+
+    /// <summary>One more on every change, so a client can tell the newer of two copies.</summary>
+    public int Rev { get; set; }
+
+    // The workflow run: a run's own, or the one a turn was delegated by.
+    public string? Namespace { get; set; }
+    public string? WorkflowId { get; set; }
+    public string? RunId { get; set; }
+
+    public DateTime StartedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
+
+    /// <summary>Null while the card is open.</summary>
+    public DateTime? EndedAt { get; set; }
+
+    public List<ActivityStep> Steps { get; set; } = [];
+}
+
+/// <summary>One step of an <see cref="ActivityItem"/>. Goes with its card.</summary>
+public class ActivityStep
+{
+    public long ItemId { get; set; }
+    public ActivityItem? Item { get; set; }
+    public int Seq { get; set; }
+
+    /// <summary><c>request</c>, <c>tool</c>, <c>message</c>, <c>notice</c>, <c>phase</c> or <c>result</c>.</summary>
+    public required string Kind { get; set; }
+    public required string Text { get; set; }
+    public bool Truncated { get; set; }
+    public DateTime At { get; set; }
+}

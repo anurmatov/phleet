@@ -119,6 +119,10 @@ internal static class ContainerSpecBuilder
         if (usageEnabled)
             env.Add("Usage__Enabled=true");
 
+        // Activity feed (#876): an agent reports its turns only once an orchestrator that reads them has
+        // provisioned it. An older one would take the events for heartbeats.
+        env.Add("Activity__Enabled=true");
+
         env.AddRange(secrets.Env);
 
         return env;

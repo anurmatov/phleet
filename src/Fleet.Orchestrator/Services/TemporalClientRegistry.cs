@@ -367,6 +367,38 @@ public sealed class TemporalClientRegistry(
     }
 
     /// <summary>
+    /// Every run of one namespace closed since a time, in no particular order, with what an activity card
+    /// shows of it. Unlike <see cref="ListRecentlyClosedAsync"/> it has no limit, and it throws when the
+    /// namespace is not connected or any page of the answer fails.
+    /// </summary>
+    public async Task<IReadOnlyList<Models.WorkflowSummary>> ListClosedSinceAsync(
+        string @namespace, DateTimeOffset since, CancellationToken ct = default)
+    {
+        var client = await GetClientAsync(@namespace, ct)
+            ?? throw new InvalidOperationException($"No Temporal client for namespace '{@namespace}'");
+        var results = new List<Models.WorkflowSummary>();
+        await foreach (var wf in client.ListWorkflowsAsync(
+            $"ExecutionStatus != \"Running\" AND CloseTime >= \"{since.UtcDateTime:yyyy-MM-ddTHH:mm:ssZ}\"").WithCancellation(ct))
+        {
+            string? phase = null;
+            try
+            {
+                if (wf.TypedSearchAttributes.TryGetValue(SearchAttributeKey.CreateKeyword("Phase"), out var value)) phase = value;
+            }
+            catch
+            {
+                // Search attributes unavailable — non-fatal
+            }
+
+            results.Add(new Models.WorkflowSummary(
+                WorkflowId: wf.Id, RunId: wf.RunId ?? "", WorkflowType: wf.WorkflowType ?? "", Namespace: @namespace,
+                TaskQueue: wf.TaskQueue, Status: wf.Status.ToString(), StartTime: wf.StartTime, CloseTime: wf.CloseTime,
+                Phase: phase, Title: await ReadTitleAsync(wf)));
+        }
+        return results;
+    }
+
+    /// <summary>
     /// Restarts a workflow by reading its original type, task queue, and input from history,
     /// then starting a new execution. Optionally terminates the old execution first.
     /// Returns the new workflow ID and run ID.

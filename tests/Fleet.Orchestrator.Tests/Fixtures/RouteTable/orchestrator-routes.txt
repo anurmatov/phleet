@@ -1,4 +1,5 @@
 Any /ws
+Any /ws/activity
 Any /ws/logs/{agentName}
 Delete /api/agents/{name}
 Delete /api/agents/{name}/project-access/{project}
@@ -17,6 +18,8 @@ Delete /api/setup/providers/relogin/{id}
 Delete /api/setup/providers/{provider}/profiles/{profile}
 Delete /api/setup/telegram/pairing/{id}
 Delete /api/widgets/{id}
+Get /api/activity
+Get /api/activity/{id:long}/steps
 Get /api/agent-templates
 Get /api/agent-templates/{name}
 Get /api/agents

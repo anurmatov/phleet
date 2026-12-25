@@ -109,7 +109,7 @@ public sealed class ConversationSouthAdapter : IChannelAdapter
             SubmissionId = string.IsNullOrEmpty(evt.Identity.SubmissionId) ? null : evt.Identity.SubmissionId,
             TurnId = evt.Identity.TurnId,
             // #847: the reference is copied, nothing is opened. The consumer uploads.
-            LocalMedia = evt.LocalMedia,
+            ReplyMedia = evt.ReplyMedia,
         };
 
         if (!_handoff.TryEnqueue(item))

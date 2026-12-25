@@ -347,25 +347,31 @@ public class ProtocolContractTests
     }
 
     /// <summary>
-    /// #847: a reply's local files ride on the event in-process and are never serialized — no path,
-    /// and no <c>localMedia</c> key — and an answer without files has no <c>attachments</c> key.
+    /// #847: a reply's media rides on the event in-process and is never serialized — no path or bytes,
+    /// and no <c>replyMedia</c> key — and an answer without files has no <c>attachments</c> key.
     /// </summary>
     [Fact]
-    public void ATurnFinalsLocalFiles_AreNeverSerialized()
+    public void ATurnFinalsReplyMedia_IsNeverSerialized()
     {
-        var media = new[] { new LocalReplyMedia(AttachmentKind.Video, "/workspace/out/clip.mp4", 2048, new string('a', 64)) };
+        ReplyMedia[] media =
+        [
+            new LocalReplyMedia(AttachmentKind.Video, "/workspace/out/clip.mp4", 2048, new string('a', 64)),
+            new InMemoryReplyImage([1, 2, 3], "mcp-image.png", "image/png", new string('b', 64)),
+        ];
         var evt = ConversationEvent.Create(ConversationEventKind.TurnFinal, SampleIdentity, "e_1", 1, DateTimeOffset.UnixEpoch,
             new TurnFinalPayload
             {
                 Text = "here", Completion = TurnCompletion.Completed, IsPartial = false, Truncated = false,
-                MergedSubmissionIds = [], LocalMedia = media,
+                MergedSubmissionIds = [], ReplyMedia = media,
             });
 
-        Assert.Same(media, evt.LocalMedia);
+        Assert.Same(media, evt.ReplyMedia);
 
         var json = FleetProtocolJson.Serialize(evt);
         Assert.DoesNotContain("/workspace", json, StringComparison.Ordinal);
-        Assert.DoesNotContain("localMedia", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("replyMedia", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("mcp-image.png", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("AQID", json, StringComparison.Ordinal);
         Assert.DoesNotContain("attachments", json, StringComparison.Ordinal);
     }
 

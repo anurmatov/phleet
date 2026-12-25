@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using Fleet.Agent.Interfaces;
+using Fleet.Agent.Models;
 using Fleet.Protocol;
 
 namespace Fleet.Agent.Tests;
@@ -26,12 +27,13 @@ public sealed class ClientReplyFilesTests : IDisposable
         return path;
     }
 
-    private Task<(IReadOnlyList<LocalReplyMedia> Files, IReadOnlyList<string> Notices)> ExtractAsync(string text) =>
-        ClientReplyFiles.ExtractAsync(text, _workDir, _refusals.Add, CancellationToken.None);
+    private Task<(IReadOnlyList<ReplyMedia> Files, IReadOnlyList<string> Notices)> ExtractAsync(
+        string text, IReadOnlyList<McpReplyImage>? images = null) =>
+        ClientReplyFiles.ExtractAsync(text, _workDir, _refusals.Add, CancellationToken.None, images);
 
     /// <summary>
     /// AC1: each accepted marker is a file in marker order, with its kind, real path and the
-    /// fingerprint of the bytes read now. A tool's own image is not a file and not a refusal.
+    /// fingerprint of the bytes read now.
     /// </summary>
     [Fact]
     public async Task AcceptedMarkers_AreFilesInOrder_WithTheirFingerprint()
@@ -42,14 +44,34 @@ public sealed class ClientReplyFilesTests : IDisposable
         var pdf = await FileAsync("report.pdf", "%PDF-1.4"u8.ToArray());
 
         var (files, notices) = await ExtractAsync(
-            $"Here. [VIDEO:{video}] and [IMAGE:mcp] [IMAGE:mcp:2] then [IMAGE: {image} ] and [FILE:{pdf}]");
+            $"Here. [VIDEO:{video}] and [IMAGE: {image} ] and [FILE:{pdf}]");
 
         Assert.Empty(notices);
         Assert.Equal(
             [(AttachmentKind.Video, video), (AttachmentKind.Image, image), (AttachmentKind.Document, pdf)],
-            files.Select(f => (f.Kind, f.Path)));
-        Assert.Equal(clip.Length, files[0].ByteSize);
+            files.Cast<LocalReplyMedia>().Select(f => (f.Kind, f.Path)));
+        Assert.Equal(clip.Length, Assert.IsType<LocalReplyMedia>(files[0]).ByteSize);
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(clip)), files[0].Sha256);
+    }
+
+    [Fact]
+    public async Task ToolImagesAndLocalFiles_StayInMarkerOrder()
+    {
+        var image = await FileAsync("chart.png", [1]);
+        var document = await FileAsync("report.txt", [2]);
+        McpReplyImage first = new([3], "mcp-image.png");
+        McpReplyImage latest = new([4], "mcp-image.webp");
+
+        var (files, notices) = await ExtractAsync(
+            $"[IMAGE:mcp] [IMAGE:{image}] [image:MCP:1] [FILE:{document}] [IMAGE:mcp:2]", [first, latest]);
+
+        Assert.Empty(notices);
+        Assert.Collection(files,
+            file => Assert.Same(latest.Bytes, Assert.IsType<InMemoryReplyImage>(file).Bytes),
+            file => Assert.Equal(image, Assert.IsType<LocalReplyMedia>(file).Path),
+            file => Assert.Same(first.Bytes, Assert.IsType<InMemoryReplyImage>(file).Bytes),
+            file => Assert.Equal(document, Assert.IsType<LocalReplyMedia>(file).Path));
+        Assert.Equal(2, Directory.GetFiles(_workDir, "*", SearchOption.AllDirectories).Length);
     }
 
     /// <summary>
@@ -84,7 +106,7 @@ public sealed class ClientReplyFilesTests : IDisposable
     public async Task AnUnchangedFile_IsReadBack()
     {
         var path = await FileAsync("clip.mp4", [1, 2, 3, 4]);
-        var file = Assert.Single((await ExtractAsync($"[VIDEO:{path}]")).Files);
+        var file = Assert.IsType<LocalReplyMedia>(Assert.Single((await ExtractAsync($"[VIDEO:{path}]")).Files));
 
         Assert.Equal([1, 2, 3, 4], await ClientReplyFiles.ReadUnchangedAsync(file, _workDir, CancellationToken.None));
     }
@@ -102,7 +124,7 @@ public sealed class ClientReplyFilesTests : IDisposable
     public async Task AChangedFile_IsNotReadBack(string change)
     {
         var path = await FileAsync("report.pdf", [1, 2, 3, 4]);
-        var file = Assert.Single((await ExtractAsync($"[FILE:{path}]")).Files);
+        var file = Assert.IsType<LocalReplyMedia>(Assert.Single((await ExtractAsync($"[FILE:{path}]")).Files));
 
         switch (change)
         {

@@ -437,7 +437,11 @@ public sealed class ConversationSouthAdapterTests
     public async Task ATerminalsReplyFiles_AreCarriedWithoutBeingOpened()
     {
         var (adapter, handoff, _) = Build();
-        var media = new[] { new LocalReplyMedia(AttachmentKind.Video, "/nonexistent/clip.mp4", 4, new string('a', 64)) };
+        ReplyMedia[] media =
+        [
+            new InMemoryReplyImage([1, 2, 3], "mcp-image.png", "image/png", new string('b', 64)),
+            new LocalReplyMedia(AttachmentKind.Video, "/nonexistent/clip.mp4", 4, new string('a', 64)),
+        ];
         var evt = ConversationEvent.Create(
             ConversationEventKind.TurnFinal,
             Event(ConversationEventKind.TurnFinal).Identity,
@@ -445,13 +449,13 @@ public sealed class ConversationSouthAdapterTests
             payload: new TurnFinalPayload
             {
                 Text = "here", Completion = TurnCompletion.Completed, IsPartial = false, Truncated = false,
-                MergedSubmissionIds = [], LocalMedia = media,
+                MergedSubmissionIds = [], ReplyMedia = media,
             });
 
         await adapter.DeliverAsync(evt, CancellationToken.None);
 
         Assert.True(handoff.Reader(ConversationId).TryRead(out var item));
-        Assert.Same(media, item!.LocalMedia);
+        Assert.Same(media, item!.ReplyMedia);
         Assert.DoesNotContain("/nonexistent", item.Event.PayloadJson!, StringComparison.Ordinal);
     }
 }

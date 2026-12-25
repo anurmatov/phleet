@@ -31,7 +31,8 @@ public class ConversationTurnLifecycleTests
         ConversationHarness harness, string conversationId = "c_1") =>
         harness.OpenClientConversation(conversationId);
 
-    private static async IAsyncEnumerable<AgentProgress> Yield(string? finalResult, bool isError = false)
+    private static async IAsyncEnumerable<AgentProgress> Yield(
+        string? finalResult, bool isError = false, IReadOnlyList<McpReplyImage>? images = null)
     {
         yield return new AgentProgress
         {
@@ -39,6 +40,7 @@ public class ConversationTurnLifecycleTests
             EventType = "result",
             FinalResult = finalResult,
             IsErrorResult = isError,
+            McpImages = images,
         };
         await Task.CompletedTask;
     }
@@ -511,7 +513,7 @@ public class ConversationTurnLifecycleTests
             await WaitUntilIdleAsync(harness.Manager, key);
 
             var final = Assert.Single(harness.Drain(), e => e.Kind == ConversationEventKind.TurnFinal);
-            var file = Assert.Single(final.LocalMedia!);
+            var file = Assert.IsType<LocalReplyMedia>(Assert.Single(final.ReplyMedia!));
             Assert.Equal((AttachmentKind.Video, clip, 8L), (file.Kind, file.Path, file.ByteSize));
 
             var text = final.PayloadAs<TurnFinalPayload>()!.Text;
@@ -522,6 +524,52 @@ public class ConversationTurnLifecycleTests
         finally
         {
             Directory.Delete(workDir, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("[IMAGE:mcp]", 2, true)]
+    [InlineData("[IMAGE:mcp:1]", 1, true)]
+    [InlineData("[IMAGE:mcp:3]", 1, false)]
+    [InlineData("[IMAGE:mcp:bad]", 1, false)]
+    [InlineData("[IMAGE:mcp]", 0, false)]
+    [InlineData("[IMAGE:mcp]", -1, false)]
+    [InlineData("[IMAGE:mcp]", (int)ProtocolLimits.MaxAttachmentBytes, true)]
+    [InlineData("[IMAGE:mcp]", (int)ProtocolLimits.MaxAttachmentBytes + 1, false)]
+    public async Task ToolImageMarkers_AreStripped_AndOnlyAvailableBoundedImagesTravel(
+        string marker, int byteCount, bool success)
+    {
+        var workDir = Directory.CreateTempSubdirectory();
+        try
+        {
+            McpReplyImage first = new([1], "mcp-image.png");
+            McpReplyImage latest = new(new byte[Math.Max(0, byteCount)], "mcp-image.jpg");
+            var harness = ConversationHarness.Build(
+                ExecutorYielding(() => Yield($"Here. {marker}", images: byteCount < 0 ? null : [first, latest])),
+                workDir: workDir.FullName, channelId: ConversationSouthAdapter.ClientChannel);
+            var (key, identity) = harness.OpenClientConversation();
+
+            await harness.Manager.StartTask(key, "task", "display", isSessionTask: true, identity: identity);
+            await WaitUntilIdleAsync(harness.Manager, key);
+
+            var final = Assert.Single(harness.Drain(), e => e.Kind == ConversationEventKind.TurnFinal);
+            if (success)
+            {
+                var image = Assert.IsType<InMemoryReplyImage>(Assert.Single(final.ReplyMedia!));
+                Assert.Same(marker == "[IMAGE:mcp]" ? latest.Bytes : first.Bytes, image.Bytes);
+                Assert.Equal("Here.", final.PayloadAs<TurnFinalPayload>()!.Text);
+            }
+            else
+            {
+                Assert.Null(final.ReplyMedia);
+                Assert.Equal($"Here.\n\n{Fleet.Agent.Interfaces.AgentTransport.PhotoUnconfirmedNotice}",
+                    final.PayloadAs<TurnFinalPayload>()!.Text);
+            }
+            Assert.Empty(workDir.EnumerateFileSystemInfos());
+        }
+        finally
+        {
+            workDir.Delete(recursive: true);
         }
     }
 
@@ -554,7 +602,7 @@ public class ConversationTurnLifecycleTests
         await WaitUntilIdleAsync(harness.Manager, key);
 
         var final = Assert.Single(harness.Drain(), e => e.Kind == ConversationEventKind.TurnFinal);
-        Assert.Null(final.LocalMedia);
+        Assert.Null(final.ReplyMedia);
         Assert.Equal("Here.", final.PayloadAs<TurnFinalPayload>()!.Text);
     }
 }

@@ -1259,7 +1259,7 @@ public sealed class ConversationSouthConsumerTests
     /// </summary>
     private sealed class ReplyFileSouth(Func<int, HttpStatusCode>? putStatus = null, Action<int>? afterPut = null) : RecordingHandler
     {
-        public List<(byte[] Bytes, string? Sha256, string Query)> Puts { get; } = [];
+        public List<(byte[] Bytes, string? Sha256, string Query, string? ContentType)> Puts { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
@@ -1270,7 +1270,7 @@ public sealed class ConversationSouthConsumerTests
             {
                 var bytes = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
                 Puts.Add((bytes, request.Headers.TryGetValues(AttachmentFiles.ContentSha256Header, out var sha) ? sha.Single() : null,
-                    request.RequestUri.Query));
+                    request.RequestUri.Query, request.Content.Headers.ContentType?.MediaType));
                 Calls.Enqueue((path, ""));
                 var status = putStatus?.Invoke(Puts.Count) ?? HttpStatusCode.Created;
                 afterPut?.Invoke(Puts.Count);
@@ -1303,10 +1303,10 @@ public sealed class ConversationSouthConsumerTests
 
         var (files, _) = await Fleet.Agent.Interfaces.ClientReplyFiles.ExtractAsync(
             $"[VIDEO:{path}]", "/tmp", _ => { }, CancellationToken.None);
-        return (path, Assert.Single(files));
+        return (path, Assert.IsType<LocalReplyMedia>(Assert.Single(files)));
     }
 
-    private static SouthOutboundItem Answer(LocalReplyMedia file) =>
+    private static SouthOutboundItem Answer(ReplyMedia file) =>
         Item(SouthOutboundAction.Commit, ConversationEventKind.TurnFinal) with
         {
             Event = new EventDescriptor
@@ -1319,7 +1319,7 @@ public sealed class ConversationSouthConsumerTests
                     MergedSubmissionIds = [SubmissionId],
                 }),
             },
-            LocalMedia = [file],
+            ReplyMedia = [file],
         };
 
     private static System.Text.Json.JsonElement CommitBody(RecordingHandler south) =>
@@ -1354,6 +1354,36 @@ public sealed class ConversationSouthConsumerTests
         Assert.Equal(["01JREPLY000000000000000001"], CommitBody(south).GetProperty("attachmentIds").EnumerateArray().Select(e => e.GetString()));
         Assert.Equal("Here it is.", CommittedText(south));
         Assert.DoesNotContain(Path.GetDirectoryName(path)!, south.Calls.Single(c => c.Path == "/turns:commit").Body, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ToolImage_UploadsBytesDirectly_OrCommitsWithTheFixedNotice(bool success)
+    {
+        byte[] bytes = [0x89, 0x50, 0x4E, 0x47];
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+        var image = new InMemoryReplyImage(bytes, "mcp-image.png", "image/png", digest);
+        var south = new ReplyFileSouth(putStatus: _ =>
+            success ? HttpStatusCode.Created : HttpStatusCode.UnprocessableEntity);
+        var (consumer, handoff, counters, _) = Build(south);
+        consumer.TrackForTesting(new ConversationSouthConsumer.OwnedDelivery(MessageId, SubmissionId, AttemptId, ConversationId, 1));
+
+        handoff.TryEnqueue(Answer(image));
+        await DrainAsync(consumer, south, expected: 2);
+
+        Assert.Equal([$"/conversations/{ConversationId}/attachments", "/turns:commit"], south.Calls.Select(c => c.Path));
+        var put = Assert.Single(south.Puts);
+        Assert.Equal(bytes, put.Bytes);
+        Assert.Equal(digest, put.Sha256);
+        Assert.Equal("?fileName=mcp-image.png", put.Query);
+        Assert.Equal("image/png", put.ContentType);
+        Assert.Equal(success, CommitBody(south).TryGetProperty("attachmentIds", out var ids));
+        if (success)
+            Assert.Equal("01JREPLY000000000000000001", ids[0].GetString());
+        Assert.Equal(success ? "Here it is." : $"Here it is.\n\n{Fleet.Agent.Interfaces.AgentTransport.PhotoUnconfirmedNotice}",
+            CommittedText(south));
+        Assert.Equal(1, counters.CommitCount);
     }
 
     /// <summary>A retry of an unchanged file, verified again before it, resends the same bytes.</summary>

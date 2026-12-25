@@ -157,19 +157,27 @@ public sealed record TurnFinalPayload
     public IReadOnlyList<AttachmentDescriptor>? Attachments { get; init; }
 
     /// <summary>
-    /// The reply's accepted local files, carried in-process from the turn to the south consumer
-    /// (#847). Never serialized: it holds container paths (Constraint 4).
+    /// The reply's accepted attachments, in marker order, carried in-process to the south consumer.
+    /// Never serialized: this is runtime data, not part of the client protocol.
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public IReadOnlyList<LocalReplyMedia>? LocalMedia { get; init; }
+    public IReadOnlyList<ReplyMedia>? ReplyMedia { get; init; }
 }
+
+/// <summary>One accepted client reply attachment. In-process only.</summary>
+public abstract record ReplyMedia(AttachmentKind Kind, string Sha256);
 
 /// <summary>
 /// One file a client reply's marker named, as the agent found it (#847): the marker's kind, the
 /// confined real path, and the size and SHA-256 of the bytes read then. The upload re-reads the
 /// path and sends nothing unless the bytes still match. In-process only.
 /// </summary>
-public sealed record LocalReplyMedia(AttachmentKind Kind, string Path, long ByteSize, string Sha256);
+public sealed record LocalReplyMedia(AttachmentKind Kind, string Path, long ByteSize, string Sha256)
+    : ReplyMedia(Kind, Sha256);
+
+/// <summary>One captured tool image, kept in memory until the client reply upload.</summary>
+public sealed record InMemoryReplyImage(byte[] Bytes, string FileName, string ContentType, string Sha256)
+    : ReplyMedia(AttachmentKind.Image, Sha256);
 
 /// <summary>
 /// Terminal. <see cref="Message"/> comes from the fixed table in <see cref="ProtocolErrors"/>.

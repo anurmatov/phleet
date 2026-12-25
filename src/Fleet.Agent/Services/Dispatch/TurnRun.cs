@@ -429,11 +429,12 @@ internal sealed class TurnRun(
                     if (pending.Priority == TaskPriority.PrimaryHuman && pending.TelegramMessageId > 0)
                         _primaryDedup.Dispatched(chatId, pending.TelegramMessageId);
 
+                var continuationImages = _turnImages;
                 // Deliver the completed turn's result before starting the next merged turn.
                 if (_lastResult is not null && !_errorResult
                     && !_lastResult.Trim().Equals("IDLE", StringComparison.OrdinalIgnoreCase))
                 {
-                    await SendWithStatsAsync($"{Prefix()}{_lastResult}", isReply: true, images: _turnImages);
+                    await SendWithStatsAsync($"{Prefix()}{_lastResult}", isReply: true, images: continuationImages);
                 }
                 _turnImages = null;
                 // ...then any injected message Claude answered in a turn of its own, so the
@@ -449,7 +450,7 @@ internal sealed class TurnRun(
                 if (!ProtocolSanitizer.IsIdleMarker(_lastResult))
                 {
                     var (continuationText, continuationTruncated, continuationFiles) =
-                        await PrepareFinalReplyAsync(_lastResult ?? "");
+                        await PrepareFinalReplyAsync(_lastResult ?? "", continuationImages);
                     PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                         new TurnFinalPayload
                         {
@@ -458,7 +459,7 @@ internal sealed class TurnRun(
                             IsPartial = _errorResult,
                             Truncated = continuationTruncated,
                             MergedSubmissionIds = MergedIds(),
-                            LocalMedia = continuationFiles,
+                            ReplyMedia = continuationFiles,
                         });
                 }
                 _lastResult = null;
@@ -575,7 +576,8 @@ internal sealed class TurnRun(
             var marker = _errorResult ? " [incomplete — executor reported an error]" : "";
             // Send the final text to Telegram, but relay ALL assistant texts
             // so that agent addresses from intermediate turns aren't lost
-            await SendWithStatsAsync($"{Prefix()}{_lastResult}{marker}", isReply: true, images: _turnImages);
+            var finalImages = _turnImages;
+            await SendWithStatsAsync($"{Prefix()}{_lastResult}{marker}", isReply: true, images: finalImages);
             _turnImages = null;
             await DeliverInjectedTurnAnswersAsync(_injectedIntoLastTurn);
             await DiscardSteeringTurnAnswersAsync();
@@ -588,7 +590,7 @@ internal sealed class TurnRun(
             // reply path delivers. The concatenated all-texts form above stays exclusive to
             // the relay callback — the two genuinely differ, and collapsing them into one
             // canonical string would silently change one of the two consumers.
-            var (finalText, finalTruncated, replyFiles) = await PrepareFinalReplyAsync(_lastResult);
+            var (finalText, finalTruncated, replyFiles) = await PrepareFinalReplyAsync(_lastResult, finalImages);
             PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                 new TurnFinalPayload
                 {
@@ -597,7 +599,7 @@ internal sealed class TurnRun(
                     IsPartial = _errorResult,
                     Truncated = finalTruncated,
                     MergedSubmissionIds = MergedIds(),
-                    LocalMedia = replyFiles,
+                    ReplyMedia = replyFiles,
                 });
         }
         else if (_lastError is not null)
@@ -654,16 +656,18 @@ internal sealed class TurnRun(
     /// with its path, either way. Room for the sentences is kept before the reply is bounded, so a
     /// reply at the limit loses its tail, never the sentence.
     /// </remarks>
-    private async Task<(string Text, bool Truncated, IReadOnlyList<LocalReplyMedia>? Files)> PrepareFinalReplyAsync(string result)
+    private async Task<(string Text, bool Truncated, IReadOnlyList<ReplyMedia>? Files)> PrepareFinalReplyAsync(
+        string result, IReadOnlyList<McpReplyImage>? images)
     {
-        IReadOnlyList<LocalReplyMedia>? files = null;
+        IReadOnlyList<ReplyMedia>? files = null;
         var suffix = "";
         if (_identity.ChannelId == ConversationSouthAdapter.ClientChannel)
         {
             var (accepted, notices) = await Interfaces.ClientReplyFiles.ExtractAsync(
                 result, _agentConfig.WorkDir,
                 refusal => _logger.LogWarning("Client reply file marker refused ({Refusal})", refusal),
-                CancellationToken.None);
+                CancellationToken.None, images);
+            result = McpImageMarkers.Strip(result);
             if (accepted.Count > 0) files = accepted;
             suffix = string.Join("\n", notices);
         }

@@ -1,12 +1,13 @@
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using Fleet.Agent.Models;
 using Fleet.Protocol;
 
 namespace Fleet.Agent.Interfaces;
 
 /// <summary>
-/// The files a first-party (<c>client</c> channel) reply's <c>[IMAGE:]</c>, <c>[VIDEO:]</c> and
-/// <c>[FILE:]</c> markers name (#847).
+/// The attachments a first-party (<c>client</c> channel) reply's <c>[IMAGE:]</c>, <c>[VIDEO:]</c> and
+/// <c>[FILE:]</c> markers name, including captured MCP images.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -27,17 +28,28 @@ internal static partial class ClientReplyFiles
     private static partial Regex Marker();
 
     /// <summary>
-    /// The reply's accepted files in marker order, and the fixed sentence for each refused one.
+    /// The reply's accepted attachments in marker order and their fixed refusal notices.
     /// </summary>
-    /// <remarks>
-    /// <c>[IMAGE:mcp]</c> is an image a tool returned, not a file, and is neither a file nor a
-    /// refusal here.
-    /// </remarks>
-    public static async Task<(IReadOnlyList<LocalReplyMedia> Files, IReadOnlyList<string> Notices)> ExtractAsync(
-        string text, string workDir, Action<string> logRefusal, CancellationToken ct)
+    public static async Task<(IReadOnlyList<ReplyMedia> Files, IReadOnlyList<string> Notices)> ExtractAsync(
+        string text, string workDir, Action<string> logRefusal, CancellationToken ct,
+        IReadOnlyList<McpReplyImage>? images = null)
     {
-        var files = new List<LocalReplyMedia>();
+        var files = new SortedDictionary<int, ReplyMedia>();
         var notices = new List<string>();
+
+        foreach (var (position, image) in McpImageMarkers.ResolveReferences(text, images ?? []))
+        {
+            if (image is null || image.Bytes.LongLength is 0 or > ProtocolLimits.MaxAttachmentBytes)
+            {
+                logRefusal(image is null ? "MCP image reference unavailable" : "MCP image empty or over the 8 MiB chat attachment limit");
+                if (!notices.Contains(AgentTransport.PhotoUnconfirmedNotice))
+                    notices.Add(AgentTransport.PhotoUnconfirmedNotice);
+                continue;
+            }
+
+            files.Add(position, new InMemoryReplyImage(image.Bytes, image.FileName, image.ContentType,
+                Convert.ToHexStringLower(SHA256.HashData(image.Bytes))));
+        }
 
         foreach (Match marker in Marker().Matches(text))
         {
@@ -64,10 +76,10 @@ internal static partial class ClientReplyFiles
                 continue;
             }
 
-            files.Add(new LocalReplyMedia(kind, resolved, bytes.LongLength, Convert.ToHexStringLower(SHA256.HashData(bytes))));
+            files.Add(marker.Index, new LocalReplyMedia(kind, resolved, bytes.LongLength, Convert.ToHexStringLower(SHA256.HashData(bytes))));
         }
 
-        return (files, notices);
+        return (files.Values.ToArray(), notices);
     }
 
     /// <summary>

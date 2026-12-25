@@ -1,9 +1,9 @@
-import { Fragment, useState, useMemo } from 'react'
+import { Fragment, useEffect, useState, useMemo } from 'react'
 import type { ScheduleSummary, ScheduleDetail, WorkflowSummary, WorkflowTypeInfo } from '../types'
 import type { WorkflowActions } from '../hooks/useWorkflowActions'
 import { apiGet, apiSend, errorMessage, temporalUiUrl } from '../utils'
 import { recurrenceBadge, scheduleCadence } from '../schedules'
-import { scheduledRuns, untilTime } from '../scheduledRuns'
+import { isScheduledRun, scheduledRuns, untilTime } from '../scheduledRuns'
 import CreateScheduleModal from './CreateScheduleModal'
 import ScheduleDetailPanel from './ScheduleDetailPanel'
 import WorkflowHistoryPanel from './WorkflowHistoryPanel'
@@ -253,12 +253,23 @@ export default function SchedulesView({
     ...schedules.map(s => s.namespace), ...oneTimeAll.map(wf => wf.namespace),
   ])).sort()
 
-  const filtered = useMemo(() => {
-    if (nsFilter === 'all') return schedules
-    return schedules.filter(s => s.namespace === nsFilter)
-  }, [schedules, nsFilter])
+  // A namespace no longer offered (its last one-time run fired, its last schedule was deleted) is
+  // not a filter any more: the page shows all, and the selection is cleared.
+  const activeNs = nsFilter === 'all' || filterNamespaces.includes(nsFilter) ? nsFilter : 'all'
+  useEffect(() => { if (activeNs !== nsFilter) setNsFilter('all') }, [activeNs, nsFilter])
 
-  const oneTime = nsFilter === 'all' ? oneTimeAll : oneTimeAll.filter(wf => wf.namespace === nsFilter)
+  const filtered = useMemo(() => {
+    if (activeNs === 'all') return schedules
+    return schedules.filter(s => s.namespace === activeNs)
+  }, [schedules, activeNs])
+
+  const oneTime = activeNs === 'all' ? oneTimeAll : oneTimeAll.filter(wf => wf.namespace === activeNs)
+
+  // A confirmation is for a run that has not started: once the run leaves One-time (it fired, or
+  // ended elsewhere) the bar is gone, and Confirm checks the clock again for the gap between ticks.
+  const pending = pendingRun && oneTime.some(wf =>
+    wf.namespace === pendingRun.wf.namespace && wf.workflowId === pendingRun.wf.workflowId && wf.runId === pendingRun.wf.runId)
+    ? pendingRun : null
 
   function confirmRun(wf: WorkflowSummary, action: OneTimeAction) {
     const next = { wf, action }
@@ -275,9 +286,9 @@ export default function SchedulesView({
         </h1>
         {filterNamespaces.length > 1 && (
           <div className="seg ns-filters" role="group" aria-label="Namespace">
-            <button className={`seg-btn ns-btn${nsFilter === 'all' ? ' active' : ''}`} onClick={() => setNsFilter('all')}>all</button>
+            <button className={`seg-btn ns-btn${activeNs === 'all' ? ' active' : ''}`} onClick={() => setNsFilter('all')}>all</button>
             {filterNamespaces.map(ns => (
-              <button key={ns} className={`seg-btn ns-btn${nsFilter === ns ? ' active' : ''}`} onClick={() => setNsFilter(ns)}>{ns}</button>
+              <button key={ns} className={`seg-btn ns-btn${activeNs === ns ? ' active' : ''}`} onClick={() => setNsFilter(ns)}>{ns}</button>
             ))}
           </div>
         )}
@@ -331,10 +342,10 @@ export default function SchedulesView({
 
       <WorkflowHistoryPanel actions={actions} onEditDefinition={onEditDefinition} />
 
-      {pendingRun && (
+      {pending && (
         <ConfirmBar
-          description={`${pendingRun.action === 'cancel' ? 'Cancel' : 'Kill'} workflow "${pendingRun.wf.workflowType}" before it starts?`}
-          onConfirm={() => actions.runAction(pendingRun.wf, pendingRun.action)}
+          description={`${pending.action === 'cancel' ? 'Cancel' : 'Kill'} workflow "${pending.wf.workflowType}" before it starts?`}
+          onConfirm={() => { if (isScheduledRun(pending.wf, Date.now())) actions.runAction(pending.wf, pending.action) }}
           onCancel={() => setPendingRun(null)}
         />
       )}

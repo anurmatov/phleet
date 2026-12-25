@@ -35,6 +35,7 @@ function mount<P>(component: (props: P) => ReactElement) {
         return slots[i]
       },
       useCallback: (fn: unknown) => { cursor++; return fn },
+      useMemo: (fn: () => unknown) => { cursor++; return fn() },
       useEffect: () => { cursor++ },
     }
     try { return component(props) } finally { internals.current = previous }
@@ -51,6 +52,15 @@ function text(node: unknown): string {
   if (Array.isArray(node)) return node.map(text).join('')
   if (typeof node === 'string' || typeof node === 'number') return String(node)
   return React.isValidElement(node) && typeof node.type === 'string' ? text((node as Element).props.children) : ''
+}
+// The child-component elements named `name`, as the view created them (they are not rendered).
+type Child = ReactElement<Record<string, unknown> & { children?: unknown }>
+function children(node: unknown, name: string): Child[] {
+  if (Array.isArray(node)) return node.flatMap(n => children(n, name))
+  if (!React.isValidElement(node)) return []
+  const element = node as Child
+  const own = typeof element.type === 'function' && element.type.name === name ? [element] : []
+  return [...own, ...children(element.props.children, name)]
 }
 const rowTypes = (tree: ReactElement) =>
   hostElements(tree).filter(e => e.props.className?.split(' ').includes('wf-type')).map(e => text(e.props.children))
@@ -201,4 +211,79 @@ test('start modal payload sends a nonblank title separately from workflow input'
   assert.deepEqual(startWorkflowBody(type, ' ', ' Export orders ', input),
     { workflowType: 'Example', namespace: 'fleet', taskQueue: 'fleet', title: 'Export orders', input })
   assert.equal('title' in startWorkflowBody(type, '', ' \t ', input), false)
+})
+
+// A clock the test moves; Date.now is restored after each use.
+async function atClock(start: string, body: (move: (iso: string) => void) => Promise<void>) {
+  const real = Date.now
+  let clock = Date.parse(start)
+  Date.now = () => clock
+  try { await body(iso => { clock = Date.parse(iso) }) } finally { Date.now = real }
+}
+const onAction = (row: Child) => row.props.onAction as (wf: WorkflowSummary, action: string) => void
+const waiting = (over: Partial<WorkflowSummary> = {}) =>
+  wf('WaitingWorkflow', { startTime: '2027-01-01T09:00:00Z', executionTime: '2027-01-01T10:05:00Z', ...over })
+const schedulesProps = (workflows: WorkflowSummary[], runAction: (w: WorkflowSummary, a: string) => void = () => {}) => ({
+  schedules: [recurring], workflows, actions: { ...workflowActions, runAction },
+  loading: false, workflowTypes: [], namespaces: [], onRefresh: () => {},
+})
+
+for (const action of ['cancel', 'terminate']) {
+  test(`a One-time ${action} confirmed at or after the run's execution time dispatches nothing, and the bar goes`, async () => {
+    const { default: Schedules } = await server.ssrLoadModule('/src/components/SchedulesView.tsx')
+    await atClock('2027-01-01T10:00:00Z', async move => {
+      const dispatched: string[] = []
+      const run = waiting()
+      const props = schedulesProps([run], (_w, a) => dispatched.push(a))
+      const render = mount(Schedules)
+
+      onAction(children(render(props), 'OneTimeRow')[0])(run, action)
+      const bar = children(render(props), 'ConfirmBar')[0]
+      assert.ok(bar, 'the confirmation is shown while the run waits')
+
+      for (const later of ['2027-01-01T10:05:00Z', '2027-01-01T10:06:00Z']) {
+        move(later)
+        ;(bar.props.onConfirm as () => void)()
+      }
+      assert.deepEqual(dispatched, [], 'not at the execution time, and not after it')
+
+      const after = render(props)
+      assert.equal(children(after, 'ConfirmBar').length, 0, 'the run left One-time, and its confirmation with it')
+      assert.equal(children(after, 'OneTimeRow').length, 0)
+    })
+  })
+}
+
+test('a One-time confirmation still acts before the run starts', async () => {
+  const { default: Schedules } = await server.ssrLoadModule('/src/components/SchedulesView.tsx')
+  await atClock('2027-01-01T10:00:00Z', async move => {
+    const dispatched: string[] = []
+    const run = waiting()
+    const props = schedulesProps([run], (_w, a) => dispatched.push(a))
+    const render = mount(Schedules)
+    onAction(children(render(props), 'OneTimeRow')[0])(run, 'terminate')
+    move('2027-01-01T10:04:59Z')
+    ;(children(render(props), 'ConfirmBar')[0].props.onConfirm as () => void)()
+    assert.deepEqual(dispatched, ['terminate'])
+  })
+})
+
+test('when the selected namespace is no longer offered, the page falls back to all', async () => {
+  const { default: Schedules } = await server.ssrLoadModule('/src/components/SchedulesView.tsx')
+  await atClock('2027-01-01T10:00:00Z', async move => {
+    const props = schedulesProps([waiting({ namespace: 'other' })])
+    const render = mount(Schedules)
+    hostElements(render(props)).find(e => e.props.className?.includes('ns-btn') && text(e.props.children) === 'other')!.props.onClick!()
+
+    let tree = render(props)
+    assert.equal(children(tree, 'OneTimeRow').length, 1)
+    assert.equal(children(tree, 'ScheduleCard').length, 0, 'the fleet schedule is filtered out')
+
+    // Its only run fires: "other" is gone from the selector, and so is the filter.
+    move('2027-01-01T10:05:00Z')
+    tree = render(props)
+    assert.equal(hostElements(tree).some(e => e.props.className?.includes('ns-btn')), false)
+    assert.equal(children(tree, 'ScheduleCard').length, 1, 'the remaining schedule is shown, not hidden by a stale filter')
+    assert.equal(hostElements(tree).some(e => e.props.className === 'view-empty'), false)
+  })
 })

@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Claude Code 2.1.358 (Opus 5.6):** The pinned Claude Code CLI moves from 2.1.327 to 2.1.358. Agents set to a model alias change model when they next start: `opus` now resolves to `claude-opus-5-6` and `sonnet` to `claude-sonnet-5-6` (both were 5.5). `haiku` stays `claude-haiku-5-5`, and explicit model IDs are unchanged. Per the CLI changelog, Opus 5.6 and Sonnet 5.6 start at medium effort unless the agent sets `Effort`. To stay on 5.5, set the explicit ID (for example `claude-opus-5-5`) before reprovisioning.
+
 - **`set_instruction_active` orchestrator tool:** An agent granted `mcp__fleet-orchestrator__set_instruction_active` can retire or re-enable an instruction, as the dashboard's toggle does (`POST /api/instructions/{name}/toggle-active`), without a dashboard bearer. It never deactivates `base`. No template grants it; grant it per agent.
 
 - **One-time schedules on the Schedules page:** A workflow started with a start delay now shows under **Schedules → One-time** until it fires, with a countdown, the exact fire time, its history, and cancel or kill. It is no longer in a collapsed section on the Workflows page, or in the Workflows count. When it fires it shows under Workflows → Running. The sidenav Schedules count includes these runs. Dashboard only.

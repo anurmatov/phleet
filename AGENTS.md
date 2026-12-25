@@ -43,7 +43,7 @@ Each agent runs in a .NET 10 container that loads DB-generated config from `Flee
 | `gemini` | `~/.gemini/antigravity-cli/antigravity-oauth-token` (refreshed via pinned `agy`) | Persistent `agy acp --dangerously-skip-permissions` (JSON-RPC 2.0), resumed via `session/load` | `session/new` `_meta.antigravity.systemPrompt.append` | HTTP + stdio via `~/.gemini/config/mcp_config.json` (`prepare config`) |
 
 Pinned in `Dockerfile` (Codex) and in `provider-cli-pins.env` (Claude Code and `agy`). The images do not contain Claude Code or `agy`: `scripts/provider-cli.sh`, installed as `/usr/local/bin/claude` and `/usr/local/bin/agy`, downloads the pinned archive on first use and checks its SHA-256 (#800):
-- `@anthropic-ai/claude-code@2.1.327`
+- `@anthropic-ai/claude-code@2.1.358`
 - `@openai/codex@0.177.4` (must stay in lockstep with `protocols/codex-app-server-v2/` and CI schema check)
 - `agy` `1.5.28` (per-arch SHA-256 verified release binary; `useAiCredits: false`, `useG1Credits: false`; strips `GEMINI_API_KEY`/`GOOGLE_API_KEY`)
 

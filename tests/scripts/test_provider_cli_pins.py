@@ -21,7 +21,7 @@ def pins():
 class ProviderCliPinsTests(unittest.TestCase):
     def test_the_pin_file_holds_both_arches_for_both_clis(self):
         values = pins()
-        self.assertEqual('2.1.327', values['CLAUDE_CODE_VERSION'])
+        self.assertEqual('2.1.358', values['CLAUDE_CODE_VERSION'])
         self.assertEqual('1.5.28', values['AGY_CLI_VERSION'])
         self.assertEqual('package/claude', values['CLAUDE_CODE_MEMBER'])
         self.assertEqual('antigravity', values['AGY_CLI_MEMBER'])

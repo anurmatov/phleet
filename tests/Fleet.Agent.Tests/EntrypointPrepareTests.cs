@@ -280,12 +280,13 @@ public sealed class EntrypointPrepareTests : IDisposable
     [Fact]
     public void Config_Gemini_WritesTheAntigravityMcpFile_HttpWithHeadersAndStdio_ForItsOwnerOnly()
     {
-        Appsettings("""{"Agent":{"Provider":"gemini","McpHeaderSupport":true}}""");
+        Appsettings("""{"Agent":{"Provider":"gemini","McpHeaderSupport":true,"AllowedTools":["mcp__alpha__read","mcp__alpha__read","mcp__beta__ping","mcp__local__echo","mcp__empty__noop","Read"]}}""");
         Write("workspace/.mcp.json", """
             {"mcpServers":{
               "alpha":{"type":"http","url":"http://alpha:3100/mcp","headers":{"Authorization":"Bearer example-token"}},
               "beta":{"type":"http","url":"http://beta:3001"},
               "local":{"command":"node","args":["server.js","--flag"],"env":{"MODE":"x"},"cwd":"/ignored"},
+              "ungranted":{"type":"http","url":"http://ungranted:3002"},
               "empty":{"type":"http"}}}
             """);
         // A file from an earlier start, readable by everyone: replaced, and closed.
@@ -296,7 +297,8 @@ public sealed class EntrypointPrepareTests : IDisposable
         Assert.Equal(0, run.ExitCode);
         Assert.Equal("WARN: skipping MCP server 'empty' (neither a url nor a command)", run.Error.TrimEnd());
         Assert.Equal($"Gemini MCP: wrote 3 server(s) to {Path.Combine(_root, AntigravityMcpFile)}", run.Output.TrimEnd());
-        // The shape the pinned CLI reads: url + headers, or command + args + env. No "type", no "cwd".
+        // The shape the pinned CLI reads: url + headers, or command + args + env, each with enabledTools.
+        // Zero-grant servers ("ungranted") are omitted; no "type", no "cwd".
         Assert.Equal(
             """
             {
@@ -305,10 +307,16 @@ public sealed class EntrypointPrepareTests : IDisposable
                   "url": "http://alpha:3100/mcp",
                   "headers": {
                     "Authorization": "Bearer example-token"
-                  }
+                  },
+                  "enabledTools": [
+                    "read"
+                  ]
                 },
                 "beta": {
-                  "url": "http://beta:3001"
+                  "url": "http://beta:3001",
+                  "enabledTools": [
+                    "ping"
+                  ]
                 },
                 "local": {
                   "command": "node",
@@ -318,7 +326,10 @@ public sealed class EntrypointPrepareTests : IDisposable
                   ],
                   "env": {
                     "MODE": "x"
-                  }
+                  },
+                  "enabledTools": [
+                    "echo"
+                  ]
                 }
               }
             }
@@ -336,7 +347,7 @@ public sealed class EntrypointPrepareTests : IDisposable
     [Fact]
     public void Config_Gemini_LeavesOutAServerWithHeaders_WhenTheOrchestratorDidNotSayHeadersAreSent()
     {
-        Appsettings("""{"Agent":{"Provider":"gemini"}}""");
+        Appsettings("""{"Agent":{"Provider":"gemini","AllowedTools":["mcp__alpha__ping","mcp__beta__ping"]}}""");
         Write("workspace/.mcp.json", """{"mcpServers":{"alpha":{"url":"http://alpha:3100","headers":{"Authorization":"Bearer example-token"}},"beta":{"url":"http://beta:3001"}}}""");
 
         var run = Prepare("config");
@@ -347,6 +358,20 @@ public sealed class EntrypointPrepareTests : IDisposable
         Assert.DoesNotContain("alpha", text);
         Assert.DoesNotContain("example-token", text);
         Assert.Contains("\"beta\"", text);
+    }
+
+    [Fact]
+    public void Config_Gemini_ZeroMatchingGrants_ReplacesStaleUnfilteredConfigWithEmptyServers()
+    {
+        Appsettings("""{"Agent":{"Provider":"gemini","McpHeaderSupport":true,"AllowedTools":["mcp__other__ping"]}}""");
+        Write("workspace/.mcp.json", """{"mcpServers":{"alpha":{"url":"http://alpha:3100","headers":{"Authorization":"Bearer example-token"}}}}""");
+        Write(AntigravityMcpFile, """{"mcpServers":{"alpha":{"url":"http://alpha:3100"}}}""");
+
+        var run = Prepare("config");
+
+        Assert.Equal(0, run.ExitCode);
+        Assert.Empty(run.Error);
+        Assert.Equal("{\n  \"mcpServers\": {}\n}\n", Read(AntigravityMcpFile));
     }
 
     [Fact]

@@ -19,13 +19,14 @@ public sealed class EntrypointMcpHeaderTests
     {
         var warnings = new List<string>();
 
-        var result = AntigravityMcpConfig.Build(Utf8(McpJson), supported, warnings.Add);
+        var result = AntigravityMcpConfig.Build(Utf8(McpJson), ["mcp__journal__get_message"], supported, warnings.Add);
 
         using var doc = JsonDocument.Parse(result.Text);
         var servers = doc.RootElement.GetProperty("mcpServers");
         if (supported)
         {
             Assert.Equal("Bearer secret", servers.GetProperty("journal").GetProperty("headers").GetProperty("Authorization").GetString());
+            Assert.Equal(["get_message"], servers.GetProperty("journal").GetProperty("enabledTools").EnumerateArray().Select(e => e.GetString()!).ToArray());
             Assert.Empty(warnings);
         }
         else
@@ -33,6 +34,92 @@ public sealed class EntrypointMcpHeaderTests
             Assert.False(servers.TryGetProperty("journal", out _));
             Assert.Equal(["WARN: skipping MCP server 'journal' (it has headers and Agent.McpHeaderSupport is not set)"], warnings);
         }
+    }
+
+    [Fact]
+    public void Gemini_ZeroMatchingGrants_OmitsServerAndPreservesGrantedServerHeaders()
+    {
+        var mcp = Utf8("""
+            {"mcpServers":{"zero":{"url":"http://example.test/zero"},
+                           "zero-stdio":{"command":"python3","args":["srv.py"]},
+                           "one":{"url":"http://example.test/one","headers":{"X-Example":"synthetic"}}}}
+            """);
+        var result = AntigravityMcpConfig.Build(mcp, ["mcp__one__ping", "mcp__other__pong"], mcpHeaderSupport: true, _ => { });
+
+        Assert.Equal(1, result.ServerCount);
+        using var doc = JsonDocument.Parse(result.Text);
+        var servers = doc.RootElement.GetProperty("mcpServers");
+        Assert.False(servers.TryGetProperty("zero", out _));
+        Assert.False(servers.TryGetProperty("zero-stdio", out _));
+        var one = servers.GetProperty("one");
+        Assert.Equal("http://example.test/one", one.GetProperty("url").GetString());
+        Assert.Equal("synthetic", one.GetProperty("headers").GetProperty("X-Example").GetString());
+        Assert.Equal(["ping"], one.GetProperty("enabledTools").EnumerateArray().Select(e => e.GetString()!).ToArray());
+    }
+
+    [Fact]
+    public void Gemini_WholeServerGrants_PreserveAllToolsWithoutLiteralWildcardFilter()
+    {
+        var mcp = Utf8("""
+            {"mcpServers":{
+              "whole-bare":{"url":"http://example.test/bare","headers":{"Authorization":"Bearer synth"}},
+              "whole-bare-plus":{"url":"http://example.test/bare-plus"},
+              "whole-star":{"url":"http://example.test/star","headers":{"Authorization":"Bearer synth"}},
+              "whole-star-plus":{"url":"http://example.test/star-plus"},
+              "partial":{"url":"http://example.test/partial"}}}
+            """);
+        var result = AntigravityMcpConfig.Build(mcp, [
+            "mcp__whole-bare",
+            "mcp__whole-bare-plus", "mcp__whole-bare-plus__permitted",
+            "mcp__whole-star__*",
+            "mcp__whole-star-plus__*", "mcp__whole-star-plus__permitted",
+            "mcp__partial__permitted",
+        ], mcpHeaderSupport: true, _ => { });
+
+        Assert.Equal(5, result.ServerCount);
+        using var doc = JsonDocument.Parse(result.Text);
+        var servers = doc.RootElement.GetProperty("mcpServers");
+        foreach (var name in new[] { "whole-bare", "whole-bare-plus", "whole-star", "whole-star-plus" })
+            Assert.False(servers.GetProperty(name).TryGetProperty("enabledTools", out _), name);
+        Assert.Equal("Bearer synth", servers.GetProperty("whole-bare").GetProperty("headers").GetProperty("Authorization").GetString());
+        Assert.Equal("Bearer synth", servers.GetProperty("whole-star").GetProperty("headers").GetProperty("Authorization").GetString());
+        Assert.Equal(["permitted"], servers.GetProperty("partial").GetProperty("enabledTools").EnumerateArray().Select(e => e.GetString()!).ToArray());
+    }
+
+    [Fact]
+    public void Gemini_OverlappingServerNames_RejectAmbiguousGrantsForBothServers()
+    {
+        var mcp = Utf8("""
+            {"mcpServers":{"example":{"url":"http://example.test/first"},
+                           "example__sub":{"url":"http://example.test/second"}}}
+            """);
+        var result = AntigravityMcpConfig.Build(mcp,
+            ["mcp__example__sub__ping", "mcp__example__sub", "mcp__example__sub__*", "mcp__example__safe"], mcpHeaderSupport: true, _ => { });
+
+        Assert.Equal(1, result.ServerCount);
+        using var doc = JsonDocument.Parse(result.Text);
+        var servers = doc.RootElement.GetProperty("mcpServers");
+        Assert.False(servers.TryGetProperty("example__sub", out _));
+        Assert.Equal(["safe"], servers.GetProperty("example").GetProperty("enabledTools").EnumerateArray().Select(e => e.GetString()!).ToArray());
+    }
+
+    [Theory]
+    [InlineData("mcp__example")]
+    [InlineData("mcp__example__*")]
+    public void Gemini_OverlappingServerNames_UnambiguousParentWholeGrantDoesNotWidenChild(string parentGrant)
+    {
+        var mcp = Utf8("""
+            {"mcpServers":{"example":{"url":"http://example.test/first"},
+                           "example__sub":{"url":"http://example.test/second"}}}
+            """);
+        var result = AntigravityMcpConfig.Build(mcp, [parentGrant], mcpHeaderSupport: true, _ => { });
+
+        Assert.Equal(1, result.ServerCount);
+        using var doc = JsonDocument.Parse(result.Text);
+        var servers = doc.RootElement.GetProperty("mcpServers");
+        Assert.True(servers.TryGetProperty("example", out var example));
+        Assert.False(example.TryGetProperty("enabledTools", out _));
+        Assert.False(servers.TryGetProperty("example__sub", out _));
     }
 
     [Theory]
@@ -103,11 +190,12 @@ public sealed class EntrypointMcpHeaderTests
     {
         var mcp = Utf8("{\"mcpServers\":{\"fleet-journal-files\":{\"url\":\"http://127.0.0.1:8091/journal-files/v1/mcp\"}}}");
 
-        var gemini = AntigravityMcpConfig.Build(mcp, mcpHeaderSupport: false, _ => { });
+        var gemini = AntigravityMcpConfig.Build(mcp, ["mcp__fleet-journal-files__fetch_attachment"], mcpHeaderSupport: false, _ => { });
         using var json = JsonDocument.Parse(gemini.Text);
         var server = json.RootElement.GetProperty("mcpServers").GetProperty("fleet-journal-files");
         // The Antigravity CLI speaks Streamable HTTP on "url"; the Gemini CLI's "httpUrl" is not read.
         Assert.Equal("http://127.0.0.1:8091/journal-files/v1/mcp", server.GetProperty("url").GetString());
+        Assert.Equal(["fetch_attachment"], server.GetProperty("enabledTools").EnumerateArray().Select(e => e.GetString()!).ToArray());
         Assert.False(server.TryGetProperty("httpUrl", out _));
         Assert.False(server.TryGetProperty("headers", out _));
 

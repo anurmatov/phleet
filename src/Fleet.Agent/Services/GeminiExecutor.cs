@@ -54,16 +54,16 @@ public sealed class GeminiExecutor : IAgentExecutor
         ["secret", "token", "password", "passwd", "apikey", "api_key", "api-key", "authorization", "credential", "cookie"];
     private static readonly Regex UrlCredentialsRegex = new(
         @"(?<![A-Za-z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)",
-        RegexOptions.Compiled, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled, TimeSpan.FromSeconds(1));
     private static readonly Regex AuthSchemeRegex = new(
         @"\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
     private static readonly Regex KeyValueSecretRegex = new(
         @"(\b[A-Za-z0-9_.-]*(?:password|passwd|token|secret|api[_-]?key|authorization|credential|cookie)[A-Za-z0-9_.-]*(?:\\?[""'])?\s*[:=]\s*)(?:\\?""(?:\\.|[^""\\])*(?:\\?""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;&|""'}\]]+)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
     private static readonly Regex FlagSecretRegex = new(
         @"(--[A-Za-z0-9_-]*(?:password|passwd|token|secret|api[_-]?key)\s+)(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;&|""']+)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
     private readonly AgentOptions _config;
     private readonly PromptBuilder _promptBuilder;

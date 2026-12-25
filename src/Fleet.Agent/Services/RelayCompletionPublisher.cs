@@ -173,11 +173,8 @@ public sealed class RelayCompletionPublisher : IHostedService, IDisposable
 
         // Detect voluntary failure marker: [TASK_FAILED: reason]
         // Agents can emit this to signal that they refused or cannot complete a delegated task.
-        var taskFailedMatch = TaskFailedMarkerRegex.Match(result);
-        if (taskFailedMatch.Success)
+        if (TryReadTaskFailed(result, out var reason, out var body))
         {
-            var reason = taskFailedMatch.Groups[1].Value.Trim();
-            var body = result[taskFailedMatch.Length..].TrimStart('\n', '\r');
             var text = string.IsNullOrEmpty(body) ? $"Task failed: {reason}" : $"Task failed: {reason}\n{body}";
             return $"[status: failed]\n{text}";
         }
@@ -191,5 +188,14 @@ public sealed class RelayCompletionPublisher : IHostedService, IDisposable
             : "completed";
 
         return $"[status: {status}]\n{result}";
+    }
+
+    /// <summary>True when an answer opens with <c>[TASK_FAILED: reason]</c>, with what follows it.</summary>
+    internal static bool TryReadTaskFailed(string answer, out string reason, out string body)
+    {
+        var match = TaskFailedMarkerRegex.Match(answer);
+        reason = match.Groups[1].Value.Trim();
+        body = match.Success ? answer[match.Length..].TrimStart('\n', '\r') : answer;
+        return match.Success;
     }
 }

@@ -6,6 +6,7 @@
  *   kit     buttons, fields, dialogs and versioned lists the settings pages share
  *   fleet   the Agents, Workflows and Schedules pages
  *   views   pages that are not lists: Memory, logs, a workflow's history
+ *   activity  the Activity page
  *   chat    the Chat page
  *   editor  the visual workflow editor
  */
@@ -17,6 +18,7 @@
 @import './styles/fleet.css';
 @import './styles/views.css';
 @import './styles/containers.css';
+@import './styles/activity.css';
 @import './styles/projects.css';
 @import './styles/chat.css';
 @import './styles/editor.css';

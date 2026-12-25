@@ -52,6 +52,40 @@ export interface AgentState {
   credentialProfile?: string | null
 }
 
+/**
+ * One card of `GET /api/activity` and of a `/ws/activity` frame (the orchestrator's `ActivityCard`):
+ * an agent turn or a workflow run.
+ */
+export interface ActivityItem {
+  id: number
+  kind: 'turn' | 'run'
+  origin: 'workflow' | 'relay' | 'telegram' | 'chat' | 'consultation' | 'check_in'
+  agent: string | null
+  sender: string | null
+  /** Null for a turn whose text is not kept, such as a first-party chat turn. */
+  title: string | null
+  status: 'running' | 'waiting' | 'done' | 'failed' | 'canceled' | 'unknown' | 'idle'
+  /** The last tool or phase, never what an agent wrote. */
+  lastStep: string | null
+  stepCount: number
+  /** Grows with every change of the card. */
+  rev: number
+  namespace: string | null
+  workflowId: string | null
+  runId: string | null
+  startedAt: string
+  updatedAt: string
+  endedAt: string | null
+}
+
+export interface ActivityStep {
+  seq: number
+  kind: 'request' | 'tool' | 'message' | 'notice' | 'phase' | 'result'
+  text: string
+  truncated: boolean
+  at: string
+}
+
 export interface TaskRecord {
   agentName: string
   taskText: string

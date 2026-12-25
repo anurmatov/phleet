@@ -177,6 +177,15 @@ public sealed class PromptAssembler
             """;
     }
 
+    /// <summary>The directive's own text again, out of a prompt from <see cref="ForRelayDirective"/>.</summary>
+    internal static string RelayRequestOf(string prompt)
+    {
+        var headerEnd = prompt.IndexOf('\n', prompt.IndexOf('\n') + 1);
+        return prompt.StartsWith("[channel: relay]", StringComparison.Ordinal) && headerEnd > 0
+            ? prompt[(headerEnd + 1)..]
+            : prompt;
+    }
+
     /// <summary>
     /// Build a prompt for a periodic check-in (debounce, proactive, supervision).
     /// When the buffer is sourced from a real group/DM, the channel anchor identifies it;

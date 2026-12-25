@@ -539,6 +539,7 @@ public sealed class DelegateToAgentActivity
         // and retry continuations — always carries the tag.
         var workflowTag = string.Empty;
         var memoryHint = string.Empty;
+        var run = ActivityExecutionContext.Current?.Info;
         if (ActivityExecutionContext.Current is { } activityCtx)
         {
             workflowTag = $"[fleet-wf:{activityCtx.Info.WorkflowType}:{activityCtx.Info.WorkflowId}]\n";
@@ -560,7 +561,10 @@ public sealed class DelegateToAgentActivity
             Timestamp: DateTimeOffset.UtcNow,
             Type: RelayMessageType.Directive,
             TaskId: taskId,
-            Repo: repo);
+            WorkflowId: run?.WorkflowId,
+            Repo: repo,
+            WorkflowNamespace: run?.WorkflowNamespace,
+            WorkflowRunId: run?.WorkflowRunId);
 
         var body = RelayWire.Serialize(message, RelayShape.Delegation);
         var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };

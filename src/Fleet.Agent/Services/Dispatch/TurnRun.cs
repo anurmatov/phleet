@@ -20,7 +20,8 @@ internal sealed record TurnRunDependencies(
     IDispatchHost Host,
     string? TelegramAttachmentDir,
     TimeProvider Time,
-    SkillsHolder? Skills = null);
+    SkillsHolder? Skills = null,
+    ActivityReporter? Activity = null);
 
 /// <summary>
 /// One registered turn, from its first executor read to its terminal event: the executor loop,
@@ -356,6 +357,7 @@ internal sealed class TurnRun(
                     .WithAttempt(_identity.Attempt + 1);
                 completingTask.Identity = _identity;
                 completingTask.TerminalPublished = false;
+                deps.Activity?.Resume(_identity.TurnId);
                 PublishEvent(chatId, ConversationEventKind.TurnStarted, _identity, new TurnStartedPayload());
 
                 completingTask.InjectionCount = 0;
@@ -451,6 +453,7 @@ internal sealed class TurnRun(
                 {
                     var (continuationText, continuationTruncated, continuationFiles) =
                         await PrepareFinalReplyAsync(_lastResult ?? "", continuationImages);
+                    deps.Activity?.ObserveAnswer(_lastResult ?? "");
                     PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                         new TurnFinalPayload
                         {
@@ -461,6 +464,10 @@ internal sealed class TurnRun(
                             MergedSubmissionIds = MergedIds(),
                             ReplyMedia = continuationFiles,
                         });
+                }
+                else
+                {
+                    deps.Activity?.EndIdle();
                 }
                 _lastResult = null;
 
@@ -485,6 +492,7 @@ internal sealed class TurnRun(
                     // reaper must be armed again for it.
                     completingTask.TerminalPublished = false;
                 }
+                deps.Activity?.Start(_identity, payload.Source, payload.Task, payload.DisplayText, payload.RelaySender);
                 PublishEvent(chatId, ConversationEventKind.TurnStarted, _identity, new TurnStartedPayload());
 
                 if (completingTask is not null)
@@ -591,6 +599,7 @@ internal sealed class TurnRun(
             // the relay callback — the two genuinely differ, and collapsing them into one
             // canonical string would silently change one of the two consumers.
             var (finalText, finalTruncated, replyFiles) = await PrepareFinalReplyAsync(_lastResult, finalImages);
+            deps.Activity?.ObserveAnswer(_lastResult);
             PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                 new TurnFinalPayload
                 {

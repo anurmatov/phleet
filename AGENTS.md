@@ -64,6 +64,7 @@ Read the relevant doc before modifying that subsystem — detailed contracts and
 | Agent identity (`fa1`), MCP auth, tool grants | [docs/agent-identity.md](docs/agent-identity.md), [docs/acl-rollout.md](docs/acl-rollout.md) |
 | Secret placeholders, SSH gate, MCP endpoint headers, tool discovery | [docs/secret-placeholders.md](docs/secret-placeholders.md) |
 | Qdrant & Temporal client credentials | [docs/datastore-client-auth.md](docs/datastore-client-auth.md) |
+| Activity feed: turn and run cards, what is kept, owner-only routes | [docs/activity.md](docs/activity.md) |
 | Memory search & Qdrant indexing | [docs/memory-search.md](docs/memory-search.md) |
 | Sign-in, Comms, conversations & text journal | [docs/sign-in.md](docs/sign-in.md), [docs/comms-journal.md](docs/comms-journal.md), [docs/comms-deployment.md](docs/comms-deployment.md), [docs/conversation-protocol.md](docs/conversation-protocol.md) |
 | Workflows, durable delegation, failure notifier, human input, autonomous delivery | [docs/durable-delegation.md](docs/durable-delegation.md), [docs/workflow-failure-notifier.md](docs/workflow-failure-notifier.md), [docs/human-input-requests.md](docs/human-input-requests.md), [docs/autonomous-delivery.md](docs/autonomous-delivery.md) |

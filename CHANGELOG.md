@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Activity page:** **Fleet → Activity** shows the owner what every agent and workflow is doing now and did in the last 14 days, without Telegram: one card per agent turn and per workflow run, with its status, steps, answer, run history and logs. Of a tool only its name is reported, and web and phone chat turns are listed without any text. New routes `GET /api/activity`, `GET /api/activity/{id}/steps` and `/ws/activity`, for the owner only. The orchestrator applies one migration (`activity_items`, `activity_steps`). Upgrade the orchestrator, the dashboard and the temporal bridge, then reprovision the agents: an agent reports nothing until it is reprovisioned. Telegram messages are unchanged. See [Activity](docs/activity.md).
+
 - **Agents can message people first:** Two new MCP tools on Fleet.Comms, `send_to_owner` and `send_to_user`, let an agent write in a person's dashboard and phone chat without being asked, with a push notification. They need only chat: no journal, no Telegram. Off by default: add the MCP endpoint `fleet-comms` (`http://fleet-comms:8082/mcp`), grant `mcp__fleet-comms__send_to_owner` and/or `mcp__fleet-comms__send_to_user`, and reprovision. Upgrade the orchestrator, Comms and the dashboard; until the orchestrator is upgraded the tools answer `unavailable`, and an older client labels these messages "Recovered". No migration. Chat notifications now say "New message" instead of "New reply". See [Messages an agent sends first](docs/comms-deployment.md#messages-an-agent-sends-first).
 
 - **Workflow graph no longer goes blank:** Clicking a step in a workflow's graph could, now and then, hide every step until the graph was reopened.

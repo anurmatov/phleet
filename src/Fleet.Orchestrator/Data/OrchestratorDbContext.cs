@@ -59,6 +59,10 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
 
     public DbSet<WidgetCardEntity> WidgetCards => Set<WidgetCardEntity>();
 
+    // The owner's activity feed (#876).
+    public DbSet<ActivityItem> ActivityItems => Set<ActivityItem>();
+    public DbSet<ActivityStep> ActivitySteps => Set<ActivityStep>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<Skill>(e =>
@@ -489,6 +493,49 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Property(x => x.Name).HasMaxLength(100).IsRequired();
             e.Property(x => x.Body).HasColumnType("longtext").IsRequired();
             e.Property(x => x.Description).HasMaxLength(500);
+        });
+
+        modelBuilder.Entity<ActivityItem>(e =>
+        {
+            e.ToTable("activity_items");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Id).HasColumnName("id").ValueGeneratedOnAdd();
+            e.Property(x => x.ItemKey).HasColumnName("item_key").HasMaxLength(255);
+            e.Property(x => x.Kind).HasColumnName("kind").HasMaxLength(8);
+            e.Property(x => x.Origin).HasColumnName("origin").HasMaxLength(16);
+            e.Property(x => x.Agent).HasColumnName("agent").HasMaxLength(100);
+            e.Property(x => x.Sender).HasColumnName("sender").HasMaxLength(100);
+            e.Property(x => x.Title).HasColumnName("title").HasMaxLength(300);
+            e.Property(x => x.Status).HasColumnName("status").HasMaxLength(16);
+            e.Property(x => x.LastStep).HasColumnName("last_step").HasMaxLength(200);
+            e.Property(x => x.StepCount).HasColumnName("step_count");
+            e.Property(x => x.Rev).HasColumnName("rev");
+            // Together at most 250 characters, so a run's item_key always fits.
+            e.Property(x => x.Namespace).HasColumnName("namespace").HasMaxLength(200);
+            e.Property(x => x.RunId).HasColumnName("run_id").HasMaxLength(50);
+            e.Property(x => x.WorkflowId).HasColumnName("workflow_id").HasMaxLength(1000);
+            e.Property(x => x.StartedAt).HasColumnName("started_at");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
+            e.Property(x => x.EndedAt).HasColumnName("ended_at");
+            e.HasIndex(x => x.ItemKey).IsUnique();
+            e.HasIndex(x => new { x.Status, x.Id });
+            e.HasIndex(x => new { x.Origin, x.Id });
+            e.HasIndex(x => new { x.Agent, x.Id });
+            e.HasIndex(x => new { x.Namespace, x.RunId, x.Id });
+            e.HasIndex(x => x.EndedAt);
+        });
+
+        modelBuilder.Entity<ActivityStep>(e =>
+        {
+            e.ToTable("activity_steps");
+            e.HasKey(x => new { x.ItemId, x.Seq });
+            e.Property(x => x.ItemId).HasColumnName("item_id");
+            e.Property(x => x.Seq).HasColumnName("seq").ValueGeneratedNever();
+            e.Property(x => x.Kind).HasColumnName("kind").HasMaxLength(16);
+            e.Property(x => x.Text).HasColumnName("text").HasColumnType("text");
+            e.Property(x => x.Truncated).HasColumnName("truncated");
+            e.Property(x => x.At).HasColumnName("at");
+            e.HasOne(x => x.Item).WithMany(x => x.Steps).HasForeignKey(x => x.ItemId).OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

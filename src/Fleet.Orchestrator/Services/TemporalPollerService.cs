@@ -15,7 +15,8 @@ public sealed class TemporalPollerService(
     AgentRegistry registry,
     TemporalClientRegistry clientRegistry,
     WorkflowWaiterIndex waiters,
-    ILogger<TemporalPollerService> logger) : BackgroundService
+    ILogger<TemporalPollerService> logger,
+    ActivityFeedService? activity = null) : BackgroundService
 {
     private readonly TemporalOptions _opts = opts.Value;
 
@@ -135,6 +136,7 @@ public sealed class TemporalPollerService(
                     logger.LogDebug("Workflow snapshot updated: {Count} running workflows", workflows.Count);
                     registry.BroadcastWorkflows(workflows);
                 }
+                activity?.RunsPolled();
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
             {

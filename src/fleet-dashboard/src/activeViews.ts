@@ -6,7 +6,7 @@
 // Kept free of JSX and `import.meta.env` so `node --test` can run it.
 
 export const ACTIVE_VIEWS = [
-  'agents', 'workflows', 'chat', 'instructions', 'skills', 'projects', 'integrations', 'output-styles',
+  'agents', 'activity', 'workflows', 'chat', 'instructions', 'skills', 'projects', 'integrations', 'output-styles',
   'wf-definitions', 'alerts', 'schedules', 'namespaces', 'repositories', 'credentials', 'users',
   'memory', 'usage', 'widgets', 'containers',
 ] as const

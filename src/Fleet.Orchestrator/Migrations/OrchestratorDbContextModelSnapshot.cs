@@ -22,6 +22,146 @@ namespace Fleet.Orchestrator.Migrations
 
             MySqlModelBuilderExtensions.AutoIncrementColumns(modelBuilder);
 
+            modelBuilder.Entity("Fleet.Orchestrator.Data.ActivityItem", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Agent")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("agent");
+
+                    b.Property<DateTime?>("EndedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("ended_at");
+
+                    b.Property<string>("ItemKey")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)")
+                        .HasColumnName("item_key");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("varchar(8)")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("LastStep")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)")
+                        .HasColumnName("last_step");
+
+                    b.Property<string>("Namespace")
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)")
+                        .HasColumnName("namespace");
+
+                    b.Property<string>("Origin")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)")
+                        .HasColumnName("origin");
+
+                    b.Property<int>("Rev")
+                        .HasColumnType("int")
+                        .HasColumnName("rev");
+
+                    b.Property<string>("RunId")
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)")
+                        .HasColumnName("run_id");
+
+                    b.Property<string>("Sender")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)")
+                        .HasColumnName("sender");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("started_at");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)")
+                        .HasColumnName("status");
+
+                    b.Property<int>("StepCount")
+                        .HasColumnType("int")
+                        .HasColumnName("step_count");
+
+                    b.Property<string>("Title")
+                        .HasMaxLength(300)
+                        .HasColumnType("varchar(300)")
+                        .HasColumnName("title");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("updated_at");
+
+                    b.Property<string>("WorkflowId")
+                        .HasMaxLength(1000)
+                        .HasColumnType("varchar(1000)")
+                        .HasColumnName("workflow_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EndedAt");
+
+                    b.HasIndex("ItemKey")
+                        .IsUnique();
+
+                    b.HasIndex("Agent", "Id");
+
+                    b.HasIndex("Origin", "Id");
+
+                    b.HasIndex("Status", "Id");
+
+                    b.HasIndex("Namespace", "RunId", "Id");
+
+                    b.ToTable("activity_items", (string)null);
+                });
+
+            modelBuilder.Entity("Fleet.Orchestrator.Data.ActivityStep", b =>
+                {
+                    b.Property<long>("ItemId")
+                        .HasColumnType("bigint")
+                        .HasColumnName("item_id");
+
+                    b.Property<int>("Seq")
+                        .HasColumnType("int")
+                        .HasColumnName("seq");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("at");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)")
+                        .HasColumnName("kind");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("text");
+
+                    b.Property<bool>("Truncated")
+                        .HasColumnType("tinyint(1)")
+                        .HasColumnName("truncated");
+
+                    b.HasKey("ItemId", "Seq");
+
+                    b.ToTable("activity_steps", (string)null);
+                });
+
             modelBuilder.Entity("Fleet.Orchestrator.Data.Agent", b =>
                 {
                     b.Property<int>("Id")
@@ -1348,6 +1488,17 @@ namespace Fleet.Orchestrator.Migrations
                     b.ToTable("workflow_definition_versions", (string)null);
                 });
 
+            modelBuilder.Entity("Fleet.Orchestrator.Data.ActivityStep", b =>
+                {
+                    b.HasOne("Fleet.Orchestrator.Data.ActivityItem", "Item")
+                        .WithMany("Steps")
+                        .HasForeignKey("ItemId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Item");
+                });
+
             modelBuilder.Entity("Fleet.Orchestrator.Data.AgentCredentialMount", b =>
                 {
                     b.HasOne("Fleet.Orchestrator.Data.Agent", "Agent")
@@ -1565,6 +1716,11 @@ namespace Fleet.Orchestrator.Migrations
                         .IsRequired();
 
                     b.Navigation("WorkflowDefinition");
+                });
+
+            modelBuilder.Entity("Fleet.Orchestrator.Data.ActivityItem", b =>
+                {
+                    b.Navigation("Steps");
                 });
 
             modelBuilder.Entity("Fleet.Orchestrator.Data.Agent", b =>

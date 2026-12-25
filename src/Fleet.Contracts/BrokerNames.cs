@@ -80,6 +80,19 @@ public static class OrchestratorBroker
 
     /// <summary>How long a usage row may wait unconsumed: after a minute it is dropped, never retried.</summary>
     public const string UsageExpirationMilliseconds = "60000";
+
+    /// <summary>
+    /// The routing key prefix of an <see cref="AgentActivityEvent"/>, followed by
+    /// <c>.{lowercased short name}</c>. It reaches <see cref="HeartbeatQueue"/> through the <c>#</c>
+    /// binding, and the orchestrator hands it to the activity feed before reading any heartbeat.
+    /// </summary>
+    public const string Activity = "activity";
+
+    /// <summary>
+    /// How long an activity event may wait unconsumed: long enough for the orchestrator to restart
+    /// without losing a step of a running turn.
+    /// </summary>
+    public const string ActivityExpirationMilliseconds = "600000";
 }
 
 /// <summary>

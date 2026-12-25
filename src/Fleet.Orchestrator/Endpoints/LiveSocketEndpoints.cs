@@ -6,7 +6,8 @@ using System.Net.WebSockets;
 namespace Fleet.Orchestrator.Endpoints;
 
 /// <summary>
-/// The two WebSockets the dashboard holds open: agent state updates, and one agent's container log.
+/// The WebSockets the dashboard holds open: agent state updates, one agent's container log, and the
+/// owner's activity feed.
 /// </summary>
 public static class LiveSocketEndpoints
 {
@@ -64,7 +65,61 @@ public static class LiveSocketEndpoints
             await SendLogsAsync(context, target, docker);
         });
 
+        // WebSocket: what changed on the owner's activity feed (#876). Server to client only.
+        app.Map("/ws/activity", async (HttpContext context) =>
+        {
+            if (ActivityEndpoints.Refuse(context) is { } refused)
+            {
+                await refused.ExecuteAsync(context);
+                return;
+            }
+            if (!context.WebSockets.IsWebSocketRequest)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+            await SendActivityAsync(context, context.RequestServices.GetRequiredService<ActivityFeedService>());
+        });
+
         return app;
+    }
+
+    private static async Task SendActivityAsync(HttpContext context, ActivityFeedService feed)
+    {
+        // Subscribed before the client sees the socket open: it reads the feed next, and nothing that
+        // changes from here on may be missing from both.
+        var frames = feed.Subscribe();
+        using var socket = await context.WebSockets.AcceptWebSocketAsync();
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        var authWatch = ControlSocketAccess.WatchAsync(context, socket, lifetime);
+        var receiver = Task.Run(async () =>
+        {
+            var buffer = new byte[64];
+            try
+            {
+                while ((await socket.ReceiveAsync(buffer, lifetime.Token)).MessageType != WebSocketMessageType.Close) { }
+            }
+            catch { /* disconnect */ }
+            finally { await lifetime.CancelAsync(); }
+        }, CancellationToken.None);
+
+        try
+        {
+            await foreach (var frame in frames.Reader.ReadAllAsync(lifetime.Token))
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(5));
+                await socket.SendAsync(frame, WebSocketMessageType.Text, endOfMessage: true, deadline.Token);
+            }
+        }
+        catch (OperationCanceledException) { /* gone, revoked or not reading */ }
+        catch (WebSocketException) { }
+        finally
+        {
+            feed.Unsubscribe(frames);
+            await lifetime.CancelAsync();
+            await Task.WhenAll(receiver, authWatch);
+        }
     }
 
     internal static async Task SendLogsAsync(HttpContext context, ContainerInventory.Target target, DockerService docker)

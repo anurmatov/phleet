@@ -183,7 +183,8 @@ public sealed class GroupBehavior
 
     // --- Relay handling ---
 
-    public void OnRelayMessage(long chatId, string sender, string text, string type, string? correlationId = null, string? taskId = null, string? workflowId = null, string? signalName = null, string? executionId = null)
+    public void OnRelayMessage(long chatId, string sender, string text, string type, string? correlationId = null, string? taskId = null, string? workflowId = null, string? signalName = null, string? executionId = null,
+        string? workflowNamespace = null, string? workflowRunId = null)
     {
         if (type == RelayMessageType.ConfigUpdate)
         {
@@ -317,7 +318,9 @@ public sealed class GroupBehavior
                 buffer.MarkChecked();
                 var displayText = $"[From: {sender}] {TaskManager.TruncateText(text, 500)}";
                 _taskManager.StartTaskDetached(chatId, prompt, displayText, isSessionTask: true,
-                    source: TaskSource.Relay, relaySender: sender, taskId: taskId, executionId: executionId);
+                    source: TaskSource.Relay, relaySender: sender, taskId: taskId, executionId: executionId,
+                    workflowRun: string.IsNullOrEmpty(workflowNamespace) || string.IsNullOrEmpty(workflowId) || string.IsNullOrEmpty(workflowRunId)
+                        ? null : new WorkflowRunIdentity(workflowNamespace, workflowId, workflowRunId));
             }
             catch (Exception ex)
             {

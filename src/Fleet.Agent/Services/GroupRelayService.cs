@@ -75,9 +75,10 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
     /// <summary>
     /// Fired when a message from another agent is received via the relay.
     /// Parameters: chatId, sender, text, type, correlationId, taskId, workflowId, signalName,
-    /// executionId (set only on a directive from a durable workflow delegation).
+    /// executionId (set only on a directive from a durable workflow delegation), workflowNamespace,
+    /// workflowRunId (set only on a directive from the temporal bridge).
     /// </summary>
-    public event Action<long, string, string, string, string?, string?, string?, string?, string?>? MessageReceived;
+    public event Action<long, string, string, string, string?, string?, string?, string?, string?, string?, string?>? MessageReceived;
 
     public GroupRelayService(
         IOptions<AgentOptions> agentConfig,
@@ -434,7 +435,7 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
                 _logger.LogInformation("Relay received from {Sender} (type={Type}, chat={ChatId}): {Text}",
                     message.Sender, message.Type, message.ChatId, TruncateForLog(message.Text));
 
-            MessageReceived?.Invoke(message.ChatId, message.Sender, message.Text, message.Type, message.CorrelationId, message.TaskId, message.WorkflowId, message.SignalName, message.ExecutionId);
+            MessageReceived?.Invoke(message.ChatId, message.Sender, message.Text, message.Type, message.CorrelationId, message.TaskId, message.WorkflowId, message.SignalName, message.ExecutionId, message.WorkflowNamespace, message.WorkflowRunId);
         }
         catch (Exception ex)
         {

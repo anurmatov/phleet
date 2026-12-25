@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
-import { FakeFleet, EDITED_DEFINITION, configOf, versioned } from './support/fakeFleet'
+import { FakeFleet, EDITED_DEFINITION, activityCard, configOf, versioned } from './support/fakeFleet'
 import { HANDBOOK_VERSIONS, RELEASE_VERSIONS, largeDefinition } from '../src/fixtures/versionFixtures'
 import { FakeChat, PIXEL } from './support/fakeChat'
 import { WELCOME_GREETING_PROMPT } from '../src/setupWizard'
@@ -183,6 +183,7 @@ test('skills: agent config assigns and removes live without saving agent config'
 
 const VIEWS: { hash: string; shows: (page: Page) => Locator }[] = [
   { hash: 'agents', shows: p => agentRow(p, 'alpha') },
+  { hash: 'activity', shows: p => p.getByRole('region', { name: 'Earlier' }).getByText('Card 1') },
   { hash: 'workflows', shows: p => p.locator('.attention-card', { hasText: 'ReviewWorkflow' }) },
   { hash: 'chat', shows: p => p.locator('.app-main--chat') },
   { hash: 'instructions', shows: p => rowByName(p, 'base') },
@@ -671,6 +672,110 @@ test('agents: the log viewer follows the agent\'s stream and closes', async ({ p
   await expect(entry.locator('.log-stack')).toBeVisible()
   await viewer.getByTitle('Close').click()
   await expect(viewer).toHaveCount(0)
+})
+
+// ── Activity (#876) ─────────────────────────────────────────────────────────────────────────────
+
+const activityRow = (page: Page, title: string): Locator =>
+  page.locator('.act-card', { has: page.locator('.act-title', { hasText: new RegExp(`^${title}$`) }) })
+const step = (seq: number, kind: 'request' | 'tool' | 'message' | 'result', text: string) =>
+  ({ seq, kind, text, truncated: false, at: '2026-11-12T12:00:05Z' })
+
+test('activity: a turn is followed from its start to its result, step by step', async ({ page }) => {
+  const fleet = await open(page, 'activity')
+  await expect(activityRow(page, 'Card 1')).toContainText('beta → alpha')
+  await expect(activityRow(page, 'Card 1')).toContainText('2:10')
+
+  fleet.activitySteps[2] = [step(0, 'request', 'Review the change'), step(1, 'tool', 'Read')]
+  fleet.pushActivity(2, { title: 'Review', status: 'running', endedAt: null })
+  const card = page.getByRole('region', { name: 'Active now' }).locator('.act-card')
+  await expect(card).toHaveCount(1)
+  await expect(card).toContainText('Read')
+  await expect(card.locator('.act-step')).toHaveCount(0)
+  await card.locator('.act-head').click()
+  await expect(card.locator('.act-step-text')).toHaveText(['Review the change', 'Read'])
+
+  fleet.activitySteps[2].push(step(2, 'message', 'Looks fine so far'), step(3, 'result', 'Approved'))
+  fleet.pushActivity(2, { status: 'done', stepCount: 2, endedAt: '2026-11-12T12:01:00Z' })
+  await expect(page.getByRole('region', { name: 'Active now' })).toHaveCount(0)
+  const ended = page.getByRole('region', { name: 'Earlier' }).locator('.act-card').first()
+  await expect(ended.locator('.act-status')).toHaveText('done')
+  await expect(ended.locator('.act-step-text')).toHaveText(['Review the change', 'Read', 'Looks fine so far', 'Approved'])
+  await expect(ended.locator('.act-note')).toHaveCount(0)
+})
+
+test('activity: a run shows its turns, opens its history, and a turn opens its agent\'s logs', async ({ page }) => {
+  const run = { origin: 'workflow', namespace: 'fleet', workflowId: 'wf-review-1', runId: 'run-wf-review-1', sender: null } as const
+  const fleet = await open(page, 'activity', f => {
+    f.activity = [
+      activityCard(1, { ...run, kind: 'run', agent: null, title: 'Review of a change', status: 'waiting', endedAt: null }),
+      activityCard(2, { ...run, title: 'Its turn' }),
+      activityCard(3, { ...run, title: 'Another run\'s turn', runId: 'run-other' }),
+    ]
+  })
+  await activityRow(page, 'Review of a change').locator('.act-head').click()
+  const turns = page.getByRole('region', { name: 'Agent turns of this run' })
+  await expect(turns.locator('.act-title')).toHaveText(['Its turn'])
+  fleet.pushActivity(4, { ...run, title: 'The next turn', status: 'running', endedAt: null })
+  await expect(turns.locator('.act-title')).toHaveText(['Its turn', 'The next turn'])
+
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  const history = page.getByRole('dialog', { name: 'Workflow history' })
+  await expect(history).toContainText('ReviewWorkflow')
+  await expect(history).toContainText('wf-review-1')
+  await page.keyboard.press('Escape')
+
+  await turns.locator('.act-head').first().click()
+  await turns.getByRole('button', { name: 'Logs' }).click()
+  await expect(page.locator('.log-fullscreen-overlay .log-panel-agent')).toHaveText('alpha')
+})
+
+test('activity: the filters and the agent decide what is listed, live cards included', async ({ page }) => {
+  const fleet = await open(page, 'activity', f => {
+    f.activity = [
+      activityCard(1, { origin: 'telegram', title: 'A message' }),
+      activityCard(2, { status: 'failed', title: 'A failure' }),
+      activityCard(3, { status: 'idle', origin: 'check_in', title: null, agent: 'beta' }),
+      activityCard(4, { status: 'running', endedAt: null, origin: 'chat', title: null }),
+    ]
+  })
+  const titles = page.locator('.act-title')
+  await expect(titles).toHaveText(['Chat message', 'A failure', 'A message'])
+  await page.getByRole('button', { name: 'Errors' }).click()
+  await expect(titles).toHaveText(['A failure'])
+  await page.getByRole('button', { name: 'Active', exact: true }).click()
+  await expect(titles).toHaveText(['Chat message'])
+  fleet.pushActivity(5, { title: 'Finished at once' })
+  fleet.pushActivity(4, { status: 'done', endedAt: '2026-11-12T12:01:00Z' })
+  await expect(page.getByText('Nothing matches.')).toBeVisible()
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  await page.getByLabel('Agent').selectOption('beta')
+  await expect(titles).toHaveText(['Check-in'])
+})
+
+test('activity: after a lost connection a card that ended meanwhile is no longer active (AC8)', async ({ page }) => {
+  const fleet = await open(page, 'activity', f => {
+    f.activity = [activityCard(1, { title: 'The long one', status: 'running', endedAt: null }),
+      ...Array.from({ length: 150 }, (_, i) => activityCard(i + 2))]
+    f.activitySteps[1] = [step(0, 'request', 'Do the long one')]
+  })
+  const pinned = page.getByRole('region', { name: 'Active now' })
+  await expect(pinned.locator('.act-title')).toHaveText(['The long one'])
+  await pinned.locator('.act-head').click()
+  await expect(pinned.locator('.act-step-text')).toHaveText(['Do the long one'])
+  await page.getByRole('button', { name: 'Load older' }).click()
+  await expect(page.getByRole('region', { name: 'Earlier' }).locator('.act-card')).toHaveCount(150)
+
+  const dropped = fleet.activitySocket!
+  fleet.activitySteps[1].push(step(2, 'result', 'It is done'))
+  fleet.pushActivity(1, { status: 'done', endedAt: '2026-11-12T13:00:00Z' }, false)
+  await dropped.close()
+
+  const row = page.getByRole('region', { name: 'Earlier' }).locator('.act-card').last()
+  await expect(row.locator('.act-title')).toHaveText('The long one')
+  await expect(row.locator('.act-status')).toHaveText('done')
+  await expect(row.locator('.act-step-text')).toHaveText(['Do the long one', 'It is done'])
+  await expect(pinned).toHaveCount(0)
 })
 
 // ── Live updates ────────────────────────────────────────────────────────────────────────────────

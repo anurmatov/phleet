@@ -25,6 +25,7 @@ public sealed class HeartbeatConsumerService : IHostedService, IAsyncDisposable,
     private readonly IConfiguration _configuration;
     private readonly ILogger<HeartbeatConsumerService> _logger;
     private readonly UsageRelay? _usageRelay;
+    private readonly ActivityFeedService? _activity;
 
     private IConnection? _connection;
     private IChannel? _channel;
@@ -38,9 +39,11 @@ public sealed class HeartbeatConsumerService : IHostedService, IAsyncDisposable,
         AgentConfigPublisherService publisher,
         IConfiguration configuration,
         ILogger<HeartbeatConsumerService> logger,
-        UsageRelay? usageRelay = null)
+        UsageRelay? usageRelay = null,
+        ActivityFeedService? activity = null)
     {
         _usageRelay = usageRelay;
+        _activity = activity;
         _rabbitConfig = rabbitConfig.Value;
         _registry = registry;
         _publisher = publisher;
@@ -128,6 +131,13 @@ public sealed class HeartbeatConsumerService : IHostedService, IAsyncDisposable,
             return Task.CompletedTask;
         }
 
+        // The same for an activity event (#876). Without a database there is no feed to give it to.
+        if (IsActivityKey(ea.RoutingKey))
+        {
+            _activity?.TryEnqueue(ea.RoutingKey, ea.Body);
+            return Task.CompletedTask;
+        }
+
         try
         {
             var json = Encoding.UTF8.GetString(ea.Body.Span);
@@ -152,6 +162,9 @@ public sealed class HeartbeatConsumerService : IHostedService, IAsyncDisposable,
 
     internal static bool IsUsageKey(string routingKey) =>
         routingKey.StartsWith(OrchestratorBroker.Usage + ".", StringComparison.Ordinal);
+
+    internal static bool IsActivityKey(string routingKey) =>
+        routingKey.StartsWith(OrchestratorBroker.Activity + ".", StringComparison.Ordinal);
 
     internal static AgentHeartbeat? DeserializeHeartbeat(string json) =>
         JsonSerializer.Deserialize<AgentHeartbeat>(json, HeartbeatJsonOptions);

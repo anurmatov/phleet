@@ -28,6 +28,7 @@ import AppHeader from './components/AppHeader'
 import Sidenav from './components/Sidenav'
 import TabBar from './components/TabBar'
 import AgentsView from './components/AgentsView'
+import ActivityView from './components/ActivityView'
 import WorkflowsView from './components/WorkflowsView'
 import InstructionsView from './components/InstructionsView'
 import { useSkills } from './hooks/useSkills'
@@ -602,6 +603,16 @@ function OwnerApp({ session }: { session: ActiveSession }) {
             onNewAgent={() => create.open()}
             chatAgents={chatAgentNames}
             onChat={openChat}
+            onEditDefinition={wfDefs.openEditor}
+          />
+        )}
+
+        {activeView === 'activity' && (
+          <ActivityView
+            agentNames={sorted.map(a => a.agentName)}
+            runs={[...workflows, ...wfLists.filteredCompletedWorkflows]}
+            workflowActions={wfActions}
+            onViewLogs={log.toggle}
             onEditDefinition={wfDefs.openEditor}
           />
         )}

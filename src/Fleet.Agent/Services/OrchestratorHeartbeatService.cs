@@ -18,6 +18,7 @@ namespace Fleet.Agent.Services;
 ///   registration.{shortName} — published once on startup
 ///   heartbeat.{shortName}    — published every 30 seconds
 ///   usage.{shortName}        — one frozen row per finished provider turn, when usage is on
+///   activity.{shortName}     — the steps of every turn, when the activity feed is on
 ///
 /// Gracefully disables itself when RabbitMQ is not configured or unreachable.
 /// </summary>
@@ -35,6 +36,7 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
     private readonly TurnBindingPublisher? _turnBindings;
     private readonly AgentHarness? _harness;
     private readonly UsageReporter? _usage;
+    private readonly ActivityReporter? _activity;
 
     private IConnection? _connection;
     private IChannel? _channel;
@@ -43,6 +45,10 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
     // with a heartbeat write on one channel.
     private IChannel? _usageChannel;
     private Task? _usageLoop;
+
+    // The same for activity events (#876).
+    private IChannel? _activityChannel;
+    private Task? _activityLoop;
     private readonly CancellationTokenSource _stopping = new();
 
     /// <summary>How long one usage publish may take before the row is dropped.</summary>
@@ -60,10 +66,11 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
         IFleetConnectionState connectionState,
         ILogger<OrchestratorHeartbeatService> logger,
         JournalDrainer? journal = null, TurnBindingPublisher? turnBindings = null,
-        AgentHarness? harness = null, UsageReporter? usage = null)
+        AgentHarness? harness = null, UsageReporter? usage = null, ActivityReporter? activity = null)
     {
         _harness = harness;
         _usage = usage;
+        _activity = activity;
         _journal = journal;
         _turnBindings = turnBindings;
         _agentConfig = agentConfig.Value;
@@ -129,6 +136,12 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
                 _usageChannel = await _connection.CreateChannelAsync(cancellationToken: ct);
                 _usageLoop = Task.Run(() => PublishUsageLoopAsync(_usage, _usageChannel, _stopping.Token));
             }
+
+            if (_activity is { Enabled: true })
+            {
+                _activityChannel = await _connection.CreateChannelAsync(cancellationToken: ct);
+                _activityLoop = Task.Run(() => PublishActivityLoopAsync(_activity, _activityChannel, _stopping.Token));
+            }
         }
         catch (Exception ex)
         {
@@ -144,6 +157,8 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
         _stopping.Cancel();
         if (_usageLoop is not null)
             await _usageLoop.WaitAsync(ct).ContinueWith(_ => { }, TaskScheduler.Default);
+        if (_activityLoop is not null)
+            await _activityLoop.WaitAsync(ct).ContinueWith(_ => { }, TaskScheduler.Default);
 
         await DisposeAsync();
     }
@@ -182,6 +197,37 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     usage.RecordDrop(ex.GetType().Name);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+        }
+    }
+
+    /// <summary>
+    /// Publishes queued activity events in order until stopped. Best effort: one whose publish fails or
+    /// takes longer than <see cref="UsagePublishDeadline"/> is dropped and counted, never retried.
+    /// </summary>
+    internal async Task PublishActivityLoopAsync(ActivityReporter activity, IChannel channel, CancellationToken stopping)
+    {
+        var routingKey = OrchestratorBroker.AgentKey(OrchestratorBroker.Activity, _agentConfig.ShortName.ToLowerInvariant());
+        var props = new BasicProperties { Expiration = OrchestratorBroker.ActivityExpirationMilliseconds };
+        try
+        {
+            await foreach (var body in activity.Rows.ReadAllAsync(stopping))
+            {
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                deadline.CancelAfter(UsagePublishDeadline);
+                try
+                {
+                    await channel.BasicPublishAsync(
+                        OrchestratorExchange, routingKey, mandatory: false, basicProperties: props,
+                        body: body, cancellationToken: deadline.Token);
+                }
+                catch (Exception ex) when (!stopping.IsCancellationRequested)
+                {
+                    activity.RecordDrop(ex is OperationCanceledException ? "publish_timeout" : ex.GetType().Name);
                 }
             }
         }
@@ -286,6 +332,8 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
 
     public async ValueTask DisposeAsync()
     {
+        if (_activityChannel is not null)
+            await _activityChannel.CloseAsync();
         if (_usageChannel is not null)
             await _usageChannel.CloseAsync();
         if (_channel is not null)

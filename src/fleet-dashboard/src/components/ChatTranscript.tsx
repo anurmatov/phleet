@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode
 import AgentMarkdown from './AgentMarkdown'
 import CopyButton from './CopyButton'
 import Icon from './Icon'
+import ImageLightbox, { type LightboxImage } from './ImageLightbox'
 import {
   attachmentWords, dayKey, dayLabel, excerpt, quotedBy, statusLabel, timeLabel, type Entry, type Quoted, type SubmissionStatus,
 } from '../chatTranscript'
@@ -25,7 +26,9 @@ const VIEWER_NAMES = { image: 'Picture', video: 'Video', audio: 'Audio', file: '
  * is decided by the type the chat service sniffed. The bytes come from the chat service on this
  * origin, with the browser's own sign-in.
  */
-function Attachment({ attachment }: { attachment: AttachmentRef }) {
+type OpenImage = (attachment: AttachmentRef, opener: HTMLButtonElement) => void
+
+function Attachment({ attachment, onOpenImage }: { attachment: AttachmentRef; onOpenImage: OpenImage }) {
   const [gone, setGone] = useState(false)
   const href = attachmentContentPath(attachment.attachmentId)
   const viewer = attachmentViewer(attachment)
@@ -34,9 +37,10 @@ function Attachment({ attachment }: { attachment: AttachmentRef }) {
   if (gone) return <span className="chat-file chat-file--gone"><Icon name="file" size={16} />{name} is no longer available</span>
   if (viewer === 'image') {
     return (
-      <a className="chat-picture" href={href} download={attachment.fileName || true} title={`Save ${name}`}>
+      <button type="button" className="chat-picture" data-attachment-id={attachment.attachmentId}
+        aria-label={`View ${name}`} aria-haspopup="dialog" onClick={e => onOpenImage(attachment, e.currentTarget)}>
         <img src={href} alt={name} loading="lazy" onError={() => setGone(true)} />
-      </a>
+      </button>
     )
   }
   if (viewer === 'video' || viewer === 'audio') {
@@ -134,12 +138,13 @@ function useListen(enabled: boolean): { playback: Playback; toggle: (key: string
   return { playback, toggle }
 }
 
-const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLabel, onListen, listening = null, listenFailed = false }: {
+const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLabel, onOpenImage, onListen, listening = null, listenFailed = false }: {
   entry: Entry
   label: string | null
   quoted: Quoted | null
   onReply?: (quoted: Quoted) => void
   agentLabel: string
+  onOpenImage: OpenImage
   /** Read a finished reply aloud. Absent where read-aloud is not offered. */
   onListen?: (key: string, text: string) => void
   /** Where reading this reply stands, when it is the one being read. */
@@ -153,7 +158,7 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLa
         {quoted && <Quote quoted={quoted} agentLabel={agentLabel} />}
         {entry.attachments.length > 0 && (
           <div className="chat-attachments">
-            {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} />)}
+            {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} onOpenImage={onOpenImage} />)}
           </div>
         )}
         {entry.text !== '' && (
@@ -182,7 +187,7 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLa
         )}
         {entry.attachments && entry.attachments.length > 0 && (
           <div className="chat-attachments">
-            {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} />)}
+            {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} onOpenImage={onOpenImage} />)}
           </div>
         )}
         {(entry.at !== null || entry.note || !empty) && (
@@ -268,6 +273,32 @@ export default function ChatTranscript({
 }) {
   const { playback, toggle } = useListen(canListen)
   const byKey = useMemo(() => new Map(entries.map(entry => [entry.key, entry])), [entries])
+  const thread = useRef<HTMLDivElement>(null)
+  const [lightbox, setLightbox] = useState<{ images: LightboxImage[]; index: number; opener: HTMLButtonElement } | null>(null)
+  const openImage = useCallback<OpenImage>((attachment, opener) => {
+    const attachments = new Map<string, AttachmentRef>()
+    for (const entry of entries) {
+      if (entry.type === 'you' || entry.type === 'agent') {
+        for (const file of entry.attachments ?? []) attachments.set(file.attachmentId, file)
+      }
+    }
+    // Read the loaded thumbnails in transcript order. Lazy images and gone files are not gallery
+    // entries, and a pending upload still has no server-backed download.
+    const loaded = new Map<string, LightboxImage>()
+    for (const button of thread.current?.querySelectorAll<HTMLButtonElement>('button.chat-picture[data-attachment-id]') ?? []) {
+      const id = button.dataset.attachmentId
+      if (!id) continue
+      const file = attachments.get(id)
+      const image = button.querySelector('img')
+      if (file && image?.complete && image.naturalWidth && !loaded.has(id)) {
+        loaded.set(id, { ...file, width: image.naturalWidth, height: image.naturalHeight })
+      }
+    }
+    const images = [...loaded.values()]
+    const index = images.findIndex(file => file.attachmentId === attachment.attachmentId)
+    if (index >= 0) setLightbox({ images, index, opener })
+  }, [entries])
+
   const rows: ReactNode[] = []
   let day: number | null = null
   for (const entry of entries) {
@@ -276,7 +307,7 @@ export default function ChatTranscript({
       rows.push(<div key={`day:${entry.key}`} className="chat-day" role="separator"><span>{dayLabel(entry.at, now)}</span></div>)
     }
     rows.push(
-      <EntryRow key={entry.key} entry={entry} quoted={quotedBy(entry, byKey)} onReply={onReply} agentLabel={agentLabel}
+      <EntryRow key={entry.key} entry={entry} quoted={quotedBy(entry, byKey)} onReply={onReply} agentLabel={agentLabel} onOpenImage={openImage}
         label={entry.type === 'you' ? statusLabel(status[entry.submissionId]) : null}
         onListen={canListen && entry.type === 'agent' ? toggle : undefined}
         listening={playback.key === entry.key ? playback.phase : null} listenFailed={playback.failedKey === entry.key} />,
@@ -284,7 +315,9 @@ export default function ChatTranscript({
   }
   return (
     <>
-      {rows}
+      <div ref={thread} className="chat-transcript-entries">{rows}</div>
+      {lightbox && <ImageLightbox images={lightbox.images} initialIndex={lightbox.index}
+        opener={lightbox.opener} onClose={() => setLightbox(null)} />}
       {pending.map(p => (
         <PendingRow key={`pending:${p.submissionId}`} pending={p} onRetry={onRetry} onDiscard={onDiscard}
           onRemoveReply={onRemoveReply} agentLabel={agentLabel} />

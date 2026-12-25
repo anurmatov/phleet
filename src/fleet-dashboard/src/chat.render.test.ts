@@ -137,7 +137,8 @@ test('files show by their sniffed type, the same for the person’s messages and
     for (const [key, prefix] of [['e1', 'u'], ['e2', 'a']]) {
       const markup = row(key)
       const path = (id: string) => `/v1/attachments/${prefix}${id}/content`
-      assert.match(markup, new RegExp(`<a class="chat-picture" href="${path('img')}"[^>]*><img src="${path('img')}"`), markup)
+      assert.match(markup, new RegExp(`<button type="button" class="chat-picture"[^>]*aria-haspopup="dialog"><img src="${path('img')}"`), markup)
+      assert.doesNotMatch(markup, new RegExp(`<a[^>]+href="${path('img')}"`), markup)
       assert.match(markup, new RegExp(`<video src="${path('vid')}" controls="" playsInline="" preload="metadata" aria-label="clip.mp4"`, 'i'), markup)
       assert.match(markup, new RegExp(`<audio src="${path('aud')}" controls="" preload="metadata" aria-label="note.mp3"`), markup)
       // A player comes with a link that saves the file; a PDF and anything else are only that link.

@@ -1,6 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
+import React, { type ReactElement } from 'react'
+import { createServer } from 'vite'
 import {
+  PHLEET_CONSOLE_APP_STORE_URL,
   copyPhoneSetupCode,
   emptyPhoneSetupForm, normalizeOrigin, phoneSetupCode, phoneSetupFormProblem, phoneSetupProblemMessage,
   type PhoneSetupForm, type PhoneSetupProblem,
@@ -194,4 +198,130 @@ test('nothing is copied when there is no code on screen', async () => {
 
   assert.equal(await copyPhoneSetupCode('', { writeText: async text => { written.push(text) } }), false)
   assert.deepEqual(written, [])
+})
+
+test('DevicesSection and UsersView iOS setup sheets show the App Store link and private remote-access hint', async () => {
+  assert.equal(PHLEET_CONSOLE_APP_STORE_URL, 'https://apps.apple.com/app/phleet-console/id6812988884')
+
+  const server = await createServer({
+    root: fileURLToPath(new URL('..', import.meta.url)),
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    appType: 'custom',
+  })
+
+  const origWindow = globalThis.window
+  const origDocument = globalThis.document
+  const origFetch = globalThis.fetch
+
+  Object.defineProperty(globalThis, 'window', {
+    value: { location: { origin: 'https://fleet.example' }, setTimeout, clearTimeout, addEventListener: () => {}, removeEventListener: () => {} },
+    configurable: true,
+  })
+  Object.defineProperty(globalThis, 'document', {
+    value: { visibilityState: 'visible', addEventListener: () => {}, removeEventListener: () => {} },
+    configurable: true,
+  })
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input)
+    if (url === '/api/auth/devices') return new Response(JSON.stringify({ devices: [] }), { status: 200 })
+    if (url === '/api/auth/users') {
+      return new Response(JSON.stringify({
+        users: [{ userId: 'u_m1', displayName: 'Member One', role: 'member', createdAt: '2026-01-01T00:00:00Z', revokedAt: null, allowedAgents: ['agent1'], activeDeviceCount: 0 }],
+      }), { status: 200 })
+    }
+    if (url === '/api/chat/agents') return new Response(JSON.stringify({ available: true, agents: [] }), { status: 200 })
+    return new Response(null, { status: 404 })
+  }) as typeof fetch
+
+  function mount<P>(component: (props: P) => ReactElement) {
+    const slots: unknown[] = []
+    const effects: (() => void | (() => void))[] = []
+    const cleanups: (() => void)[] = []
+    const render = (props: P): ReactElement => {
+      const internals = (React as unknown as { __SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED: { ReactCurrentDispatcher: { current: unknown } } })
+        .__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED.ReactCurrentDispatcher
+      const previous = internals.current
+      let cursor = 0
+      internals.current = {
+        useState: (initial: unknown) => {
+          const i = cursor++
+          if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial
+          return [slots[i], (next: unknown) => { slots[i] = typeof next === 'function' ? next(slots[i]) : next }]
+        },
+        useRef: (initial: unknown) => {
+          const i = cursor++
+          if (!(i in slots)) slots[i] = { current: initial }
+          return slots[i]
+        },
+        useCallback: (fn: unknown) => { cursor++; return fn },
+        useMemo: (fn: () => unknown) => { cursor++; return fn() },
+        useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
+          const i = cursor++
+          const prev = slots[i] as unknown[] | undefined
+          const changed = !prev || !deps || deps.length !== prev.length || deps.some((d, idx) => !Object.is(d, prev[idx]))
+          if (changed) { slots[i] = deps; effects.push(effect) }
+        },
+      }
+      try { return component(props) } finally { internals.current = previous }
+    }
+    return {
+      render,
+      flush: () => {
+        for (const effect of effects.splice(0)) {
+          const cleanup = effect()
+          if (typeof cleanup === 'function') cleanups.push(cleanup)
+        }
+      },
+      unmount: () => { for (const cleanup of cleanups.splice(0)) cleanup() },
+    }
+  }
+
+  type El = ReactElement<{ children?: unknown; onClick?: () => void; href?: string; target?: string; rel?: string }>
+  const walked = (n: unknown): n is El => React.isValidElement(n) && (typeof n.type === 'string' || n.type === React.Fragment)
+  const elements = (n: unknown): El[] => Array.isArray(n) ? n.flatMap(elements) : walked(n) ? [n, ...elements(n.props.children)] : []
+  const textOf = (n: unknown): string => Array.isArray(n) ? n.map(textOf).join('') : typeof n === 'string' || typeof n === 'number' ? String(n) : walked(n) ? textOf(n.props.children) : ''
+  const tick = () => new Promise<void>(resolve => setTimeout(resolve, 10))
+
+  function assertHintAndLink(tree: ReactElement, label: string) {
+    const link = elements(tree).find(e => e.type === 'a' && e.props.href === PHLEET_CONSOLE_APP_STORE_URL)
+    assert.ok(link, `${label} missing App Store link`)
+    assert.equal(link.props.target, '_blank', `${label} App Store link should open in a new tab`)
+    assert.equal(link.props.rel, 'noopener noreferrer', `${label} App Store link should set rel="noopener noreferrer"`)
+    const text = textOf(tree)
+    assert.match(text, /Tailscale/i, `${label} missing Tailscale hint`)
+    assert.match(text, /Cloudflare Tunnel/i, `${label} missing Cloudflare Tunnel hint`)
+    assert.match(text, /no open router ports/i, `${label} missing router ports hint`)
+  }
+
+  try {
+    const { default: DevicesSection } = await server.ssrLoadModule('/src/components/DevicesSection.tsx')
+    const devicesView = mount(DevicesSection)
+    let tree = devicesView.render({})
+    devicesView.flush()
+    const connectBtn = elements(tree).find(e => e.type === 'button' && /Connect a phone/.test(textOf(e)))
+    assert.ok(connectBtn, 'expected Connect a phone button')
+    connectBtn.props.onClick?.()
+    tree = devicesView.render({})
+    assertHintAndLink(tree, 'DevicesSection')
+    devicesView.unmount()
+
+    const { default: UsersView } = await server.ssrLoadModule('/src/components/UsersView.tsx')
+    const usersView = mount(UsersView)
+    usersView.render({})
+    usersView.flush()
+    await tick()
+    tree = usersView.render({})
+    const iosBtn = elements(tree).find(e => e.type === 'button' && textOf(e) === 'iOS setup')
+    assert.ok(iosBtn, 'expected iOS setup button')
+    iosBtn.props.onClick?.()
+    tree = usersView.render({})
+    assertHintAndLink(tree, 'UsersView')
+    usersView.unmount()
+  } finally {
+    globalThis.fetch = origFetch
+    Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })
+    Object.defineProperty(globalThis, 'document', { value: origDocument, configurable: true })
+    await server.close()
+  }
 })

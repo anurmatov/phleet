@@ -6,7 +6,7 @@ import {
 } from '../session'
 import { readChatAgents, type ChatAgent } from '../chatProtocol'
 import {
-  DEVICE_NAME_MAX_LENGTH, copyPhoneSetupCode, emptyPhoneSetupForm, phoneSetupCode,
+  DEVICE_NAME_MAX_LENGTH, PHLEET_CONSOLE_APP_STORE_URL, copyPhoneSetupCode, emptyPhoneSetupForm, phoneSetupCode,
   phoneSetupFormProblem, phoneSetupProblemMessage, type PhoneSetupForm,
 } from '../phoneSetup'
 import { qrMatrix } from '../qrMatrix'
@@ -523,6 +523,10 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
                 }}
                 autoComplete="off" spellCheck={false} />
             </div>
+            <p className="cred-note">
+              Remote phones connect directly over your Tailscale HTTPS address or Cloudflare Tunnel with no open router ports.{' '}
+              <a href={PHLEET_CONSOLE_APP_STORE_URL} target="_blank" rel="noopener noreferrer">Get Phleet Console on the App Store</a>.
+            </p>
             <div className="wfd-form-row wfd-form-row-inline">
               <div>
                 <label className="config-label" htmlFor="member-ios-client-id">Access client ID (optional)</label>

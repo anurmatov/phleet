@@ -11,7 +11,7 @@
 
 Phleet runs in Docker on your own machine. Use an existing **Claude, Codex or Gemini subscription**, connect **Ollama or LM Studio**, or mix models across agents. Provider sign-in runs inside a container and Phleet schedules OAuth refresh every 30 minutes. Your provider’s plan limits apply.
 
-[**Try the interactive examples**](https://phleet.org/#demo) · [**Quickstart**](#quickstart) · [**Create an agent**](docs/agents.md#give-an-agent-a-role) · [**Documentation**](https://phleet.org/docs/)
+[**Try the interactive examples**](https://phleet.org/#demo) · [**Quickstart**](#quickstart) · [**Create an agent**](docs/agents.md#give-an-agent-a-role) · [**iOS app**](https://apps.apple.com/app/phleet-console/id6812988884) · [**Documentation**](https://phleet.org/docs/)
 
 ## What you do with it
 
@@ -86,6 +86,8 @@ Use the dashboard or ask your Co-CTO to [create agents and assign roles](docs/ag
 See [provider quotas and billing](docs/providers/README.md#quotas-usage--billing-safeguards) and [platform support](docs/platform-support.md). Windows binaries are available on [GitHub Releases](https://github.com/anurmatov/phleet/releases). Docker Desktop with WSL2 is experimental.
 
 ## Optional features
+
+**[Phleet Console for iOS](https://apps.apple.com/app/phleet-console/id6812988884)** pairs by QR code from [Connect a phone](docs/phone-setup-code.md). Your phone talks straight to your own Phleet server — no Phleet account and no cloud server in between. Reach it from outside your home network with Tailscale (stays 100% private on your tailnet) or a Cloudflare Tunnel (works on any phone with no VPN), with zero open router ports; try the built-in demo before connecting.
 
 - [Web Chat and the iOS app](docs/comms-deployment.md) · [Connect a phone](docs/phone-setup-code.md) · [Push notifications](docs/push-notifications.md)
 - <a id="send-a-photo-or-file-to-telegram"></a><a id="telegram-tool-display"></a>[Telegram files and tool display](docs/telegram.md) · [Message priority](docs/primary-human-priority.md) · [Human input requests](docs/human-input-requests.md)

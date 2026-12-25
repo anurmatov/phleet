@@ -12,6 +12,9 @@ import { fitsInQrCode } from './qrMatrix.ts'
 export const PHONE_SETUP_KIND = 'setup'
 export const PHONE_SETUP_VERSION = 2
 
+/** Universal App Store URL for Phleet Console (iOS). */
+export const PHLEET_CONSOLE_APP_STORE_URL = 'https://apps.apple.com/app/phleet-console/id6812988884'
+
 /** The longest device name the orchestrator stores. */
 export const DEVICE_NAME_MAX_LENGTH = 64
 

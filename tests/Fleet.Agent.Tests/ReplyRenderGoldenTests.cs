@@ -733,6 +733,12 @@ internal sealed record BotCall(
     /// <summary>The id Telegram gave an accepted send. Not part of the fixture.</summary>
     public long? SentId { get; init; }
 
+    /// <summary>sendVideo's supports_streaming (#843). Not part of the fixture.</summary>
+    public bool? SupportsStreaming { get; init; }
+
+    /// <summary>The bytes an upload carried (#843). Not part of the fixture.</summary>
+    public byte[]? Uploaded { get; init; }
+
     public JsonObject ToJson()
     {
         var node = new JsonObject { ["method"] = Method, ["chatId"] = ChatId };
@@ -778,6 +784,9 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
     /// <summary>Every sendPhoto times out (a synthetic timeout), forcing the photo-failed notice.</summary>
     public bool TimeoutPhoto { get; set; }
     internal Action<InputFileStream>? ObservePhoto { get; set; }
+
+    /// <summary>Every sendVideo and sendDocument times out (#843), forcing the delivery notice.</summary>
+    public bool TimeoutUpload { get; set; }
 
     public IReadOnlyList<BotCall> Calls
     {
@@ -881,10 +890,46 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
                 break;
             }
 
+            case SendVideoRequest v:
+                result = Upload("sendVideo", v.ChatId, v.Video, v.Caption, v.ParseMode, v.SupportsStreaming,
+                    message => message.Video = new Video { FileId = "out-video", FileUniqueId = "out-video-uq", Width = 1, Height = 1, Duration = 1 });
+                break;
+
+            case SendDocumentRequest d:
+                result = Upload("sendDocument", d.ChatId, d.Document, d.Caption, d.ParseMode, null,
+                    message => message.Document = new Document { FileId = "out-doc", FileUniqueId = "out-doc-uq" });
+                break;
+
             default:
                 throw new InvalidOperationException($"unexpected {request.GetType().Name}");
         }
         return Task.FromResult((TResponse)result);
+    }
+
+    /// <summary>A video or document upload (#843), recorded with the bytes it carried.</summary>
+    private Message Upload(string method, ChatId chatId, InputFile file, string? caption, ParseMode parseMode,
+        bool? supportsStreaming, Action<Message> attach)
+    {
+        var chat = chatId.Identifier ?? 0;
+        byte[]? bytes = null;
+        string? name = file?.ToString();
+        if (file is InputFileStream upload)
+        {
+            name = upload.FileName;
+            using var copy = new MemoryStream();
+            upload.Content.CopyTo(copy);
+            bytes = copy.ToArray();
+        }
+        if ((FailParseEntities && parseMode == ParseMode.Html) || TimeoutUpload)
+        {
+            Record(new BotCall(method, chat, null, caption, parseMode, null, null, name, false) { SupportsStreaming = supportsStreaming, Uploaded = bytes });
+            if (TimeoutUpload) throw new RequestException("Request timed out", new TaskCanceledException("synthetic timeout"));
+            throw new ApiRequestException("Bad Request: can't parse entities: unsupported start tag", 400);
+        }
+        var message = Sent(chat, null);
+        Record(new BotCall(method, chat, null, caption, parseMode, null, null, name, true) { SentId = message.Id, SupportsStreaming = supportsStreaming, Uploaded = bytes });
+        attach(message);
+        return message;
     }
 
     public Task<TResponse> SendRequest<TResponse>(IRequest<TResponse> request, CancellationToken cancellationToken = default)

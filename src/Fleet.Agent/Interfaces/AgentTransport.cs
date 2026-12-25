@@ -31,6 +31,13 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
 
     /// <summary>What the chat is told when a photo upload throws: its delivery is not known (#645).</summary>
     internal const string PhotoUnconfirmedNotice = "Photo delivery could not be confirmed.";
+
+    /// <summary>
+    /// What the chat is told when a <c>[VIDEO:]</c> or <c>[FILE:]</c> marker sends nothing it can
+    /// confirm (#843): the file was refused, missing, or the upload threw. Never the path, never why.
+    /// </summary>
+    internal const string VideoUnconfirmedNotice = "Video delivery could not be confirmed.";
+    internal const string FileUnconfirmedNotice = "File delivery could not be confirmed.";
     private ITelegramBotClient? _bot;
 
     /// <summary>Allows tests to inject a fake bot without a real token. The poller polls it too.</summary>
@@ -226,7 +233,9 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             => throw new InvalidOperationException("Cannot download documents: no Telegram bot client is configured.");
     }
 
-    private static readonly Regex ImageMarkerRegex = new(@"\[IMAGE:(.+?)\]", RegexOptions.Compiled);
+    // One pass over every local-media marker (#843), so mixed markers send in order. One capture
+    // group, so a Split still alternates text and marker: odd parts are "KIND:path".
+    private static readonly Regex ImageMarkerRegex = new(@"\[((?:IMAGE|VIDEO|FILE):.+?)\]", RegexOptions.Compiled);
     private static readonly Regex ReplyToTokenRegex = new(@"\[reply_to:\s*(-?\d+)\]", RegexOptions.Compiled);
 
     // ── document download helpers (internal for testability) ─────────────────
@@ -365,8 +374,10 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         {
             if (i % 2 == 1)
             {
-                // This is a captured file path — the surrounding text parts are caption candidates
-                var filePath = parts[i].Trim();
+                // This is a captured marker, "KIND:path" — the surrounding text parts are caption candidates
+                var colon = parts[i].IndexOf(':');
+                var kind = parts[i][..colon];
+                var filePath = parts[i][(colon + 1)..].Trim();
                 var caption = (i - 1 >= 0 ? parts[i - 1].Trim() : null) is { Length: > 0 } before ? before : null;
                 if (caption is null && i + 1 < parts.Length && parts[i + 1].Trim() is { Length: > 0 } after)
                     caption = after;
@@ -379,8 +390,11 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
                 var captionPart = caption is null ? -1 : i - 1 >= 0 && parts[i - 1].Trim() == caption ? i - 1 : i + 1;
                 var journalCaption = captionPart >= 0 && JournalPart(captionPart).Trim() is { Length: > 0 } body ? body : null;
 
-                await SendPhotoCoreAsync(chatId, filePath, caption, journalCaption, journal, ct);
-                // Photos consume the reply slot even though SendPhotoAsync doesn't pass replyParams.
+                if (kind == "IMAGE")
+                    await SendPhotoCoreAsync(chatId, filePath, caption, journalCaption, journal, ct);
+                else
+                    await SendLocalFileCoreAsync(chatId, video: kind == "VIDEO", filePath, caption, journalCaption, journal, ct);
+                // Media consume the reply slot even though SendPhotoAsync doesn't pass replyParams.
                 // Edge case: [reply_to: N][IMAGE:...] will silently drop the reply thread on the photo.
                 // Acceptable for now — photo+reply threading is a rare combination.
                 replyUsed = true;
@@ -854,6 +868,80 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             // failure, since a timed-out upload may still have been delivered.
             _logger.LogWarning(ex, "Failed to send photo {FilePath}", filePath);
             await _bot.SendMessage(chatId, PhotoUnconfirmedNotice, cancellationToken: ct);
+        }
+    }
+
+    /// <summary>
+    /// A reply's <c>[VIDEO:/path]</c> (<c>sendVideo</c>, streamable) or <c>[FILE:/path]</c>
+    /// (<c>sendDocument</c>) marker (#843). The file must pass <see cref="LocalReplyFile.Resolve"/>
+    /// before anything is opened, and the resolved path is what is uploaded. It is streamed from
+    /// disk, opened again for the plain-text retry, and journaled from that path rather than from a
+    /// second copy in memory. The caption renders as a photo's does.
+    /// </summary>
+    private async Task SendLocalFileCoreAsync(long chatId, bool video, string filePath, string? caption, string? journalCaption,
+        JournalCapture.OutboundBatch? journal, CancellationToken ct)
+    {
+        if (!HasTelegramPhotoDestination(chatId) || _bot is null) return;
+        var bot = _bot;
+        var what = video ? "video" : "file";
+        var notice = video ? VideoUnconfirmedNotice : FileUnconfirmedNotice;
+
+        var path = LocalReplyFile.Resolve(filePath, [_agentConfig.WorkDir, Path.GetTempPath()], out var refusal);
+        if (path is null)
+        {
+            // Not journaled (#394), and nothing was uploaded. The log keeps the path; the chat does not.
+            _logger.LogWarning("Reply {What} marker refused ({Refusal}): {FilePath}", what, refusal, filePath);
+            await bot.SendMessage(chatId, notice, cancellationToken: ct);
+            return;
+        }
+
+        try
+        {
+            var fileName = Path.GetFileName(path);
+            async Task<Message> Upload(string? text, ParseMode parseMode)
+            {
+                await using var stream = File.OpenRead(path);
+                var upload = InputFile.FromStream(stream, fileName);
+                return video
+                    ? await bot.SendVideo(chatId, upload, caption: text, parseMode: parseMode, supportsStreaming: true, cancellationToken: ct)
+                    : await bot.SendDocument(chatId, upload, caption: text, parseMode: parseMode, cancellationToken: ct);
+            }
+
+            Message sent;
+            var journalText = journalCaption;
+            var journalFormat = JournalTextFormat.Plain;
+            if (CaptionHtml(caption) is { } html)
+            {
+                try
+                {
+                    sent = await Upload(html, ParseMode.Html);
+                    (journalText, journalFormat) = (CaptionHtml(journalCaption) ?? journalCaption, JournalTextFormat.Html);
+                }
+                catch (Exception ex) when (IsParseEntitiesError(ex))
+                {
+                    _logger.LogWarning(ex, "Parse-entities error on a {What} caption for chat {ChatId} — falling back to plain text", what, chatId);
+                    sent = await Upload(TelegramFormatter.StripHtmlTagsToPlain(html), default);
+                    journalText = CaptionHtml(journalCaption) is { } journalHtml ? TelegramFormatter.StripHtmlTagsToPlain(journalHtml) : journalCaption;
+                }
+            }
+            else
+            {
+                sent = await Upload(caption, default);
+            }
+
+            var (kind, uniqueId, fileId, defaultExtension) = video
+                ? (JournalAttachmentKind.Video, sent.Video?.FileUniqueId, sent.Video?.FileId, ".mp4")
+                : (JournalAttachmentKind.Document, sent.Document?.FileUniqueId, sent.Document?.FileId, ".bin");
+            JournalSent(journal, chatId, sent, journalText, journalFormat, new JournalMediaItem(
+                kind, InferMimeType(ExtractSafeExtension(path, defaultExtension)), new FileInfo(path).Length,
+                fileName, uniqueId, LocalPath: path, FileId: fileId));
+        }
+        catch (Exception ex)
+        {
+            // Not journaled (#394). A fixed notice (#645): no local path, and no claimed failure,
+            // since a timed-out upload may still have been delivered.
+            _logger.LogWarning(ex, "Failed to send reply {What} {FilePath}", what, path);
+            await bot.SendMessage(chatId, notice, cancellationToken: ct);
         }
     }
 

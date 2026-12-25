@@ -58,6 +58,35 @@ public sealed class EntrypointMcpHeaderTests
     }
 
     [Fact]
+    public void Gemini_WholeServerGrants_PreserveAllToolsWithoutLiteralWildcardFilter()
+    {
+        var mcp = Utf8("""
+            {"mcpServers":{
+              "whole-bare":{"url":"http://example.test/bare","headers":{"Authorization":"Bearer synth"}},
+              "whole-bare-plus":{"url":"http://example.test/bare-plus"},
+              "whole-star":{"url":"http://example.test/star","headers":{"Authorization":"Bearer synth"}},
+              "whole-star-plus":{"url":"http://example.test/star-plus"},
+              "partial":{"url":"http://example.test/partial"}}}
+            """);
+        var result = AntigravityMcpConfig.Build(mcp, [
+            "mcp__whole-bare",
+            "mcp__whole-bare-plus", "mcp__whole-bare-plus__permitted",
+            "mcp__whole-star__*",
+            "mcp__whole-star-plus__*", "mcp__whole-star-plus__permitted",
+            "mcp__partial__permitted",
+        ], mcpHeaderSupport: true, _ => { });
+
+        Assert.Equal(5, result.ServerCount);
+        using var doc = JsonDocument.Parse(result.Text);
+        var servers = doc.RootElement.GetProperty("mcpServers");
+        foreach (var name in new[] { "whole-bare", "whole-bare-plus", "whole-star", "whole-star-plus" })
+            Assert.False(servers.GetProperty(name).TryGetProperty("enabledTools", out _), name);
+        Assert.Equal("Bearer synth", servers.GetProperty("whole-bare").GetProperty("headers").GetProperty("Authorization").GetString());
+        Assert.Equal("Bearer synth", servers.GetProperty("whole-star").GetProperty("headers").GetProperty("Authorization").GetString());
+        Assert.Equal(["permitted"], servers.GetProperty("partial").GetProperty("enabledTools").EnumerateArray().Select(e => e.GetString()!).ToArray());
+    }
+
+    [Fact]
     public void Gemini_OverlappingServerNames_RejectAmbiguousGrantsForBothServers()
     {
         var mcp = Utf8("""
@@ -65,13 +94,32 @@ public sealed class EntrypointMcpHeaderTests
                            "example__sub":{"url":"http://example.test/second"}}}
             """);
         var result = AntigravityMcpConfig.Build(mcp,
-            ["mcp__example__sub__ping", "mcp__example__sub", "mcp__example__safe"], mcpHeaderSupport: true, _ => { });
+            ["mcp__example__sub__ping", "mcp__example__sub", "mcp__example__sub__*", "mcp__example__safe"], mcpHeaderSupport: true, _ => { });
 
         Assert.Equal(1, result.ServerCount);
         using var doc = JsonDocument.Parse(result.Text);
         var servers = doc.RootElement.GetProperty("mcpServers");
         Assert.False(servers.TryGetProperty("example__sub", out _));
         Assert.Equal(["safe"], servers.GetProperty("example").GetProperty("enabledTools").EnumerateArray().Select(e => e.GetString()!).ToArray());
+    }
+
+    [Theory]
+    [InlineData("mcp__example")]
+    [InlineData("mcp__example__*")]
+    public void Gemini_OverlappingServerNames_UnambiguousParentWholeGrantDoesNotWidenChild(string parentGrant)
+    {
+        var mcp = Utf8("""
+            {"mcpServers":{"example":{"url":"http://example.test/first"},
+                           "example__sub":{"url":"http://example.test/second"}}}
+            """);
+        var result = AntigravityMcpConfig.Build(mcp, [parentGrant], mcpHeaderSupport: true, _ => { });
+
+        Assert.Equal(1, result.ServerCount);
+        using var doc = JsonDocument.Parse(result.Text);
+        var servers = doc.RootElement.GetProperty("mcpServers");
+        Assert.True(servers.TryGetProperty("example", out var example));
+        Assert.False(example.TryGetProperty("enabledTools", out _));
+        Assert.False(servers.TryGetProperty("example__sub", out _));
     }
 
     [Theory]

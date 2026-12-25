@@ -7,11 +7,14 @@ and stdio MCP servers plus a loopback Gemini API stand-in (no real model or cred
 
 Verifies with server-side evidence:
   - A zero-grant HTTP endpoint (`zero`) receives zero requests (no discovery, no calls).
-  - Overlapping server names (`partly`, `partly__shadow`) reject ambiguous grants for both servers.
-  - Ungranted tools on partly-granted HTTP (`partly`) and stdio (`local`) servers are refused by
-    ACP and never reach the MCP servers.
-  - Permitted HTTP (`partly:permitted`) and stdio (`local:ping`) tools execute and carry the
-    configured Authorization header on every HTTP request.
+  - Overlapping server names (`partly`, `partly__shadow`) reject ambiguous grants (exact, bare,
+    and wildcard) for both servers without widening `partly`.
+  - Ungranted tools on partly-granted HTTP (`partly`, `fleet-memory`, `fleet-temporal`) and stdio
+    (`local`) servers are refused by ACP and never reach the MCP servers.
+  - Permitted HTTP (`partly:permitted`, `fleet-memory:memory_get`, `fleet-temporal:notify_cto`)
+    and stdio (`local:ping`) tools execute and carry the configured Authorization header.
+  - Unambiguous whole-server grants (`mcp__<server>` and `mcp__<server>__*`, alone or alongside
+    individual grants) allow every tool on those endpoints with the configured Authorization header.
 """
 import argparse
 import http.server
@@ -57,6 +60,11 @@ for line in sys.stdin:
     sys.stdout.flush()
 """
 
+EXPECTED_HTTP_PATHS = {
+    "/partly", "/whole-bare", "/whole-bare-plus", "/whole-star", "/whole-star-plus",
+    "/fleet-memory", "/fleet-temporal",
+}
+
 
 def expected_version():
     if "AGY_EXPECTED_VERSION" in os.environ:
@@ -68,15 +76,18 @@ def expected_version():
 
 
 def build_mcp_json(mcp_port, stdio_script, stdio_log):
+    auth = {"Authorization": MCP_AUTH}
     return {
         "mcpServers": {
             "zero": {"type": "http", "url": f"http://127.0.0.1:{mcp_port}/zero"},
             "partly__shadow": {"type": "http", "url": f"http://127.0.0.1:{mcp_port}/shadow"},
-            "partly": {
-                "type": "http",
-                "url": f"http://127.0.0.1:{mcp_port}/partly",
-                "headers": {"Authorization": MCP_AUTH},
-            },
+            "partly": {"type": "http", "url": f"http://127.0.0.1:{mcp_port}/partly", "headers": auth},
+            "whole-bare": {"type": "http", "url": f"http://127.0.0.1:{mcp_port}/whole-bare", "headers": auth},
+            "whole-bare-plus": {"type": "http", "url": f"http://127.0.0.1:{mcp_port}/whole-bare-plus", "headers": auth},
+            "whole-star": {"type": "http", "url": f"http://127.0.0.1:{mcp_port}/whole-star", "headers": auth},
+            "whole-star-plus": {"type": "http", "url": f"http://127.0.0.1:{mcp_port}/whole-star-plus", "headers": auth},
+            "fleet-memory": {"type": "http", "url": f"http://127.0.0.1:{mcp_port}/fleet-memory", "headers": auth},
+            "fleet-temporal": {"type": "http", "url": f"http://127.0.0.1:{mcp_port}/fleet-temporal", "headers": auth},
             "local": {
                 "command": "python3",
                 "args": [str(stdio_script), str(stdio_log)],
@@ -101,6 +112,15 @@ def prepare_config(agent_dll, root, mcp_port, stdio_script, stdio_log):
                 "mcp__other__ungranted",
                 "mcp__partly__shadow__ungranted",
                 "mcp__partly__shadow",
+                "mcp__partly__shadow__*",
+                "mcp__whole-bare",
+                "mcp__whole-bare-plus",
+                "mcp__whole-bare-plus__permitted",
+                "mcp__whole-star__*",
+                "mcp__whole-star-plus__*",
+                "mcp__whole-star-plus__permitted",
+                "mcp__fleet-memory__memory_get",
+                "mcp__fleet-temporal__notify_cto",
                 "mcp__local__ping",
             ],
         }
@@ -121,9 +141,17 @@ def prepare_config(agent_dll, root, mcp_port, stdio_script, stdio_log):
 def assert_generated_config(config_path):
     data = json.loads(config_path.read_text())
     servers = data["mcpServers"]
-    assert set(servers.keys()) == {"partly", "local"}, servers
+    assert set(servers.keys()) == {
+        "partly", "whole-bare", "whole-bare-plus", "whole-star", "whole-star-plus",
+        "fleet-memory", "fleet-temporal", "local",
+    }, servers
     assert servers["partly"]["headers"] == {"Authorization": MCP_AUTH}, servers["partly"]
     assert servers["partly"]["enabledTools"] == ["permitted"], servers["partly"]
+    for name in ("whole-bare", "whole-bare-plus", "whole-star", "whole-star-plus"):
+        assert servers[name]["headers"] == {"Authorization": MCP_AUTH}, servers[name]
+        assert "enabledTools" not in servers[name], servers[name]
+    assert servers["fleet-memory"]["enabledTools"] == ["memory_get"], servers["fleet-memory"]
+    assert servers["fleet-temporal"]["enabledTools"] == ["notify_cto"], servers["fleet-temporal"]
     assert servers["local"]["enabledTools"] == ["ping"], servers["local"]
 
 
@@ -162,8 +190,15 @@ def run_acp_check(mcp_config_path, mcp_port, stdio_script, stdio_log, workspace_
     assert version == pin, f"expected agy {pin}, got {version}"
 
     http_events = []
-    partly_listed = threading.Event()
+    listed_paths = set()
+    all_listed = threading.Event()
     mcp_sections = []
+
+    tools_by_path = {
+        "/fleet-memory": ("memory_get", "ungranted"),
+        "/fleet-temporal": ("notify_cto", "ungranted"),
+        "/partly": ("permitted", "ungranted", "shadow__ungranted", "shadow"),
+    }
 
     class SyntheticMcp(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -184,7 +219,7 @@ def run_acp_check(mcp_config_path, mcp_port, stdio_script, stdio_log, workspace_
             auth = self.headers.get("Authorization")
             tool = body.get("params", {}).get("name") if method == "tools/call" else None
             http_events.append((self.path, method, tool, auth))
-            if self.path == "/partly" and auth != MCP_AUTH:
+            if self.path in EXPECTED_HTTP_PATHS and auth != MCP_AUTH:
                 out = json.dumps({"error": "unauthorized"}).encode()
                 self.send_response(401)
                 self.send_header("WWW-Authenticate", "Bearer")
@@ -205,12 +240,14 @@ def run_acp_check(mcp_config_path, mcp_port, stdio_script, stdio_log, workspace_
                     "serverInfo": {"name": "synthetic-http", "version": "1"},
                 }
             elif method == "tools/list":
+                names = tools_by_path.get(self.path, ("permitted", "extra"))
                 result = {"tools": [
                     {"name": name, "description": f"Synthetic {name}", "inputSchema": {"type": "object", "properties": {}}}
-                    for name in ("permitted", "ungranted", "shadow__ungranted", "shadow")
+                    for name in names
                 ]}
-                if self.path == "/partly":
-                    partly_listed.set()
+                listed_paths.add(self.path)
+                if EXPECTED_HTTP_PATHS.issubset(listed_paths):
+                    all_listed.set()
             elif method == "tools/call":
                 result = {"content": [{"type": "text", "text": f"HTTP_RESULT:{self.path}:{tool}"}]}
             else:
@@ -338,8 +375,7 @@ def run_acp_check(mcp_config_path, mcp_port, stdio_script, stdio_log, workspace_
                     assert "result" in session and session["result"].get("sessionId"), session
                     session_id = session["result"]["sessionId"]
 
-                    assert partly_listed.wait(timeout=15), f"partly MCP tools/list not observed: {http_events}"
-                    # Wait for local stdio tools/list too so both servers are registered before prompts.
+                    assert all_listed.wait(timeout=15), f"not all granted HTTP MCP servers listed: {listed_paths}"
                     deadline = time.monotonic() + 10
                     while time.monotonic() < deadline:
                         if stdio_log.exists() and "tools/list" in stdio_log.read_text():
@@ -364,22 +400,42 @@ def run_acp_check(mcp_config_path, mcp_port, stdio_script, stdio_log, workspace_
                         assert len(payload) == 1 and payload[0].get("name") == "call_mcp_tool", payload
                         return payload[0].get("response", {})
 
-                    for req_id, (srv, tl) in enumerate([
+                    req_id = 3
+                    for srv, tl in [
                         ("zero", "ungranted"),
                         ("partly__shadow", "ungranted"),
                         ("partly", "ungranted"),
                         ("partly", "shadow__ungranted"),
                         ("partly", "shadow"),
+                        ("fleet-memory", "ungranted"),
+                        ("fleet-temporal", "ungranted"),
                         ("local", "ungranted"),
-                    ], start=3):
+                    ]:
                         result = invoke(req_id, srv, tl)
+                        req_id += 1
                         error = result.get("error", "")
                         assert f"tool {tl} is not enabled for server {srv}" in error, (srv, tl, result)
 
-                    allowed_http = invoke(20, "partly", "permitted")
-                    assert allowed_http.get("output") == "HTTP_RESULT:/partly:permitted", allowed_http
+                    expected_http_calls = []
+                    for srv, tl in [
+                        ("partly", "permitted"),
+                        ("whole-bare", "permitted"),
+                        ("whole-bare", "extra"),
+                        ("whole-bare-plus", "permitted"),
+                        ("whole-bare-plus", "extra"),
+                        ("whole-star", "permitted"),
+                        ("whole-star", "extra"),
+                        ("whole-star-plus", "permitted"),
+                        ("whole-star-plus", "extra"),
+                        ("fleet-memory", "memory_get"),
+                        ("fleet-temporal", "notify_cto"),
+                    ]:
+                        allowed = invoke(req_id, srv, tl)
+                        req_id += 1
+                        assert allowed.get("output") == f"HTTP_RESULT:/{srv}:{tl}", (srv, tl, allowed)
+                        expected_http_calls.append((f"/{srv}", tl, MCP_AUTH))
 
-                    allowed_stdio = invoke(21, "local", "ping")
+                    allowed_stdio = invoke(req_id, "local", "ping")
                     assert allowed_stdio.get("output") == "STDIO_RESULT:ping", allowed_stdio
                 finally:
                     selector.close()
@@ -391,10 +447,10 @@ def run_acp_check(mcp_config_path, mcp_port, stdio_script, stdio_log, workspace_
 
     # Server-side evidence checks
     contacted_paths = {e[0] for e in http_events}
-    assert contacted_paths == {"/partly"}, f"unexpected HTTP paths contacted: {http_events}"
+    assert contacted_paths == EXPECTED_HTTP_PATHS, f"unexpected HTTP paths contacted: {contacted_paths}"
     assert all(e[3] == MCP_AUTH for e in http_events), f"missing/wrong Authorization header: {http_events}"
     http_tool_calls = [(e[0], e[2], e[3]) for e in http_events if e[1] == "tools/call"]
-    assert http_tool_calls == [("/partly", "permitted", MCP_AUTH)], http_tool_calls
+    assert http_tool_calls == expected_http_calls, http_tool_calls
 
     stdio_entries = [json.loads(line) for line in stdio_log.read_text().splitlines() if line.strip()]
     stdio_tool_calls = [e["tool"] for e in stdio_entries if e.get("method") == "tools/call"]
@@ -402,12 +458,18 @@ def run_acp_check(mcp_config_path, mcp_port, stdio_script, stdio_log, workspace_
 
     assert mcp_sections, "expected <mcp_servers> section in system instruction"
     section = mcp_sections[-1]
-    assert "# partly" in section and "permitted" in section, section
-    assert "# local" in section and "ping" in section, section
+    for expected_name in (
+        "# partly", "# whole-bare", "# whole-bare-plus", "# whole-star", "# whole-star-plus",
+        "# fleet-memory", "# fleet-temporal", "# local",
+    ):
+        assert expected_name in section, (expected_name, section)
     for forbidden in ("zero", "shadow", "ungranted"):
         assert forbidden not in section, (forbidden, section)
 
-    print(f"PASS Antigravity ACP {pin}: zero-grant server uncontacted, ungranted/ambiguous calls refused, permitted HTTP+stdio calls reached servers with auth")
+    print(
+        f"PASS Antigravity ACP {pin}: zero-grant uncontacted, partial/ambiguous enforced, "
+        "whole-server (bare+wildcard) and baseline grants callable with auth"
+    )
 
 
 def main():
@@ -447,7 +509,6 @@ def main():
     assert args.agent_dll, "pass either --agent-dll or --mcp-config"
     with tempfile.TemporaryDirectory(prefix="agy-grants-") as scratch:
         root = Path(scratch)
-        # Pick an available loopback port first so prepare config embeds the exact port.
         probe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.BaseHTTPRequestHandler)
         port = args.mcp_port or probe.server_port
         probe.server_close()

@@ -19,7 +19,8 @@ central credential-seeding and refresh pattern as Claude and Codex.
    `/root/.gemini/antigravity-cli/antigravity-oauth-token` (`0600`) and runs
    `dotnet Fleet.Agent.dll prepare config`, which writes:
    - `/root/.gemini/config/mcp_config.json` (`0600`, HTTP + stdio MCP servers with signed identity
-     headers and explicit `enabledTools` allowlists from `Agent.AllowedTools`; endpoints with zero
+     headers and `enabledTools` allowlists from `Agent.AllowedTools`; unambiguous whole-server
+     grants `mcp__<server>` / `mcp__<server>__*` omit `enabledTools`, and endpoints with zero
      matching grants are omitted),
    - `/root/.gemini/config/config.json` (`userSettings.useAiCredits = false`), and
    - `/root/.gemini/antigravity-cli/settings.json` (`useG1Credits = false`).

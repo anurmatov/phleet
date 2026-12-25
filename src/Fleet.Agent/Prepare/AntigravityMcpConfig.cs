@@ -11,9 +11,11 @@ namespace Fleet.Agent.Prepare;
 /// <remarks>
 /// <para>The CLI reads MCP servers only from this file; it does not discover <c>.mcp.json</c>. A
 /// server with a <c>url</c> is a Streamable HTTP server and keeps its <c>headers</c>; a server with
-/// a <c>command</c> is a stdio server and keeps <c>args</c> and <c>env</c>. Every emitted server
-/// carries a non-empty <c>enabledTools</c> allowlist derived from <c>Agent.AllowedTools</c>;
-/// servers with zero matching grants are omitted because the pinned CLI treats an empty
+/// a <c>command</c> is a stdio server and keeps <c>args</c> and <c>env</c>. Servers with individual
+/// grants carry a non-empty <c>enabledTools</c> allowlist derived from <c>Agent.AllowedTools</c>;
+/// servers with an unambiguous whole-server grant (<c>mcp__&lt;server&gt;</c> or
+/// <c>mcp__&lt;server&gt;__*</c>) omit <c>enabledTools</c> so every tool on that server remains
+/// callable; servers with zero matching grants are omitted because the pinned CLI treats an empty
 /// <c>enabledTools</c> array as unfiltered. Other input keys are not copied: the CLI drops a server
 /// that carries a key it does not know (<c>type</c>, for one).</para>
 /// <para>The pinned CLI sends the configured headers on every MCP request
@@ -74,18 +76,26 @@ public static class AntigravityMcpConfig
                 }
 
                 var prefix = Prefix(name);
-                var enabled = unambiguous
-                    .Where(tool => tool.Length > prefix.Length && tool.StartsWith(prefix, StringComparison.Ordinal))
-                    .Select(tool => tool[prefix.Length..])
-                    .Distinct(StringComparer.Ordinal)
-                    .ToArray();
+                var whole = WholeServer(name);
+                var wildcard = prefix + "*";
+                var allowAll = unambiguous.Any(tool =>
+                    string.Equals(tool, whole, StringComparison.Ordinal)
+                    || string.Equals(tool, wildcard, StringComparison.Ordinal));
+                var enabled = allowAll
+                    ? []
+                    : unambiguous
+                        .Where(tool => tool.Length > prefix.Length && tool.StartsWith(prefix, StringComparison.Ordinal))
+                        .Select(tool => tool[prefix.Length..])
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray();
                 // Omit zero-grant servers: the pinned Antigravity CLI treats an empty enabledTools array as unfiltered.
-                if (enabled.Length == 0)
+                if (!allowAll && enabled.Length == 0)
                     continue;
 
                 if (Translate(name, config, mcpHeaderSupport, warn) is { } server)
                 {
-                    server["enabledTools"] = new JsonArray(enabled.Select(tool => (JsonNode)tool).ToArray());
+                    if (!allowAll)
+                        server["enabledTools"] = new JsonArray(enabled.Select(tool => (JsonNode)tool).ToArray());
                     servers[name] = server;
                 }
             }
@@ -96,9 +106,11 @@ public static class AntigravityMcpConfig
 
     private static string Prefix(string server) => $"mcp__{server}__";
 
+    private static string WholeServer(string server) => $"mcp__{server}";
+
     private static bool MatchesServer(string tool, string server) =>
         tool.StartsWith(Prefix(server), StringComparison.Ordinal)
-        || string.Equals(tool, $"mcp__{server}", StringComparison.Ordinal);
+        || string.Equals(tool, WholeServer(server), StringComparison.Ordinal);
 
     private static JsonObject? Translate(string name, JsonObject config, bool mcpHeaderSupport, Action<string> warn)
     {

@@ -246,6 +246,32 @@ public class ContainerProvisioningServiceTests
         Assert.Single(tools, t => t == "mcp__fleet-memory__memory_get");
     }
 
+    [Fact]
+    public void GenerateAppsettingsJson_GeminiAgent_CanonicalizesMixedCaseBaselineGrants()
+    {
+        var agent = MinimalAgent("agent1", "gemini");
+        agent.Tools.Add(new AgentTool { ToolName = "mcp__fleet-memory__MEMORY_GET", IsEnabled = true, AgentId = 0 });
+        agent.Tools.Add(new AgentTool { ToolName = "MCP__FLEET-TEMPORAL__Notify_Cto", IsEnabled = true, AgentId = 0 });
+
+        var tools = GetAllowedTools(agent, "agent-cto");
+
+        Assert.Equal("mcp__fleet-memory__memory_get", Assert.Single(tools, t => string.Equals(t, "mcp__fleet-memory__memory_get", StringComparison.OrdinalIgnoreCase)));
+        Assert.Equal("mcp__fleet-temporal__notify_cto", Assert.Single(tools, t => string.Equals(t, "mcp__fleet-temporal__notify_cto", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public void GenerateAppsettingsJson_GeminiCtoAgent_CanonicalizesMemoryGetWithoutAutoGrantingNotifyCto()
+    {
+        var agent = MinimalAgent("agent-cto", "gemini");
+        agent.Tools.Add(new AgentTool { ToolName = "MCP__FLEET-MEMORY__MEMORY_GET", IsEnabled = true, AgentId = 0 });
+        agent.Tools.Add(new AgentTool { ToolName = "mcp__fleet-memory__memory_get", IsEnabled = true, AgentId = 0 });
+
+        var tools = GetAllowedTools(agent, "agent-cto");
+
+        Assert.Equal("mcp__fleet-memory__memory_get", Assert.Single(tools, t => string.Equals(t, "mcp__fleet-memory__memory_get", StringComparison.OrdinalIgnoreCase)));
+        Assert.DoesNotContain(tools, t => string.Equals(t, "mcp__fleet-temporal__notify_cto", StringComparison.OrdinalIgnoreCase));
+    }
+
     // ── #335: hosted-provider flags and the codex credential bind ─────────────
 
     private static (bool Hosted, JsonElement KeyEnv) GetHostedFlags(Agent agent)

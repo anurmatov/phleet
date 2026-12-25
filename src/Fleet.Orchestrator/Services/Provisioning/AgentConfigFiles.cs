@@ -107,23 +107,51 @@ internal static class AgentConfigFiles
         // Codex and Gemini derive their provider MCP filters (config.toml enabled_tools and
         // mcp_config.json enabledTools) from AllowedTools. Auto-grant the same baseline tools
         // that GenerateSettingsJson grants for Claude.
-        if (string.Equals(agent.Provider, "codex", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(agent.Provider, "gemini", StringComparison.OrdinalIgnoreCase))
+        var isCodex = string.Equals(agent.Provider, "codex", StringComparison.OrdinalIgnoreCase);
+        var isGemini = string.Equals(agent.Provider, "gemini", StringComparison.OrdinalIgnoreCase);
+        if (isCodex || isGemini)
         {
-            if (!tools.Contains("mcp__fleet-memory__memory_get", StringComparer.OrdinalIgnoreCase))
-                tools.Add("mcp__fleet-memory__memory_get");
+            const string MemoryGetGrant = "mcp__fleet-memory__memory_get";
+            const string NotifyCtoGrant = "mcp__fleet-temporal__notify_cto";
+            var grantNotifyCto = !string.IsNullOrWhiteSpace(ctoAgentName) &&
+                !string.Equals(agent.Name, ctoAgentName, StringComparison.OrdinalIgnoreCase);
 
-            if (!string.IsNullOrWhiteSpace(ctoAgentName) &&
-                !string.Equals(agent.Name, ctoAgentName, StringComparison.OrdinalIgnoreCase) &&
-                !tools.Contains("mcp__fleet-temporal__notify_cto", StringComparer.OrdinalIgnoreCase))
+            // Antigravity ACP matches enabledTools ordinally: canonicalize any mixed-case stored
+            // baseline grants before deduplication so they do not suppress the lowercase baseline.
+            if (isGemini)
             {
-                tools.Add("mcp__fleet-temporal__notify_cto");
+                CanonicalizeBaselineGrant(tools, MemoryGetGrant);
+                if (grantNotifyCto)
+                    CanonicalizeBaselineGrant(tools, NotifyCtoGrant);
             }
+
+            if (!tools.Contains(MemoryGetGrant, StringComparer.OrdinalIgnoreCase))
+                tools.Add(MemoryGetGrant);
+
+            if (grantNotifyCto && !tools.Contains(NotifyCtoGrant, StringComparer.OrdinalIgnoreCase))
+                tools.Add(NotifyCtoGrant);
 
             tools.Sort(StringComparer.OrdinalIgnoreCase);
         }
 
         return tools;
+    }
+
+    private static void CanonicalizeBaselineGrant(List<string> tools, string canonical)
+    {
+        var seen = false;
+        for (var i = tools.Count - 1; i >= 0; i--)
+        {
+            if (!string.Equals(tools[i], canonical, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (seen)
+                tools.RemoveAt(i);
+            else
+            {
+                tools[i] = canonical;
+                seen = true;
+            }
+        }
     }
 
     /// <summary>

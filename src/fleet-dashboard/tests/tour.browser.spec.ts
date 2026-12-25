@@ -177,7 +177,7 @@ const reach: Record<(typeof scenes)[number]['name'], (page: Page, phone: boolean
   },
   'chat-open': async page => {
     await page.locator('.chat-agent').first().click()
-    await expect(page.locator('.chat-working')).toBeVisible()
+    await expect(page.locator('.chat-turn--live')).toBeVisible()
   },
   'sign-in': async () => {},
   'first-run': async () => {},

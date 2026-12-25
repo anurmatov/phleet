@@ -2,8 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { WireEvent } from './chatProtocol'
 import {
-  GAP_TEXT, agoLabel, applyEvents, attachmentWords, applyGap, dayKey, dayLabel, emptyTranscript, excerpt, foldTrail, formatElapsed, isTurnRunning,
-  prependEvents, quotedBy, replyNote, statusLabel, tailTranscript, type Transcript,
+  GAP_TEXT, agoLabel, applyEvents, attachmentWords, applyGap, cardHolding, cardId, dayKey, dayLabel, emptyTranscript, excerpt, foldSteps, formatElapsed,
+  isTurnRunning, linesOf, prependEvents, quotedBy, replyNote, statusLabel, stepsLabel, tailTranscript, type Transcript, type TurnCard,
 } from './chatTranscript.ts'
 
 /** An event as catch-up or the stream delivers it. */
@@ -15,7 +15,11 @@ function fold(...events: WireEvent[]): Transcript {
   return applyEvents(emptyTranscript(), events)
 }
 
-const shapes = (t: Transcript) => t.entries.map(e => (e.type === 'system' ? `system:${e.tone}:${e.text}` : `${e.type}:${e.text}`))
+const steps = (turn: TurnCard | null) => turn?.steps.map(s => (s.type === 'tool' ? s.tool : `“${s.text}”`)).join(' ')
+const shapes = (t: Transcript) => t.entries.map(e =>
+  (e.type === 'system' ? `system:${e.tone}:${e.text}` : e.type === 'turn' ? `turn:${steps(e.turn)}` : `${e.type}:${e.text}`))
+const tool = (seq: number, submissionId: string, toolName: string, at: number | null = null) =>
+  ev(seq, 'turn.progress', submissionId, { activity: 'tool', toolName }, at)
 
 test('one exchange: the message, a running turn with a tool, then the answer', () => {
   let t = fold(
@@ -25,28 +29,29 @@ test('one exchange: the message, a running turn with a tool, then the answer', (
     ev(4, 'turn.progress', 'S1', { activity: 'tool', toolName: 'Bash' }),
   )
   assert.equal(isTurnRunning(t), true)
-  assert.deepEqual(t.activity, { tool: 'Bash' })
+  assert.equal(t.turn?.tool, 'Bash')
   assert.equal(t.status.S1, 'working')
 
   t = applyEvents(t, [ev(5, 'turn.final', 'S1', {
     text: 'All **good**.', completion: 'completed', isPartial: false, truncated: false, mergedSubmissionIds: ['S1'],
   })])
-  assert.deepEqual(shapes(t), ['you:What is **up**?', 'agent:All **good**.'])
+  assert.deepEqual(shapes(t), ['you:What is **up**?', 'turn:Bash', 'agent:All **good**.'])
   assert.equal(t.status.S1, 'answered')
   assert.equal(isTurnRunning(t), false)
-  assert.equal(t.activity, null)
+  assert.equal(t.turn, null)
   assert.equal(t.lastSeq, 5)
 })
 
 test('typing progress shows working without a tool name', () => {
   const t = fold(ev(1, 'turn.started', 'S1'), ev(2, 'turn.progress', 'S1', { activity: 'typing' }))
-  assert.deepEqual(t.activity, { tool: null })
+  assert.deepEqual([t.turn?.tool, t.turn?.steps], [null, []])
 })
 
 test('a new turn does not inherit the tool an earlier one was using', () => {
   // Progress with no terminal seen for it (history began mid-turn), then a new turn starts.
   const t = fold(ev(1, 'turn.progress', 'S0', { activity: 'tool', toolName: 'Bash' }), ev(2, 'turn.started', 'S1'))
-  assert.equal(t.activity, null)
+  assert.deepEqual([t.turn?.submissionId, t.turn?.tool, t.turn?.steps], ['S1', null, []])
+  assert.deepEqual(shapes(t), ['turn:Bash'])
 })
 
 test('events at or below the cursor are repeats and change nothing; the input is never modified', () => {
@@ -268,26 +273,118 @@ test('a running turn remembers when it started and the tools it has used; its en
     ev(5, 'turn.progress', 'A', { activity: 'typing' }),
     ev(6, 'turn.progress', 'A', { activity: 'tool', toolName: 'Bash' }),
   )
-  assert.equal(t.turnStartedAt, at)
-  assert.deepEqual(t.trail, ['Read', 'Read', 'Bash'])
-  assert.deepEqual(foldTrail(t.trail), [{ tool: 'Read', count: 2 }, { tool: 'Bash', count: 1 }])
+  assert.equal(t.turn?.startedAt, at)
+  assert.equal(steps(t.turn), 'Read Read Bash')
+  assert.deepEqual(foldSteps(t.turn!.steps).map(f => [f.step.type === 'tool' && f.step.tool, f.count]), [['Read', 2], ['Bash', 1]])
+  assert.equal(stepsLabel(t.turn!), '3 steps')
 
   t = applyEvents(t, [ev(7, 'turn.final', 'A', { text: 'done', completion: 'completed' })])
-  assert.equal(t.turnStartedAt, null)
-  assert.deepEqual(t.trail, [])
+  assert.equal(t.turn, null)
 
-  // A new turn starts its own trail: a tool of the last one is not this one's.
+  // A new turn starts its own card: a tool of the last one is not this one's.
   t = applyEvents(t, [ev(8, 'turn.started', 'B', {}, at + 60_000)])
-  assert.deepEqual(t.trail, [])
-  assert.equal(t.turnStartedAt, at + 60_000)
+  assert.deepEqual([t.turn?.startedAt, t.turn?.steps], [at + 60_000, []])
 })
 
-test('a very long turn keeps its latest tools, not all of them', () => {
-  const events = [ev(1, 'turn.started', 'A')]
-  for (let i = 0; i < 200; i++) events.push(ev(i + 2, 'turn.progress', 'A', { activity: 'tool', toolName: `T${i}` }))
-  const t = fold(...events)
-  assert.equal(t.trail.length, 60)
-  assert.equal(t.trail[59], 'T199')
+// ── a turn's card (#876) ────────────────────────────────────────────────────
+
+test('AC16: every ending closes the card right above what it says; a turn without steps leaves none', () => {
+  const at = Date.UTC(2026, 10, 14, 9, 30)
+  const endings: [string, Record<string, unknown>, string][] = [
+    ['turn.final', { text: 'Done.', completion: 'completed' }, 'agent:Done.'],
+    ['turn.error', { message: 'It broke.' }, 'system:error:It broke.'],
+    ['turn.canceled', { reason: 'user' }, 'system:info:Stopped.'],
+    ['turn.outcome_unknown', { reason: 'turn_reaped' },
+      'system:warn:The outcome could not be confirmed: the agent may have run this in full, in part, or not at all.'],
+  ]
+  for (const [kind, payload, said] of endings) {
+    const events = [
+      ev(1, 'submission.text', 'A', { text: 'go' }), ev(2, 'turn.started', 'A', {}, at),
+      ev(3, 'turn.message', 'A', { text: 'Looking.' }, at + 1000), tool(4, 'A', 'Read', at + 2000),
+      // A message that arrives while the turn runs stays above its card.
+      ev(5, 'submission.text', 'B', { text: 'and this' }), ev(6, 'submission.accepted', 'B', { disposition: 'injected' }),
+      ev(7, kind, 'A', payload, at + 130_000),
+    ]
+    const live = fold(...events.slice(0, 6))
+    assert.deepEqual([shapes(live), steps(live.turn)], [['you:go', 'you:and this'], '“Looking.” Read'], kind)
+    const t = applyEvents(live, events.slice(6))
+    assert.deepEqual(shapes(t), ['you:go', 'you:and this', 'turn:“Looking.” Read', said], kind)
+    const card = t.entries[2]
+    assert.ok(card.type === 'turn')
+    assert.deepEqual([card.turn.startedAt, card.at, card.turn.tool, stepsLabel(card.turn)], [at, at + 130_000, null, '2 steps'])
+    // The same after a reload, from the stored events.
+    assert.deepEqual(fold(...events), t)
+
+    assert.deepEqual(shapes(fold(ev(1, 'turn.started', 'A'), ev(2, 'turn.progress', 'A', { activity: 'typing' }), ev(3, kind, 'A', payload))), [said])
+  }
+})
+
+test('a turn resumed after its process ended goes on in its card; a follow-up answered next has its own', () => {
+  const t = fold(
+    ev(1, 'turn.started', 'A', {}, 1000), tool(2, 'A', 'Read'),
+    ev(3, 'turn.started', 'A', {}, 5000), tool(4, 'A', 'Edit'),
+    ev(5, 'turn.final', 'A', { text: 'one', completion: 'completed' }),
+    ev(6, 'turn.started', 'B', {}, 6000), tool(7, 'B', 'Bash'),
+    // The agent's typing keeps naming the message it started with.
+    ev(8, 'turn.progress', 'A', { activity: 'typing' }),
+  )
+  assert.deepEqual(shapes(t), ['turn:Read Edit', 'agent:one'])
+  assert.ok(t.entries[0].type === 'turn')
+  assert.equal(t.entries[0].turn.startedAt, 1000)
+  assert.deepEqual([t.turn?.submissionId, steps(t.turn), t.turn?.tool], ['B', 'Bash', 'Bash'])
+
+  // Opened inside B's turn, the page never saw A end: its typing does not break B's card in two.
+  const cut = tailTranscript([
+    tool(50, 'B', 'Read'), ev(51, 'turn.progress', 'A', { activity: 'typing' }), tool(52, 'B', 'Bash'),
+    ev(53, 'turn.final', 'B', { text: 'two', completion: 'completed' }),
+  ], true)
+  assert.deepEqual(shapes(cut), ['turn:Read Bash', 'agent:two'])
+})
+
+test('an older turn whose tools expired shows its messages and time, without a step count', () => {
+  const at = Date.UTC(2026, 10, 1, 9, 0)
+  const turn = (seqs: number[]) => fold(...[
+    ev(1, 'submission.text', 'A', { text: 'go' }, at), ev(2, 'turn.started', 'A', {}, at),
+    ev(3, 'turn.message', 'A', { text: 'Looking.' }, at + 1000), tool(4, 'A', 'Read', at + 1000), tool(5, 'A', 'Grep', at + 2000),
+    ev(6, 'turn.message', 'A', { text: 'Fixing.' }, at + 3000), tool(7, 'A', 'Edit', at + 3000),
+    ev(8, 'turn.final', 'A', { text: 'Fixed.', completion: 'completed' }, at + 130_000),
+  ].filter(event => seqs.includes(event.seq))).entries.find(e => e.type === 'turn')
+
+  const label = (seqs: number[]) => { const card = turn(seqs); return card?.type === 'turn' ? [stepsLabel(card.turn), card.at! - card.turn.startedAt!] : null }
+  assert.deepEqual(label([1, 2, 3, 4, 5, 6, 7, 8]), ['5 steps', 130_000])
+  assert.deepEqual(label([1, 2, 3, 6, 8]), ['2 messages', 130_000])
+  // Expired only in part: what is left is not all of it.
+  assert.deepEqual(label([1, 2, 3, 6, 7, 8]), ['3+ steps', 130_000])
+  // Nothing was said and the tools are gone: there is no line.
+  assert.equal(turn([1, 2, 8]), undefined)
+})
+
+test('a turn cut by the top of the page counts what is there, and all of it once the page above is read', () => {
+  const tail = tailTranscript([
+    ev(5, 'turn.message', 'A', { text: 'Halfway.' }), tool(6, 'A', 'Edit'), ev(7, 'turn.final', 'A', { text: 'Fixed.', completion: 'completed' }, 9000),
+  ], true)
+  const card = (t: Transcript) => { const e = t.entries.find(x => x.type === 'turn'); assert.ok(e?.type === 'turn'); return e }
+  assert.deepEqual([stepsLabel(card(tail).turn), card(tail).turn.startedAt], ['2+ steps', null])
+
+  const both = prependEvents(tail, [ev(2, 'submission.text', 'A', { text: 'go' }), ev(3, 'turn.started', 'A', {}, 1000), tool(4, 'A', 'Read')], false)
+  assert.deepEqual(shapes(both), ['you:go', 'turn:Read “Halfway.” Edit', 'agent:Fixed.'])
+  assert.deepEqual([stepsLabel(card(both).turn), card(both).turn.startedAt], ['3 steps', 1000])
+  // The same card: one the reader opened stays open.
+  assert.equal(card(both).key, card(tail).key)
+})
+
+test('a message inside a card is still found and quoted, and says which card to open', () => {
+  let t = fold(ev(1, 'submission.text', 'A', { text: 'go' }), ev(2, 'turn.started', 'A'), ev(3, 'turn.message', 'A', { text: 'Reading it first.' }), tool(4, 'A', 'Read'))
+  assert.deepEqual(linesOf(t).map(l => l.key), ['e1', 'e3'])
+  assert.equal(cardId(cardHolding(t, 'e3')!, true), 'live:A')
+
+  t = applyEvents(t, [
+    ev(5, 'turn.final', 'A', { text: 'Done.', completion: 'completed' }), ev(6, 'submission.text', 'B', { text: 'why first?', replyToEventId: 'e3' }),
+  ])
+  assert.deepEqual(linesOf(t).map(l => l.key), ['e1', 'e3', 'e5', 'e6'])
+  assert.equal(cardId(cardHolding(t, 'e3')!, false), t.entries[1].key)
+  assert.equal(cardHolding(t, 'e5'), null)
+  assert.deepEqual(quotedBy(t.entries[3], new Map(linesOf(t).map(l => [l.key, l]))), { key: 'e3', who: 'agent', text: 'Reading it first.' })
 })
 
 test('elapsed time, day names and how long ago', () => {
@@ -314,7 +411,7 @@ test('elapsed time, day names and how long ago', () => {
   assert.equal(agoLabel(now + 60_000, now), 'now')
 })
 
-test('what the agent said before a tool is shown in order, marked as not the answer; an empty one is not shown', () => {
+test('what the agent said before a tool is in the card in order, marked as not the answer; an empty one is not shown', () => {
   const t = fold(
     ev(1, 'submission.text', 'A', { text: 'fix it' }),
     ev(2, 'turn.started', 'A'),
@@ -324,8 +421,8 @@ test('what the agent said before a tool is shown in order, marked as not the ans
     ev(6, 'turn.message', 'A', { text: 'x'.repeat(10), truncated: true }),
     ev(7, 'turn.final', 'A', { text: 'Fixed.', completion: 'completed' }),
   )
-  assert.deepEqual(shapes(t), ['you:fix it', 'agent:I will read the file first.', `agent:${'x'.repeat(10)}`, 'agent:Fixed.'])
-  const agents = t.entries.filter(e => e.type === 'agent')
+  assert.deepEqual(shapes(t), ['you:fix it', `turn:“I will read the file first.” Read “${'x'.repeat(10)}”`, 'agent:Fixed.'])
+  const agents = linesOf(t).filter(e => e.type === 'agent')
   assert.deepEqual(agents.map(e => e.interim === true), [true, true, false])
   assert.equal(agents[1].note, 'This message was shortened.')
   // It is not the end of the turn: the turn is still running until its terminal.
@@ -384,7 +481,7 @@ test('a thread opened in the middle of a turn shows it running, and its answer c
   const done = applyEvents(tail, [ev(43, 'turn.final', 'S1', { text: 'Fixed.', completion: 'completed' })])
   assert.equal(isTurnRunning(done), false)
   assert.equal(done.status.S1, 'answered')
-  assert.deepEqual(shapes(done), ['agent:Checking the logs.', 'agent:Fixed.'])
+  assert.deepEqual(shapes(done), ['turn:Bash “Checking the logs.”', 'agent:Fixed.'])
 })
 
 test('progress never reopens or relabels a submission the page already knows', () => {

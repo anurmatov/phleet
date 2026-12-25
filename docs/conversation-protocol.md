@@ -141,7 +141,8 @@ receives one text twice and never receives `turn.message` for a turn after its t
 durable (a thread read later still shows it), passes the same sanitizer as the answer, is bounded
 at 16 Ki characters, and is best effort: the progress channel drops under pressure. Claude and
 Codex produce it; Gemini does not, because its stream has no message boundaries. Check-ins and
-debounced group batches never do. Telegram shows during a turn exactly what it showed before.
+debounced group batches never do. The web chat shows it with the turn's tools in one card
+([activity.md](activity.md#in-a-chat)). Telegram shows during a turn exactly what it showed before.
 
 **Idle turns still terminate.** An `IDLE`-only result or a no-output check-in publishes
 `turn.final { completion: "idle", text: "" }`. The literal string `IDLE` is an internal contract

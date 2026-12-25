@@ -103,6 +103,9 @@ internal static class LocalReplyFile
         var current = root;
         foreach (var part in fullPath[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
+            // Only a directory has components below it: regular.pdf/../sibling.pdf is ENOTDIR to
+            // the system, so it resolves to nothing here, never to sibling.pdf.
+            if (!Directory.Exists(current)) return null;
             if (part == ".") continue;
             if (part == "..")
             {
@@ -138,6 +141,8 @@ internal static class LocalReplyFile
                 current = next;
             }
         }
+        // A trailing separator names a directory, as it does to the system: report.pdf/ is not the file.
+        if (fullPath.EndsWith(Path.DirectorySeparatorChar) && !Directory.Exists(current)) return null;
         return current;
     }
 }

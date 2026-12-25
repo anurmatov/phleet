@@ -336,6 +336,40 @@ public sealed class ReplyLocalFileMarkerTests : IDisposable
         Assert.Empty(rig.Spool!.Pending());
     }
 
+    /// <summary>
+    /// Review round 2: a regular file has no components below it. A link to regular.pdf/../sibling.pdf
+    /// is broken to the system (ENOTDIR), so it is refused, never read as sibling.pdf; so is a
+    /// trailing slash after a file.
+    /// </summary>
+    [Theory]
+    [InlineData("link-through-a-file")]
+    [InlineData("trailing-slash")]
+    public async Task A_path_that_steps_through_a_regular_file_is_refused(string shape)
+    {
+        var rig = Rig();
+        var dir = WorkDir(rig);
+        var regular = await FileAsync(dir, "regular.pdf", "REGULAR"u8.ToArray());
+        await FileAsync(dir, "sibling.pdf", "SIBLING"u8.ToArray());
+        string marker;
+        if (shape == "link-through-a-file")
+        {
+            marker = Path.Combine(dir, "pointer.pdf");
+            File.CreateSymbolicLink(marker, "regular.pdf/../sibling.pdf");
+            Assert.ThrowsAny<IOException>(() => File.ReadAllBytes(marker)); // ENOTDIR, as the system sees it
+        }
+        else
+        {
+            marker = regular + "/";
+        }
+
+        Assert.Null(LocalReplyFile.Resolve(marker, [dir], out _));
+        await rig.Transport.SendReplyAsync(User, new AgentReply($"[FILE:{marker}]"), OutboundOrigin.Human);
+
+        var call = Assert.Single(rig.Bot.Calls);
+        Assert.Equal(("sendMessage", AgentTransport.FileUnconfirmedNotice), (call.Method, call.Text));
+        Assert.Empty(rig.Spool!.Pending());
+    }
+
     // ── where no Telegram send belongs ───────────────────────────────────────
 
     [Theory]

@@ -123,11 +123,20 @@ export default function SignInGate({ children, signedOut }: {
   const [switchingInvite, setSwitchingInvite] = useState(false)
   const [switchError, setSwitchError] = useState('')
   const stateRef = useRef<GateState>(state)
+  const unmountedRef = useRef(false)
   useEffect(() => { stateRef.current = state }, [state])
+  useEffect(() => {
+    unmountedRef.current = false
+    return () => { unmountedRef.current = true }
+  }, [])
 
   // Monotonic sequence so delayed session responses never overwrite newer switches or rechecks.
+  // Rechecks triggered while invite resolution or redemption is in flight are queued until it
+  // settles so visibility/focus churn (e.g. mobile QR/link opens) never cancels or burns an invite.
   const checkSeqRef = useRef(0)
   const recheckLoopRef = useRef({ running: false, rerun: false })
+  const inviteBusyRef = useRef(false)
+  const queuedRecheckRef = useRef(false)
 
   const applySession = useCallback((next: SessionState, nextInviteError = '') => {
     const prev = stateRef.current
@@ -141,9 +150,55 @@ export default function SignInGate({ children, signedOut }: {
       clearChatMemory()
       resetChatActivity(next.status === 'signed-in' ? next.userId : 'owner')
     }
+    // Sync ref immediately so a queued recheck flushed right after settlement compares against
+    // the freshly applied session rather than a pre-render snapshot.
+    stateRef.current = next
     setInviteError(nextInviteError)
     setState(next)
   }, [])
+
+  const triggerRecheck = useCallback(async () => {
+    if (inviteBusyRef.current) {
+      queuedRecheckRef.current = true
+      return
+    }
+    checkSeqRef.current++
+    recheckLoopRef.current.rerun = true
+    if (recheckLoopRef.current.running) return
+    recheckLoopRef.current.running = true
+    try {
+      while (recheckLoopRef.current.rerun && !unmountedRef.current) {
+        if (inviteBusyRef.current) {
+          queuedRecheckRef.current = true
+          return
+        }
+        recheckLoopRef.current.rerun = false
+        const mySeq = ++checkSeqRef.current
+        const session = await fetchSession()
+        if (unmountedRef.current) return
+        if (inviteBusyRef.current) {
+          queuedRecheckRef.current = true
+          return
+        }
+        if (mySeq !== checkSeqRef.current || recheckLoopRef.current.rerun) continue
+        if (session.status === 'unreachable') continue
+        if (sessionIdentityChanged(stateRef.current, session)) {
+          setPendingInviteCode(null)
+          setSwitchError('')
+          applySession(session, '')
+        }
+      }
+    } finally {
+      recheckLoopRef.current.running = false
+    }
+  }, [applySession])
+
+  const flushQueuedRecheck = useCallback(() => {
+    if (queuedRecheckRef.current && !inviteBusyRef.current && !unmountedRef.current) {
+      queuedRecheckRef.current = false
+      void triggerRecheck()
+    }
+  }, [triggerRecheck])
 
   const check = useCallback(async (acceptHash = false, isCancelled?: () => boolean) => {
     const seq = ++checkSeqRef.current
@@ -153,12 +208,18 @@ export default function SignInGate({ children, signedOut }: {
         if (code) pendingHashSignIn = resolveWithSignInCode(code)
       }
       if (pendingHashSignIn) {
-        const result = await pendingHashSignIn
-        pendingHashSignIn = null
-        if (isCancelled?.() || seq !== checkSeqRef.current) return
-        setSwitchError('')
-        setPendingInviteCode(result.pendingInviteCode)
-        applySession(result.session, result.inviteError)
+        inviteBusyRef.current = true
+        try {
+          const result = await pendingHashSignIn
+          pendingHashSignIn = null
+          if (isCancelled?.() || unmountedRef.current) return
+          setSwitchError('')
+          setPendingInviteCode(result.pendingInviteCode)
+          applySession(result.session, result.inviteError)
+        } finally {
+          inviteBusyRef.current = false
+          flushQueuedRecheck()
+        }
         return
       }
     }
@@ -169,7 +230,7 @@ export default function SignInGate({ children, signedOut }: {
       if (isCancelled?.() || seq !== checkSeqRef.current) return
     }
     applySession(session, '')
-  }, [applySession])
+  }, [applySession, flushQueuedRecheck])
 
   useEffect(() => {
     let cancelled = false
@@ -181,29 +242,6 @@ export default function SignInGate({ children, signedOut }: {
   // Invalidates any in-flight check and reruns if a switch arrives mid-request so stale responses
   // never overwrite a newer account state. Also catches same-document `#signin=` hash navigations.
   useEffect(() => {
-    let cancelled = false
-    const triggerRecheck = async () => {
-      checkSeqRef.current++
-      recheckLoopRef.current.rerun = true
-      if (recheckLoopRef.current.running) return
-      recheckLoopRef.current.running = true
-      try {
-        while (recheckLoopRef.current.rerun && !cancelled) {
-          recheckLoopRef.current.rerun = false
-          const mySeq = ++checkSeqRef.current
-          const session = await fetchSession()
-          if (cancelled || mySeq !== checkSeqRef.current || recheckLoopRef.current.rerun) continue
-          if (session.status === 'unreachable') continue
-          if (sessionIdentityChanged(stateRef.current, session)) {
-            setPendingInviteCode(null)
-            setSwitchError('')
-            applySession(session, '')
-          }
-        }
-      } finally {
-        recheckLoopRef.current.running = false
-      }
-    }
     const onStorage = (event: StorageEvent) => {
       if (event.key === SESSION_VERSION_KEY) void triggerRecheck()
     }
@@ -218,11 +256,14 @@ export default function SignInGate({ children, signedOut }: {
         setSwitchError('')
         setPendingInviteCode(code)
       } else if (current.status === 'signed-out') {
-        const mySeq = ++checkSeqRef.current
+        inviteBusyRef.current = true
         setState({ status: 'checking' })
         void redeemSignInCode(code).then(result => {
-          if (cancelled || mySeq !== checkSeqRef.current) return
+          if (unmountedRef.current) return
           applySession(result.session, result.inviteError)
+        }).finally(() => {
+          inviteBusyRef.current = false
+          flushQueuedRecheck()
         })
       }
     }
@@ -231,13 +272,12 @@ export default function SignInGate({ children, signedOut }: {
     window.addEventListener('hashchange', onHashChange)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
-      cancelled = true
       window.removeEventListener(SIGNED_OUT_EVENT, triggerRecheck)
       window.removeEventListener('storage', onStorage)
       window.removeEventListener('hashchange', onHashChange)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [applySession])
+  }, [applySession, flushQueuedRecheck, triggerRecheck])
 
   const signOut = useCallback(async (): Promise<boolean> => {
     try {
@@ -254,6 +294,7 @@ export default function SignInGate({ children, signedOut }: {
     setPendingInviteCode(null)
     setSwitchError('')
     setInviteError('')
+    stateRef.current = { status: 'signed-out' }
     setState({ status: 'signed-out' })
     return true
   }, [])
@@ -261,6 +302,7 @@ export default function SignInGate({ children, signedOut }: {
   const continueWithInvite = useCallback(async () => {
     if (!pendingInviteCode || switchingInvite) return
     const code = pendingInviteCode
+    inviteBusyRef.current = true
     setSwitchingInvite(true)
     setSwitchError('')
     try {
@@ -275,18 +317,19 @@ export default function SignInGate({ children, signedOut }: {
         setSwitchError(`Could not sign out of the current session (HTTP ${logoutResponse.status}). Try again.`)
         return
       }
-      const mySeq = ++checkSeqRef.current
       clearChatMemory()
       resetChatActivity('owner')
       bumpSessionVersion(sessionStorageLike())
       const result = await redeemSignInCode(code)
-      if (mySeq !== checkSeqRef.current) return
+      if (unmountedRef.current) return
       setPendingInviteCode(null)
       applySession(result.session, result.inviteError)
     } finally {
       setSwitchingInvite(false)
+      inviteBusyRef.current = false
+      flushQueuedRecheck()
     }
-  }, [pendingInviteCode, switchingInvite, applySession])
+  }, [pendingInviteCode, switchingInvite, applySession, flushQueuedRecheck])
 
   if (state.status === 'signed-in' && pendingInviteCode) {
     const label = state.displayName || state.userId || 'current account'

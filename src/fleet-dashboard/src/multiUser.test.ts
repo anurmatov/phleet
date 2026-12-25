@@ -611,6 +611,85 @@ test('SignInGate discards stale owner session response when switch arrives mid-r
       assert.equal(postRedeems, 0)
       assert.match(textOf(tree), /Could not sign out/i)
     }
+
+    // Case C: Visibility change during initial invite GET and during redemption POST queues
+    // rechecks without cancelling or dropping the invite, showing the switch prompt once and
+    // landing in the member shell.
+    {
+      const inviteCode = 'VisibilityRaceInviteCode0123456789_-abcd'
+      const { docMock } = makeEnv(`#signin=${inviteCode}`)
+      const ownerBody = { authRequired: true, signedIn: true, kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1' }
+      const memberBody = { authRequired: true, signedIn: true, kind: 'browser', userId: 'u_m1', displayName: 'Member One', role: 'member', allowedAgents: ['agent1'], deviceId: 'd2' }
+      let activeBody: Record<string, unknown> = ownerBody
+      let resolveInitialGet!: (resp: Response) => void
+      const initialGetPromise = new Promise<Response>(r => { resolveInitialGet = r })
+      let resolveRedeemPost!: (resp: Response) => void
+      const redeemPostPromise = new Promise<Response>(r => { resolveRedeemPost = r })
+      let sessionGets = 0
+      let redeemPosts = 0
+
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        if (url === '/api/auth/session') {
+          sessionGets++
+          if (sessionGets === 1) return initialGetPromise
+          return new Response(JSON.stringify(activeBody), { status: 200 })
+        }
+        if (url === '/api/auth/browser-session' && method === 'DELETE') {
+          return new Response(null, { status: 204 })
+        }
+        if (url === '/api/auth/browser-session' && method === 'POST') {
+          redeemPosts++
+          return redeemPostPromise
+        }
+        return new Response(null, { status: 404 })
+      }) as typeof fetch
+
+      const gate = mountGate(SignInGate)
+      gate.render({ children: React.createElement('div', null, 'child') })
+      gate.flush()
+
+      // 1. Visibilitychange fires while initial GET /api/auth/session for the invite is still in flight.
+      assert.equal(sessionGets, 1)
+      docMock.dispatchEvent({ type: 'visibilitychange' })
+      await tick()
+      // Queued, not fired concurrently while invite resolution is busy.
+      assert.equal(sessionGets, 1)
+
+      // Initial GET resolves with owner -> switch prompt appears AND queued recheck reconciles without dropping prompt.
+      resolveInitialGet(new Response(JSON.stringify(ownerBody), { status: 200 }))
+      await tick()
+      let tree = gate.render({ children: React.createElement('div', null, 'child') })
+      gate.flush()
+      assert.ok(sessionGets >= 2, 'queued recheck ran after invite resolution settled')
+      const continueBtn = elements(tree).find(e => e.type === 'button' && /Sign out and continue with invite/.test(textOf(e)))
+      assert.ok(continueBtn, 'switch prompt must remain visible once after visibilitychange during initial GET')
+
+      // 2. Click continue: DELETE succeeds, POST /api/auth/browser-session is in flight.
+      continueBtn.props.onClick?.()
+      await tick()
+      assert.equal(redeemPosts, 1)
+
+      // Visibilitychange fires mid-redemption POST (before POST settles!).
+      const getsBeforePostVis = sessionGets
+      docMock.dispatchEvent({ type: 'visibilitychange' })
+      await tick()
+      assert.equal(sessionGets, getsBeforePostVis, 'recheck must stay queued while redemption POST is in flight')
+
+      // Redemption POST settles -> browser lands in the member shell and queued recheck reconciles cleanly.
+      activeBody = memberBody
+      resolveRedeemPost(new Response(JSON.stringify({ signedIn: true, kind: 'browser', userId: 'u_m1', role: 'member', deviceId: 'd2' }), { status: 200 }))
+      await tick()
+      tree = gate.render({ children: React.createElement('div', null, 'child') })
+      gate.flush()
+      const ctx = tree.props as { value: { session: { status: string; userId?: string; role?: string } }; children: ReactElement }
+      assert.equal(ctx.value.session.status, 'signed-in')
+      assert.equal(ctx.value.session.userId, 'u_m1')
+      assert.equal(ctx.value.session.role, 'member')
+      assert.equal(ctx.children.key, 'signed-in:u_m1:member')
+      assert.equal(redeemPosts, 1)
+    }
   } finally {
     globalThis.fetch = origFetch
     Object.defineProperty(globalThis, 'window', { value: origWindow, configurable: true })

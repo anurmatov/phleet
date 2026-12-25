@@ -788,6 +788,9 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
     /// <summary>Every sendVideo and sendDocument times out (#843), forcing the delivery notice.</summary>
     public bool TimeoutUpload { get; set; }
 
+    /// <summary>Runs when an upload's HTML caption is refused, before the plain-text retry (#843).</summary>
+    internal Action? OnUploadCaptionRefused { get; set; }
+
     public IReadOnlyList<BotCall> Calls
     {
         get { lock (_calls) return [.. _calls]; }
@@ -924,6 +927,7 @@ internal sealed class GoldenBot(long botId) : ITelegramBotClient
         {
             Record(new BotCall(method, chat, null, caption, parseMode, null, null, name, false) { SupportsStreaming = supportsStreaming, Uploaded = bytes });
             if (TimeoutUpload) throw new RequestException("Request timed out", new TaskCanceledException("synthetic timeout"));
+            OnUploadCaptionRefused?.Invoke();
             throw new ApiRequestException("Bad Request: can't parse entities: unsupported start tag", 400);
         }
         var message = Sent(chat, null);

@@ -36,7 +36,7 @@ internal static class LocalReplyFile
             return null;
         }
 
-        var real = RealPath(Path.GetFullPath(path));
+        var real = RealPath(path);
         if (real is null)
         {
             refusal = "missing, or a link that cannot be resolved";
@@ -45,7 +45,7 @@ internal static class LocalReplyFile
 
         var roots = allowedRoots
             .Where(root => !string.IsNullOrWhiteSpace(root) && Path.IsPathFullyQualified(root))
-            .Select(root => RealPath(Path.GetFullPath(root)))
+            .Select(root => RealPath(root))
             .OfType<string>();
         if (!roots.Any(root => IsInside(real, root)))
         {
@@ -82,20 +82,34 @@ internal static class LocalReplyFile
     }
 
     /// <summary>
-    /// <paramref name="fullPath"/> with every symbolic link along it resolved, or null when a
-    /// component does not exist, a link cannot be resolved, or links nest past
-    /// <see cref="MaxLinkDepth"/>.
+    /// <paramref name="fullPath"/> with every symbolic link along it resolved, as the operating
+    /// system walks it, or null when a component does not exist, a link cannot be resolved, or
+    /// links nest past <see cref="MaxLinkDepth"/>.
     /// </summary>
+    /// <remarks>
+    /// Components are taken in order, and <c>..</c> is the parent of what has been resolved so far,
+    /// never a textual step back: in <c>current/../report.pdf</c>, with <c>current</c> a link to
+    /// <c>nested/sub</c>, the file is <c>nested/report.pdf</c>. Collapsing <c>..</c> first, as
+    /// <see cref="Path.GetFullPath(string)"/> does, would pick another file of the same name.
+    /// </remarks>
     internal static string? RealPath(string fullPath, int depth = 0)
     {
-        if (depth > MaxLinkDepth) return null;
+        if (depth > MaxLinkDepth || !Path.IsPathFullyQualified(fullPath)) return null;
 
         var root = Path.GetPathRoot(fullPath);
         if (string.IsNullOrEmpty(root)) return null;
 
+        // Always a real path: a directory reached with every link along it resolved.
         var current = root;
         foreach (var part in fullPath[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
+            if (part == ".") continue;
+            if (part == "..")
+            {
+                current = Path.GetDirectoryName(current) ?? root;
+                continue;
+            }
+
             var next = Path.Join(current, part);
             string? target;
             try
@@ -113,8 +127,8 @@ internal static class LocalReplyFile
 
             if (target is not null)
             {
-                // A relative link is relative to the directory that holds it.
-                var resolved = RealPath(Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Join(current, target)), depth + 1);
+                // A relative link is relative to the directory that holds it, and is walked the same way.
+                var resolved = RealPath(Path.IsPathRooted(target) ? target : Path.Join(current, target), depth + 1);
                 if (resolved is null) return null;
                 current = resolved;
             }

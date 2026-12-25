@@ -232,6 +232,110 @@ public sealed class ReplyLocalFileMarkerTests : IDisposable
         Assert.Equal(("sendDocument", true, LocalReplyFile.MaxUploadBytes), (call.Method, call.Ok, call.Uploaded!.LongLength));
     }
 
+    // ── review round 1 ───────────────────────────────────────────────────────
+
+    /// <summary>
+    /// A notice or a command's answer can echo what the user typed (/cancel_bg &lt;id&gt;): only a turn's
+    /// reply may upload, so the echoed marker is plain text and nothing is sent.
+    /// </summary>
+    [Fact]
+    public async Task A_marker_echoed_in_a_notice_or_command_answer_never_uploads()
+    {
+        var rig = Rig();
+        var pdf = await FileAsync(WorkDir(rig), "report.pdf", [1, 2, 3]);
+
+        await rig.Transport.SendTextAsync(User, $"Background task '[FILE:{pdf}]' not found. Use /cancel_bg to list active tasks.");
+        await rig.Transport.SendTextAsync(User, $"Cancel requested for background task '[VIDEO:{pdf}]'.");
+
+        Assert.Equal(["sendMessage", "sendMessage"], rig.Bot.Calls.Select(c => c.Method).ToArray());
+        Assert.Contains($"[FILE:{pdf}]", rig.Bot.Calls[0].Text, StringComparison.Ordinal);
+        Assert.Contains($"[VIDEO:{pdf}]", rig.Bot.Calls[1].Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A reply with a tool footer is sent as one HTML message. Its [VIDEO:]/[FILE:] markers are lifted
+    /// out and sent after it, refused or confirmed like any other, and no path is in the text.
+    /// </summary>
+    [Fact]
+    public async Task A_tool_footer_reply_sends_its_files_after_the_text_and_never_shows_a_path()
+    {
+        var rig = Rig();
+        var dir = WorkDir(rig);
+        var pdf = await FileAsync(dir, "report.pdf", [4, 5, 6]);
+
+        await rig.Transport.SendReplyAsync(User, new AgentReply(
+            $"Done.\n[FILE:{pdf}]\n[VIDEO:/etc/passwd]", ToolBlockHtml: "\n<blockquote>Read report.pdf</blockquote>"),
+            OutboundOrigin.Human);
+
+        var calls = rig.Bot.Calls;
+        Assert.Equal(["sendMessage", "sendDocument", "sendMessage"], calls.Select(c => c.Method).ToArray());
+        Assert.All(calls, c => Assert.True(c.Ok));
+        Assert.Contains("Done.", calls[0].Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("[FILE:", calls[0].Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("[VIDEO:", calls[0].Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(dir, calls[0].Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("/etc/passwd", calls[0].Text, StringComparison.Ordinal);
+        Assert.Equal(new byte[] { 4, 5, 6 }, calls[1].Uploaded);
+        Assert.Null(calls[1].Caption);
+        Assert.Equal(AgentTransport.VideoUnconfirmedNotice, calls[2].Text);
+
+        var records = rig.Spool!.Pending().Select(e => e.Record).ToList();
+        Assert.DoesNotContain(records, r => r.ToJsonString().Contains(dir, StringComparison.Ordinal));
+        Assert.Single(records, r => r["attachments"] is { } a && a.AsArray().Count == 1);
+    }
+
+    /// <summary>
+    /// `..` is the parent of what has been resolved, not a textual step: with current a link to
+    /// nested/sub, current/../report.pdf is nested/report.pdf, never the root's file of the same name.
+    /// </summary>
+    [Fact]
+    public async Task A_parent_step_after_a_link_reads_the_file_the_system_would()
+    {
+        var rig = Rig();
+        var dir = WorkDir(rig);
+        await FileAsync(dir, "report.pdf", "ROOT"u8.ToArray());
+        Directory.CreateDirectory(Path.Combine(dir, "nested", "sub"));
+        var nested = await FileAsync(Path.Combine(dir, "nested"), "report.pdf", "NESTED"u8.ToArray());
+        Directory.CreateSymbolicLink(Path.Combine(dir, "current"), Path.Combine(dir, "nested", "sub"));
+        var pointer = Path.Combine(dir, "pointer.pdf");
+        File.CreateSymbolicLink(pointer, "current/../report.pdf");
+
+        Assert.Equal(nested, LocalReplyFile.Resolve(pointer, [dir], out _));
+        Assert.Equal(nested, LocalReplyFile.Resolve(Path.Combine(dir, "current", "..", "report.pdf"), [dir], out _));
+        // What the system itself opens through the same path, for comparison.
+        Assert.Equal("NESTED", await File.ReadAllTextAsync(pointer));
+
+        await rig.Transport.SendReplyAsync(User, new AgentReply($"[FILE:{pointer}]"), OutboundOrigin.Human);
+        Assert.Equal("NESTED"u8.ToArray(), Assert.Single(rig.Bot.Calls).Uploaded);
+    }
+
+    /// <summary>
+    /// The plain-text retry opens the file again, so it is checked again: a file emptied, or swapped for
+    /// a link out of the workspace, after the HTML attempt is never uploaded on the retry.
+    /// </summary>
+    [Theory]
+    [InlineData("emptied")]
+    [InlineData("swapped-for-escaping-link")]
+    public async Task A_file_changed_before_the_plain_text_retry_is_not_uploaded(string change)
+    {
+        var rig = Rig(FormattingMode.LegacyHtml);
+        rig.Bot.FailParseEntities = true;
+        var path = await FileAsync(WorkDir(rig), "report.pdf", [1, 2, 3]);
+        rig.Bot.OnUploadCaptionRefused = () =>
+        {
+            File.Delete(path);
+            if (change == "emptied") File.WriteAllBytes(path, []);
+            else File.CreateSymbolicLink(path, "/etc/passwd");
+        };
+
+        await rig.Transport.SendReplyAsync(User, new AgentReply($"{MarkdownCaption}\n[FILE:{path}]"), OutboundOrigin.Human);
+
+        var calls = rig.Bot.Calls;
+        Assert.Equal([("sendDocument", false), ("sendMessage", true)], calls.Select(c => (c.Method, c.Ok)).ToArray());
+        Assert.Equal(AgentTransport.FileUnconfirmedNotice, calls[1].Text);
+        Assert.Empty(rig.Spool!.Pending());
+    }
+
     // ── where no Telegram send belongs ───────────────────────────────────────
 
     [Theory]

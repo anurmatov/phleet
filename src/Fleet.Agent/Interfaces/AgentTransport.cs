@@ -233,9 +233,13 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
             => throw new InvalidOperationException("Cannot download documents: no Telegram bot client is configured.");
     }
 
-    // One pass over every local-media marker (#843), so mixed markers send in order. One capture
-    // group, so a Split still alternates text and marker: odd parts are "KIND:path".
-    private static readonly Regex ImageMarkerRegex = new(@"\[((?:IMAGE|VIDEO|FILE):.+?)\]", RegexOptions.Compiled);
+    // Each Split alternates text and marker: one capture group, odd parts "KIND:path". A turn's
+    // reply reads every local-media marker in one pass, so mixed markers send in order (#843). Every
+    // other text send — a notice, a command's answer that can echo what the user typed — reads only
+    // [IMAGE:], as before: [VIDEO:] and [FILE:] upload any file, so they come from a reply alone.
+    private static readonly Regex ImageMarkerRegex = new(@"\[(IMAGE:.+?)\]", RegexOptions.Compiled);
+    private static readonly Regex ReplyMediaMarkerRegex = new(@"\[((?:IMAGE|VIDEO|FILE):.+?)\]", RegexOptions.Compiled);
+    private static readonly Regex LocalFileMarkerRegex = new(@"\[(VIDEO|FILE):(.+?)\]", RegexOptions.Compiled);
     private static readonly Regex ReplyToTokenRegex = new(@"\[reply_to:\s*(-?\d+)\]", RegexOptions.Compiled);
 
     // ── document download helpers (internal for testability) ─────────────────
@@ -293,7 +297,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     // Not journaled (#394). Notices, progress posts and command output come this way; a turn's
     // answer comes through SendReplyAsync, the only outbound send the journal records.
     public Task SendTextAsync(long chatId, string text, OutboundOrigin origin, CancellationToken ct = default)
-        => SendTextCoreAsync(chatId, text, journalText: "", journal: null, ct);
+        => SendTextCoreAsync(chatId, text, journalText: "", journal: null, ct, reply: false);
 
     /// <summary>
     /// Sends a turn's answer: the one outbound send that is journaled (#394). Telegram gets exactly
@@ -309,9 +313,23 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         try
         {
             if (reply.HasToolBlock)
-                await SendHtmlTextCoreAsync(chatId, reply.ComposeHtml(), reply.HtmlBody(), journal, ct);
+            {
+                // Path T sends its text as one HTML message, where a marker would be literal text and
+                // its path with it. Each [VIDEO:]/[FILE:] marker is lifted out and sent after the
+                // text, uncaptioned, refused or confirmed like any other (#843).
+                var files = new List<(bool Video, string Path)>();
+                var content = LocalFileMarkerRegex.Replace(reply.Content, m =>
+                {
+                    files.Add((m.Groups[1].Value == "VIDEO", m.Groups[2].Value.Trim()));
+                    return "";
+                });
+                var lifted = files.Count == 0 ? reply : reply with { Content = content };
+                await SendHtmlTextCoreAsync(chatId, lifted.ComposeHtml(), lifted.HtmlBody(), journal, ct);
+                foreach (var (video, path) in files)
+                    await SendLocalFileCoreAsync(chatId, video, path, caption: null, journalCaption: null, journal, ct);
+            }
             else
-                await SendTextCoreAsync(chatId, reply.ComposeText(), McpImageMarkers.Strip(reply.Content), journal, ct);
+                await SendTextCoreAsync(chatId, reply.ComposeText(), McpImageMarkers.Strip(reply.Content), journal, ct, reply: true);
 
             // Photos are separate sends on both render paths, never journal attachments.
             if (origin == OutboundOrigin.Human && HasTelegramPhotoDestination(chatId)
@@ -347,7 +365,8 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
     /// split and per-mode render as <paramref name="text"/>. Only its last part can differ, since
     /// the footer is appended at the very end. Unused without a journal.
     /// </param>
-    private async Task SendTextCoreAsync(long chatId, string text, string journalText, JournalCapture.OutboundBatch? journal, CancellationToken ct)
+    /// <param name="reply">A turn's reply, which alone may carry [VIDEO:] and [FILE:] markers (#843).</param>
+    private async Task SendTextCoreAsync(long chatId, string text, string journalText, JournalCapture.OutboundBatch? journal, CancellationToken ct, bool reply)
     {
         // chatId==0 means "headless workflow delegation" — no Telegram destination.
         // The result still flows back to the caller via the relay (see OnTaskCompleted).
@@ -361,12 +380,13 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         // Extract and strip [reply_to: N] token from agent output (Feature 3b).
         (text, var replyToMessageId) = ExtractReplyToToken(text, _logger);
 
-        // Split on [IMAGE:...] markers; odd-indexed segments are file paths
-        var parts = ImageMarkerRegex.Split(text);
+        // Split on media markers; odd-indexed segments are "KIND:path"
+        var markers = reply ? ReplyMediaMarkerRegex : ImageMarkerRegex;
+        var parts = markers.Split(text);
 
         // The journal's view of each part (#394): the same part of the body alone. A part the body
         // does not reach holds only footer, and nothing of it is journaled.
-        string[] journalParts = journal is null ? [] : ImageMarkerRegex.Split(ExtractReplyToToken(journalText).text);
+        string[] journalParts = journal is null ? [] : markers.Split(ExtractReplyToToken(journalText).text);
         string JournalPart(int index) => index < journalParts.Length ? journalParts[index] : "";
 
         bool replyUsed = false;
@@ -777,7 +797,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         {
             var body = ReplaceBreaks(bodyHtml);
             var masked = new bool[body.Length];
-            foreach (Match marker in ImageMarkerRegex.Matches(body).Concat(ReplyToTokenRegex.Matches(body)))
+            foreach (Match marker in ReplyMediaMarkerRegex.Matches(body).Concat(ReplyToTokenRegex.Matches(body)))
                 Array.Fill(masked, true, marker.Index, marker.Length);
 
             var pieces = new List<string>();
@@ -886,7 +906,8 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         var what = video ? "video" : "file";
         var notice = video ? VideoUnconfirmedNotice : FileUnconfirmedNotice;
 
-        var path = LocalReplyFile.Resolve(filePath, [_agentConfig.WorkDir, Path.GetTempPath()], out var refusal);
+        string[] roots = [_agentConfig.WorkDir, Path.GetTempPath()];
+        var path = LocalReplyFile.Resolve(filePath, roots, out var refusal);
         if (path is null)
         {
             // Not journaled (#394), and nothing was uploaded. The log keeps the path; the chat does not.
@@ -898,9 +919,18 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
         try
         {
             var fileName = Path.GetFileName(path);
+            long uploadedBytes = 0;
             async Task<Message> Upload(string? text, ParseMode parseMode)
             {
+                // Checked again before every open, the plain-text retry included: the path can change
+                // between two uploads. The size is checked on the opened file, so a file replaced
+                // after the check is still caught.
+                if (LocalReplyFile.Resolve(filePath, roots, out var again) != path)
+                    throw new InvalidOperationException($"reply {what} changed before upload ({again})");
                 await using var stream = File.OpenRead(path);
+                if (stream.Length is 0 or > LocalReplyFile.MaxUploadBytes)
+                    throw new InvalidOperationException($"reply {what} is {stream.Length} bytes at upload");
+                uploadedBytes = stream.Length;
                 var upload = InputFile.FromStream(stream, fileName);
                 return video
                     ? await bot.SendVideo(chatId, upload, caption: text, parseMode: parseMode, supportsStreaming: true, cancellationToken: ct)
@@ -933,7 +963,7 @@ public sealed class AgentTransport : BackgroundService, IMessageSink, ITelegramM
                 ? (JournalAttachmentKind.Video, sent.Video?.FileUniqueId, sent.Video?.FileId, ".mp4")
                 : (JournalAttachmentKind.Document, sent.Document?.FileUniqueId, sent.Document?.FileId, ".bin");
             JournalSent(journal, chatId, sent, journalText, journalFormat, new JournalMediaItem(
-                kind, InferMimeType(ExtractSafeExtension(path, defaultExtension)), new FileInfo(path).Length,
+                kind, InferMimeType(ExtractSafeExtension(path, defaultExtension)), uploadedBytes,
                 fileName, uniqueId, LocalPath: path, FileId: fileId));
         }
         catch (Exception ex)

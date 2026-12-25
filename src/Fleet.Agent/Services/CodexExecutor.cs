@@ -1662,7 +1662,7 @@ public sealed class CodexExecutor : IAgentExecutor
 
         var rawArgs = call.Args ?? "";
         var argsPreview = rawArgs.Length > 200 ? rawArgs[..TextTruncation.SafeCutIndex(rawArgs, 200)] + "…" : rawArgs;
-        _logger.LogInformation("[codex tool_use:{Tool}] {Args}", call.Name ?? itemType ?? "unknown", argsPreview);
+        _logger.LogInformation("[codex tool_use:{Tool}] {Args}", call.Name ?? itemType ?? "unknown", SendToolLog.Preview(call.Name, argsPreview));
 
         return new AgentProgress
         {

@@ -28,6 +28,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
             omit_usage = os.environ.get("FAKE_ACP_OMIT_USAGE") == "1"
             secret_cases = os.environ.get("FAKE_ACP_SECRET_CASES") == "1"
             oversized_case = os.environ.get("FAKE_ACP_OVERSIZED_CASE") == "1"
+            tool_calls = json.loads(os.environ.get("FAKE_ACP_TOOL_CALLS") or "[]")
 
             def send(obj):
                 sys.stdout.write(json.dumps(obj) + "\n")
@@ -49,7 +50,13 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
                     send({"jsonrpc": "2.0", "id": rid, "result": {}})
                 elif method == "session/prompt":
                     sid = params["sessionId"]
-                    if secret_cases:
+                    if tool_calls:
+                        for index, call in enumerate(tool_calls):
+                            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                                "sessionId": sid,
+                                "update": {"sessionUpdate": "tool_call", "toolCallId": f"tc-{index}", **call},
+                            }})
+                    elif secret_cases:
                         send({"jsonrpc": "2.0", "method": "session/update", "params": {
                             "sessionId": sid,
                             "update": {
@@ -173,7 +180,8 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
         bool omitUsage = false,
         int truncateLength = 1000,
         bool secretCases = false,
-        bool oversizedCase = false)
+        bool oversizedCase = false,
+        string toolCalls = "")
     {
         var opts = Options.Create(new AgentOptions
         {
@@ -201,6 +209,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
             psi.Environment["FAKE_ACP_OMIT_USAGE"] = omitUsage ? "1" : "0";
             psi.Environment["FAKE_ACP_SECRET_CASES"] = secretCases ? "1" : "0";
             psi.Environment["FAKE_ACP_OVERSIZED_CASE"] = oversizedCase ? "1" : "0";
+            psi.Environment["FAKE_ACP_TOOL_CALLS"] = toolCalls;
             var process = Process.Start(psi)!;
             _processes.Enqueue(process);
             return process;
@@ -343,6 +352,97 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
         Assert.DoesNotContain('\r', preview);
         Assert.EndsWith("…", preview);
         Assert.True(preview.Length <= 31);
+    }
+
+    /// <summary>The text of a message to a person: in the arguments of every call below (#868).</summary>
+    private const string PrivateText = "synthetic private message body";
+
+    [Theory]
+    [InlineData("send_to_owner")]
+    [InlineData("send_to_user")]
+    public void CodexExecutor_NeverLogsTheTextOfAMessageToAPerson(string tool)
+    {
+        var logger = new CapturingLogger<CodexExecutor>();
+        var options = Options.Create(new AgentOptions { Name = "agent1", Role = "developer", WorkDir = _workDir, Provider = "codex" });
+        var executor = new CodexExecutor(
+            options, Options.Create(new TelegramOptions()), new PromptBuilder(options, NullLogger<PromptBuilder>.Instance), logger);
+        void Call(string server, string name) => executor.BuildItemStartedProgressForTests(new JsonObject
+        {
+            ["item"] = new JsonObject
+            {
+                ["type"] = "mcpToolCall",
+                ["id"] = name,
+                ["server"] = server,
+                ["tool"] = name,
+                ["arguments"] = new JsonObject { ["user_id"] = "user1", ["text"] = PrivateText },
+            },
+        });
+
+        Call("fleet-comms", tool);
+        Call("notes", "add_note");
+
+        AssertOnlyTheOrdinaryCallShowsItsArguments(logger, $"[codex tool_use:{tool}] [not logged]");
+    }
+
+    [Theory]
+    [InlineData("send_to_owner")]
+    [InlineData("send_to_user")]
+    public void ClaudeExecutor_NeverLogsTheTextOfAMessageToAPerson(string tool)
+    {
+        var logger = new CapturingLogger<ClaudeExecutor>();
+        var options = Options.Create(new AgentOptions { Name = "agent1", Role = "developer", WorkDir = _workDir, Provider = "claude" });
+        var executor = new ClaudeExecutor(options, logger, new PromptBuilder(options, NullLogger<PromptBuilder>.Instance));
+        var name = $"mcp__fleet-comms__{tool}";
+        var frame = $$$"""
+            {"type":"assistant","message":{"content":[
+              {"type":"tool_use","id":"toolu_1","name":"{{{name}}}","input":{"user_id":"user1","text":"{{{PrivateText}}}"}},
+              {"type":"tool_use","id":"toolu_2","name":"mcp__notes__add_note","input":{"text":"{{{PrivateText}}}"}}
+            ]},"parent_tool_use_id":null}
+            """;
+
+        executor.ParseAllProgressForTests(JsonSerializer.Deserialize<Fleet.Agent.Models.ClaudeStreamEvent>(frame)!);
+
+        AssertOnlyTheOrdinaryCallShowsItsArguments(logger, $"Tool call: {name}([not logged])");
+    }
+
+    /// <summary>Under its own name, through the CLI's <c>call_mcp_tool</c>, and named only by a title.</summary>
+    [Theory]
+    [InlineData("send_to_owner")]
+    [InlineData("send_to_user")]
+    public async Task GeminiExecutor_NeverLogsTheTextOfAMessageToAPerson(string tool)
+    {
+        var logger = new CapturingLogger<GeminiExecutor>();
+        var arguments = new { user_id = "user1", text = PrivateText };
+        await using var executor = CreateExecutor(logger, toolCalls: JsonSerializer.Serialize(new object[]
+        {
+            new { name = $"mcp__fleet-comms__{tool}", args = arguments },
+            new { name = "call_mcp_tool", args = new { ServerName = "fleet-comms", ToolName = tool, Arguments = arguments } },
+            new { title = $"fleet-comms/{tool}", rawInput = arguments },
+            new { title = $"{tool}: {PrivateText}" },
+            new { name = "add_note", args = arguments },
+        }));
+
+        await foreach (var _ in executor.ExecuteAsync("send it")) { }
+
+        AssertOnlyTheOrdinaryCallShowsItsArguments(
+            logger,
+            $"[gemini tool_use:mcp__fleet-comms__{tool}] [not logged]",
+            "[gemini tool_use:call_mcp_tool] [not logged]",
+            "[gemini tool_use:tool] [not logged]",
+            "[gemini tool_use:tool] [not logged]");
+    }
+
+    /// <summary>
+    /// The send calls are logged as <paramref name="sendLines"/>, in order, and the one line at any
+    /// level that holds <see cref="PrivateText"/> is the ordinary tool's, whose preview stays.
+    /// </summary>
+    private static void AssertOnlyTheOrdinaryCallShowsItsArguments<T>(CapturingLogger<T> logger, params string[] sendLines)
+    {
+        Assert.Equal(sendLines, logger.Entries
+            .Where(e => e.Level == LogLevel.Information && e.Message.Contains("[not logged]", StringComparison.Ordinal))
+            .Select(e => e.Message));
+        var shown = Assert.Single(logger.Entries, e => e.Message.Contains(PrivateText, StringComparison.Ordinal));
+        Assert.Contains("add_note", shown.Message, StringComparison.Ordinal);
     }
 
     [Fact]

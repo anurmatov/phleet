@@ -1453,7 +1453,9 @@ public sealed class GeminiExecutor : IAgentExecutor
                 var toolName = string.IsNullOrWhiteSpace(name) ? "tool" : name;
                 var toolArgs = FormatToolArgs(update);
                 var argsPreview = FormatToolArgsForLog(update, toolArgs, _config.ToolArgsTruncateLength);
-                _logger.LogInformation("[gemini tool_use:{Tool}] {Args}", toolName, argsPreview);
+                // The whole update is searched: an MCP call can come through call_mcp_tool, or without a
+                // name, and then only its arguments or its title say which tool it is.
+                _logger.LogInformation("[gemini tool_use:{Tool}] {Args}", toolName, SendToolLog.Preview(update.ToJsonString(), argsPreview));
 
                 string? narration = null;
                 if (segmentText.Length > 0)

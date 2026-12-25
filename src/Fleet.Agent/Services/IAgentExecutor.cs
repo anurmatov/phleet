@@ -32,6 +32,14 @@ public interface IAgentExecutor : IAsyncDisposable
         CancellationToken ct = default);
 
     /// <summary>
+    /// Starts the provider process ahead of the first task, for <see cref="WarmupService"/>,
+    /// without sending it a turn (#851). A turn would be kept in the provider's session, and would
+    /// take <see cref="PromptAssembler.NewSessionLine"/> from the first real one. An executor
+    /// with no process to start does nothing.
+    /// </summary>
+    Task WarmupAsync(CancellationToken ct) => Task.CompletedTask;
+
+    /// <summary>
     /// Attempts to deliver additional user input into the currently active turn without
     /// waiting for that turn to finish. Providers without a live injection primitive
     /// return Unsupported so TaskManager can queue the message for the next turn.

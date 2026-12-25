@@ -314,6 +314,69 @@ public sealed class ClaudeSessionResumeTests : IAsyncLifetime
         Assert.Equal(["first task", "second task"], agent.MessagesTo(0));
     }
 
+    // ── warmup (#851) ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Warmup starts the process and writes nothing to it. The first real turn goes to that same
+    /// process, and it is the turn that says the session is new.
+    /// </summary>
+    [Fact]
+    public async Task Warmup_StartsTheProcess_WritesNothing_AndTheFirstTurnCarriesTheNewSessionLine()
+    {
+        var agent = Agent();
+
+        await agent.WarmupAsync();
+
+        Assert.DoesNotContain("--resume", Assert.Single(agent.Starts));
+        Assert.Empty(agent.MessagesTo(0));
+
+        await agent.TurnAsync("first task");
+        await agent.TurnAsync("second task");
+
+        Assert.Single(agent.Starts);
+        Assert.Equal([PromptAssembler.WithNewSessionLine("first task"), "second task"], agent.MessagesTo(0));
+        Assert.Equal("new", agent.Executor.SessionOrigin);
+    }
+
+    [Fact]
+    public async Task Warmup_OfAResumedSession_AddsNothingToTheFirstTurn()
+    {
+        SeedSessionFile("sid-old", HashOf(Instructions));
+        var agent = Agent();
+
+        await agent.WarmupAsync();
+        Assert.Empty(agent.MessagesTo(0));
+        await agent.TurnAsync("first task");
+
+        Assert.Contains("--resume \"sid-old\"", Assert.Single(agent.Starts));
+        Assert.Equal(["first task"], agent.MessagesTo(0));
+        Assert.Equal("resumed", agent.Executor.SessionOrigin);
+    }
+
+    /// <summary>
+    /// A warmed --resume process that exits before any turn did not resume. The first turn starts a
+    /// new session and says so; the session that failed is not asked for again.
+    /// </summary>
+    [Fact]
+    public async Task AWarmedResumeThatExitsBeforeAnyTurn_IsAFailedResume_AndTheFirstTurnIsANewSession()
+    {
+        SeedSessionFile("sid-gone", HashOf(Instructions));
+        var agent = Agent(resumeBehaviour: Refusal.ExitsBeforeInit);
+
+        await agent.WarmupAsync();
+        await _children.Single().WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+        var answer = await agent.TurnAsync("first task");
+
+        Assert.Equal("answer from sid-1", answer.FinalResult);
+        Assert.Equal(2, agent.Starts.Count);
+        Assert.Contains("--resume \"sid-gone\"", agent.Starts[0]);
+        Assert.DoesNotContain("--resume", agent.Starts[1]);
+        Assert.Contains(agent.Log(), line =>
+            line == "Claude session new: resume failed: claude exited before reporting the session");
+        Assert.Equal(PromptAssembler.WithNewSessionLine("first task"), Assert.Single(agent.MessagesTo(1)));
+        Assert.Equal("sid-1", (string?)ReadSessionFile()["sessionId"]);
+    }
+
     // ── rig ──────────────────────────────────────────────────────────────────
 
     private string SessionFilePath => Path.Combine(_workDir, ".fleet", "session.json");
@@ -472,5 +535,11 @@ public sealed class ClaudeSessionResumeTests : IAsyncLifetime
 
         public async Task<AgentProgress> TurnAsync(string task) =>
             Assert.Single(await TurnEventsAsync(task), e => e.EventType == "result");
+
+        public async Task WarmupAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await Executor.WarmupAsync(timeout.Token);
+        }
     }
 }

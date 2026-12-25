@@ -523,6 +523,46 @@ public partial class CodexExecutorTests
         Assert.Equal(["first task"], TurnTexts(capture));
     }
 
+    // ── warmup (#851) ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Warmup starts the app-server and its thread and sends no <c>turn/start</c>; the first real
+    /// turn is the one that says the thread is new.
+    /// </summary>
+    [Fact]
+    public async Task Warmup_OpensANewThread_WithoutATurn_AndTheFirstTurnCarriesTheNewSessionLine()
+    {
+        using var workspace = new TempWorkspace();
+        using var capture = new ThreadStartCapture();
+        var executor = CreateExecutor(workDir: workspace.Path, environmentReader: _ => null, processStarter: capture.Start);
+
+        await WarmUpAsync(executor, Ok(), Ok(ThreadAnswer("thread-1")));
+        Assert.Equal("new", executor.SessionOrigin);
+
+        await RunTurnAsync(executor, "first task", "turn-1");
+        await RunTurnAsync(executor, "second task", "turn-2");
+
+        // Every turn/start the process was sent: a warmup turn would be the first of them.
+        // (Reading the capture ends the stand-in, so it is read once, at the end.)
+        Assert.Equal([PromptAssembler.WithNewSessionLine("first task"), "second task"], TurnTexts(capture));
+    }
+
+    [Fact]
+    public async Task Warmup_OfAResumedThread_AddsNothingToTheFirstTurn()
+    {
+        using var workspace = new TempWorkspace();
+        await StartFirstContainerAsync(workspace);
+
+        using var capture = new ThreadStartCapture();
+        var executor = CreateExecutor(workDir: workspace.Path, environmentReader: _ => null, processStarter: capture.Start);
+        await WarmUpAsync(executor, Ok(), Ok(ThreadAnswer("thread-1")));
+        Assert.Equal("resumed", executor.SessionOrigin);
+
+        await RunTurnAsync(executor, "first task", "turn-1");
+
+        Assert.Equal(["first task"], TurnTexts(capture));
+    }
+
     // ── rig ──────────────────────────────────────────────────────────────────
 
     /// <summary>One JSON-RPC answer the test gives the executor: a result, or an error.</summary>
@@ -546,7 +586,14 @@ public partial class CodexExecutorTests
     /// order it makes them. One answer too many or too few fails the test instead of passing it:
     /// the responder and the start both have to finish.
     /// </summary>
-    private static async Task StartAsync(CodexExecutor executor, params Rpc[] answers)
+    private static Task StartAsync(CodexExecutor executor, params Rpc[] answers) =>
+        AnswerStartAsync(executor, executor.EnsureProcessReadyForTestsAsync, answers);
+
+    /// <summary><see cref="StartAsync"/> through <see cref="CodexExecutor.WarmupAsync"/> (#851).</summary>
+    private static Task WarmUpAsync(CodexExecutor executor, params Rpc[] answers) =>
+        AnswerStartAsync(executor, executor.WarmupAsync, answers);
+
+    private static async Task AnswerStartAsync(CodexExecutor executor, Func<CancellationToken, Task> start, Rpc[] answers)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var responder = Task.Run(async () =>
@@ -560,7 +607,7 @@ public partial class CodexExecutorTests
             }
         }, cts.Token);
 
-        await executor.EnsureProcessReadyForTestsAsync(cts.Token);
+        await start(cts.Token);
         await responder;
         Assert.Empty(executor.PendingRequestTasksForTests);
     }

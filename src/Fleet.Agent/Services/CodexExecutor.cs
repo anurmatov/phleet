@@ -256,6 +256,23 @@ public sealed class CodexExecutor : IAgentExecutor
              + "container itself.";
     }
 
+    /// <summary>
+    /// Starts the app-server and opens or resumes its thread, with no <c>turn/start</c> (#851): the
+    /// thread holds nothing new, and its first real turn still carries the new-session line.
+    /// </summary>
+    public async Task WarmupAsync(CancellationToken ct)
+    {
+        await _sendLock.WaitAsync(ct);
+        try
+        {
+            await EnsureProcessReadyAsync(ct);
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
     public async IAsyncEnumerable<AgentProgress> ExecuteAsync(
         string task,
         IReadOnlyList<MessageImage>? images = null,

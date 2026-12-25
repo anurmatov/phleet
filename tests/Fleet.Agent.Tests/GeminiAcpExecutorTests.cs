@@ -584,6 +584,53 @@ public sealed class GeminiAcpExecutorTests : IDisposable
         Assert.Contains("after missing", result.FinalResult);
     }
 
+    // ── warmup (#851) ────────────────────────────────────────────────────────
+
+    private List<JsonElement> Requests(string method) =>
+        ReadTrace().Where(m => m.TryGetProperty("method", out var meth) && meth.GetString() == method).ToList();
+
+    private List<string?> PromptTexts() =>
+        Requests("session/prompt").Select(p => p.GetProperty("params").GetProperty("prompt")[0].GetProperty("text").GetString()).ToList();
+
+    /// <summary>
+    /// Warmup starts <c>agy acp</c> and opens the session with no <c>session/prompt</c>; the first
+    /// real turn, on the same process, is the one that says the session is new.
+    /// </summary>
+    [Fact]
+    public async Task Warmup_OpensANewSession_WithoutAPrompt_AndTheFirstTurnCarriesTheNewSessionLine()
+    {
+        await using var executor = CreateExecutor();
+
+        await executor.WarmupAsync(CancellationToken.None);
+
+        Assert.Equal("new", executor.SessionOrigin);
+        Assert.Single(Requests("session/new"));
+        Assert.Empty(Requests("session/prompt"));
+
+        await RunAsync(executor, "first task");
+        await RunAsync(executor, "second task");
+
+        Assert.Equal([PromptAssembler.WithNewSessionLine("first task"), "second task"], PromptTexts());
+        Assert.Single(Requests("initialize"));
+    }
+
+    [Fact]
+    public async Task Warmup_OfALoadedSession_AddsNothingToTheFirstTurn()
+    {
+        await using (var first = CreateExecutor())
+            await RunAsync(first, "seed");
+
+        await using var second = CreateExecutor();
+        await second.WarmupAsync(CancellationToken.None);
+        Assert.Equal("resumed", second.SessionOrigin);
+        Assert.Single(Requests("session/load"));
+        Assert.Single(Requests("session/prompt"));
+
+        await RunAsync(second, "after warmup");
+
+        Assert.Equal("after warmup", PromptTexts().Last());
+    }
+
     [Fact]
     public async Task StopProcessForgetsSessionFileSoNextTurnStartsFresh()
     {

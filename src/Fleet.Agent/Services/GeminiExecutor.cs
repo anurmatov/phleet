@@ -171,6 +171,31 @@ public sealed class GeminiExecutor : IAgentExecutor
             _config.WorkDir, AgentProviders.Gemini, ProviderSessionFile.Cloud, logger);
     }
 
+    /// <summary>
+    /// Starts <c>agy acp</c> and opens or loads its session, with no <c>session/prompt</c> (#851):
+    /// the session holds nothing new, and its first real turn still carries the new-session line.
+    /// </summary>
+    public async Task WarmupAsync(CancellationToken ct)
+    {
+        await _sendLock.WaitAsync(ct);
+        try
+        {
+            await EnsureProcessReadyAsync(ct);
+        }
+        catch
+        {
+            // A start stopped part-way, by an error or the warmup timeout, can leave a live process
+            // whose session is open but whose model is not set. The first real turn starts again
+            // rather than use it, as it does after a failed start of its own.
+            RequestRestart();
+            throw;
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
     public async IAsyncEnumerable<AgentProgress> ExecuteAsync(
         string task,
         IReadOnlyList<MessageImage>? images = null,

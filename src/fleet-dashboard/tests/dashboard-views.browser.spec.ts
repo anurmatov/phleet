@@ -4537,3 +4537,90 @@ test('consultation credentials reveal a new bearer once and support one-click re
   await expect(page.getByText('Revoked', { exact: true })).toBeVisible()
   await expect(page.getByLabel('New consultation token')).toHaveCount(0)
 })
+
+test('animated GIF pauses when reduced motion turns on after load, and toggles Play/Pause cleanly', async ({ page }) => {
+  // Minimal valid 2-frame looping GIF89a (2x2 red frame -> 2x2 blue frame).
+  const animatedGif = Buffer.from([
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x02, 0x00, 0x91, 0x00, 0x00,
+    0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x21, 0xff, 0x0b, 0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30, 0x03, 0x01, 0x00, 0x00, 0x00,
+    0x21, 0xf9, 0x04, 0x04, 0x05, 0x00, 0x00, 0x00,
+    0x2c, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00,
+    0x21, 0xf9, 0x04, 0x04, 0x05, 0x00, 0x00, 0x00,
+    0x2c, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x02, 0x02, 0x4c, 0x01, 0x00,
+    0x3b,
+  ])
+
+  const { chat } = await openChat(page, 'chat/alpha')
+  await page.route('**/v1/attachments/wave/content', route => route.fulfill({
+    contentType: 'image/gif',
+    headers: { 'Content-Disposition': 'attachment; filename="wave.gif"' },
+    body: animatedGif,
+  }))
+  chat.push('alpha', 'turn.final', 's1', {
+    text: 'Here you go',
+    completion: 'completed',
+    attachments: [{ attachmentId: 'wave', kind: 'image', contentType: 'image/gif', byteSize: animatedGif.length, fileName: 'wave.gif' }],
+  })
+
+  const img = page.locator('button.chat-picture--gif[data-attachment-id="wave"] img')
+  await expect(img).toHaveAttribute('src', '/v1/attachments/wave/content')
+  await expect.poll(() => img.evaluate(el => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth)).toBe(2)
+  await expect(page.getByRole('button', { name: 'Play wave.gif' })).toHaveCount(0)
+
+  // Switch to reduced motion AFTER the GIF has already loaded: must immediately capture a static PNG still.
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const toggle = page.getByRole('button', { name: 'Play wave.gif' })
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+  await expect(img).toHaveAttribute('src', /^data:image\/png;base64,/)
+  await expect(img).toBeVisible()
+
+  // Play resumes the animated GIF URL.
+  await toggle.click()
+  const pause = page.getByRole('button', { name: 'Pause wave.gif' })
+  await expect(pause).toHaveAttribute('aria-pressed', 'true')
+  await expect(img).toHaveAttribute('src', '/v1/attachments/wave/content')
+  await expect(img).toBeVisible()
+
+  // Pause returns to the frozen PNG still.
+  await pause.click()
+  await expect(page.getByRole('button', { name: 'Play wave.gif' })).toHaveAttribute('aria-pressed', 'false')
+  await expect(img).toHaveAttribute('src', /^data:image\/png;base64,/)
+})
+
+test('animated GIF stays hidden while paused under reduced motion when no still can be captured', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(() => {
+    HTMLCanvasElement.prototype.getContext = () => null
+  })
+  const animatedGif = Buffer.from([
+    0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x02, 0x00, 0x02, 0x00, 0x91, 0x00, 0x00,
+    0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x21, 0xf9, 0x04, 0x04, 0x05, 0x00, 0x00, 0x00,
+    0x2c, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00,
+    0x3b,
+  ])
+
+  const { chat } = await openChat(page, 'chat/alpha')
+  await page.route('**/v1/attachments/wave2/content', route => route.fulfill({
+    contentType: 'image/gif',
+    headers: { 'Content-Disposition': 'attachment; filename="wave2.gif"' },
+    body: animatedGif,
+  }))
+  chat.push('alpha', 'turn.final', 's1', {
+    text: '',
+    completion: 'completed',
+    attachments: [{ attachmentId: 'wave2', kind: 'image', contentType: 'image/gif', byteSize: animatedGif.length, fileName: 'wave2.gif' }],
+  })
+
+  const img = page.locator('button.chat-picture--gif[data-attachment-id="wave2"] img')
+  const play = page.getByRole('button', { name: 'Play wave2.gif' })
+  await expect(play).toHaveAttribute('aria-pressed', 'false')
+  await expect(img).toBeHidden()
+
+  // Clicking Play reveals and plays the GIF; Pause hides it again.
+  await play.click()
+  await expect(img).toBeVisible()
+  await page.getByRole('button', { name: 'Pause wave2.gif' }).click()
+  await expect(img).toBeHidden()
+})

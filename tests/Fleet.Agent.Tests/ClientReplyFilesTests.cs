@@ -55,6 +55,25 @@ public sealed class ClientReplyFilesTests : IDisposable
     }
 
     [Fact]
+    public async Task GifReplyMarkers_ExtractExactBytesForBothImageAndFileMarkers()
+    {
+        byte[] gif = [.. "GIF89a"u8, 0x02, 0x00, 0x02, 0x00, 0x80, 0x00, 0x00, 0x3B];
+        var imgGif = await FileAsync("wave.gif", gif);
+        var fileGif = await FileAsync("loop.gif", gif);
+
+        var (files, notices) = await ExtractAsync($"[IMAGE:{imgGif}] and [FILE:{fileGif}]");
+
+        Assert.Empty(notices);
+        Assert.Equal(2, files.Count);
+        var expectedSha = Convert.ToHexStringLower(SHA256.HashData(gif));
+        Assert.All(files.Cast<LocalReplyMedia>(), f =>
+        {
+            Assert.Equal(gif.Length, f.ByteSize);
+            Assert.Equal(expectedSha, f.Sha256);
+        });
+    }
+
+    [Fact]
     public async Task ToolImagesAndLocalFiles_StayInMarkerOrder()
     {
         var image = await FileAsync("chart.png", [1]);

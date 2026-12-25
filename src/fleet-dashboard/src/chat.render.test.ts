@@ -148,6 +148,25 @@ test('files show by their sniffed type, the same for the person’s messages and
       assert.match(markup, new RegExp(`<a class="chat-file" href="${path('bin')}" download="data.bin"`), markup)
       assert.equal((markup.match(/<video|<audio|<img/g) ?? []).length, 3, markup)
     }
+
+    // Animated GIFs render inline with a GIF badge and expose a Play/Pause toggle under reduced motion.
+    const gifEntry: Entry[] = [
+      { type: 'agent', key: 'g1', seq: 3, at: null, note: null, text: '', attachments: [
+        { attachmentId: 'gif1', kind: 'image', contentType: 'image/gif', byteSize: 42, fileName: 'wave.gif' },
+      ] },
+    ]
+    const normalGif = renderToStaticMarkup(createElement(ChatTranscript, {
+      entries: gifEntry, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, reducedMotion: false,
+    }))
+    assert.match(normalGif, /class="chat-picture chat-picture--gif"[^>]*data-attachment-id="gif1"[^>]*><img src="\/v1\/attachments\/gif1\/content"/, normalGif)
+    assert.match(normalGif, /<span class="chat-gif-badge" aria-hidden="true">GIF<\/span>/, normalGif)
+
+    const reducedGif = renderToStaticMarkup(createElement(ChatTranscript, {
+      entries: gifEntry, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, reducedMotion: true,
+    }))
+    assert.match(reducedGif, /class="chat-picture chat-picture--gif chat-picture--paused"/, reducedGif)
+    assert.match(reducedGif, /<img src="\/v1\/attachments\/gif1\/content" alt="wave\.gif" loading="lazy" class="chat-gif-hidden"/, reducedGif)
+    assert.match(reducedGif, /<button type="button" class="chat-gif-badge chat-gif-toggle" aria-label="Play wave\.gif" aria-pressed="false">▶ GIF<\/button>/, reducedGif)
   } finally { await server.close() }
 })
 

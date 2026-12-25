@@ -20,6 +20,102 @@ function Time({ at }: { at: number | null }) {
 
 const VIEWER_NAMES = { image: 'Picture', video: 'Video', audio: 'Audio', file: 'File' } as const
 
+function usePrefersReducedMotion(override?: boolean): boolean {
+  const [prefers, setPrefers] = useState(() => {
+    if (override !== undefined) return override
+    return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false
+  })
+  useEffect(() => {
+    if (override !== undefined) {
+      setPrefers(override)
+      return
+    }
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)')
+    setPrefers(query.matches)
+    const onChange = (event: MediaQueryListEvent) => setPrefers(event.matches)
+    query.addEventListener('change', onChange)
+    return () => query.removeEventListener('change', onChange)
+  }, [override])
+  return override ?? prefers
+}
+
+/** Snapshot frame 0 of a loaded GIF into a static PNG data URL for reduced-motion mode. */
+function captureFirstFrame(image: HTMLImageElement): string | null {
+  if (!image.naturalWidth || !image.naturalHeight || typeof document === 'undefined') return null
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = image.naturalWidth
+    canvas.height = image.naturalHeight
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return null
+    ctx.drawImage(image, 0, 0)
+    return canvas.toDataURL('image/png')
+  } catch {
+    return null
+  }
+}
+
+function GifAttachment({ attachment, href, name, reducedMotion, onOpenImage, onGone }: {
+  attachment: AttachmentRef
+  href: string
+  name: string
+  reducedMotion: boolean
+  onOpenImage: OpenImage
+  onGone: () => void
+}) {
+  const imgRef = useRef<HTMLImageElement>(null)
+  const [playing, setPlaying] = useState(!reducedMotion)
+  const [stillUrl, setStillUrl] = useState<string | null>(null)
+  useEffect(() => {
+    setStillUrl(null)
+  }, [href])
+  useEffect(() => {
+    setPlaying(!reducedMotion)
+    // Capture a still from an already-loaded GIF when reduced motion turns on after load
+    // (onLoad will not refire for an unchanged URL).
+    if (reducedMotion && stillUrl === null) {
+      const img = imgRef.current
+      if (img && img.complete && img.naturalWidth > 0) {
+        const frozen = captureFirstFrame(img)
+        if (frozen) setStillUrl(frozen)
+      }
+    }
+  }, [reducedMotion, stillUrl])
+
+  const paused = reducedMotion && !playing
+  const awaitingStill = paused && stillUrl === null
+  const src = paused && stillUrl !== null ? stillUrl : href
+  return (
+    <span className="chat-picture-frame">
+      <button type="button" className={`chat-picture chat-picture--gif${awaitingStill ? ' chat-picture--paused' : ''}`}
+        data-attachment-id={attachment.attachmentId}
+        aria-label={`View ${name}`} aria-haspopup="dialog" onClick={e => onOpenImage(attachment, e.currentTarget)}>
+        <img ref={imgRef} src={src} alt={name} loading="lazy"
+          className={awaitingStill ? 'chat-gif-hidden' : undefined}
+          onLoad={e => {
+            if (reducedMotion && stillUrl === null) {
+              const frozen = captureFirstFrame(e.currentTarget)
+              if (frozen) setStillUrl(frozen)
+            }
+          }}
+          onError={onGone} />
+      </button>
+      {reducedMotion
+        ? (
+          <button type="button" className="chat-gif-badge chat-gif-toggle"
+            aria-label={playing ? `Pause ${name}` : `Play ${name}`} aria-pressed={playing}
+            onClick={() => setPlaying(p => !p)}>
+            {playing ? 'GIF' : '▶ GIF'}
+          </button>
+        )
+        : <span className="chat-gif-badge" aria-hidden="true">GIF</span>}
+    </span>
+  )
+}
+
 /**
  * A file that went with a message. A picture is shown, a video or an audio file plays in place
  * with a link that saves it, and anything else — a PDF included — is a link that saves it. Which
@@ -28,7 +124,11 @@ const VIEWER_NAMES = { image: 'Picture', video: 'Video', audio: 'Audio', file: '
  */
 type OpenImage = (attachment: AttachmentRef, opener: HTMLButtonElement) => void
 
-function Attachment({ attachment, onOpenImage }: { attachment: AttachmentRef; onOpenImage: OpenImage }) {
+function Attachment({ attachment, onOpenImage, reducedMotion = false }: {
+  attachment: AttachmentRef
+  onOpenImage: OpenImage
+  reducedMotion?: boolean
+}) {
   const [gone, setGone] = useState(false)
   const href = attachmentContentPath(attachment.attachmentId)
   const viewer = attachmentViewer(attachment)
@@ -36,6 +136,10 @@ function Attachment({ attachment, onOpenImage }: { attachment: AttachmentRef; on
 
   if (gone) return <span className="chat-file chat-file--gone"><Icon name="file" size={16} />{name} is no longer available</span>
   if (viewer === 'image') {
+    if (attachment.contentType === 'image/gif') {
+      return <GifAttachment attachment={attachment} href={href} name={name} reducedMotion={reducedMotion}
+        onOpenImage={onOpenImage} onGone={() => setGone(true)} />
+    }
     return (
       <button type="button" className="chat-picture" data-attachment-id={attachment.attachmentId}
         aria-label={`View ${name}`} aria-haspopup="dialog" onClick={e => onOpenImage(attachment, e.currentTarget)}>
@@ -138,7 +242,7 @@ function useListen(enabled: boolean): { playback: Playback; toggle: (key: string
   return { playback, toggle }
 }
 
-const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLabel, onOpenImage, onListen, listening = null, listenFailed = false }: {
+const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLabel, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
   entry: Entry
   label: string | null
   quoted: Quoted | null
@@ -150,6 +254,7 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLa
   /** Where reading this reply stands, when it is the one being read. */
   listening?: Playback['phase'] | null
   listenFailed?: boolean
+  reducedMotion?: boolean
 }) {
   if (entry.type === 'you') {
     const words = entry.text.trim() !== '' ? entry.text : attachmentWords(entry.attachments)
@@ -158,7 +263,7 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLa
         {quoted && <Quote quoted={quoted} agentLabel={agentLabel} />}
         {entry.attachments.length > 0 && (
           <div className="chat-attachments">
-            {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} onOpenImage={onOpenImage} />)}
+            {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} onOpenImage={onOpenImage} reducedMotion={reducedMotion} />)}
           </div>
         )}
         {entry.text !== '' && (
@@ -187,7 +292,7 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLa
         )}
         {entry.attachments && entry.attachments.length > 0 && (
           <div className="chat-attachments">
-            {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} onOpenImage={onOpenImage} />)}
+            {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} onOpenImage={onOpenImage} reducedMotion={reducedMotion} />)}
           </div>
         )}
         {(entry.at !== null || entry.note || !empty) && (
@@ -254,7 +359,7 @@ const PendingRow = memo(function PendingRow({ pending, onRetry, onDiscard, onRem
  * are read as Markdown. A line names the day wherever the day changes.
  */
 export default function ChatTranscript({
-  entries, status, pending, onRetry, onDiscard, onRemoveReply, onReply, agentLabel = 'Agent', canListen = false, now = Date.now(),
+  entries, status, pending, onRetry, onDiscard, onRemoveReply, onReply, agentLabel = 'Agent', canListen = false, now = Date.now(), reducedMotion,
 }: {
   entries: Entry[]
   status: Record<string, SubmissionStatus>
@@ -270,7 +375,10 @@ export default function ChatTranscript({
   canListen?: boolean
   /** The moment "Today" is judged from. */
   now?: number
+  /** Override prefers-reduced-motion (used in SSR tests). */
+  reducedMotion?: boolean
 }) {
+  const prefersReducedMotion = usePrefersReducedMotion(reducedMotion)
   const { playback, toggle } = useListen(canListen)
   const byKey = useMemo(() => new Map(entries.map(entry => [entry.key, entry])), [entries])
   const thread = useRef<HTMLDivElement>(null)
@@ -310,7 +418,8 @@ export default function ChatTranscript({
       <EntryRow key={entry.key} entry={entry} quoted={quotedBy(entry, byKey)} onReply={onReply} agentLabel={agentLabel} onOpenImage={openImage}
         label={entry.type === 'you' ? statusLabel(status[entry.submissionId]) : null}
         onListen={canListen && entry.type === 'agent' ? toggle : undefined}
-        listening={playback.key === entry.key ? playback.phase : null} listenFailed={playback.failedKey === entry.key} />,
+        listening={playback.key === entry.key ? playback.phase : null} listenFailed={playback.failedKey === entry.key}
+        reducedMotion={prefersReducedMotion} />,
     )
   }
   return (

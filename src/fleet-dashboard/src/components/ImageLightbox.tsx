@@ -117,6 +117,7 @@ export default function ImageLightbox({ images, initialIndex, opener, onClose }:
     <div className="chat-lightbox-bar">
       <div className="chat-lightbox-name" aria-live="polite">
         <span title={name}>{name}</span>
+        {file.contentType === 'image/gif' && <small className="chat-lightbox-gif">GIF</small>}
         {file.byteSize !== null && <small>{sizeLabel(file.byteSize)}</small>}
       </div>
       <div className="chat-lightbox-tools">

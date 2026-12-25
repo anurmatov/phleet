@@ -105,6 +105,41 @@ public sealed class SouthReplyFileTests : IDisposable
         Assert.Equal(Mp4, await File.ReadAllBytesAsync(PathFor(NewId)));
     }
 
+    [Theory]
+    [InlineData("GIF87a")]
+    [InlineData("GIF89a")]
+    public async Task AnAgentsGifReply_SniffsAsAnimatedImage_RegardlessOfMarkerKind(string magic)
+    {
+        var store = Store();
+        var (app, client) = await StartAsync(store);
+        await using var _ = app;
+
+        byte[] gif = [.. System.Text.Encoding.ASCII.GetBytes(magic), 0x04, 0x00, 0x04, 0x00, 0x80, 0x00, 0x00, 0x3B];
+        var response = await client.SendAsync(Put(store.AgentName, store.ConversationId, gif, fileName: "wave.gif"));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal("image/gif", body.GetProperty("contentType").GetString());
+        Assert.Equal(AttachmentKind.Image, Assert.Single(store.AgentReservations).Kind);
+        Assert.Equal(gif, await File.ReadAllBytesAsync(PathFor(NewId)));
+    }
+
+    [Fact]
+    public async Task AnAgentsHtmlNamedAsGif_IsNeverTypedAsGifOrHtml()
+    {
+        var store = Store();
+        var (app, client) = await StartAsync(store);
+        await using var _ = app;
+
+        var html = "<html>not a gif</html>"u8.ToArray();
+        var response = await client.SendAsync(Put(store.AgentName, store.ConversationId, html, fileName: "fake.gif"));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement;
+        Assert.Equal(AttachmentFiles.GenericContentType, body.GetProperty("contentType").GetString());
+        Assert.NotEqual(AttachmentKind.Image, Assert.Single(store.AgentReservations).Kind);
+    }
+
     /// <summary>AC4: another agent's conversation, or none, is the same not-found, and nothing is reserved.</summary>
     [Theory]
     [InlineData("another-agent", null)]

@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **`set_instruction_active` orchestrator tool:** An agent granted `mcp__fleet-orchestrator__set_instruction_active` can retire or re-enable an instruction, as the dashboard's toggle does (`POST /api/instructions/{name}/toggle-active`), without a dashboard bearer. It never deactivates `base`. No template grants it; grant it per agent.
+
 - **One-time schedules on the Schedules page:** A workflow started with a start delay now shows under **Schedules → One-time** until it fires, with a countdown, the exact fire time, its history, and cancel or kill. It is no longer in a collapsed section on the Workflows page, or in the Workflows count. When it fires it shows under Workflows → Running. The sidenav Schedules count includes these runs. Dashboard only.
 
 - **No startup "ping" in agent sessions:** At container start the agent now only starts its provider process and opens or resumes its session (Claude, Codex, Gemini). It no longer sends a "ping" turn. That turn was kept in the session, so an agent asked about earlier messages saw "ping"/"Pong." as the last exchange, and in a new session it took the `[session: new; …]` notice meant for the first real message. Agent image only; no config or migration.

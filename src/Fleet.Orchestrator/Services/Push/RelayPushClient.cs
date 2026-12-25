@@ -39,7 +39,7 @@ public sealed class RelayPushClient : IApnsClient
     public async Task<ApnsResult> SendAsync(string deviceToken, PushMessage message, CancellationToken ct)
     {
         if (!ApnsClient.IsDeviceToken(deviceToken))
-            return new ApnsResult(ApnsOutcome.Unregistered, "malformed_token");
+            return new ApnsResult(ApnsOutcome.Failed, "malformed_token");
 
         PushRelayRequest payload;
         try

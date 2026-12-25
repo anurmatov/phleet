@@ -118,6 +118,42 @@ public sealed class RelayPushClientTests
         Assert.Equal(ApnsOutcome.Failed, result.Outcome);
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("not-hex")]
+    [InlineData("0123456789abcdef0123456789abcdef/../../x")]
+    public async Task MalformedToken_ReturnsFailed_MakesNoHttpRequest_AndKeepsDeviceRow(string badToken)
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
+        var client = new RelayPushClient(new HttpClient(handler), new Uri("https://push.example.com"));
+
+        var direct = await client.SendAsync(badToken, PushMessages.BadgeOnly(1), CancellationToken.None);
+        Assert.Equal(new ApnsResult(ApnsOutcome.Failed, "malformed_token"), direct);
+        Assert.Empty(handler.Seen);
+
+        var dbName = $"relay-malformed-{Guid.NewGuid():N}";
+        var services = new ServiceCollection();
+        services.AddDbContext<OrchestratorDbContext>(o => o.UseInMemoryDatabase(dbName));
+        await using var sp = services.BuildServiceProvider();
+
+        await using (var scope = sp.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.PushDevices.Add(new PushDevice { DeviceId = "dev-bad", Token = badToken, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
+        var delivery = new PushDelivery(sp.GetRequiredService<IServiceScopeFactory>(), client, NullLogger.Instance);
+        await delivery.DeliverAsync([PushMessages.BadgeOnly(1)], _ => true, CancellationToken.None, badge: 1);
+
+        Assert.Empty(handler.Seen);
+        await using (var scope = sp.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            Assert.Equal("dev-bad", (await db.PushDevices.SingleAsync()).DeviceId);
+        }
+    }
+
     [Fact]
     public async Task DIWiring_SelectsRelayPushClient_WithoutKey_AndNeverLogsToken()
     {

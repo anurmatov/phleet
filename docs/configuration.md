@@ -213,8 +213,10 @@ the workflow id is `agent:<agent>:<schedule_id>`, the owner memo is set, and it 
 `start_delay_seconds` (1..31536000) as the Temporal start delay, creating no schedule;
 `UweHumanInputWorkflow` is refused there (it goes through `temporal_start_workflow`).
 Temporal lists a delayed run as Running before it fires. `/api/workflows` gives it an
-`executionTime` (#750), and the dashboard shows it in a collapsed **Scheduled** section with its
-fire time instead of under Running, until that time comes. The bridge records the verified caller in the schedule memo
+`executionTime` (#750). Until that time the dashboard lists it on the **Schedules** page under
+**One-time** (#853), with a countdown and the exact fire time, history, cancel and kill. It is not
+under Workflows and not in its count. When it fires it moves to Workflows → Running. The sidenav
+Schedules count adds these runs to the recurring schedules. The bridge records the verified caller in the schedule memo
 `FleetScheduleOwner`, never from a tool argument. The agent may schedule only
 `FireAndForgetTaskWorkflow`/`TaskDelegationWorkflow` with `TargetAgent` equal to itself.
 Ids starting with `agent:` (any case) are refused on every other create path: a bridge service

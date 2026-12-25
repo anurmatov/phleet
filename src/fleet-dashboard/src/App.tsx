@@ -47,6 +47,7 @@ import CreateAgentModal from './components/CreateAgentModal'
 import AgentConfigModal from './components/AgentConfigModal'
 import StartWorkflowModal from './components/StartWorkflowModal'
 import SchedulesView from './components/SchedulesView'
+import { isScheduledRun, navCounts } from './scheduledRuns'
 import NamespacesView from './components/NamespacesView'
 import RepositoriesView from './components/RepositoriesView'
 import UsageView from './components/UsageView'
@@ -404,7 +405,10 @@ export default function App() {
     return { agentByWorkflow, workflowByAgent }
   }, [agents, workflows])
 
-  const attentionCount = workflows.filter(awaitsDecision).length
+  // A delayed run is a one-time schedule until it fires (#853): counted under Schedules, not Workflows.
+  const now = Date.now()
+  const runCounts = navCounts(workflows, catalog.schedulesLoaded ? catalog.schedules.length : null, now)
+  const attentionCount = workflows.filter(wf => !isScheduledRun(wf, now) && awaitsDecision(wf)).length
   const unreadAlerts = alerts.filter(a => !a.dismissed)
   const toastAlerts = alerts.filter(a => a.showToast)
   const sorted = Object.values(agents).sort((a, b) => a.agentName.localeCompare(b.agentName))
@@ -468,7 +472,8 @@ export default function App() {
         }}
         counts={{
           agents: sorted.length,
-          workflows: workflows.length,
+          workflows: runCounts.workflows,
+          schedules: runCounts.schedules,
           instructions: instructions.length,
           skills: skills.items.filter(skill => skill.isActive).length,
           projects: projectContexts.length,
@@ -580,10 +585,13 @@ export default function App() {
         {activeView === 'schedules' && (
           <SchedulesView
             schedules={catalog.schedules}
+            workflows={workflows}
+            actions={wfActions}
             loading={catalog.schedulesLoading}
             workflowTypes={catalog.workflowTypes}
             namespaces={catalog.namespaces}
             onRefresh={catalog.loadSchedules}
+            onEditDefinition={wfDefs.openEditor}
           />
         )}
 

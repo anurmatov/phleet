@@ -2,9 +2,10 @@
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
-import React, { type ReactElement } from 'react'
+import React, { createElement, type ReactElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer, type ViteDevServer } from 'vite'
-import type { WorkflowSummary } from './types.ts'
+import type { ScheduleSummary, WorkflowSummary } from './types.ts'
 
 let server: ViteDevServer
 before(async () => {
@@ -78,36 +79,76 @@ const viewProps = (workflows: WorkflowSummary[]) => ({
     completedLoading: false, nsFilter: 'all', namespaces: [], workflowsLoading: false },
 })
 
-test('the Workflows page keeps delayed runs out of Running, in a Scheduled section collapsed by default', async () => {
+test('the Workflows page leaves delayed runs out entirely: no Scheduled section, not in Running or its count (#853)', async () => {
   const { default: View } = await server.ssrLoadModule('/src/components/WorkflowsView.tsx')
-  const render = mount(View)
-  const props = viewProps([later, running, soon])
+  const tree = mount(View)(viewProps([later, running, soon]))
 
-  let tree = render(props)
   assert.deepEqual(rowTypes(tree), ['RunningWorkflow'])
   const title = hostElements(tree).find(e => e.type === 'h1')!
   assert.equal(text(title.props.children), 'Workflows1', 'the page count leaves scheduled runs out')
-
-  const header = hostElements(tree).find(e => e.props.role === 'button' && text(e.props.children).startsWith('Scheduled'))!
-  assert.ok(header)
-  assert.equal(header.props['aria-expanded'], false)
-  assert.equal(text(header.props.children), 'Scheduled2')
-
-  header.props.onClick!()
-  tree = render(props)
-  assert.deepEqual(rowTypes(tree), ['RunningWorkflow', 'SoonWorkflow', 'LaterWorkflow'], 'soonest first, below Running')
-  const ages = hostElements(tree).filter(e => e.props.className === 'wf-age').map(e => text(e.props.children))
-  assert.deepEqual(ages.slice(1), ['in 12m', 'in 27d'])
+  assert.equal(hostElements(tree).some(e => text(e.props.children).startsWith('Scheduled')), false)
+  assert.equal(hostElements(tree).some(e => e.props.className === 'wf-age' && text(e.props.children).startsWith('in ')), false)
 })
 
-test('with no scheduled runs there is no Scheduled section, and with only those Running says so', async () => {
+test('with only delayed runs, Running says there are none and where those runs are', async () => {
   const { default: View } = await server.ssrLoadModule('/src/components/WorkflowsView.tsx')
-  const none = mount(View)(viewProps([running]))
-  assert.equal(hostElements(none).some(e => text(e.props.children).startsWith('Scheduled')), false)
-
   const onlyScheduled = mount(View)(viewProps([soon]))
   const empty = hostElements(onlyScheduled).find(e => e.props.className === 'wf-empty')!
-  assert.equal(text(empty.props.children), 'No running workflows.')
+  assert.equal(text(empty.props.children), 'No running workflows. Runs waiting to start are under Schedules.')
+})
+
+// ── the Schedules page (#853) ────────────────────────────────────────────────
+
+const recurring: ScheduleSummary = {
+  scheduleId: 'nightly-review', namespace: 'fleet', workflowType: 'ReviewWorkflow', cronExpression: '0 3 * * *',
+  cronExpressions: ['0 3 * * *'], intervals: [], timeZone: 'UTC', paused: false, memo: null,
+}
+const schedulesHtml = async (workflows: WorkflowSummary[], schedules: ScheduleSummary[] = [recurring]) => {
+  const { default: Schedules } = await server.ssrLoadModule('/src/components/SchedulesView.tsx')
+  return renderToStaticMarkup(createElement(Schedules, {
+    schedules, workflows, actions: workflowActions, loading: false, workflowTypes: [], namespaces: [], onRefresh: () => {},
+  }))
+}
+const sectionTitles = (html: string) => [...html.matchAll(/<span class="section-title">([^<]+)<\/span>/g)].map(m => m[1])
+const oneTimeTypes = (html: string) => [...html.matchAll(/<div class="wf-type wf-type-clickable"[^>]*>([A-Za-z]+)/g)].map(m => m[1])
+
+test('the Schedules page lists delayed runs as One-time, soonest first, above Recurring', async () => {
+  const titled = { ...soon, title: 'Import catalogue' }
+  const html = await schedulesHtml([later, running, titled])
+
+  assert.deepEqual(sectionTitles(html), ['One-time', 'Recurring'])
+  assert.deepEqual(oneTimeTypes(html), ['SoonWorkflow', 'LaterWorkflow'], 'a running workflow is not a schedule')
+  assert.match(html, /<span class="section-title">One-time<\/span><span class="section-count">2<\/span>/)
+  assert.match(html, /<h1 class="view-page-title">Schedules<span class="section-count">3<\/span><\/h1>/)
+  assert.ok(html.includes('nightly-review'))
+  assert.ok(html.includes('<span class="wf-initiative" title="Import catalogue">Import catalogue</span>'))
+  // A countdown and the exact time it fires, for each.
+  assert.deepEqual([...html.matchAll(/<span class="wf-age">([^<]+)<\/span>/g)].map(m => m[1]), ['in 12m', 'in 27d'])
+  for (const run of [soon, later])
+    assert.ok(html.includes(`<span class="sched-fire">${new Date(run.executionTime!).toLocaleString()}</span>`))
+  // Each can be cancelled or killed before it starts.
+  assert.equal(html.match(/title="Cancel before it starts"/g)?.length, 2)
+  assert.equal(html.match(/aria-label="Kill"/g)?.length, 2)
+})
+
+test('a delayed run whose time has come is no longer a schedule: it is under Workflows, Running', async () => {
+  const fired = wf('FiredWorkflow', { startTime: at(-120_000), executionTime: at(-1_000) })
+  const html = await schedulesHtml([fired])
+  assert.deepEqual(sectionTitles(html), ['Recurring'], 'no One-time section with nothing waiting')
+  assert.equal(html.includes('FiredWorkflow'), false)
+
+  const { default: View } = await server.ssrLoadModule('/src/components/WorkflowsView.tsx')
+  assert.deepEqual(rowTypes(mount(View)(viewProps([fired]))), ['FiredWorkflow'])
+})
+
+test('the namespace filter covers one-time runs too, and with only those Recurring says it has none', async () => {
+  const elsewhere = wf('ElsewhereWorkflow', { namespace: 'other', executionTime: at(3_600_000) })
+  const html = await schedulesHtml([elsewhere])
+  assert.deepEqual([...html.matchAll(/<button class="seg-btn ns-btn[^"]*">([^<]+)<\/button>/g)].map(m => m[1]), ['all', 'fleet', 'other'])
+
+  const onlyOneTime = await schedulesHtml([elsewhere], [])
+  assert.ok(onlyOneTime.includes('<div class="view-empty">No recurring schedules.</div>'))
+  assert.equal(onlyOneTime.includes('No schedules found.'), false)
 })
 
 // Agent cards are not rendered here, so their per-agent state can be any empty record.
@@ -147,9 +188,8 @@ test('workflow rows show an optional title without replacing the type', async ()
   const render = mount(View)
   const first = render(props)
   assert.ok(text(first).includes('RunningWorkflowExport orders'))
+  // The scheduled run's title is on the Schedules page (above), not here.
   assert.deepEqual(titles(first), ['Check permissions', 'Export orders', 'Update pricing'])
-  hostElements(first).find(e => e.props.role === 'button' && text(e.props.children).startsWith('Scheduled'))!.props.onClick!()
-  assert.ok(titles(render(props)).includes('Import catalogue'))
   assert.deepEqual(titles(mount(Agents)(agentsProps([titled]))), ['Export orders'])
   assert.deepEqual(titles(render(viewProps([running]))), [])
 })

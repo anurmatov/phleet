@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { isScheduledRun, scheduledRuns, untilTime } from './scheduledRuns.ts'
+import { isScheduledRun, navCounts, scheduledRuns, untilTime } from './scheduledRuns.ts'
 
 const now = Date.parse('2026-12-14T10:00:00Z')
 const run = (workflowId: string, startTime: string, executionTime?: string | null) => ({ workflowId, startTime, executionTime })
@@ -39,4 +39,16 @@ test('the fire time reads as how long until it', () => {
   assert.equal(untilTime(at(4 * 3_600_000 + 59 * 60_000), now), 'in 4h')
   assert.equal(untilTime(at(27 * 86_400_000), now), 'in 27d')
   assert.equal(untilTime(at(-5_000), now), 'in 0s')
+})
+
+test('the sidenav counts a waiting run under Schedules until it fires, then under Workflows (#853)', () => {
+  const running = run('running', '2026-12-14T09:00:00Z')
+  const waiting = run('waiting', '2026-12-14T09:00:00Z', '2026-12-14T11:00:00Z')
+  const fired = run('fired', '2026-12-14T09:00:00Z', '2026-12-14T09:30:00Z')
+
+  assert.deepEqual(navCounts([running, waiting, fired], 4, now), { workflows: 2, schedules: 5 })
+  // When it fires it moves: one more under Workflows, one fewer under Schedules.
+  assert.deepEqual(navCounts([running, waiting, fired], 4, Date.parse('2026-12-14T11:00:00Z')), { workflows: 3, schedules: 4 })
+  // Until the schedule list is read there is no Schedules count: the waiting runs alone would understate it.
+  assert.deepEqual(navCounts([running, waiting], null, now), { workflows: 1, schedules: undefined })
 })

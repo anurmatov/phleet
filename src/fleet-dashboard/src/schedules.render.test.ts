@@ -65,7 +65,8 @@ test('a collapsed card shows its cadence but no recurrence badge until the actio
   }
   const manual: ScheduleSummary = { ...limitedInterval, scheduleId: 'operator-manual', intervals: [] }
   const html = renderToStaticMarkup(createElement(SchedulesView, {
-    schedules: [limitedInterval, manual], loading: false, workflowTypes: [], namespaces: [], onRefresh: () => {},
+    schedules: [limitedInterval, manual], workflows: [], actions: { selectedWf: null },
+    loading: false, workflowTypes: [], namespaces: [], onRefresh: () => {},
   }))
 
   assert.equal(html.match(/aria-expanded="false"/g)?.length, 2)

@@ -658,12 +658,40 @@ namespace Fleet.Orchestrator.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("varchar(128)");
 
+                    b.Property<DateTime?>("RevokedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)")
+                        .HasDefaultValue("owner");
+
                     b.Property<long?>("TelegramUserId")
                         .HasColumnType("bigint");
 
                     b.HasKey("UserId");
 
                     b.ToTable("auth_users", (string)null);
+                });
+
+            modelBuilder.Entity("Fleet.Orchestrator.Data.AuthUserAgent", b =>
+                {
+                    b.Property<string>("UserId")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.Property<string>("AgentName")
+                        .HasMaxLength(100)
+                        .HasColumnType("varchar(100)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.HasKey("UserId", "AgentName");
+
+                    b.ToTable("auth_user_agents", (string)null);
                 });
 
             modelBuilder.Entity("Fleet.Orchestrator.Data.ConsultationTokenEntity", b =>
@@ -1460,6 +1488,17 @@ namespace Fleet.Orchestrator.Migrations
                         .WithMany()
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Fleet.Orchestrator.Data.AuthUserAgent", b =>
+                {
+                    b.HasOne("Fleet.Orchestrator.Data.AuthUser", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
                     b.Navigation("User");

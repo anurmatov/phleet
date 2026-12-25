@@ -53,8 +53,14 @@ import RepositoriesView from './components/RepositoriesView'
 import UsageView from './components/UsageView'
 import OutputStylesView from './components/OutputStylesView'
 import CredentialsView from './components/CredentialsView'
+import UsersView from './components/UsersView'
 import MemoryView from './components/MemoryView'
 import { MemoryIdCacheProvider } from './context/MemoryIdCacheContext'
+import { useSession } from './context/SessionContext'
+import BrandMark from './components/BrandMark'
+import Icon from './components/Icon'
+import { applyTheme, nextTheme, readTheme, themeLabel, type ThemeChoice } from './theme'
+import type { ActiveSession } from './session'
 import SetupBanner from './components/SetupBanner'
 import ProviderHealthBanner from './components/ProviderHealthBanner'
 import ProviderSummaryCards from './components/ProviderSummaryCards'
@@ -75,6 +81,67 @@ type WsMessage =
 const STUCK_TASK_MS = 30 * 60 * 1000
 
 export default function App() {
+  const { session, signOut } = useSession()
+  if (session.status === 'signed-in' && session.role === 'member') {
+    return <MemberApp session={session} onSignOut={signOut} />
+  }
+  return <OwnerApp session={session} />
+}
+
+function MemberApp({ session, onSignOut }: {
+  session: Extract<ActiveSession, { status: 'signed-in' }>
+  onSignOut: () => Promise<void>
+}) {
+  const [theme, setTheme] = useState<ThemeChoice>(() => readTheme(window.localStorage))
+  const initialAgent = useMemo(() => {
+    const parsed = parseViewHash(window.location.hash)
+    return parsed?.view === 'chat' ? parsed.param : ''
+  }, [])
+  useChatActivityRefresh(session.userId)
+  const chatActivity = useChatActivity(session.userId)
+  const unreadChatCount = unreadAgents(chatActivity).length
+  const [baseTitle] = useState(() => document.title)
+  useEffect(() => {
+    document.title = unreadChatCount > 0 ? `(${unreadChatCount}) ${baseTitle}` : baseTitle
+  }, [unreadChatCount, baseTitle])
+
+  function cycleTheme() {
+    const next = nextTheme(theme)
+    applyTheme(next, document.documentElement, window.localStorage)
+    setTheme(next)
+  }
+
+  return (
+    <div className="member-shell">
+      <header className="app-header member-header">
+        <span className="member-brand">
+          <BrandMark />
+          <span className="brand-name">phleet</span>
+        </span>
+        <div className="app-header-right">
+          <span className="pill">{session.displayName || session.userId}</span>
+          <button className="icon-btn" onClick={cycleTheme} title={themeLabel(theme)} aria-label={themeLabel(theme)}>
+            <Icon name={theme === 'system' ? 'system' : theme === 'light' ? 'sun' : 'moon'} />
+          </button>
+          <button className="wfd-cancel-btn" onClick={() => void onSignOut()}>Sign out</button>
+        </div>
+      </header>
+      <main className="member-main">
+        <ChatView
+          initialAgent={initialAgent}
+          fleetAgents={{}}
+          principalId={session.userId}
+          isMember
+          onOpenAgent={() => {}}
+        />
+      </main>
+    </div>
+  )
+}
+
+function OwnerApp({ session }: { session: ActiveSession }) {
+  const principalId = session.status === 'signed-in' ? session.userId : 'owner'
+  const usersEnabled = session.status === 'signed-in' && session.authRequired && session.role === 'owner'
   const [agents, setAgents] = useState<Record<string, AgentState>>({})
   const [agentsLoaded, setAgentsLoaded] = useState(false)
   const [wizardDismissed, setWizardDismissed] = useState<boolean>(() => {
@@ -127,8 +194,8 @@ export default function App() {
   // ── Chat threads that moved on ──────────────────────────────────────────────────────────────
   // Read here rather than on the Chat page, so the mark is there while another page is open, and
   // in the tab's title while the dashboard is not in front at all.
-  useChatActivityRefresh()
-  const chatActivity = useChatActivity()
+  useChatActivityRefresh(principalId)
+  const chatActivity = useChatActivity(principalId)
   const unreadChatCount = unreadAgents(chatActivity).length
   const chatAgentNames = useMemo(() => new Set(chatActivity.agents.map(a => a.agentName)), [chatActivity.agents])
   const [baseTitle] = useState(() => document.title)
@@ -466,6 +533,7 @@ export default function App() {
       <Sidenav
         activeView={activeView}
         usageEnabled={catalog.setupStatus?.usageEnabled === true}
+        usersEnabled={usersEnabled}
         onNavigate={view => {
           setActiveView(view)
           if (view === 'wf-definitions' && !wfDefs.loaded) wfDefs.load()
@@ -546,6 +614,7 @@ export default function App() {
           <ChatView
             initialAgent={viewParam}
             fleetAgents={agents}
+            principalId={principalId}
             autoWelcomeAgent={pendingWelcomeAgent}
             onAutoWelcomeSent={() => setPendingWelcomeAgent(null)}
             onOpenAgent={name => { setActiveView('agents'); onHighlight(name) }}
@@ -626,6 +695,19 @@ export default function App() {
         {activeView === 'credentials' && (
           <CredentialsView onSetupConnected={catalog.loadSetupStatus} setupStatus={catalog.setupStatus}
             providerRefresh={catalog.providerRefresh} providerQuota={catalog.providerQuota} />
+        )}
+
+        {activeView === 'users' && (
+          usersEnabled ? (
+            <UsersView onToast={(message, ok) => addAlert(ok ? 'info' : 'workflow-failed', message)} />
+          ) : (
+            <div className="page-pad">
+              <div className="page-head"><h1 className="page-title">Users</h1></div>
+              <p className="cred-note">
+                Multi-user access requires authentication. Set <code>ORCHESTRATOR_AUTH_TOKEN</code> in the deployment&rsquo;s <code>.env</code> and sign in as the owner to manage users.
+              </p>
+            </div>
+          )
         )}
 
         {activeView === 'memory' && (

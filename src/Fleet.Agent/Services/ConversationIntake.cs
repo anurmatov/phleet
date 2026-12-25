@@ -120,7 +120,9 @@ public sealed class ConversationIntake
     /// </para>
     /// </remarks>
     /// <returns>The resolved runtime key.</returns>
-    public ConversationOpenResult OpenAuthorized(string channelId, string conversationId, string principalId)
+    public ConversationOpenResult OpenAuthorized(
+        string channelId, string conversationId, string principalId,
+        string? principalDisplayName = null, string? principalRole = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
         ArgumentException.ThrowIfNullOrWhiteSpace(conversationId);
@@ -137,12 +139,69 @@ public sealed class ConversationIntake
         var runtimeKey = _registry.Resolve(reference);
 
         _groupBehavior.GetGroupBuffer(runtimeKey).ChannelAnchorOverride =
-            $"[channel: {channelId} conversation={conversationId}]";
+            FormatChannelAnchor(channelId, conversationId, principalId, principalDisplayName, principalRole);
 
         _logger.LogInformation(
             "South conversation resolved: channelId={ChannelId} runtimeKey={RuntimeKey}", channelId, runtimeKey);
 
         return new ConversationOpenResult(true, runtimeKey, conversationId, principalId, null);
+    }
+
+    /// <summary>
+    /// Format the channel anchor stamped into the agent prompt. When a server-verified role is
+    /// present, include the verified user id, sanitized display name (when non-blank), and role so
+    /// the agent knows cryptographically who is speaking. Legacy envelopes without a role keep the
+    /// original anchor shape.
+    /// </summary>
+    internal static string FormatChannelAnchor(
+        string channelId, string conversationId, string principalId,
+        string? principalDisplayName, string? principalRole)
+    {
+        if (principalRole is not ("owner" or "member"))
+            return $"[channel: {channelId} conversation={conversationId}]";
+
+        var safeUser = SanitizeAnchorField(principalId);
+        var safeName = SanitizeAnchorField(principalDisplayName);
+        return safeName.Length > 0
+            ? $"[channel: {channelId} conversation={conversationId} user={safeUser} name=\"{safeName}\" role={principalRole}]"
+            : $"[channel: {channelId} conversation={conversationId} user={safeUser} role={principalRole}]";
+    }
+
+    internal static string SanitizeAnchorField(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+
+        const int maxChars = 64;
+        var sb = new StringBuilder(Math.Min(value.Length, maxChars));
+        var previousSpace = false;
+        foreach (var ch in value)
+        {
+            if (char.IsControl(ch) || ch is '"' or '[' or ']')
+            {
+                if (!previousSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    previousSpace = true;
+                }
+                continue;
+            }
+            if (char.IsWhiteSpace(ch))
+            {
+                if (!previousSpace && sb.Length > 0)
+                {
+                    sb.Append(' ');
+                    previousSpace = true;
+                }
+                continue;
+            }
+            sb.Append(ch);
+            previousSpace = false;
+        }
+
+        var cleaned = sb.ToString().Trim();
+        return cleaned.Length <= maxChars
+            ? cleaned
+            : cleaned[..Fleet.Shared.TextTruncation.SafeCutIndex(cleaned, maxChars)].TrimEnd();
     }
 
     /// <summary>

@@ -254,8 +254,10 @@ public static class AttachmentEndpoints
         var row = await store.GetAttachmentForPrincipalAsync(attachmentId, caller.PrincipalId, ct);
 
         // A reserved or failed row is not fetchable, and reports the same not-found. Only sealed and
-        // bound rows have bytes worth talking about.
-        if (row is null || row.State is not (AttachmentState.Sealed or AttachmentState.Bound))
+        // bound rows have bytes worth talking about. Members must also still be assigned the agent.
+        if (row is null
+            || row.State is not (AttachmentState.Sealed or AttachmentState.Bound)
+            || (!caller.IsOwner && !caller.CanAccessAgent(row.AgentName)))
         {
             ConversationMetrics.AttachmentFetch.Add(
                 1, new KeyValuePair<string, object?>("result", "not_found"));

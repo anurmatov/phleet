@@ -109,11 +109,20 @@ public static class StreamEndpoint
             return;
         }
 
-        // Authorisation before the upgrade, so a conversation belonging to someone else is a `404`
-        // on the HTTP response rather than a socket that opens and then closes.
+        // Authorisation before the upgrade, so a conversation belonging to someone else or to an
+        // unassigned agent is a `404` on the HTTP response rather than a socket that opens and closes.
+        string? agentName = null;
         ReadConversationResult head;
         try
         {
+            var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
+            if (!caller.IsOwner && (conversation is null || !caller.CanAccessAgent(conversation.AgentName)))
+            {
+                http.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+            agentName = conversation?.AgentName;
+
             head = await store.ReadAsync(new ReadConversationRequest
             {
                 ConversationId = id,
@@ -154,7 +163,7 @@ public static class StreamEndpoint
 
         try
         {
-            await PumpAsync(socket, store, signIn, caller, credential, id, afterSeq, head, lifetime, logger);
+            await PumpAsync(socket, store, signIn, caller, credential, id, agentName, afterSeq, head, lifetime, logger);
         }
         finally
         {
@@ -164,7 +173,7 @@ public static class StreamEndpoint
 
     private static async Task PumpAsync(
         WebSocket socket, IConversationStore store, ISignInCheck signIn, AuthenticatedPrincipal caller,
-        PresentedCredential credential, string conversationId, ulong afterSeq, ReadConversationResult head,
+        PresentedCredential credential, string conversationId, string? agentName, ulong afterSeq, ReadConversationResult head,
         CancellationTokenSource lifetime, ILogger logger)
     {
         // Bounded, and DropWrite is deliberately NOT used: §9 says the server closes 4413 and drops
@@ -190,10 +199,15 @@ public static class StreamEndpoint
                 while (!lifetime.IsCancellationRequested)
                 {
                     await Task.Delay(PingInterval, lifetime.Token);
-                    var answer = await signIn.CheckAsync(credential, agent: null, fresh: true, lifetime.Token)
+                    var answer = await signIn.CheckAsync(credential, agent: agentName, fresh: true, lifetime.Token)
                         .WaitAsync(TimeSpan.FromSeconds(5), lifetime.Token);
                     if (answer.Outcome == SignInOutcome.Signed
-                        && answer.Caller == caller) continue;
+                        && answer.Caller is not null
+                        && answer.Caller.SameIdentityAs(caller)
+                        && (answer.Caller.IsOwner || answer.Caller.CanAccessAgent(agentName)))
+                    {
+                        continue;
+                    }
                     Interlocked.Exchange(ref unauthorized, 1);
                     await lifetime.CancelAsync();
                     return;

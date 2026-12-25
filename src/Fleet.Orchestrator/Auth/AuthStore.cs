@@ -20,25 +20,37 @@ public enum TokenKind
     Session,
 }
 
+/// <summary>The two fixed user roles. No custom roles or RBAC hierarchy.</summary>
+public static class UserRole
+{
+    /// <summary>Full administrative access to the deployment and all agents.</summary>
+    public const string Owner = "owner";
+
+    /// <summary>Chat-only access to explicitly assigned agents.</summary>
+    public const string Member = "member";
+
+    public static bool IsValid(string? role) => role is Owner or Member;
+}
+
 /// <summary>
 /// A person. Devices belong to one, and its id is the principal every conversation is owned by.
 /// </summary>
-/// <remarks>
-/// There is one today, <see cref="OwnerId"/>, seeded at startup. Nothing here adds or removes
-/// people; the table exists so that a second person is a row and not a redesign.
-/// </remarks>
 public sealed record UserRecord
 {
-    /// <summary>The id of the one user startup seeds.</summary>
+    /// <summary>The id of the one owner user startup seeds.</summary>
     public const string OwnerId = "owner";
 
     public required string UserId { get; init; }
     public string DisplayName { get; init; } = "";
+    public string Role { get; init; } = UserRole.Owner;
 
     /// <summary>The same person on Telegram, when known. Null otherwise.</summary>
     public long? TelegramUserId { get; init; }
 
     public required DateTimeOffset CreatedAt { get; init; }
+    public DateTimeOffset? RevokedAt { get; init; }
+
+    public bool IsActive => RevokedAt is null;
 }
 
 /// <summary>An enrollment code, stored only as a salted hash.</summary>
@@ -136,10 +148,16 @@ public sealed class AuthStoreUnavailableException(string message, Exception? inn
 public interface IAuthStoreTransaction
 {
     Task<UserRecord?> FindUserAsync(string userId, CancellationToken ct);
+    Task<IReadOnlyList<UserRecord>> ListUsersAsync(CancellationToken ct);
     Task SaveUserAsync(UserRecord record, CancellationToken ct);
+    Task<bool> HasActiveNonOwnerUsersAsync(CancellationToken ct);
+
+    Task<IReadOnlyList<string>> ListUserAgentsAsync(string userId, CancellationToken ct);
+    Task SetUserAgentsAsync(string userId, IReadOnlyCollection<string> agentNames, DateTimeOffset at, CancellationToken ct);
 
     Task<EnrollmentRecord?> FindEnrollmentAsync(string enrollmentId, CancellationToken ct);
     Task SaveEnrollmentAsync(EnrollmentRecord record, CancellationToken ct);
+    Task RevokeEnrollmentsForUserAsync(string userId, DateTimeOffset at, CancellationToken ct);
 
     Task<DeviceRecord?> FindDeviceAsync(string deviceId, CancellationToken ct);
     Task SaveDeviceAsync(DeviceRecord record, CancellationToken ct);

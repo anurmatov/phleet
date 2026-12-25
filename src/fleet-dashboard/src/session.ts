@@ -7,9 +7,23 @@
 /** Every write from this page carries it; the orchestrator refuses a cookie-authenticated write without it. */
 export const REQUEST_HEADER = 'X-Fleet-Request'
 
+/** Bumped in localStorage on sign-in / sign-out so other open tabs recheck `/api/auth/session`. */
+export const SESSION_VERSION_KEY = 'fleet.auth.sessionVersion'
+
+export type UserRole = 'owner' | 'member'
+
 export type SessionState =
   /** Signed in: the page may load. */
-  | { status: 'signed-in'; kind: string; userId: string; displayName: string; deviceId: string; authRequired: boolean }
+  | {
+      status: 'signed-in'
+      kind: string
+      userId: string
+      displayName: string
+      role: UserRole
+      allowedAgents: string[] | null
+      deviceId: string
+      authRequired: boolean
+    }
   /** The orchestrator asks for sign-in and this browser has none. */
   | { status: 'signed-out' }
   /** The orchestrator gates nothing. The page may load; it asks for a session only to have one for chat. */
@@ -17,8 +31,26 @@ export type SessionState =
   /** No answer that can be read. Shown as itself, never as "signed out". */
   | { status: 'unreachable'; httpStatus: number }
 
+export type ActiveSession = Extract<SessionState, { status: 'signed-in' | 'open' }>
+
+export function bumpSessionVersion(storage: Pick<Storage, 'setItem'> | null): void {
+  try {
+    storage?.setItem(SESSION_VERSION_KEY, `${Date.now()}:${Math.random().toString(36).slice(2)}`)
+  } catch { /* storage disabled: current tab still updates */ }
+}
+
 function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
+}
+
+function stringArray(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.length === 0) return null
+    out.push(item)
+  }
+  return out
 }
 
 /** What `GET /api/auth/session` said. */
@@ -32,11 +64,33 @@ export function readSession(httpStatus: number, body: unknown): SessionState {
   if (httpStatus !== 200) return { status: 'unreachable', httpStatus }
 
   if (fields.signedIn === true) {
+    const userId = text(fields.userId)
+    let role: UserRole
+    let allowedAgents: string[] | null = null
+
+    if (fields.role === 'owner') {
+      role = 'owner'
+    } else if (fields.role === 'member') {
+      const parsed = stringArray(fields.allowedAgents)
+      if (!userId || parsed === null) return { status: 'signed-out' }
+      role = 'member'
+      allowedAgents = parsed
+    } else if (fields.role === undefined || fields.role === null) {
+      // Rolling-upgrade compatibility: accept missing role as owner ONLY for the seeded owner.
+      // Never let authRequired === false override a signed-in non-owner missing a role.
+      if (userId !== 'owner') return { status: 'signed-out' }
+      role = 'owner'
+    } else {
+      return { status: 'signed-out' }
+    }
+
     return {
       status: 'signed-in',
       kind: text(fields.kind),
-      userId: text(fields.userId),
+      userId,
       displayName: text(fields.displayName),
+      role,
+      allowedAgents,
       deviceId: text(fields.deviceId),
       authRequired: fields.authRequired !== false,
     }
@@ -67,9 +121,50 @@ export function extractSignInCode(hash: string): string | null {
 /** Why a one-time `#signin=` link was refused. */
 export function signInCodeProblem(httpStatus: number): string {
   if (httpStatus === 401) {
-    return 'That sign-in link has expired or was already used. Run phleet open for a fresh link, or paste ORCHESTRATOR_AUTH_TOKEN below.'
+    return 'That sign-in link has expired or was already used. Ask the fleet owner for a fresh invite link or QR code.'
   }
   return signInProblem(httpStatus)
+}
+
+/** Builds a browser one-time sign-in URL from an origin and code. */
+export function buildWebInviteUrl(origin: string, code: string): string {
+  return `${origin.replace(/\/+$/, '')}/#signin=${code}`
+}
+
+export interface UserSummary {
+  userId: string
+  displayName: string
+  role: UserRole
+  createdAt: string
+  revokedAt: string | null
+  allowedAgents: string[] | null
+  activeDeviceCount: number
+}
+
+export function readUsers(body: unknown): UserSummary[] {
+  const list = (body && typeof body === 'object' ? (body as Record<string, unknown>).users : null)
+  if (!Array.isArray(list)) return []
+
+  const rows: UserSummary[] = []
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue
+    const fields = entry as Record<string, unknown>
+    const userId = text(fields.userId)
+    const role = fields.role === 'member' ? 'member' : fields.role === 'owner' ? 'owner' : null
+    if (!userId || !role) continue
+    rows.push({
+      userId,
+      displayName: text(fields.displayName) || userId,
+      role,
+      createdAt: text(fields.createdAt),
+      revokedAt: text(fields.revokedAt) || null,
+      allowedAgents: role === 'member' ? (stringArray(fields.allowedAgents) ?? []) : null,
+      activeDeviceCount: typeof fields.activeDeviceCount === 'number' && Number.isFinite(fields.activeDeviceCount)
+        ? fields.activeDeviceCount
+        : 0,
+    })
+  }
+  return rows
 }
 
 /**

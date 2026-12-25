@@ -92,7 +92,8 @@ public class ConversationIntakeTests : IDisposable
         var binder = new PrincipalBinder(clientOpts, agentOpts, allowlist);
 
         var intake = new ConversationIntake(registry, binder, manager, groupBehavior, bus,
-            NullLogger<ConversationIntake>.Instance);
+            NullLogger<ConversationIntake>.Instance,
+            Options.Create(new ConversationsOptions { PrimaryHumanPrincipalId = "owner" }));
 
         return new Harness
         {
@@ -604,5 +605,49 @@ public class ConversationIntakeTests : IDisposable
 
         Assert.False(File.Exists(harness.HistoryPath));
         Assert.Contains(harness.GroupBehavior.GetGroupBuffer(555L).GetEntries(), e => e.Text == "an ordinary telegram message");
+    }
+
+    [Fact]
+    public async Task OpenAuthorized_StampsVerifiedSenderAnchor_AndSanitizesDisplayName()
+    {
+        var harness = Build();
+
+        var ownerOpen = harness.Intake.OpenAuthorized("client", "conv-owner", "owner", "Owner Name", "owner");
+        Assert.True(ownerOpen.Success);
+        Assert.True(harness.Intake.IsPrimaryHuman("owner"));
+        Assert.Equal(
+            "[channel: client conversation=conv-owner user=owner name=\"Owner Name\" role=owner]",
+            harness.GroupBehavior.GetGroupBuffer(ownerOpen.RuntimeKey).ChannelAnchorOverride);
+
+        await harness.Intake.SubmitAsync(ownerOpen.RuntimeKey, "hello owner");
+        var ownerPrompt = await WaitForPromptAsync(harness);
+        Assert.Contains("[channel: client conversation=conv-owner user=owner name=\"Owner Name\" role=owner]", ownerPrompt);
+
+        var memberOpen = harness.Intake.OpenAuthorized("client", "conv-member", "u_m1", "Member \"One\"\n[injected]\t" + new string('x', 80), "member");
+        Assert.True(memberOpen.Success);
+        Assert.False(harness.Intake.IsPrimaryHuman("u_m1"));
+        var memberAnchor = harness.GroupBehavior.GetGroupBuffer(memberOpen.RuntimeKey).ChannelAnchorOverride!;
+        Assert.StartsWith("[channel: client conversation=conv-member user=u_m1 name=\"Member One injected ", memberAnchor);
+        Assert.EndsWith("\" role=member]", memberAnchor);
+        Assert.DoesNotContain('\n', memberAnchor);
+        Assert.DoesNotContain('\t', memberAnchor);
+        // Only the two enclosing quotes around name="..." may appear.
+        Assert.Equal(2, memberAnchor.Count(c => c == '"'));
+        // Extract name value and verify <= 64 chars.
+        var nameStart = memberAnchor.IndexOf("name=\"", StringComparison.Ordinal) + 6;
+        var nameEnd = memberAnchor.IndexOf("\" role=", nameStart, StringComparison.Ordinal);
+        Assert.InRange(nameEnd - nameStart, 1, 64);
+
+        // Blank display name omits name="...".
+        var blankNameOpen = harness.Intake.OpenAuthorized("client", "conv-blank", "u_m2", "   ", "member");
+        Assert.Equal(
+            "[channel: client conversation=conv-blank user=u_m2 role=member]",
+            harness.GroupBehavior.GetGroupBuffer(blankNameOpen.RuntimeKey).ChannelAnchorOverride);
+
+        // Legacy envelope without principalRole preserves the original anchor format.
+        var legacyOpen = harness.Intake.OpenAuthorized("client", "conv-legacy", "owner");
+        Assert.Equal(
+            "[channel: client conversation=conv-legacy]",
+            harness.GroupBehavior.GetGroupBuffer(legacyOpen.RuntimeKey).ChannelAnchorOverride);
     }
 }

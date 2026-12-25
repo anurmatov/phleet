@@ -497,6 +497,9 @@ public sealed record CommitTerminalResult
     /// that won. A successful answer is never destroyed by a store outage.
     /// </summary>
     public required bool RecoveredAnswer { get; init; }
+
+    /// <summary>The conversation's owning principal, for scoping reply notifications.</summary>
+    public string? PrincipalId { get; init; }
 }
 
 // ─────────────────────────────────────────────────────────────── append, read, cursor

@@ -931,6 +931,19 @@ input[type='file']::file-selector-button {
 .signin-input { margin-bottom: 16px; }
 .signin-error { margin-bottom: 14px; color: var(--danger); font-size: var(--fs-m); }
 .signin-card .config-save-btn { width: 100%; margin-top: 4px; }
+.signin-secondary-btn { width: 100%; margin-top: 10px; }
+
+/* ── Member chat-only shell & Users page ─────────────────────────────────── */
+
+.member-shell { display: flex; flex-direction: column; height: 100dvh; background: var(--bg); }
+.member-header { position: static; justify-content: space-between; padding: 0 16px; }
+.member-brand { display: flex; align-items: center; gap: 10px; }
+.member-main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.users-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.users-agent-checks { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 6px 0 8px; }
+.users-agent-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-m); cursor: pointer; }
+.users-warning { margin: 6px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-m); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-s); line-height: 1.5; }
+.users-invite-url { width: 100%; max-width: 520px; font-family: var(--font-mono); font-size: var(--fs-s); }
 
 /* ── First-run setup wizard ──────────────────────────────────────────────── */
 

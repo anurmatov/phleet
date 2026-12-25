@@ -1,0 +1,588 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { apiFetch, heartbeatAge } from '../utils'
+import {
+  buildWebInviteUrl, deviceTitle, readDevices, readUsers,
+  type DeviceRow, type UserSummary,
+} from '../session'
+import { readChatAgents, type ChatAgent } from '../chatProtocol'
+import {
+  DEVICE_NAME_MAX_LENGTH, copyPhoneSetupCode, emptyPhoneSetupForm, phoneSetupCode,
+  phoneSetupFormProblem, phoneSetupProblemMessage, type PhoneSetupForm,
+} from '../phoneSetup'
+import { qrMatrix } from '../qrMatrix'
+import { useTick } from '../hooks/useTick'
+import Icon from './Icon'
+import QrCode from './QrCode'
+
+const VISIBLE_SECONDS = 120
+
+export const SHARED_CONTEXT_WARNING =
+  'Assigned members share this agent\u2019s conversation context, memory, and tool permissions. ' +
+  'Assign only agents whose tools and workspace are safe for this user, or use a dedicated agent for isolation.'
+
+type PanelState =
+  | { kind: 'edit'; user: UserSummary; displayName: string; allowedAgents: string[] }
+  | { kind: 'web-invite'; user: UserSummary; url: string | null; error: string; busy: boolean }
+  | { kind: 'ios-invite'; user: UserSummary; form: PhoneSetupForm; code: string | null; error: string; busy: boolean }
+  | { kind: 'devices'; user: UserSummary; devices: DeviceRow[] | null; error: string; confirming: string | null }
+
+/**
+ * Owner-only Users page (authenticated mode only): create, edit, and revoke member users, manage
+ * their agent allowlists and devices, and issue one-time QR + link invites for Web and iOS.
+ */
+export default function UsersView({ onToast }: { onToast?: (message: string, ok: boolean) => void }) {
+  useTick()
+  const [users, setUsers] = useState<UserSummary[] | null>(null)
+  const [agents, setAgents] = useState<ChatAgent[]>([])
+  const [listError, setListError] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [newName, setNewName] = useState('')
+  const [newAgents, setNewAgents] = useState<string[]>([])
+  const [createError, setCreateError] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null)
+  const [panel, setPanel] = useState<PanelState | null>(null)
+  const [savingEdit, setSavingEdit] = useState(false)
+  const [editError, setEditError] = useState('')
+  const [copyResult, setCopyResult] = useState<{ value: string; allowed: boolean } | null>(null)
+
+  const load = useCallback(async () => {
+    try {
+      const [usersResp, agentsResp] = await Promise.all([
+        apiFetch('/api/auth/users'),
+        apiFetch('/api/chat/agents'),
+      ])
+      if (!usersResp.ok) {
+        setListError(usersResp.status === 403
+          ? 'Multi-user access requires ORCHESTRATOR_AUTH_TOKEN and an owner session.'
+          : `Users could not be read (HTTP ${usersResp.status}).`)
+        return
+      }
+      setUsers(readUsers(await usersResp.json()))
+      setListError('')
+      let agentsBody: unknown = null
+      try { agentsBody = await agentsResp.json() } catch { /* ignore */ }
+      const parsedAgents = readChatAgents(agentsResp.status, agentsBody)
+      if (parsedAgents.status === 'ok') setAgents(parsedAgents.agents)
+    } catch {
+      setListError('Users could not be read.')
+    }
+  }, [])
+
+  useEffect(() => { void load() }, [load])
+
+  // Auto-hide one-time Web invite URLs and iOS setup codes after two minutes on screen.
+  const shownSecret = panel?.kind === 'web-invite'
+    ? panel.url
+    : panel?.kind === 'ios-invite'
+      ? panel.code
+      : null
+
+  useEffect(() => {
+    if (!shownSecret) return
+    const timer = window.setTimeout(() => {
+      setPanel(current => {
+        if (!current) return null
+        if (current.kind === 'web-invite') return { ...current, url: null }
+        if (current.kind === 'ios-invite') return { ...current, code: null }
+        return current
+      })
+    }, VISIBLE_SECONDS * 1000)
+    return () => window.clearTimeout(timer)
+  }, [shownSecret])
+
+  const qrData = useMemo(() => (shownSecret ? qrMatrix(shownSecret) : null), [shownSecret])
+  const copied = copyResult === null || copyResult.value !== shownSecret
+    ? 'no'
+    : copyResult.allowed ? 'yes' : 'refused'
+
+  async function copySecret(value: string) {
+    const allowed = await copyPhoneSetupCode(value, navigator.clipboard)
+    setCopyResult({ value, allowed })
+  }
+
+  function toggleAgent(selected: string[], name: string): string[] {
+    return selected.includes(name) ? selected.filter(a => a !== name) : [...selected, name]
+  }
+
+  async function createMember(event: FormEvent) {
+    event.preventDefault()
+    if (creating || !newName.trim()) return
+    setCreating(true)
+    setCreateError('')
+    try {
+      const response = await apiFetch('/api/auth/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: newName.trim(), allowedAgents: newAgents }),
+      })
+      if (!response.ok) {
+        setCreateError(`Could not create member (HTTP ${response.status}).`)
+        return
+      }
+      setNewName('')
+      setNewAgents([])
+      setAdding(false)
+      onToast?.('Member added.', true)
+      await load()
+    } catch {
+      setCreateError('The orchestrator did not answer.')
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  async function saveEdit(event: FormEvent) {
+    event.preventDefault()
+    if (!panel || panel.kind !== 'edit' || savingEdit || !panel.displayName.trim()) return
+    setSavingEdit(true)
+    setEditError('')
+    try {
+      const response = await apiFetch(`/api/auth/users/${encodeURIComponent(panel.user.userId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ displayName: panel.displayName.trim(), allowedAgents: panel.allowedAgents }),
+      })
+      if (!response.ok) {
+        setEditError(`Could not update member (HTTP ${response.status}).`)
+        return
+      }
+      setPanel(null)
+      onToast?.('Member updated.', true)
+      await load()
+    } catch {
+      setEditError('The orchestrator did not answer.')
+    } finally {
+      setSavingEdit(false)
+    }
+  }
+
+  async function revokeUser(user: UserSummary) {
+    setConfirmRevoke(null)
+    try {
+      const response = await apiFetch(`/api/auth/users/${encodeURIComponent(user.userId)}/revoke`, { method: 'POST' })
+      if (!response.ok && response.status !== 404) {
+        onToast?.(`${user.displayName} could not be revoked (HTTP ${response.status}).`, false)
+        return
+      }
+      if (panel && panel.user.userId === user.userId) setPanel(null)
+      onToast?.(`${user.displayName} was revoked.`, true)
+      await load()
+    } catch {
+      onToast?.(`${user.displayName} could not be revoked.`, false)
+    }
+  }
+
+  async function openWebInvite(user: UserSummary) {
+    setPanel({ kind: 'web-invite', user, url: null, error: '', busy: true })
+    try {
+      const response = await apiFetch(`/api/auth/users/${encodeURIComponent(user.userId)}/browser-codes`, { method: 'POST' })
+      if (!response.ok) {
+        setPanel({
+          kind: 'web-invite',
+          user,
+          url: null,
+          error: response.status === 409
+            ? 'This member has been revoked and cannot be invited.'
+            : `Could not issue browser invite (HTTP ${response.status}).`,
+          busy: false,
+        })
+        return
+      }
+      const issued = await response.json() as { code?: string }
+      if (!issued.code) {
+        setPanel({ kind: 'web-invite', user, url: null, error: 'The orchestrator did not issue a code.', busy: false })
+        return
+      }
+      setPanel({
+        kind: 'web-invite',
+        user,
+        url: buildWebInviteUrl(window.location.origin, issued.code),
+        error: '',
+        busy: false,
+      })
+    } catch {
+      setPanel({ kind: 'web-invite', user, url: null, error: 'The orchestrator did not answer.', busy: false })
+    }
+  }
+
+  function openIosInvite(user: UserSummary) {
+    setPanel({
+      kind: 'ios-invite',
+      user,
+      form: emptyPhoneSetupForm(window.location.origin),
+      code: null,
+      error: '',
+      busy: false,
+    })
+  }
+
+  async function issueIosInvite() {
+    if (!panel || panel.kind !== 'ios-invite' || panel.busy) return
+    const problem = phoneSetupFormProblem(panel.form)
+    if (problem) {
+      setPanel({ ...panel, error: phoneSetupProblemMessage(problem), code: null })
+      return
+    }
+    setPanel({ ...panel, busy: true, error: '' })
+    try {
+      const response = await apiFetch(`/api/auth/users/${encodeURIComponent(panel.user.userId)}/enrollments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceName: panel.form.deviceName.trim() }),
+      })
+      if (!response.ok) {
+        const msg = response.status === 409
+          ? 'Could not issue code: this user is revoked or at the device limit.'
+          : `The orchestrator did not issue a code (HTTP ${response.status}).`
+        setPanel(current => current && current.kind === 'ios-invite' ? { ...current, busy: false, error: msg } : current)
+        return
+      }
+      const issued = await response.json() as { enrollmentCode?: string }
+      const built = phoneSetupCode(panel.form, issued.enrollmentCode ?? '')
+      if ('problem' in built) {
+        setPanel(current => current && current.kind === 'ios-invite'
+          ? { ...current, busy: false, error: phoneSetupProblemMessage(built.problem) }
+          : current)
+        return
+      }
+      setPanel(current => current && current.kind === 'ios-invite'
+        ? { ...current, busy: false, code: built.code, error: '' }
+        : current)
+    } catch {
+      setPanel(current => current && current.kind === 'ios-invite'
+        ? { ...current, busy: false, error: 'The orchestrator did not answer.' }
+        : current)
+    }
+  }
+
+  async function openDevices(user: UserSummary) {
+    setPanel({ kind: 'devices', user, devices: null, error: '', confirming: null })
+    try {
+      const response = await apiFetch(`/api/auth/users/${encodeURIComponent(user.userId)}/devices`)
+      if (!response.ok) {
+        setPanel({ kind: 'devices', user, devices: null, error: `Devices could not be read (HTTP ${response.status}).`, confirming: null })
+        return
+      }
+      setPanel({ kind: 'devices', user, devices: readDevices(await response.json()), error: '', confirming: null })
+    } catch {
+      setPanel({ kind: 'devices', user, devices: null, error: 'Devices could not be read.', confirming: null })
+    }
+  }
+
+  async function revokeMemberDevice(user: UserSummary, device: DeviceRow) {
+    try {
+      const response = await apiFetch(
+        `/api/auth/users/${encodeURIComponent(user.userId)}/devices/${encodeURIComponent(device.deviceId)}/revoke`,
+        { method: 'POST' },
+      )
+      if (!response.ok && response.status !== 404) {
+        onToast?.(`${deviceTitle(device)} could not be revoked (HTTP ${response.status}).`, false)
+        return
+      }
+      onToast?.(`${deviceTitle(device)} was revoked.`, true)
+      await Promise.all([openDevices(user), load()])
+    } catch {
+      onToast?.(`${deviceTitle(device)} could not be revoked.`, false)
+    }
+  }
+
+  const activeUsers = users?.filter(u => !u.revokedAt) ?? []
+  const revokedUsers = users?.filter(u => u.revokedAt) ?? []
+
+  return (
+    <div className="page-pad">
+      <div className="page-head">
+        <div>
+          <h1 className="page-title">Users</h1>
+          <p className="page-sub">
+            Manage who can sign in to this fleet. Members have chat-only access to explicitly assigned agents.
+          </p>
+        </div>
+        {!adding && (
+          <button className="config-save-btn" onClick={() => { setAdding(true); setCreateError(''); setPanel(null) }}>
+            <Icon name="plus" size={16} />Add member
+          </button>
+        )}
+      </div>
+
+      {listError && <p className="cred-note cred-note-error" role="alert">{listError}</p>}
+
+      {adding && (
+        <section className="cred-section">
+          <div className="cred-section-header">
+            <div className="cred-section-title">New member</div>
+          </div>
+          <form onSubmit={createMember}>
+            <div className="config-row">
+              <label className="config-label" htmlFor="new-member-name">Display name</label>
+              <input id="new-member-name" className="config-input" value={newName} maxLength={128}
+                onChange={e => setNewName(e.target.value)} autoComplete="off" autoFocus />
+            </div>
+            <div className="config-row">
+              <div className="config-label">Assigned chat agents</div>
+              <AgentCheckboxes agents={agents} selected={newAgents}
+                onToggle={name => setNewAgents(cur => toggleAgent(cur, name))} />
+              <p className="users-warning" role="note">{SHARED_CONTEXT_WARNING}</p>
+            </div>
+            {createError && <p className="cred-note cred-note-error" role="alert">{createError}</p>}
+            <div className="config-actions">
+              <button className="config-save-btn" type="submit" disabled={creating || !newName.trim()}>
+                {creating ? 'Adding…' : 'Add member'}
+              </button>
+              <button className="wfd-cancel-btn" type="button" onClick={() => setAdding(false)}>Cancel</button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {users !== null && (
+        <section className="cred-section">
+          <div className="device-list">
+            {[...activeUsers, ...revokedUsers].map(user => (
+              <div key={user.userId} className={`device-row${user.revokedAt ? ' device-row--revoked' : ''}`}>
+                <div className="device-row-main">
+                  <div className="device-row-name">
+                    {user.displayName}
+                    <span className={`pill device-badge${user.role === 'owner' ? ' pill-ok' : ''}`}>{user.role}</span>
+                    {user.revokedAt && <span className="pill device-badge">revoked</span>}
+                  </div>
+                  <div className="device-row-meta">
+                    {user.role === 'owner'
+                      ? `All agents · ${user.activeDeviceCount} active device${user.activeDeviceCount === 1 ? '' : 's'}`
+                      : `${user.allowedAgents && user.allowedAgents.length > 0 ? user.allowedAgents.join(', ') : 'No agents assigned'} · ${user.activeDeviceCount} active device${user.activeDeviceCount === 1 ? '' : 's'}`}
+                    {user.revokedAt ? ` · revoked ${heartbeatAge(user.revokedAt)}` : ''}
+                  </div>
+                </div>
+                {user.role === 'member' && !user.revokedAt && (
+                  <div className="users-row-actions">
+                    <button className="cred-action-btn" onClick={() => {
+                      setEditError('')
+                      setPanel({ kind: 'edit', user, displayName: user.displayName, allowedAgents: [...(user.allowedAgents ?? [])] })
+                    }}>Edit</button>
+                    <button className="cred-action-btn" onClick={() => void openWebInvite(user)}>Web invite</button>
+                    <button className="cred-action-btn" onClick={() => openIosInvite(user)}>iOS setup</button>
+                    <button className="cred-action-btn" onClick={() => void openDevices(user)}>Devices</button>
+                    {confirmRevoke === user.userId ? (
+                      <>
+                        <button className="cred-action-btn cred-action-btn--danger" onClick={() => void revokeUser(user)}>
+                          Confirm revoke
+                        </button>
+                        <button className="cred-action-btn" onClick={() => setConfirmRevoke(null)}>Cancel</button>
+                      </>
+                    ) : (
+                      <button className="cred-action-btn" onClick={() => setConfirmRevoke(user.userId)}>Revoke</button>
+                    )}
+                  </div>
+                )}
+                {user.role === 'member' && user.revokedAt && (
+                  <div className="users-row-actions">
+                    <button className="cred-action-btn" onClick={() => void openDevices(user)}>Devices</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {panel?.kind === 'edit' && (
+        <section className="cred-section">
+          <div className="cred-section-header">
+            <div className="cred-section-title">Edit {panel.user.displayName}</div>
+            <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+          </div>
+          <form onSubmit={saveEdit}>
+            <div className="config-row">
+              <label className="config-label" htmlFor="edit-member-name">Display name</label>
+              <input id="edit-member-name" className="config-input" value={panel.displayName} maxLength={128}
+                onChange={e => setPanel({ ...panel, displayName: e.target.value })} autoComplete="off" />
+            </div>
+            <div className="config-row">
+              <div className="config-label">Assigned chat agents</div>
+              <AgentCheckboxes agents={agents} selected={panel.allowedAgents}
+                onToggle={name => setPanel({ ...panel, allowedAgents: toggleAgent(panel.allowedAgents, name) })} />
+              <p className="users-warning" role="note">{SHARED_CONTEXT_WARNING}</p>
+            </div>
+            {editError && <p className="cred-note cred-note-error" role="alert">{editError}</p>}
+            <div className="config-actions">
+              <button className="config-save-btn" type="submit" disabled={savingEdit || !panel.displayName.trim()}>
+                {savingEdit ? 'Saving…' : 'Save changes'}
+              </button>
+              <button className="wfd-cancel-btn" type="button" onClick={() => setPanel(null)}>Cancel</button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {panel?.kind === 'web-invite' && (
+        <section className="cred-section">
+          <div className="cred-section-header">
+            <div className="cred-section-title">Web sign-in invite for {panel.user.displayName}</div>
+            <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+          </div>
+          {panel.busy && <p className="cred-note" role="status">Issuing one-time sign-in link…</p>}
+          {panel.error && <p className="cred-note cred-note-error" role="alert">{panel.error}</p>}
+          {!panel.busy && !panel.error && panel.url === null && (
+            <div className="config-actions">
+              <p className="cred-note">The invite was hidden after two minutes.</p>
+              <button className="config-save-btn" onClick={() => void openWebInvite(panel.user)}>Issue new invite</button>
+            </div>
+          )}
+          {panel.url && qrData && (
+            <div className="phone-setup-result">
+              <QrCode matrix={qrData} label={`Web sign-in QR code for ${panel.user.displayName}`} />
+              <p className="cred-note" role="status">
+                Scan with a camera or share the link below. Single-use, valid for 2 minutes; hides automatically.
+              </p>
+              <input className="config-input users-invite-url" readOnly value={panel.url}
+                aria-label="One-time web sign-in link" onFocus={e => e.currentTarget.select()} />
+              <div className="config-actions">
+                <button className="config-save-btn" onClick={() => void copySecret(panel.url!)}>
+                  <Icon name="copy" size={16} />Copy link
+                </button>
+                <button className="wfd-cancel-btn" onClick={() => void openWebInvite(panel.user)}>Regenerate</button>
+              </div>
+              {copied !== 'no' && (
+                <p className="cred-note" role="status">
+                  {copied === 'yes' ? 'Copied one-time invite link.' : 'Clipboard copy was blocked; scan the QR code or copy the link field.'}
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {panel?.kind === 'ios-invite' && (
+        <section className="cred-section">
+          <div className="cred-section-header">
+            <div className="cred-section-title">iOS app setup for {panel.user.displayName}</div>
+            <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+          </div>
+          <div className="phone-setup">
+            <div className="config-row">
+              <label className="config-label" htmlFor="member-ios-name">Name for the phone (optional)</label>
+              <input id="member-ios-name" className="config-input" value={panel.form.deviceName}
+                maxLength={DEVICE_NAME_MAX_LENGTH}
+                onChange={e => setPanel({ ...panel, form: { ...panel.form, deviceName: e.target.value }, code: null, error: '' })}
+                autoComplete="off" />
+            </div>
+            <div className="config-row">
+              <label className="config-label" htmlFor="member-ios-origin">Address the phone will use</label>
+              <input id="member-ios-origin" className="config-input" value={panel.form.origin}
+                onChange={e => setPanel({ ...panel, form: { ...panel.form, origin: e.target.value }, code: null, error: '' })}
+                autoComplete="off" spellCheck={false} />
+            </div>
+            <div className="wfd-form-row wfd-form-row-inline">
+              <div>
+                <label className="config-label" htmlFor="member-ios-client-id">Access client ID (optional)</label>
+                <input id="member-ios-client-id" className="config-input" value={panel.form.accessClientId}
+                  onChange={e => setPanel({ ...panel, form: { ...panel.form, accessClientId: e.target.value }, code: null, error: '' })}
+                  autoComplete="off" spellCheck={false} />
+              </div>
+              <div>
+                <label className="config-label" htmlFor="member-ios-client-secret">Access client secret (optional)</label>
+                <input id="member-ios-client-secret" className="config-input" type="password" value={panel.form.accessClientSecret}
+                  onChange={e => setPanel({ ...panel, form: { ...panel.form, accessClientSecret: e.target.value }, code: null, error: '' })}
+                  autoComplete="off" spellCheck={false} />
+              </div>
+            </div>
+            {panel.error && <p className="cred-note cred-note-error" role="alert">{panel.error}</p>}
+            <div className="config-actions phone-setup-actions">
+              {panel.code === null
+                ? <button className="config-save-btn" onClick={() => void issueIosInvite()} disabled={panel.busy}>
+                    {panel.busy ? 'Asking…' : 'Show iOS QR code'}
+                  </button>
+                : <button className="config-save-btn" onClick={() => setPanel({ ...panel, code: null })}>Hide code</button>}
+              <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+            </div>
+            {panel.code && qrData && (
+              <div className="phone-setup-result">
+                <QrCode matrix={qrData} label={`iOS setup QR code for ${panel.user.displayName}`} />
+                <p className="cred-note" role="status">
+                  Scan with the Phleet iOS app. Connects one device for {panel.user.displayName}, valid for 15 minutes; hides after two.
+                </p>
+                <button className="wfd-cancel-btn" onClick={() => void copySecret(panel.code!)}>
+                  <Icon name="copy" size={16} />Copy setup code
+                </button>
+                {copied !== 'no' && (
+                  <p className="cred-note" role="status">
+                    {copied === 'yes' ? 'Copied. Paste it on the iOS app setup screen.' : 'Clipboard copy was blocked; scan the QR code instead.'}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {panel?.kind === 'devices' && (
+        <section className="cred-section">
+          <div className="cred-section-header">
+            <div className="cred-section-title">Devices for {panel.user.displayName}</div>
+            <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+          </div>
+          {panel.error && <p className="cred-note cred-note-error" role="alert">{panel.error}</p>}
+          {panel.devices === null && !panel.error && <p className="cred-note">Loading devices…</p>}
+          {panel.devices && (
+            <div className="device-list">
+              {panel.devices.length === 0 && <p className="cred-note">No devices enrolled yet.</p>}
+              {panel.devices.map(device => (
+                <div key={device.deviceId} className={`device-row${device.revokedAt ? ' device-row--revoked' : ''}`}>
+                  <div className="device-row-main">
+                    <div className="device-row-name">
+                      {deviceTitle(device)}
+                      <span className="pill device-badge">{device.kind}</span>
+                      {device.revokedAt && <span className="pill device-badge">revoked</span>}
+                    </div>
+                    <div className="device-row-meta">
+                      {device.revokedAt
+                        ? `revoked ${heartbeatAge(device.revokedAt)}`
+                        : device.lastSeenAt ? `last seen ${heartbeatAge(device.lastSeenAt)}` : 'not used yet'}
+                    </div>
+                  </div>
+                  {!device.revokedAt && (panel.confirming === device.deviceId ? (
+                    <>
+                      <button className="cred-action-btn cred-action-btn--danger"
+                        onClick={() => void revokeMemberDevice(panel.user, device)}>Confirm revoke</button>
+                      <button className="cred-action-btn"
+                        onClick={() => setPanel({ ...panel, confirming: null })}>Cancel</button>
+                    </>
+                  ) : (
+                    <button className="cred-action-btn"
+                      onClick={() => setPanel({ ...panel, confirming: device.deviceId })}>Revoke</button>
+                  ))}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  )
+}
+
+function AgentCheckboxes({ agents, selected, onToggle }: {
+  agents: ChatAgent[]
+  selected: string[]
+  onToggle: (agentName: string) => void
+}) {
+  if (agents.length === 0) {
+    return <p className="cred-note">No chat-enabled agents are configured yet.</p>
+  }
+  return (
+    <div className="users-agent-checks">
+      {agents.map(agent => (
+        <label key={agent.agentName} className="users-agent-check">
+          <input
+            type="checkbox"
+            checked={selected.includes(agent.agentName)}
+            onChange={() => onToggle(agent.agentName)}
+          />
+          <span>{agent.displayName}</span>
+          {agent.displayName !== agent.agentName && <span className="device-row-meta">({agent.agentName})</span>}
+        </label>
+      ))}
+    </div>
+  )
+}

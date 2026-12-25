@@ -608,7 +608,18 @@ public class AuthUser
 {
     public required string UserId { get; set; }
     public string DisplayName { get; set; } = "";
+    public string Role { get; set; } = Auth.UserRole.Owner;
     public long? TelegramUserId { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? RevokedAt { get; set; }
+}
+
+/// <summary>An agent a member user is allowed to chat with.</summary>
+public class AuthUserAgent
+{
+    public required string UserId { get; set; }
+    public AuthUser? User { get; set; }
+    public required string AgentName { get; set; }
     public DateTime CreatedAt { get; set; }
 }
 

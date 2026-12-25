@@ -170,6 +170,7 @@ public sealed record AttachmentMetadata
 {
     public required string AttachmentId { get; init; }
     public required string ConversationId { get; init; }
+    public string? AgentName { get; init; }
     public required AttachmentState State { get; init; }
     public required AttachmentKind Kind { get; init; }
 

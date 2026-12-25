@@ -154,7 +154,7 @@ public static class SouthEndpoints
                 && await store.FindConversationIdAsync(AgentTargetKind.Attempt, request.AttemptId, ct) is { } conversationId
                 && !StreamEndpoint.HasLiveStream(conversationId))
             {
-                replies.Replied((string)http.Items[AgentItem]!, conversationId, result.Seq);
+                replies.Replied((string)http.Items[AgentItem]!, conversationId, result.Seq, result.PrincipalId);
             }
 
             return Results.Json(result, FleetProtocolJson.Options);

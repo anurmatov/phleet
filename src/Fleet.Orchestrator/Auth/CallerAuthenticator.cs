@@ -31,12 +31,17 @@ public sealed record CallerIdentity(
     string? PrincipalId = null,
     string? DeviceId = null,
     string? CredentialId = null,
-    DateTimeOffset? SessionExpiresAt = null)
+    DateTimeOffset? SessionExpiresAt = null,
+    string? Role = null)
 {
     public static readonly CallerIdentity Anonymous = new(CallerKind.None);
 
     /// <summary>The service bearer acts for the owner: it is the deployment's own secret.</summary>
-    public static readonly CallerIdentity ServiceCaller = new(CallerKind.Service, UserRecord.OwnerId);
+    public static readonly CallerIdentity ServiceCaller = new(CallerKind.Service, UserRecord.OwnerId, Role: UserRole.Owner);
+
+    public bool IsOwner => string.Equals(Role, UserRole.Owner, StringComparison.Ordinal);
+
+    public bool IsMember => string.Equals(Role, UserRole.Member, StringComparison.Ordinal);
 
     private const string ItemKey = "fleet.caller";
 
@@ -159,7 +164,7 @@ public sealed class CallerAuthenticator : IDisposable
             var device = await VerifyAsync(bearer, TokenKind.Access, ct, fresh);
             return device is null
                 ? CallerIdentity.Anonymous
-                : new CallerIdentity(CallerKind.App, device.PrincipalId, device.DeviceId, device.TokenId);
+                : new CallerIdentity(CallerKind.App, device.PrincipalId, device.DeviceId, device.TokenId, Role: device.Role);
         }
 
         var session = CookieOf(cookieHeader, SessionCookie);
@@ -169,7 +174,7 @@ public sealed class CallerAuthenticator : IDisposable
             return device is null
                 ? CallerIdentity.Anonymous
                 : new CallerIdentity(CallerKind.Browser, device.PrincipalId, device.DeviceId, device.TokenId,
-                    device.Extended ? device.ExpiresAt : null);
+                    device.Extended ? device.ExpiresAt : null, device.Role);
         }
 
         return CallerIdentity.Anonymous;

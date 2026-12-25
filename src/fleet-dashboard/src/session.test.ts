@@ -1,14 +1,24 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  describeBrowser, deviceTitle, extractSignInCode, isWrite, readDevices, readSession,
-  signInCodeProblem, signInProblem,
+  buildWebInviteUrl, describeBrowser, deviceTitle, extractSignInCode, isWrite, readDevices,
+  readSession, readUsers, signInCodeProblem, signInProblem,
 } from './session.ts'
 
 test('a signed-in answer is read with its fields', () => {
   assert.deepEqual(
+    readSession(200, { authRequired: true, signedIn: true, kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1' }),
+    { status: 'signed-in', kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1', authRequired: true })
+
+  // Rolling upgrade: missing role is accepted as owner ONLY for userId === "owner".
+  assert.deepEqual(
     readSession(200, { authRequired: true, signedIn: true, kind: 'browser', userId: 'owner', displayName: 'Owner', deviceId: 'd1' }),
-    { status: 'signed-in', kind: 'browser', userId: 'owner', displayName: 'Owner', deviceId: 'd1', authRequired: true })
+    { status: 'signed-in', kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1', authRequired: true })
+
+  // Member session reads role and allowedAgents array.
+  assert.deepEqual(
+    readSession(200, { authRequired: true, signedIn: true, kind: 'browser', userId: 'u_m1', displayName: 'Member One', role: 'member', allowedAgents: ['agent1'], deviceId: 'd2' }),
+    { status: 'signed-in', kind: 'browser', userId: 'u_m1', displayName: 'Member One', role: 'member', allowedAgents: ['agent1'], deviceId: 'd2', authRequired: true })
 })
 
 test('a 401 is signed out, whatever the body says', () => {
@@ -37,9 +47,28 @@ test('a 200 that does not say signed in is signed out unless it says nothing is 
   assert.deepEqual(readSession(200, { signedIn: 'yes', authRequired: true }), { status: 'signed-out' })
 })
 
-test('missing fields of a signed-in answer read as empty, not as undefined', () => {
-  const state = readSession(200, { signedIn: true })
-  assert.deepEqual(state, { status: 'signed-in', kind: '', userId: '', displayName: '', deviceId: '', authRequired: true })
+test('signed-in non-owner missing role or member missing allowedAgents fails closed', () => {
+  assert.deepEqual(readSession(200, { signedIn: true }), { status: 'signed-out' })
+  assert.deepEqual(readSession(200, { signedIn: true, userId: 'u_m1' }), { status: 'signed-out' })
+  // authRequired === false never overrides a signed-in non-owner missing a role.
+  assert.deepEqual(readSession(200, { signedIn: true, authRequired: false, userId: 'u_m1' }), { status: 'signed-out' })
+  assert.deepEqual(readSession(200, { signedIn: true, userId: 'u_m1', role: 'member' }), { status: 'signed-out' })
+  assert.deepEqual(readSession(200, { signedIn: true, userId: 'u_m1', role: 'member', allowedAgents: null }), { status: 'signed-out' })
+  assert.deepEqual(readSession(200, { signedIn: true, userId: 'u_m1', role: 'admin' }), { status: 'signed-out' })
+})
+
+test('buildWebInviteUrl and readUsers handle invite links and user summaries', () => {
+  assert.equal(buildWebInviteUrl('https://fleet.example/', 'AbCdEfGhIjKlMnOpQr'), 'https://fleet.example/#signin=AbCdEfGhIjKlMnOpQr')
+  const rows = readUsers({
+    users: [
+      { userId: 'owner', displayName: 'Owner', role: 'owner', createdAt: '2026-01-01T00:00:00Z', revokedAt: null, allowedAgents: null, activeDeviceCount: 2 },
+      { userId: 'u_m1', displayName: 'Member One', role: 'member', createdAt: '2026-01-02T00:00:00Z', revokedAt: null, allowedAgents: ['agent1'], activeDeviceCount: 1 },
+      { userId: 'bad', role: 'unknown' },
+    ],
+  })
+  assert.equal(rows.length, 2)
+  assert.equal(rows[0].allowedAgents, null)
+  assert.deepEqual(rows[1].allowedAgents, ['agent1'])
 })
 
 test('every sign-in refusal has its own words', () => {
@@ -62,10 +91,12 @@ test('extractSignInCode only matches valid one-time #signin fragments', () => {
   assert.equal(extractSignInCode(`#signin=${valid}!`), null)
 })
 
-test('signInCodeProblem explains expired links on 401 and delegates other statuses', () => {
+test('signInCodeProblem directs recipients to ask the owner and never mentions ORCHESTRATOR_AUTH_TOKEN', () => {
   const expired = signInCodeProblem(401)
   assert.notEqual(expired, signInProblem(401))
   assert.match(expired, /expired|already used/i)
+  assert.match(expired, /owner|fresh invite|QR/i)
+  assert.doesNotMatch(expired, /ORCHESTRATOR_AUTH_TOKEN/i)
   assert.equal(signInCodeProblem(429), signInProblem(429))
   assert.equal(signInCodeProblem(503), signInProblem(503))
 })

@@ -27,6 +27,8 @@ Get /api/agents/{name}/history
 Get /api/agents/{name}/project-access
 Get /api/auth/devices
 Get /api/auth/session
+Get /api/auth/users
+Get /api/auth/users/{userId}/devices
 Get /api/chat/agents
 Get /api/comms/journal/status
 Get /api/config/all
@@ -95,6 +97,11 @@ Post /api/auth/devices
 Post /api/auth/devices/{deviceId}/revoke
 Post /api/auth/enrollments
 Post /api/auth/token
+Post /api/auth/users
+Post /api/auth/users/{userId}/browser-codes
+Post /api/auth/users/{userId}/devices/{deviceId}/revoke
+Post /api/auth/users/{userId}/enrollments
+Post /api/auth/users/{userId}/revoke
 Post /api/config/reload
 Post /api/containers/{id}/{action}
 Post /api/credential-files
@@ -136,6 +143,7 @@ Post /api/workflows/{ns}/start
 Post /api/workflows/{ns}/terminate/{**id}
 Put /api/agents/{name}/config
 Put /api/agents/{name}/project-access
+Put /api/auth/users/{userId}
 Put /api/config/values
 Put /api/memory/{id}
 Put /api/output-styles/{name}

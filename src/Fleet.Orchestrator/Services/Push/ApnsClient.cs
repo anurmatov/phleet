@@ -122,7 +122,8 @@ public sealed partial class ApnsClient(HttpClient http, IOptions<PushOptions> op
 /// count as it is then.
 /// </param>
 public sealed record PushMessage(
-    string Kind, string Title, string Body, IReadOnlyDictionary<string, string> Target, string Key, int? Badge = null)
+    string Kind, string Title, string Body, IReadOnlyDictionary<string, string> Target, string Key,
+    int? Badge = null, string? PrincipalId = null)
 {
     /// <summary>The kind of a notification that only sets the count on the app's icon.</summary>
     public const string BadgeKind = "badge";

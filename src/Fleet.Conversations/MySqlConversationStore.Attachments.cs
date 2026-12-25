@@ -245,7 +245,7 @@ public sealed partial class MySqlConversationStore
     {
         await using var connection = await OpenAsync(ct);
         await using var command = Command(
-            AttachmentSelect
+            AttachmentSelectWithAgent
             + """
                JOIN conversations c ON c.id = a.conversation_id
               WHERE a.id = @id AND c.principal_id = @principal
@@ -255,7 +255,7 @@ public sealed partial class MySqlConversationStore
         command.Parameters.AddWithValue("@principal", principalId);
 
         await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct) ? ReadAttachment(reader) : null;
+        return await reader.ReadAsync(ct) ? ReadAttachment(reader, hasAgentName: true) : null;
     }
 
     /// <inheritdoc/>
@@ -465,7 +465,15 @@ public sealed partial class MySqlConversationStore
           FROM conversation_attachments a
         """;
 
-    private static AttachmentMetadata ReadAttachment(MySqlDataReader reader)
+    private const string AttachmentSelectWithAgent =
+        """
+        SELECT a.id, a.conversation_id, a.state, a.kind, a.content_type,
+               a.declared_byte_size, a.byte_size, a.file_name, a.sha256, a.upload_token_sha256,
+               a.created_at, a.sealed_at, c.agent_name
+          FROM conversation_attachments a
+        """;
+
+    private static AttachmentMetadata ReadAttachment(MySqlDataReader reader, bool hasAgentName = false)
     {
         var state = ParseState(reader.GetString(2));
 
@@ -473,6 +481,7 @@ public sealed partial class MySqlConversationStore
         {
             AttachmentId = reader.GetString(0),
             ConversationId = reader.GetString(1),
+            AgentName = hasAgentName && !reader.IsDBNull(12) ? reader.GetString(12) : null,
             State = state,
             Kind = ParseKind(reader.GetString(3)),
             ContentType = reader.GetString(4),

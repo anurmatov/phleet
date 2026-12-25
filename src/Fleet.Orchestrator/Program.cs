@@ -223,8 +223,16 @@ if (!string.IsNullOrEmpty(connectionString))
 // known to be the same person. A failure here exits like any other startup failure above.
 try
 {
-    await app.Services.GetRequiredService<AuthService>().EnsureOwnerAsync(
+    var authService = app.Services.GetRequiredService<AuthService>();
+    await authService.EnsureOwnerAsync(
         app.Services.GetRequiredService<ContainerProvisioningService>().PrimaryHumanUserIdOrNull());
+
+    if (!app.Services.GetRequiredService<CallerAuthenticator>().IsRequired
+        && await authService.HasActiveNonOwnerUsersAsync())
+    {
+        Console.Error.WriteLine("Fleet.Orchestrator startup aborted, exiting 1: Orchestrator:AuthToken is required when active member users exist.");
+        Environment.Exit(1);
+    }
 }
 catch (Exception ex)
 {

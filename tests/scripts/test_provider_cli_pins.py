@@ -108,6 +108,19 @@ class ProviderCliPinsTests(unittest.TestCase):
             self.assertIn('/usr/share/doc/phleet/ffmpeg-packages.txt', text, dockerfile)
             self.assertIn('${source:Package} ${source:Version}', text, dockerfile)
 
+    def test_agent_image_reads_pdfs_offline(self):
+        # #841: Poppler's tools are installed with the image's other media tools, checked at
+        # build time like ffmpeg, and recorded per build for the notice, like FFmpeg.
+        docker = (ROOT / 'Dockerfile').read_text()
+        install = re.search(r'apt-get install -y --no-install-recommends ([^&\n]+)', docker)[1].split()
+        self.assertIn('poppler-utils', install)
+        self.assertIn('for tool in pdftotext pdfinfo pdftoppm; do', docker)
+        self.assertIn('"$tool" -v >/dev/null 2>&1 || { echo "ERROR: $tool not runnable in the agent image" >&2; exit 1; }', docker)
+        self.assertIn("awk '$1 == \"ii\" && $4 == \"poppler\" { print $2, $3, $4, $5 }' > /usr/share/doc/phleet/poppler-packages.txt", docker)
+        self.assertIn("grep -q '^poppler-utils ' /usr/share/doc/phleet/poppler-packages.txt", docker)
+        notice = (ROOT / 'THIRD-PARTY-NOTICES.md').read_text()
+        self.assertIn('/usr/share/doc/phleet/poppler-packages.txt', notice)
+
 
 if __name__ == '__main__':
     unittest.main()

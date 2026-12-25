@@ -11,6 +11,7 @@ Phleet's own source is licensed under the MIT License (see `LICENSE`). The conta
 | Docker CLI (static client) | `27.5.1` | Apache-2.0 | agent | [tag](https://github.com/docker/cli/tree/v27.5.1), [archive](https://github.com/docker/cli/archive/refs/tags/v27.5.1.tar.gz) |
 | GitHub CLI (`gh`) | `2.108.0` | MIT | agent | [tag](https://github.com/cli/cli/tree/v2.108.0), [archive](https://github.com/cli/cli/archive/refs/tags/v2.108.0.tar.gz) |
 | FFmpeg (`ffmpeg`, `ffprobe` and libraries), distribution packages | recorded per build in `/usr/share/doc/phleet/ffmpeg-packages.txt` | GPL, as configured by each distribution (Ubuntu 24.04: GPL-2.0-or-later); `ffmpeg -L` in the image prints the build's license | agent (Ubuntu), whisper (Debian) | See [Distribution packages](#distribution-packages) |
+| Poppler (`pdftotext`, `pdfinfo`, `pdftoppm` and `libpoppler`), distribution packages | recorded per build in `/usr/share/doc/phleet/poppler-packages.txt` | GPL-2.0-only or GPL-3.0-only, per the distribution's `poppler` package (Ubuntu 24.04) | agent (Ubuntu) | See [Distribution packages](#distribution-packages) |
 | PyAV (`av`) | `18.1.1` | BSD-3-Clause | whisper | [tag](https://github.com/PyAV-Org/PyAV/tree/v18.1.1), [archive](https://github.com/PyAV-Org/PyAV/archive/refs/tags/v18.1.1.tar.gz) |
 | FFmpeg libraries in the PyAV wheel (`av.libs/`) | FFmpeg `8.1.3` | LGPL-3.0-or-later (built without `--enable-gpl`) | whisper | [ffmpeg-8.1.3.tar.xz](https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz), [wheel build scripts](https://github.com/PyAV-Org/pyav-ffmpeg) |
 | all-MiniLM-L6-v2 (ONNX model and vocabulary) | revision `1110a243fdf4706b3f48f1d95db1a4f5529b4d41` | Apache-2.0 | memory | [model at that revision](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/1110a243fdf4706b3f48f1d95db1a4f5529b4d41) |
@@ -27,7 +28,7 @@ The images are built on these base images. Packages installed from a distributio
 | whisper | `python:3.11-slim` | Debian 13 (trixie) | `https://sources.debian.org/src/<source>/<version>/` (older versions: `https://snapshot.debian.org/package/<source>/<version>/`) |
 | dashboard | `nginx:*-alpine` | Alpine Linux | [aports](https://gitlab.alpinelinux.org/alpine/aports), at the image's Alpine release branch |
 
-For FFmpeg, `/usr/share/doc/phleet/ffmpeg-packages.txt` in the agent and whisper images lists each installed FFmpeg package as `<package> <version> <source package> <source version>`. The source package and version locate the exact source in the archive above. To list every package of an Ubuntu or Debian image with its source, run `dpkg-query -W -f='${binary:Package} ${Version} ${source:Package} ${source:Version}\n'` in it.
+For FFmpeg, `/usr/share/doc/phleet/ffmpeg-packages.txt` in the agent and whisper images lists each installed FFmpeg package as `<package> <version> <source package> <source version>`; for Poppler, `/usr/share/doc/phleet/poppler-packages.txt` in the agent image does the same. The source package and version locate the exact source in the archive above. To list every package of an Ubuntu or Debian image with its source, run `dpkg-query -W -f='${binary:Package} ${Version} ${source:Package} ${source:Version}\n'` in it.
 
 Node.js in the agent image comes from the NodeSource apt repository. Its license files are under `/usr/share/doc/nodejs/`.
 

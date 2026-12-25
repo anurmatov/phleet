@@ -61,4 +61,8 @@ Every downloadable Bot API file type is persisted to `TelegramOptions.Attachment
   ```bash
   ffmpeg -i in.mp4 -vf fps=1/2 -frames:v 6 /tmp/f_%02d.jpg
   ```
+- **Reading a PDF**: the agent image ships Poppler's `pdftotext`, `pdfinfo` and `pdftoppm`, so any provider can read one offline:
+  ```bash
+  pdfinfo in.pdf; pdftotext -layout in.pdf - | head -200; pdftoppm -r 100 -png -f 1 -l 2 in.pdf /tmp/p
+  ```
 - **Failures are non-fatal**: persistence disabled, oversize, or download error drops the attachment only; caption/placeholder still reaches the agent and `HasMediaAttachment` stays set so group media is not lost behind the mention gate.

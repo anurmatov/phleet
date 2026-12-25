@@ -28,9 +28,12 @@ ARG GH_VERSION=2.108.0
 # diagrams agents render show their text, Latin and Cyrillic (#371); ffmpeg pulls both in today,
 # and naming them keeps them if ffmpeg changes. --no-install-recommends is scoped to this line
 # so ffmpeg's X11/GUI recommends stay out without changing what the other packages pull in.
-# NSS and its NSPR dependency let headless Chromium start for video rendering.
+# NSS and its NSPR dependency let headless Chromium start for video rendering. Poppler's
+# pdftotext, pdfinfo and pdftoppm let agents read PDF attachments offline (#841), with no
+# Python wheel fetched at run time.
 RUN apt-get update && apt-get install -y curl git jq rsync cron openssh-client python3 && \
-    apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fontconfig libnss3 && rm -rf /var/lib/apt/lists/*
+    apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fontconfig libnss3 poppler-utils && \
+    rm -rf /var/lib/apt/lists/*
 RUN libraries="$(ldconfig -p)" && \
     for lib in libnss3.so libnspr4.so libnssutil3.so; do \
       printf '%s\n' "$libraries" | awk -v soname="$lib" '$1 == soname { found = 1 } END { exit !found }' || \
@@ -38,12 +41,18 @@ RUN libraries="$(ldconfig -p)" && \
     done
 RUN ffmpeg -version >/dev/null && ffprobe -version >/dev/null || \
     (echo "ERROR: ffmpeg/ffprobe not runnable in the agent image" && exit 1)
-# The FFmpeg packages this build installed, with their source package and version, for
-# THIRD-PARTY-NOTICES.md (#800): recorded here, since the distribution's patch versions move.
+RUN for tool in pdftotext pdfinfo pdftoppm; do \
+      "$tool" -v >/dev/null 2>&1 || { echo "ERROR: $tool not runnable in the agent image" >&2; exit 1; }; \
+    done
+# The FFmpeg and Poppler packages this build installed, with their source package and version,
+# for THIRD-PARTY-NOTICES.md (#800): recorded here, since the distribution's patch versions move.
 RUN mkdir -p /usr/share/doc/phleet && \
     dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package} ${Version} ${source:Package} ${source:Version}\n' | \
       awk '$1 == "ii" && $4 == "ffmpeg" { print $2, $3, $4, $5 }' > /usr/share/doc/phleet/ffmpeg-packages.txt && \
-    grep -q '^ffmpeg ' /usr/share/doc/phleet/ffmpeg-packages.txt
+    grep -q '^ffmpeg ' /usr/share/doc/phleet/ffmpeg-packages.txt && \
+    dpkg-query -W -f='${db:Status-Abbrev} ${binary:Package} ${Version} ${source:Package} ${source:Version}\n' | \
+      awk '$1 == "ii" && $4 == "poppler" { print $2, $3, $4, $5 }' > /usr/share/doc/phleet/poppler-packages.txt && \
+    grep -q '^poppler-utils ' /usr/share/doc/phleet/poppler-packages.txt
 RUN fc-list | grep -qi dejavu || (echo "ERROR: no DejaVu font in the agent image" && exit 1)
 RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && \
     apt-get install -y nodejs && \

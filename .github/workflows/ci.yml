@@ -70,7 +70,7 @@ jobs:
 
           has() { echo "$files" | grep -Eq "$1" && echo "true" || echo "false"; }
 
-          echo "dotnet=$(has '^(src/Fleet\.|tests/Fleet\.|tests/entrypoint-|tests/scripts/|tests/gh-auth-wrapper/|scripts/|cli/|go\.mod|assets\.go|Dockerfile|entrypoint\.sh|docker-compose\.example\.yml|\.env\.example|install\.sh|provider-cli-pins\.env|THIRD-PARTY-NOTICES\.md)')" >> "$GITHUB_OUTPUT"
+          echo "dotnet=$(has '^(src/Fleet\.|tests/Fleet\.|tests/entrypoint-|tests/skills-mount/|tests/scripts/|tests/gh-auth-wrapper/|scripts/|cli/|go\.mod|assets\.go|Dockerfile|entrypoint\.sh|docker-compose\.example\.yml|\.env\.example|install\.sh|provider-cli-pins\.env|THIRD-PARTY-NOTICES\.md)')" >> "$GITHUB_OUTPUT"
           echo "dashboard=$(has '^src/fleet-dashboard/')" >> "$GITHUB_OUTPUT"
           echo "dashboard_proxy=$(has '^(src/fleet-dashboard/(nginx\.conf|Dockerfile)|tests/dashboard-proxy/)')" >> "$GITHUB_OUTPUT"
           echo "comms=$(has '^(src/Fleet\.(Comms|Conversations|Journal\.Client|Protocol|Shared|Contracts)|deploy/comms-|scripts/.*comms|cli/|docker-compose\.example\.yml|\.env\.example|tests/Fleet\.(Comms|Conversations)\.Tests/)')" >> "$GITHUB_OUTPUT"
@@ -130,6 +130,9 @@ jobs:
       # The branch writes through the agent built above (`dotnet Fleet.Agent.dll prepare config`).
       - name: Entrypoint codex config.toml
         run: bash tests/entrypoint-codex/run.sh
+
+      - name: Skills read-only mount check
+        run: bash tests/skills-mount/run.sh
 
       - name: Setup Go
         uses: actions/setup-go@v5

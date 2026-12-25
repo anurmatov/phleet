@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Readable live logs:** The dashboard's log viewer now shows a .NET log call as one entry: a local `HH:MM:SS`, a colored level (`ERR`, `WRN`, `INF`, `DBG`), the short logger name, the message, and a dimmed stack trace. Hover the time or the name for the full value. The level filter and the search keep or drop whole entries, so `warn` and `error` no longer lose the message and stack under the header. A .NET entry is filtered by its own level, not by words in its message; other lines are shown as they are and filtered as before. Dashboard only.
+
 - **Claude Code 2.1.358 (Opus 5.6):** The pinned Claude Code CLI moves from 2.1.327 to 2.1.358. Agents set to a model alias change model when they next start: `opus` now resolves to `claude-opus-5-6` and `sonnet` to `claude-sonnet-5-6` (both were 5.5). `haiku` stays `claude-haiku-5-5`, and explicit model IDs are unchanged. Per the CLI changelog, Opus 5.6 and Sonnet 5.6 start at medium effort unless the agent sets `Effort`. To stay on 5.5, set the explicit ID (for example `claude-opus-5-5`) before reprovisioning.
 
 - **`set_instruction_active` orchestrator tool:** An agent granted `mcp__fleet-orchestrator__set_instruction_active` can retire or re-enable an instruction, as the dashboard's toggle does (`POST /api/instructions/{name}/toggle-active`), without a dashboard bearer. It never deactivates `base`. No template grants it; grant it per agent.

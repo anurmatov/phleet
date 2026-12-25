@@ -626,10 +626,24 @@ code > .memory-ref-link { font: inherit; }
   font-size: var(--fs-xs);
   line-height: 1.6;
 }
-.log-line { color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
-.log-line-error { color: var(--danger); }
-.log-line-warn { color: var(--warn); }
+/* One log call. Its first line starts at the edge; the others, and what wraps, hang under it. */
+.log-line {
+  padding: 1px 8px 1px 20px;
+  border-left: 2px solid transparent;
+  color: var(--text);
+  text-indent: -12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.log-line-error { border-left-color: var(--danger); background: color-mix(in srgb, var(--danger) 8%, transparent); }
+.log-line-warn { border-left-color: var(--warn); background: color-mix(in srgb, var(--warn) 8%, transparent); }
 .log-ts { color: var(--text-3); user-select: none; }
+.log-level { padding: 1px 5px; border-radius: var(--r-xs); background: var(--surface-3); color: var(--text-3); font-weight: 600; }
+.log-level-error { background: var(--danger); color: var(--bg); }
+.log-level-warn { background: var(--warn); color: var(--bg); }
+.log-level-info { background: var(--info-soft); color: var(--info); }
+.log-source { color: var(--text-3); }
+.log-stack { color: var(--text-2); }
 .log-empty { padding: 16px 0; color: var(--text-3); font-family: var(--font); font-size: var(--fs-m); }
 .log-paused-banner { flex-shrink: 0; padding: 8px 18px; border-top: 1px solid var(--warn-line); background: var(--warn-soft); color: var(--warn); font-size: var(--fs-s); }
 

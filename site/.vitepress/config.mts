@@ -146,6 +146,7 @@ export default defineConfig({
           items: [
             { text: 'Upgrading', link: '/docs/upgrading/' },
             { text: 'Internal Ports & Qdrant Pin', link: '/docs/upgrading/internal-ports-loopback' },
+            { text: 'Activity', link: '/docs/activity' },
             { text: 'Manage Containers', link: '/docs/containers' },
             { text: 'Troubleshooting', link: '/docs/troubleshooting' },
             { text: 'Releases', link: '/docs/releases' },

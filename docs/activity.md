@@ -1,0 +1,62 @@
+# Activity
+
+Open **Fleet → Activity** in the web dashboard to see what every agent and workflow is doing now, and what they did in the last 14 days. Only the owner can read it.
+
+## Read a card
+
+Each agent turn and each workflow run is one card, updated in place. What is running or waiting for you is on top, what has ended is below it, newest first.
+
+- A closed card shows the agent (`sender → agent` when another agent asked), a title, the status, when it started, the number of steps and how long it took.
+- Open it to read its steps: the request, each tool's name, what the agent said on the way, and its answer. A workflow run lists its phases and the agent turns that belong to it.
+- **Run** opens the workflow run's history. **Logs** follows the agent's container log.
+- Filter by **Active**, **Workflows**, **Relays** or **Errors**, or choose one agent. A check-in that had nothing to say is listed only when its agent is chosen.
+
+| Status | Meaning |
+|---|---|
+| `running` | In progress. |
+| `waiting` | A workflow run waits for a person's decision. |
+| `done`, `failed`, `canceled` | How it ended. An answer that opens with `[TASK_FAILED: reason]` is `failed`. |
+| `unknown` | The ending never arrived: the agent stopped, has been idle for a minute, or was silent for five. It is replaced if the turn turns out to be running or its ending arrives late. A workflow run that Temporal lists neither as open nor as closed becomes `unknown` after ten minutes. |
+| `idle` | A check-in that had nothing to say. |
+
+## What is kept
+
+- Of a tool call only the **tool's name** leaves the agent, never its arguments or output.
+- A **web or phone chat** turn has a card with its tools, times and status, but no title and no text. The conversation stays in the chat service, under its own access rules.
+- Requests, messages and answers of relays, workflow tasks, consultations and Telegram turns are kept, at most 4,000 characters each. Treat them as private, like the container logs.
+- A card keeps its first 500 steps and its answer; the count goes on. Cards are deleted 14 days after they ended. A card that is still open is never deleted.
+
+The feed is best effort. It never delays a turn or a heartbeat: when the broker or the database is away for long, steps are dropped first and counted, and the card shows how many are missing.
+
+## Upgrade
+
+The orchestrator applies one database migration at startup. Upgrade the orchestrator and the dashboard, then **reprovision the agents** with the new image: that sets `Activity__Enabled=true`, and an agent reports nothing before it. Upgrade the temporal bridge too, or workflow tasks have cards that are not listed under their run. There is nothing to configure. Without an orchestrator database there is no feed.
+
+If you go back to an orchestrator from before this feature, reprovision the agents with it. Until then it logs an error for each activity message, because it takes them for heartbeats.
+
+## How it works
+
+```
+agent ── activity.{shortName} on fleet.orchestrator ──▶ ActivityFeedService ──▶ MySQL
+Temporal poller, closed-run query ────────────────────▶        │
+                                                               └──▶ /ws/activity
+```
+
+- `ActivityReporter` in the agent sees the same events as the chat channel and publishes one `AgentActivityEvent` per step. The card id is the id of the turn. It stays when the provider process exits and the turn is resumed; a merged continuation is a new card. `Seq` counts from 0 in a card and is given out before the event is queued, so a gap is a dropped step.
+- The bridge writes the namespace and run id of the workflow into every directive. A turn joins its run by those two.
+- `ActivityFeedService` is the only writer of `activity_items` and `activity_steps`. Closed runs are read from Temporal since the newest close already recorded for the namespace, so a run that started and ended while the orchestrator was down still gets its card.
+
+| Route | Answer |
+|---|---|
+| `GET /api/activity?filter=all\|active\|workflows\|relays\|errors&agent=&before={id}&limit=50` | `{ items, nextBefore }`, newest first, at most 100 |
+| `GET /api/activity/{id}/steps?after={seq}&limit=200` | `{ item, steps, turns, nextAfter }`; `turns` for a workflow run |
+| `WS /ws/activity` | `{ "type": "item", "item": card }` for each change |
+
+A new card and a change of status are sent at once, anything else at most once a second per card. Frames never carry a step's text. The socket replays nothing: after a lost connection a client opens it, holds the frames, reads the active cards and the feed again in place of what it had, and then applies the frames with a higher `rev`.
+
+**MUST NOT**
+
+- Put a tool's arguments or output, or the text of a first-party chat turn, in an event, a row or a frame, or a title or step text in a log line.
+- Rely on the shared request gate alone for the owner check: it lets reads from the internal network through without a credential. Both routes and the socket check the caller themselves (401 without a credential, 403 for a member).
+- Let activity block, delay or fail a turn or a heartbeat.
+- Join a turn to a run by workflow id alone. It repeats across namespaces and runs.

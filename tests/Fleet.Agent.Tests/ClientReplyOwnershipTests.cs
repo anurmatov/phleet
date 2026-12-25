@@ -138,7 +138,7 @@ public sealed class ClientReplyOwnershipTests
     /// marker its fixed sentence, on its own terminal. The continuation's terminal carries neither.
     /// </summary>
     [Fact]
-    public async Task RefusedInjection_InboxContinuation_KeepsTheFirstFinalsReplyFile()
+    public async Task RefusedInjection_InboxContinuation_KeepsTheFirstFinalsReplyMedia()
     {
         var clip = Path.Combine(Path.GetTempPath(), $"reply-file-{Guid.NewGuid():N}.mp4");
         await File.WriteAllBytesAsync(clip, [0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]);
@@ -149,7 +149,8 @@ public sealed class ClientReplyOwnershipTests
             await h.SubmitAsync("s_host");
             await h.Executor.WaitForTurnsAsync(1);
             Assert.Equal(TaskDispatchOutcome.Queued, await h.SubmitAsync("s_child"));
-            h.Executor.Release(0, Result($"{Owned} [VIDEO:{clip}] [FILE:/etc/passwd]"));
+            McpReplyImage image = new([1, 2, 3], "mcp-image.png");
+            h.Executor.Release(0, Result($"{Owned} [VIDEO:{clip}] [IMAGE:mcp] [FILE:/etc/passwd]", [image]));
             await h.Executor.WaitForTurnsAsync(2);
             h.Executor.Release(1, Result("SYNTHETIC_CONTINUATION"));
             await h.WaitIdleAsync();
@@ -158,11 +159,16 @@ public sealed class ClientReplyOwnershipTests
             var finals = h.Adapter.Events.Where(e => e.Kind == ConversationEventKind.TurnFinal).ToArray();
             Assert.Equal(2, finals.Length);
             Assert.Equal(new[] { "s_host" }, finals[0].PayloadAs<TurnFinalPayload>()!.MergedSubmissionIds);
-            var file = Assert.Single(finals[0].LocalMedia!);
-            Assert.Equal((AttachmentKind.Video, clip, 8L), (file.Kind, file.Path, file.ByteSize));
+            Assert.Collection(finals[0].ReplyMedia!,
+                media =>
+                {
+                    var file = Assert.IsType<LocalReplyMedia>(media);
+                    Assert.Equal((AttachmentKind.Video, clip, 8L), (file.Kind, file.Path, file.ByteSize));
+                },
+                media => Assert.Same(image.Bytes, Assert.IsType<InMemoryReplyImage>(media).Bytes));
             Assert.Equal($"{Owned}\n\n{Fleet.Agent.Interfaces.AgentTransport.FileUnconfirmedNotice}",
                 finals[0].PayloadAs<TurnFinalPayload>()!.Text);
-            Assert.Null(finals[1].LocalMedia);
+            Assert.Null(finals[1].ReplyMedia);
             Assert.Equal("SYNTHETIC_CONTINUATION", finals[1].PayloadAs<TurnFinalPayload>()!.Text);
         }
         finally
@@ -216,7 +222,8 @@ public sealed class ClientReplyOwnershipTests
         Assert.Equal(0, h.Counter.GetCount("test", "unowned_client_recovery_suppressed"));
     }
 
-    internal static AgentProgress Result(string text) => new() { EventType = "result", Summary = text, FinalResult = text };
+    internal static AgentProgress Result(string text, IReadOnlyList<McpReplyImage>? images = null) =>
+        new() { EventType = "result", Summary = text, FinalResult = text, McpImages = images };
     internal static AgentProgress Recovery(string? origin, bool final) => new()
     {
         EventType = "recovered_answer", Summary = Stale, FinalResult = final ? Stale : null,

@@ -125,7 +125,11 @@ match, and uploads exactly those bytes to `PUT /conversations/{id}/attachments`.
 ids, and the store writes their descriptors onto the terminal it appends. A file that is refused,
 changed or not uploaded adds Telegram's fixed sentence ("Video delivery could not be confirmed.")
 to `text`. The answer still commits. The markers and their paths are stripped as before, and no path
-leaves the agent. The field is omitted when there are none, and `turn.recovered_answer` carries it
+leaves the agent. `[IMAGE:mcp]` selects the most recent captured MCP image in the turn;
+`[IMAGE:mcp:N]` selects a 1-based capture index. Those images upload directly from agent memory,
+in marker order alongside local files, through the same private attachment endpoint. They use
+the same 8 MiB cap. An unavailable or unconfirmed image adds "Photo delivery could not be confirmed."
+The field is omitted when there are none, and `turn.recovered_answer` carries it
 the same way. Other channels are unchanged.
 
 **`turn.message` is what the model said between tools, never the answer.** A text the model

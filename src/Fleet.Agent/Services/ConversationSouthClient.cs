@@ -157,14 +157,15 @@ public sealed class ConversationSouthClient
     /// resends the same bytes. The file name is a label; the exception names no path or file.
     /// </remarks>
     public async Task<AgentAttachmentResult> UploadAttachmentAsync(
-        string conversationId, string? fileName, byte[] bytes, string sha256, CancellationToken ct)
+        string conversationId, string? fileName, byte[] bytes, string sha256, CancellationToken ct,
+        string contentType = AttachmentFiles.GenericContentType)
     {
         const string label = "/conversations/{conversationId}/attachments";
         var path = $"/conversations/{Uri.EscapeDataString(conversationId)}/attachments"
             + (string.IsNullOrEmpty(fileName) ? "" : $"?fileName={Uri.EscapeDataString(fileName)}");
 
         using var message = new HttpRequestMessage(HttpMethod.Put, path) { Content = new ByteArrayContent(bytes) };
-        message.Content.Headers.ContentType = new MediaTypeHeaderValue(AttachmentFiles.GenericContentType);
+        message.Content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
         message.Headers.TryAddWithoutValidation(AttachmentFiles.ContentSha256Header, sha256);
 
         using var response = await _http.SendAsync(message, ct);

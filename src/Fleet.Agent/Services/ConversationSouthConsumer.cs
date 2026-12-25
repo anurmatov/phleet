@@ -841,7 +841,7 @@ public sealed class ConversationSouthConsumer : BackgroundService
     private async Task<(IReadOnlyList<string>? Ids, EventDescriptor Event)> UploadReplyFilesAsync(
         string conversationId, SouthOutboundItem item, CancellationToken ct)
     {
-        if (item.LocalMedia is not { Count: > 0 } files) return (null, item.Event);
+        if (item.ReplyMedia is not { Count: > 0 } files) return (null, item.Event);
 
         var ids = new List<string>();
         var notices = new List<string>();
@@ -854,10 +854,15 @@ public sealed class ConversationSouthConsumer : BackgroundService
                 var uploaded = await _client.ExecuteWithRetryAsync<AgentAttachmentResult?>(
                     async token =>
                     {
-                        var bytes = await Interfaces.ClientReplyFiles.ReadUnchangedAsync(file, _workDir, token);
+                        if (file is InMemoryReplyImage image)
+                            return await _client.UploadAttachmentAsync(
+                                conversationId, image.FileName, image.Bytes, image.Sha256, token, image.ContentType);
+
+                        if (file is not LocalReplyMedia local) return null;
+                        var bytes = await Interfaces.ClientReplyFiles.ReadUnchangedAsync(local, _workDir, token);
                         return bytes is null
                             ? null
-                            : await _client.UploadAttachmentAsync(conversationId, Path.GetFileName(file.Path), bytes, file.Sha256, token);
+                            : await _client.UploadAttachmentAsync(conversationId, Path.GetFileName(local.Path), bytes, local.Sha256, token);
                     },
                     "attachments:upload", RetryAttempts, ct);
 
@@ -873,8 +878,8 @@ public sealed class ConversationSouthConsumer : BackgroundService
             catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 _logger.LogWarning(
-                    "south reply file upload failed after retries; committing without it: kind={Kind} error={Error}",
-                    file.Kind, e.GetType().Name);
+                    "south reply file upload failed after retries; committing without it: kind={Kind} error={Error} status={Status}",
+                    file.Kind, e.GetType().Name, e is SouthCallException south ? (int?)south.Status : null);
                 notices.Add(Interfaces.ClientReplyFiles.NoticeFor(file.Kind));
             }
         }

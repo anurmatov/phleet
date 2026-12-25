@@ -35,7 +35,7 @@ public sealed record SouthOutboundItem
     /// A <c>turn.final</c>'s accepted reply files (#847), for the consumer to upload before the
     /// commit. Copied from the event as it is, with no I/O.
     /// </summary>
-    public IReadOnlyList<Fleet.Protocol.LocalReplyMedia>? LocalMedia { get; init; }
+    public IReadOnlyList<Fleet.Protocol.ReplyMedia>? ReplyMedia { get; init; }
 
     public bool IsTerminal => Action is SouthOutboundAction.Commit;
 }

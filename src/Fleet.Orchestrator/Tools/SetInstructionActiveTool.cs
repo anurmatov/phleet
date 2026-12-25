@@ -25,6 +25,12 @@ public sealed class SetInstructionActiveTool(InstructionWriter writer)
         if (!is_active && string.Equals(instruction_name.Trim(), BaseInstruction, StringComparison.OrdinalIgnoreCase))
             return $"Instruction '{BaseInstruction}' is given to every agent and cannot be deactivated.";
 
+        // Only a name create_instruction accepts can be an instruction, and it is checked before the
+        // lookup: the database compares names by its collation, under which an accent-insensitive
+        // "báse" finds "base". An ASCII name that finds it differs only in case, refused above.
+        if (!InstructionWriter.ValidName().IsMatch(instruction_name))
+            return "Instruction name must contain only letters, digits, hyphens, or underscores.";
+
         var outcome = await writer.SetActiveAsync(instruction_name, is_active);
         if (outcome.Fault is { } fault)
             return fault.Code == "instruction_not_found" ? $"Instruction '{instruction_name}' not found." : fault.Message;

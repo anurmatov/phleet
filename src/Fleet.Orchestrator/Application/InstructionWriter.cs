@@ -146,6 +146,7 @@ public sealed partial class InstructionWriter(IServiceScopeFactory scopes, Promp
         return WriteOutcome<InstructionWritten>.Ok(new InstructionWritten(name, version, size));
     }
 
+    /// <summary>The instruction name grammar: what <c>create_instruction</c> accepts, and so every name there is.</summary>
     [GeneratedRegex("^[a-zA-Z0-9_-]+$")]
-    private static partial Regex ValidName();
+    internal static partial Regex ValidName();
 }

@@ -79,6 +79,22 @@ public sealed class SetInstructionActiveToolTests : IDisposable
         Assert.True(IsActive("base"));
     }
 
+    /// <summary>
+    /// A name outside the grammar is refused before the lookup, so a collation that ignores accents
+    /// never resolves it to <c>base</c> (or to any other row).
+    /// </summary>
+    [Theory]
+    [InlineData("báse", false)]
+    [InlineData("BÁSE", false)]
+    [InlineData("báse", true)]
+    public async Task A_name_outside_the_grammar_is_refused_before_any_lookup_and_base_stays_active(string name, bool isActive)
+    {
+        await SeedAsync("base");
+
+        Assert.Equal("Instruction name must contain only letters, digits, hyphens, or underscores.", await SetAsync(name, isActive));
+        Assert.True(IsActive("base"));
+    }
+
     [Fact]
     public async Task Base_can_be_re_enabled()
     {

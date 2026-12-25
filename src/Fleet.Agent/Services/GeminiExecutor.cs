@@ -788,8 +788,8 @@ public sealed class GeminiExecutor : IAgentExecutor
             throw new InvalidOperationException($"Unsupported Antigravity ACP protocolVersion: {version}");
 
         // 2. Assemble system prompt & decide resume vs new session
-        var instructions = _promptBuilder.BuildSystemPrompt();
-        var instructionsHash = ProviderSessionFile.HashInstructions(instructions);
+        var instructions = _promptBuilder.BuildSystemPrompt(out var resumeInstructions);
+        var instructionsHash = ProviderSessionFile.HashInstructions(resumeInstructions);
         var decision = _sessionFile.Decide(instructionsHash);
 
         JsonObject? sessionResult = null;

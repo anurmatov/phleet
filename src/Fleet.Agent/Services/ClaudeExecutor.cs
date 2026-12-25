@@ -1222,8 +1222,8 @@ public sealed class ClaudeExecutor : IAgentExecutor
 
         FallBackIfExitedBeforeInit();
 
-        var systemPromptFile = _promptBuilder.WriteSystemPromptFile();
-        var resumeId = DecideSession(File.ReadAllText(systemPromptFile));
+        var systemPromptFile = _promptBuilder.WriteSystemPromptFile(out var resumeInstructions);
+        var resumeId = DecideSession(resumeInstructions);
 
         var args = BuildArgs(resumeId, systemPromptFile);
         _logger.LogInformation("Starting persistent claude process: {Args}", args);

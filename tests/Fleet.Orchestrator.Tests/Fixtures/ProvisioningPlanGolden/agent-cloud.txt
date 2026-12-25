@@ -29,6 +29,7 @@ binds:
   ./workspaces/fleet-agent-cloud/codex:/root/.codex
   ./workspaces/fleet-agent-cloud/.generated/.mcp.json:/workspace/.mcp.json:ro
   ./workspaces/fleet-agent-cloud/.generated/roles:/app/roles:ro
+  ./agent-skills/fleet-agent-cloud:/app/skills:ro
   /var/run/docker.sock:/var/run/docker.sock
   ./workspaces/fleet-agent-cloud/.generated/output-styles:/workspace/.claude/output-styles:ro
   ./.claude-credentials.json:/root/.claude-host/.credentials.json:ro
@@ -90,6 +91,7 @@ POST /v1.41/containers/fleet-agent-cloud/start
       "<base>/workspaces/fleet-agent-cloud/codex:/root/.codex",
       "<base>/workspaces/fleet-agent-cloud/.generated/.mcp.json:/workspace/.mcp.json:ro",
       "<base>/workspaces/fleet-agent-cloud/.generated/roles:/app/roles:ro",
+      "<base>/agent-skills/fleet-agent-cloud:/app/skills:ro",
       "/var/run/docker.sock:/var/run/docker.sock",
       "<base>/workspaces/fleet-agent-cloud/.generated/output-styles:/workspace/.claude/output-styles:ro",
       "<base>/.claude-credentials.json:/root/.claude-host/.credentials.json:ro",

@@ -186,7 +186,8 @@ public sealed class GeminiAcpExecutorTests : IDisposable
             Provider = "gemini",
             Model = model,
         });
-        var prompts = new PromptBuilder(opts, NullLogger<PromptBuilder>.Instance);
+        var prompts = new PromptBuilder(opts, NullLogger<PromptBuilder>.Instance,
+            skills: new SkillsHolder(Path.Combine(_workDir, "skills-index.json")));
 
         Process? Starter(ProcessStartInfo original)
         {
@@ -545,6 +546,9 @@ public sealed class GeminiAcpExecutorTests : IDisposable
         // Token refresh path stops idle process while preserving session.json
         Assert.True(await first.TryStopProcessAsync());
         Assert.False(first.IsProcessWarm);
+
+        File.WriteAllText(Path.Combine(_workDir, "skills-index.json"),
+            """[{"Name":"review","Description":"Review diffs","Version":1}]""");
 
         var events2 = new List<AgentProgress>();
         await foreach (var ev in first.ExecuteAsync("turn 2"))

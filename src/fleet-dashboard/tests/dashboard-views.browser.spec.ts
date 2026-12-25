@@ -27,6 +27,39 @@ const overflow = (row: Locator): Locator => row.locator('.agent-row-actions').ge
 const navBadge = (page: Page, label: string): Locator =>
   page.locator('.sidenav-item', { has: page.locator('.sidenav-item-label', { hasText: new RegExp(`^${label}$`) }) }).locator('.sidenav-badge')
 
+test('assigning a skill keeps unsaved trigger and playbook edits', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  let assigned: string[] = []
+  await page.route('**/api/skills', route => route.fulfill({ json: [
+    { name: 'review', description: 'Saved trigger', isActive: true, currentVersion: 1 },
+  ] }))
+  await page.route('**/api/skills/review', route => route.fulfill({ json: {
+    name: 'review', isActive: true, currentVersion: 1,
+    versions: [{ versionNumber: 1, description: 'Saved trigger', content: 'Saved playbook' }],
+  } }))
+  await page.route('**/api/agents/alpha/skills', route => route.fulfill({
+    json: { assigned, status: 'synced' },
+  }))
+  await page.route('**/api/agents/alpha/skills/review', route => {
+    expect(route.request().method()).toBe('PUT')
+    assigned = ['review']
+    return route.fulfill({ json: { sync: [{ agent: 'alpha', status: 'synced' }] } })
+  })
+  await page.goto('/#skills')
+  await page.getByRole('combobox', { name: 'Skill', exact: true }).selectOption('review')
+  const trigger = page.getByLabel('Trigger')
+  const playbook = page.getByLabel('Playbook Markdown')
+  await expect(trigger).toHaveValue('Saved trigger')
+  await trigger.fill('Unsaved trigger')
+  await playbook.fill('Unsaved playbook')
+  await page.getByRole('combobox', { name: 'Agent', exact: true }).selectOption('alpha')
+  await page.getByRole('checkbox', { name: 'review' }).click()
+  await expect(page.getByRole('checkbox', { name: 'review' })).toBeChecked()
+  await expect(trigger).toHaveValue('Unsaved trigger')
+  await expect(playbook).toHaveValue('Unsaved playbook')
+})
+
 // ── Every view, from its hash route ─────────────────────────────────────────────────────────────
 
 const VIEWS: { hash: string; shows: (page: Page) => Locator }[] = [

@@ -106,6 +106,10 @@ public static class AgentTemplateRegistry
         "mcp__fleet-orchestrator__system_health", "mcp__fleet-orchestrator__update_agent_config",
         "mcp__fleet-orchestrator__update_instruction", "mcp__fleet-orchestrator__update_project_context",
         "mcp__fleet-orchestrator__update_workflow_definition",
+        "mcp__fleet-orchestrator__list_skills", "mcp__fleet-orchestrator__get_skill",
+        "mcp__fleet-orchestrator__create_skill", "mcp__fleet-orchestrator__update_skill",
+        "mcp__fleet-orchestrator__rollback_skill", "mcp__fleet-orchestrator__delete_skill",
+        "mcp__fleet-orchestrator__manage_agent_skills",
         "mcp__fleet-telegram__send_message", "mcp__fleet-telegram__get_chat_info"
     );
 

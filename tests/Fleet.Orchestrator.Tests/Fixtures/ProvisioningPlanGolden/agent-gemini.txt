@@ -21,6 +21,7 @@ binds:
   ./workspaces/fleet-agent-gemini/codex:/root/.codex
   ./workspaces/fleet-agent-gemini/.generated/.mcp.json:/workspace/.mcp.json:ro
   ./workspaces/fleet-agent-gemini/.generated/roles:/app/roles:ro
+  ./agent-skills/fleet-agent-gemini:/app/skills:ro
   ./workspaces/fleet-agent-gemini/gemini:/root/.gemini
 networks:
   fleet-net
@@ -63,6 +64,7 @@ POST /v1.41/containers/fleet-agent-gemini/start
       "<base>/workspaces/fleet-agent-gemini/codex:/root/.codex",
       "<base>/workspaces/fleet-agent-gemini/.generated/.mcp.json:/workspace/.mcp.json:ro",
       "<base>/workspaces/fleet-agent-gemini/.generated/roles:/app/roles:ro",
+      "<base>/agent-skills/fleet-agent-gemini:/app/skills:ro",
       "<base>/workspaces/fleet-agent-gemini/gemini:/root/.gemini"
     ],
     "RestartPolicy": {

@@ -70,7 +70,7 @@ public partial class CodexExecutorTests
     }
 
     [Fact]
-    public async Task Session_TheThreadOneContainerStarted_IsResumedByTheNext()
+    public async Task Session_TheThreadOneContainerStarted_IsResumedEvenAfterSkillsChange()
     {
         using var workspace = new TempWorkspace();
         await StartFirstContainerAsync(workspace);
@@ -78,7 +78,10 @@ public partial class CodexExecutorTests
 
         using var capture = new ThreadStartCapture();
         var logger = new CapturingLogger<CodexExecutor>();
-        var executor = CreateExecutor(workDir: workspace.Path, environmentReader: _ => null, processStarter: capture.Start, logger: logger);
+        var index = Path.Combine(workspace.Path, "skills-index.json");
+        File.WriteAllText(index, """[{"Name":"review","Description":"Review diffs","Version":1}]""");
+        var executor = CreateExecutor(workDir: workspace.Path, environmentReader: _ => null,
+            processStarter: capture.Start, logger: logger, skills: new SkillsHolder(index));
         await StartAsync(executor, Ok(), Ok(ThreadAnswer("thread-1")));
 
         Assert.Equal("resumed", executor.SessionOrigin);

@@ -46,6 +46,7 @@ public sealed class GroupBehavior
     /// consumers share one shape and a future send site cannot reintroduce the settable property.
     /// </summary>
     private readonly IMessageSink _sink;
+    private readonly SkillsHolder? _skills;
 
     public GroupBehavior(
         IOptions<AgentOptions> agentConfig,
@@ -57,11 +58,12 @@ public sealed class GroupBehavior
         CommandDispatcher commands,
         PromptAssembler prompts,
         ILogger<GroupBehavior> logger,
-        IMessageSink? sink = null)
+        IMessageSink? sink = null, SkillsHolder? skills = null)
     {
         _agentConfig = agentConfig.Value;
         _telegramConfig = telegramConfig.Value;
         _allowlist = allowlist;
+        _skills = skills;
         _executor = executor;
         _relay = relay;
         _taskManager = taskManager;
@@ -193,6 +195,7 @@ public sealed class GroupBehavior
                     var update = JsonSerializer.Deserialize<ConfigUpdateMessage>(text,
                         new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                     if (update is null) return;
+                    if (update.SkillsChanged) _skills?.Refresh();
 
                     var changeset = _allowlist.Apply(new AllowlistDiff(
                         update.AddedUsers,

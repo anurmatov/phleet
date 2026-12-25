@@ -24,6 +24,7 @@ binds:
   ./workspaces/fleet-agent-codex-hosted/codex:/root/.codex
   ./workspaces/fleet-agent-codex-hosted/.generated/.mcp.json:/workspace/.mcp.json:ro
   ./workspaces/fleet-agent-codex-hosted/.generated/roles:/app/roles:ro
+  ./agent-skills/fleet-agent-codex-hosted:/app/skills:ro
   ./workspaces/fleet-agent-codex-hosted/.generated/codex-root.toml:/app/codex-root.toml:ro
   ./secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro
 networks:
@@ -75,6 +76,7 @@ POST /v1.41/containers/fleet-agent-codex-hosted/start
       "<base>/workspaces/fleet-agent-codex-hosted/codex:/root/.codex",
       "<base>/workspaces/fleet-agent-codex-hosted/.generated/.mcp.json:/workspace/.mcp.json:ro",
       "<base>/workspaces/fleet-agent-codex-hosted/.generated/roles:/app/roles:ro",
+      "<base>/agent-skills/fleet-agent-codex-hosted:/app/skills:ro",
       "<base>/workspaces/fleet-agent-codex-hosted/.generated/codex-root.toml:/app/codex-root.toml:ro",
       "<base>/secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro"
     ],

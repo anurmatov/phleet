@@ -160,3 +160,12 @@ Post /api/consultation/tokens
 Delete /api/consultation/tokens/{id:guid}
 Get /api/config/consultation/tokens
 Post /api/config/consultation/tokens/{id:guid}/validate
+Delete /api/agents/{agent}/skills/{slug}
+Delete /api/skills/{slug}
+Get /api/agents/{agent}/skills
+Get /api/skills
+Get /api/skills/{slug}
+Patch /api/skills/{slug}
+Post /api/skills
+Post /api/skills/{slug}/rollback
+Put /api/agents/{agent}/skills/{slug}

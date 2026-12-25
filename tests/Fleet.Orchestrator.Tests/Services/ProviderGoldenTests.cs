@@ -168,7 +168,7 @@ public class ProviderGoldenTests
         foreach (var file in Files)
         {
             var expected = await File.ReadAllTextAsync(Path.Combine(FixtureDir(config), file));
-            var actual = file == "binds.txt" ? WithoutCodexRootBind(config, generated[file]) : generated[file];
+            var actual = file == "binds.txt" ? WithoutAddedBinds(config, generated[file]) : generated[file];
             Assert.True(expected == actual, $"{config}/{file} differs from the merge base:\n{generated[file]}");
         }
     }
@@ -178,12 +178,15 @@ public class ProviderGoldenTests
     /// <c>/app/codex-root.toml</c>; no other agent gains it. The fixtures stay the merge base, so the
     /// one expected line is removed here instead of regenerating them from the new code.
     /// </summary>
-    private static string WithoutCodexRootBind(string config, string binds)
+    private static string WithoutAddedBinds(string config, string binds)
     {
         var line = ContainerProvisioningService.CodexRootTomlBind(ContainerName) + "\n";
         var count = (binds.Length - binds.Replace(line, "").Length) / line.Length;
         Assert.Equal(config.StartsWith("codex", StringComparison.Ordinal) ? 1 : 0, count);
-        return binds.Replace(line, "");
+        // Skills adds exactly one read-only mount outside the writable workspace on every provider.
+        var skills = $"./agent-skills/{ContainerName}:/app/skills:ro";
+        Assert.Single(binds.Split('\n').Where(bind => bind == skills));
+        return binds.Replace(line, "").Replace(skills + "\n", "");
     }
 
 }

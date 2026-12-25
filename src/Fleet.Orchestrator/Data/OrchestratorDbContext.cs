@@ -6,6 +6,10 @@ namespace Fleet.Orchestrator.Data;
 
 public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> options) : DbContext(options)
 {
+    public DbSet<Skill> Skills => Set<Skill>();
+    public DbSet<SkillVersion> SkillVersions => Set<SkillVersion>();
+    public DbSet<AgentSkill> AgentSkills => Set<AgentSkill>();
+
     public DbSet<Agent> Agents => Set<Agent>();
     public DbSet<AgentTool> AgentTools => Set<AgentTool>();
     public DbSet<AgentProject> AgentProjects => Set<AgentProject>();
@@ -56,6 +60,28 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<Skill>(e =>
+        {
+            e.ToTable("skills");
+            e.Property(x => x.Name).HasMaxLength(64);
+            e.HasIndex(x => x.Name).IsUnique();
+        });
+        modelBuilder.Entity<SkillVersion>(e =>
+        {
+            e.ToTable("skill_versions");
+            e.HasKey(x => new { x.SkillId, x.VersionNumber });
+            e.Property(x => x.Description).HasMaxLength(160);
+            e.Property(x => x.Content).HasColumnType("mediumtext");
+            e.HasOne(x => x.Skill).WithMany(x => x.Versions).HasForeignKey(x => x.SkillId);
+        });
+        modelBuilder.Entity<AgentSkill>(e =>
+        {
+            e.ToTable("agent_skills");
+            e.HasKey(x => new { x.AgentId, x.SkillId });
+            e.HasOne(x => x.Agent).WithMany().HasForeignKey(x => x.AgentId);
+            e.HasOne(x => x.Skill).WithMany().HasForeignKey(x => x.SkillId);
+        });
+
         modelBuilder.Entity<Agent>(e =>
         {
             e.ToTable("agents");

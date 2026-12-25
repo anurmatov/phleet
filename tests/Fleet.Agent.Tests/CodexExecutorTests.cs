@@ -35,7 +35,8 @@ public partial class CodexExecutorTests
         string? codexOssBaseUrl = null,
         int? contextWindow = null,
         string? harnessExtra = null,
-        bool readRateLimitsAtStart = false)
+        bool readRateLimitsAtStart = false,
+        SkillsHolder? skills = null)
     {
         var agentOptions = Options.Create(new AgentOptions
         {
@@ -54,7 +55,7 @@ public partial class CodexExecutorTests
         {
             AttachmentDir = attachmentDir,
         });
-        var promptBuilder = new PromptBuilder(agentOptions, NullLogger<PromptBuilder>.Instance);
+        var promptBuilder = new PromptBuilder(agentOptions, NullLogger<PromptBuilder>.Instance, skills: skills);
         var resolvedLogger = logger ?? NullLogger<CodexExecutor>.Instance;
         return processStarter is null && environmentReader is null && !readRateLimitsAtStart
             ? new CodexExecutor(agentOptions, telegramOptions, promptBuilder, resolvedLogger, adapterHost)

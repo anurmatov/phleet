@@ -297,6 +297,7 @@ app.MapSecretIntakeEndpoints();
 // REST: the /api/instructions surface — list, detail, new version, rollback, create and
 // toggle-active. Mapped from Endpoints/InstructionEndpoints.cs for the same reason (#346).
 app.MapInstructionEndpoints();
+app.MapSkillEndpoints();
 
 // REST: GET /api/prompt-size-policy — the active instruction and project-context soft limits (#346).
 app.MapPromptSizePolicyEndpoints();

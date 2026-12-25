@@ -463,6 +463,7 @@
 .sched-when .icon { color: var(--text-3); }
 .sched-cron { color: var(--text-3); font-family: var(--mono); font-size: var(--fs-xs); }
 .sched-tz { color: var(--text-3); font-size: var(--fs-xs); }
+.sched-fire { color: var(--text-3); font-size: var(--fs-xs); white-space: nowrap; }
 .sched-instruction { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
 .sched-meta { grid-area: meta; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin-top: 4px; font-size: var(--fs-s); }
 .sched-type { color: var(--text-2); font-family: var(--mono); font-size: var(--fs-xs); overflow-wrap: anywhere; }

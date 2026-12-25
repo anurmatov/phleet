@@ -36,9 +36,9 @@ const TODAY: Record<string, { section: string; key: string }> = {
   'Sandbox Mode': { section: 'model', key: 'codexSandboxMode' },
   'Auto Memory': { section: 'model', key: 'autoMemoryEnabled' },
   'Instructions': { section: 'instructions', key: 'instructions' },
-  'Projects': { section: 'instructions', key: 'projects' },
+  'Projects': { section: 'projects', key: 'projects' },
   'Output Style': { section: 'instructions', key: 'outputStyle' },
-  'Memory Project Access': { section: 'instructions', key: 'memoryProjectAccess' },
+  'Memory Project Access': { section: 'projects', key: 'memoryProjectAccess' },
   'Tools': { section: 'tools', key: 'tools' },
   'MCP servers': { section: 'tools', key: 'mcpEndpoints' },
   'Telegram Users': { section: 'telegram', key: 'telegramUsers' },
@@ -77,8 +77,8 @@ test('AC-D1: every field of the old modal is in exactly one section, the one the
   }
   // Fields added after the old modal was recorded.
   const added = placed.map(p => p.key).filter(k => !Object.values(TODAY).some(t => t.key === k))
-  assert.deepEqual(added, ['chatEnabled', 'effectiveHarness', 'manageAllSchedules', 'allowWorkflowWrite', 'harnessExtra'])
-  assert.deepEqual(CONFIG_SECTIONS.map(s => s.label), ['General', 'Model & runtime', 'Instructions & projects', 'Tools & MCP', 'Telegram', 'Advanced'])
+  assert.deepEqual(added, ['chatEnabled', 'effectiveHarness', 'skillAssignments', 'manageAllSchedules', 'allowWorkflowWrite', 'harnessExtra'])
+  assert.deepEqual(CONFIG_SECTIONS.map(s => s.label), ['General', 'Model & runtime', 'Instructions', 'Projects', 'Skills', 'Tools & MCP', 'Telegram', 'Advanced'])
 })
 
 test('AC-D3: each section counts today\'s customized fields in that section; together they are the old total', () => {
@@ -92,6 +92,13 @@ test('AC-D3: each section counts today\'s customized fields in that section; tog
   // Every counted field sits in exactly one section, so nothing is counted twice or dropped.
   for (const key of Object.keys(ADVANCED_DEFAULTS))
     assert.equal(CONFIG_SECTIONS.filter(s => s.fields.some(f => f.key === key)).length, 1, key)
+})
+
+test('live skills are not part of the config save', () => {
+  const withSkills = { ...edits('claude-cloud'), skillAssignments: ['review'] }
+  const save = configSaveBody(withSkills, null)
+  assert.ok(save.ok)
+  assert.deepEqual(JSON.parse(JSON.stringify(save.body)), recorded['claude-cloud'].body)
 })
 
 test('AC-D2: the save body equals the body recorded from the old modal; harnessExtra is sent only when edited', () => {
@@ -171,7 +178,7 @@ function panels(html: string): Record<string, string> {
 
 const label = (text: string) => new RegExp(`>${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(<| <span)`)
 
-test('rendered dialog: six tabs with counts, one visible panel, every label in its own panel only, footer outside', async () => {
+test('rendered dialog: eight tabs with counts, one visible panel, every label in its own panel only, footer outside', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
   try {
@@ -179,6 +186,7 @@ test('rendered dialog: six tabs with counts, one visible panel, every label in i
     const render = (e: ConfigEdits, configSaveState = 'idle', configSaveMsg = '') => renderToStaticMarkup(createElement(Modal, {
       agentName: 'agent1', configData: { provider: e.provider, tools: [], mcpEndpoints: [], harnessExtra: null } as unknown as AgentConfig, configEdits: e,
       configSaveState, configSaveMsg, configLoading: false, configReprovisionConfirm: false,
+      skillCatalog: { items: [], loading: false, error: '', reload: () => {} },
       allInstructions: [], outputStyles: [], projectContexts: [], promptSizeLimits: null, projectAccess: [],
       projectAccessLoading: false, onEditsChange: () => {}, onSave: () => {}, onReprovisionConfirmToggle: () => {},
       onProjectAccessAdd: () => {}, onProjectAccessRemove: () => {}, onProjectAccessToggleWildcard: () => {}, onClose: () => {},
@@ -186,7 +194,7 @@ test('rendered dialog: six tabs with counts, one visible panel, every label in i
     const claude = render(edits('claude-cloud'))
     const codex = render(edits('codex-local'))
 
-    assert.equal((claude.match(/role="tab"/g) ?? []).length, 6)
+    assert.equal((claude.match(/role="tab"/g) ?? []).length, 8)
     assert.match(claude, new RegExp(`role="tab" aria-selected="true" class="config-section-tab active">Model &amp; runtime`))
     assert.equal(DEFAULT_SECTION, 'model')
     const p = panels(claude)

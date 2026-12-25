@@ -486,6 +486,22 @@ textarea { resize: vertical; }
   white-space: nowrap;
   transition: color 0.12s;
 }
+.skill-name {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  color: inherit;
+}
+.skill-trigger {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  font-weight: 400;
+}
 .wfd-row-inactive .instr-name { color: var(--text-3); font-weight: 500; }
 .instr-meta {
   display: flex;

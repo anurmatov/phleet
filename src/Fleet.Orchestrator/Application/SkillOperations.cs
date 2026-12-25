@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Fleet.Contracts;
 using Fleet.Orchestrator.Configuration;
@@ -25,14 +26,26 @@ internal static class SkillOperations
         finally { Writes.Release(); }
     }
 
-    internal static async Task<IResult> List(OrchestratorDbContext db) =>
-        Results.Ok(await db.Skills.AsNoTracking().OrderBy(s => s.Name)
+    internal static async Task<IResult> List(OrchestratorDbContext db)
+    {
+        var skills = await db.Skills.AsNoTracking().OrderBy(s => s.Name)
             .Select(s => new
             {
                 s.Name, s.IsActive, s.CurrentVersion,
-                Description = s.Versions.Where(v => v.VersionNumber == s.CurrentVersion)
-                    .Select(v => v.Description).FirstOrDefault(),
-            }).ToListAsync());
+                TotalVersions = s.Versions.Count,
+                Current = s.Versions.Where(v => v.VersionNumber == s.CurrentVersion)
+                    .Select(v => new { v.Description, v.Content }).FirstOrDefault(),
+                Agents = db.AgentSkills.Where(a => a.SkillId == s.Id)
+                    .Select(a => a.Agent.Name).ToArray(),
+            }).ToListAsync();
+        return Results.Ok(skills.Select(s => new
+        {
+            s.Name, s.IsActive, s.CurrentVersion, s.TotalVersions,
+            Description = s.Current?.Description,
+            CurrentBytes = Encoding.UTF8.GetByteCount(s.Current?.Content ?? ""),
+            Agents = s.Agents.Order(StringComparer.Ordinal).ToArray(),
+        }));
+    }
 
     internal static async Task<IResult> Get(OrchestratorDbContext db, string slug)
     {

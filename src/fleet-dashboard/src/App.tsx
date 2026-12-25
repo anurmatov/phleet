@@ -30,6 +30,7 @@ import TabBar from './components/TabBar'
 import AgentsView from './components/AgentsView'
 import WorkflowsView from './components/WorkflowsView'
 import InstructionsView from './components/InstructionsView'
+import { useSkills } from './hooks/useSkills'
 import SkillsView from './components/SkillsView'
 import ProjectsView from './components/ProjectsView'
 import { IntegrationsView } from './components/GitHubIntegration'
@@ -197,6 +198,7 @@ export default function App() {
 
   // ── Each page's state (see the note at the top of this file) ────────────────────────────────
   const catalog = useFleetCatalog()
+  const skills = useSkills()
   const wfLists = useWorkflowLists(workflows, setWorkflows)
   const wfActions = useWorkflowActions(timers, catalog.signalRegistry)
   const wfDefs = useWorkflowDefinitions(timers)
@@ -206,7 +208,7 @@ export default function App() {
     () => addAlert('agent-stale', 'Reprovision all triggered — agents restarting'))
   // Opening a config re-reads the lists its dialog offers, in case one changed since page load:
   // the output styles, and the project and instruction tables whose Size columns show current bytes.
-  const config = useAgentConfig(timers, () => { catalog.loadOutputStyles(); ctx.reload(); instr.reload() })
+  const config = useAgentConfig(timers, () => { catalog.loadOutputStyles(); ctx.reload(); instr.reload(); skills.reload() })
   const create = useCreateAgent(agents)
   const log = useLogViewer()
 
@@ -468,6 +470,7 @@ export default function App() {
           agents: sorted.length,
           workflows: workflows.length,
           instructions: instructions.length,
+          skills: skills.items.filter(skill => skill.isActive).length,
           projects: projectContexts.length,
           'output-styles': catalog.outputStyles.length,
           'wf-definitions': wfDefs.definitions.length,
@@ -544,7 +547,7 @@ export default function App() {
           />
         )}
 
-        {activeView === 'skills' && <SkillsView agents={sorted.map(agent => agent.agentName)} />}
+        {activeView === 'skills' && <SkillsView catalog={skills} agents={sorted.map(agent => agent.agentName)} />}
         {activeView === 'instructions' && (
           <InstructionsView
             state={instr}
@@ -686,6 +689,7 @@ export default function App() {
           configLoading={config.loading}
           configReprovisionConfirm={config.reprovisionConfirm}
           allInstructions={instructions}
+          skillCatalog={skills}
           outputStyles={catalog.outputStyles}
           projectContexts={projectContexts}
           promptSizeLimits={catalog.promptSizeLimits}

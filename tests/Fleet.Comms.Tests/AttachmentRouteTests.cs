@@ -164,6 +164,46 @@ public sealed class AttachmentRouteTests : IAsyncDisposable
             Convert.ToHexStringLower(SHA256.HashData(served)));
     }
 
+    [Theory]
+    [InlineData("GIF87a")]
+    [InlineData("GIF89a")]
+    public async Task Upload_Gif_SealsAndServesByteIdentically_WithMagicVerification(string magic)
+    {
+        var store = new FakeConversationStore();
+        await using var host = await StartAsync(store);
+        var (_, _, token) = await host.EnrolledDeviceAsync();
+
+        byte[] gif = [.. Encoding.ASCII.GetBytes(magic), 0x02, 0x00, 0x02, 0x00, 0x80, 0x00, 0x00, 0x3B];
+        var (id, uploadToken) = await ReserveFor(host, store, gif, token, declaredType: "image/gif");
+
+        var upload = await UploadAsync(host, id, uploadToken, gif);
+        Assert.Equal(HttpStatusCode.Created, upload.StatusCode);
+        var sealed_ = await ReadAsync(upload);
+        Assert.Equal("image/gif", sealed_.GetProperty("contentType").GetString());
+        Assert.Equal(gif.Length, sealed_.GetProperty("byteSize").GetInt64());
+
+        var download = await DownloadAsync(host, id, token);
+        Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+        Assert.Equal("image/gif", Header(download, "Content-Type"));
+        Assert.Equal("nosniff", Header(download, "X-Content-Type-Options"));
+        Assert.Equal(gif, await download.Content.ReadAsByteArrayAsync());
+    }
+
+    [Fact]
+    public async Task Upload_HtmlDisguisedAsGif_IsRejectedWith422AndDeleted()
+    {
+        var store = new FakeConversationStore();
+        await using var host = await StartAsync(store);
+        var (_, _, token) = await host.EnrolledDeviceAsync();
+
+        var html = "<html><script>alert(1)</script></html>"u8.ToArray();
+        var (id, uploadToken) = await ReserveFor(host, store, html, token, declaredType: "image/gif");
+
+        var upload = await UploadAsync(host, id, uploadToken, html);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, upload.StatusCode);
+        Assert.False(File.Exists(PathFor(id)));
+    }
+
     /// <summary>AC-11 — a digest that does not match retains no file and burns the id.</summary>
     [Fact]
     public async Task Upload_WithAWrongDigest_FailsTheRowAndRetainsNoFile()

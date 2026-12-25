@@ -2,10 +2,12 @@
 //
 // The chat service takes two kinds of thing, each up to a size limit. A picture is JPEG, PNG, GIF
 // or WebP: the model is shown it. A picture already in one of those types and under the limit goes
-// as it is (a screenshot stays a sharp PNG); any other picture the browser can read (HEIC from a
-// phone, a huge photo) is drawn again as a JPEG, scaled down and squeezed until it fits, the same
-// as the phone app does. Anything else is a file: its bytes go as they are, and the agent opens it
-// with its own tools. A picture this browser cannot draw goes as a file too, rather than not at all.
+// as it is (a screenshot stays a sharp PNG, an animated GIF stays animated); an oversized GIF is
+// refused rather than re-encoded to a static JPEG. Any other picture the browser can read (HEIC
+// from a phone, a huge photo) is drawn again as a JPEG, scaled down and squeezed until it fits,
+// the same as the phone app does. Anything else is a file: its bytes go as they are, and the agent
+// opens it with its own tools. A picture this browser cannot draw goes as a file too, rather than
+// not at all.
 //
 // The decisions are plain functions `node --test` can run; drawing needs a browser and is passed in.
 
@@ -40,6 +42,12 @@ export type FilePlan =
 /** What to do with a picked file. */
 export function planFile(file: PickedFile, maxBytes: number = MAX_FILE_BYTES): FilePlan {
   if (file.size === 0) return { type: 'refuse', problem: `“${file.name}” is empty.` }
+  // Never re-encode an animated GIF to a static JPEG: send under-cap GIFs as-is and refuse oversized ones.
+  if (file.type === 'image/gif') {
+    return file.size <= maxBytes
+      ? { type: 'as-is', kind: 'image' }
+      : { type: 'refuse', problem: `“${file.name}” is too large to send (${sizeLabel(file.size)}; the limit is ${sizeLabel(maxBytes)}).` }
+  }
   if (IMAGE_TYPES.includes(file.type)) return file.size <= maxBytes ? { type: 'as-is', kind: 'image' } : { type: 'reencode' }
   // A type the browser may still be able to draw (HEIC in Safari, BMP, AVIF). SVG is left out: it
   // is a document, and it goes as the file it is rather than as a drawing of itself.

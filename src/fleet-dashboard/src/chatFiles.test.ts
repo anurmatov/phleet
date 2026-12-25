@@ -11,6 +11,8 @@ test('a picture the chat service takes goes as it is; a large or foreign one is 
   assert.deepEqual(planFile({ name: 'a.png', type: 'image/png', size: 10 }), { type: 'as-is', kind: 'image' })
   assert.deepEqual(planFile({ name: 'a.jpg', type: 'image/jpeg', size: MAX_FILE_BYTES }), { type: 'as-is', kind: 'image' })
   assert.deepEqual(planFile({ name: 'a.jpg', type: 'image/jpeg', size: MAX_FILE_BYTES + 1 }), { type: 'reencode' })
+  assert.deepEqual(planFile({ name: 'anim.gif', type: 'image/gif', size: MAX_FILE_BYTES }), { type: 'as-is', kind: 'image' })
+  assert.equal(planFile({ name: 'huge.gif', type: 'image/gif', size: MAX_FILE_BYTES + 1 }).type, 'refuse')
   assert.deepEqual(planFile({ name: 'a.heic', type: 'image/heic', size: 10 }), { type: 'reencode' })
   // A file goes as the file it is, whatever it is, up to the limit.
   assert.deepEqual(planFile({ name: 'notes.pdf', type: 'application/pdf', size: 10 }), { type: 'as-is', kind: 'file' })
@@ -76,4 +78,11 @@ test('preparing: as it is, re-encoded at the first quality that fits, or a reaso
 
   const refused = await prepareFile(file('big.zip', 'application/zip', 500), never, 100)
   assert.match(refused.ok ? '' : refused.problem, /too large to send/)
+
+  // Animated GIFs stay untouched under the cap and are refused (never flattened to JPEG) over it.
+  const gifBytes = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 0, 1, 0]
+  const gif = await prepareFile(file('dance.gif', 'image/gif', gifBytes), never, 100)
+  assert.deepEqual(gif, { ok: true, kind: 'image', fileName: 'dance.gif', contentType: 'image/gif', bytes: new Uint8Array(gifBytes) })
+  const bigGif = await prepareFile(file('huge.gif', 'image/gif', 500), never, 100)
+  assert.match(bigGif.ok ? '' : bigGif.problem, /too large to send/)
 })

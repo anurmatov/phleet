@@ -88,6 +88,17 @@ public sealed class ConversationFileAttachmentTests : IDisposable
         Assert.Empty(fetched.Documents);
     }
 
+    [Fact]
+    public async Task AnAnimatedGif_IsPreservedAsImageWithGifExtension()
+    {
+        var fetched = await Fetcher("image/gif", null).FetchAsync([FileId], CancellationToken.None);
+
+        var img = Assert.Single(fetched.Images);
+        Assert.Empty(fetched.Documents);
+        Assert.Equal("image/gif", img.MimeType);
+        Assert.EndsWith(".gif", img.FilePath, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// A file has no in-memory form to hand a model, so one that cannot be written is reported as
     /// unavailable rather than passed on as nothing.

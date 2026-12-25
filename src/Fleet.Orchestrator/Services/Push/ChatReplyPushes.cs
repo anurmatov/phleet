@@ -1,3 +1,5 @@
+using Fleet.Shared.Push;
+
 namespace Fleet.Orchestrator.Services.Push;
 
 /// <summary>

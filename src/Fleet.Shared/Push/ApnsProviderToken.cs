@@ -2,7 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-namespace Fleet.Orchestrator.Services.Push;
+namespace Fleet.Shared.Push;
 
 /// <summary>
 /// The signed token Apple's push service asks a provider for: an ES256 JWT naming the key and the

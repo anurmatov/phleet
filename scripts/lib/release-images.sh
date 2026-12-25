@@ -13,6 +13,7 @@ whisper whisper/Dockerfile .
 dashboard src/fleet-dashboard/Dockerfile .
 comms src/Fleet.Comms/Dockerfile .
 secrets src/Fleet.SecretProxy/Dockerfile .
+push-relay src/Fleet.PushRelay/Dockerfile .
 IMAGES
 }
 
@@ -38,6 +39,7 @@ phleet_build_images() {
   while read -r component dockerfile context; do
     [[ "$component" != comms || "$comms" == true ]] || continue
     [[ "$component" != secrets || "$secrets" == true ]] || continue
+    [[ "$component" != push-relay ]] || continue
     docker build "$@" -f "$source/$dockerfile" -t "fleet:$component" "$source/$context" || return 1
   done < <(phleet_images)
 }

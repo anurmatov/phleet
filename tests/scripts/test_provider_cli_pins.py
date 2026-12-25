@@ -97,7 +97,7 @@ class ProviderCliPinsTests(unittest.TestCase):
     def test_every_published_image_ships_the_notice(self):
         listing = (ROOT / 'scripts/lib/release-images.sh').read_text()
         images = re.findall(r'(?m)^([a-z-]+) (\S*Dockerfile\S*) \.$', listing)
-        self.assertEqual(10, len(images), 'every image builds from the repository root')
+        self.assertEqual(11, len(images), 'every image builds from the repository root')
         self.assertTrue((ROOT / 'THIRD-PARTY-NOTICES.md').is_file())
         for component, dockerfile in images:
             text = (ROOT / dockerfile).read_text()

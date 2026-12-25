@@ -1,11 +1,10 @@
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Fleet.Orchestrator.Configuration;
-using Microsoft.Extensions.Options;
 
-namespace Fleet.Orchestrator.Services.Push;
+namespace Fleet.Shared.Push;
 
 /// <summary>What Apple's push service said about one notification for one device.</summary>
 public enum ApnsOutcome
@@ -20,6 +19,8 @@ public enum ApnsOutcome
 
 public sealed record ApnsResult(ApnsOutcome Outcome, string? Reason = null);
 
+public sealed record ApnsDetailedResult(ApnsResult Result, HttpStatusCode? UpstreamStatus, string? RetryAfter = null);
+
 public interface IApnsClient
 {
     Task<ApnsResult> SendAsync(string deviceToken, PushMessage message, CancellationToken ct);
@@ -28,7 +29,8 @@ public interface IApnsClient
 /// <summary>
 /// Sends one notification to one device over Apple's HTTP/2 provider API.
 /// </summary>
-public sealed partial class ApnsClient(HttpClient http, IOptions<PushOptions> options, ApnsProviderToken token, TimeProvider time) : IApnsClient
+public sealed partial class ApnsClient(
+    HttpClient http, string apnsHost, string apnsTopic, ApnsProviderToken token, TimeProvider time) : IApnsClient
 {
     public const string HttpClientName = "apns";
 
@@ -38,31 +40,38 @@ public sealed partial class ApnsClient(HttpClient http, IOptions<PushOptions> op
 
     public static bool IsDeviceToken(string? value) => value is not null && DeviceTokenShape().IsMatch(value);
 
-    public async Task<ApnsResult> SendAsync(string deviceToken, PushMessage message, CancellationToken ct)
-    {
-        if (!IsDeviceToken(deviceToken)) return new ApnsResult(ApnsOutcome.Unregistered, "malformed_token");
+    /// <summary>Canonical lowercase hex form for hashing and APNs URL paths.</summary>
+    public static string NormalizeDeviceToken(string value) => value.Trim().ToLowerInvariant();
 
-        var result = await SendOnceAsync(deviceToken, message, ct);
-        if (result is { Outcome: ApnsOutcome.Failed, Reason: "ExpiredProviderToken" })
+    public async Task<ApnsResult> SendAsync(string deviceToken, PushMessage message, CancellationToken ct) =>
+        (await SendDetailedAsync(deviceToken, message, ct)).Result;
+
+    public async Task<ApnsDetailedResult> SendDetailedAsync(string deviceToken, PushMessage message, CancellationToken ct)
+    {
+        if (!IsDeviceToken(deviceToken))
+            return new ApnsDetailedResult(new ApnsResult(ApnsOutcome.Unregistered, "malformed_token"), null);
+
+        var normalized = NormalizeDeviceToken(deviceToken);
+        var detailed = await SendOnceAsync(normalized, message, ct);
+        if (detailed.Result is { Outcome: ApnsOutcome.Failed, Reason: "ExpiredProviderToken" })
         {
             // The held token aged out between requests. One new token, one retry.
             token.Invalidate();
-            result = await SendOnceAsync(deviceToken, message, ct);
+            detailed = await SendOnceAsync(normalized, message, ct);
         }
-        return result;
+        return detailed;
     }
 
-    private async Task<ApnsResult> SendOnceAsync(string deviceToken, PushMessage message, CancellationToken ct)
+    private async Task<ApnsDetailedResult> SendOnceAsync(string normalizedToken, PushMessage message, CancellationToken ct)
     {
-        var o = options.Value;
-        using var request = new HttpRequestMessage(HttpMethod.Post, $"https://{o.ApnsHost}/3/device/{deviceToken}")
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"https://{apnsHost}/3/device/{normalizedToken}")
         {
             Version = HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
             Content = new ByteArrayContent(message.ToPayload()),
         };
         request.Headers.TryAddWithoutValidation("authorization", "bearer " + token.Current(time.GetUtcNow()));
-        request.Headers.TryAddWithoutValidation("apns-topic", o.ApnsTopic.Trim());
+        request.Headers.TryAddWithoutValidation("apns-topic", apnsTopic.Trim());
         request.Headers.TryAddWithoutValidation("apns-push-type", "alert");
         // A count on the icon is not worth waking a phone for; everything else is something a
         // person asked to be told about now.
@@ -75,24 +84,26 @@ public sealed partial class ApnsClient(HttpClient http, IOptions<PushOptions> op
         try { response = await http.SendAsync(request, ct); }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
-            return new ApnsResult(ApnsOutcome.Failed, "transport");
+            return new ApnsDetailedResult(new ApnsResult(ApnsOutcome.Failed, "transport"), null);
         }
 
         using (response)
         {
-            if (response.IsSuccessStatusCode) return new ApnsResult(ApnsOutcome.Accepted);
+            if (response.IsSuccessStatusCode)
+                return new ApnsDetailedResult(new ApnsResult(ApnsOutcome.Accepted), response.StatusCode);
 
             var reason = await ReadReasonAsync(response, ct);
+            var retryAfter = response.Headers.TryGetValues("Retry-After", out var values) ? values.FirstOrDefault() : null;
             // 410 is "this token is no longer active for the topic". BadDeviceToken and
             // DeviceTokenNotForTopic are a token that was never right for this app.
             if (response.StatusCode == HttpStatusCode.Gone || reason is "BadDeviceToken" or "DeviceTokenNotForTopic" or "Unregistered")
-                return new ApnsResult(ApnsOutcome.Unregistered, reason);
-            return new ApnsResult(ApnsOutcome.Failed, reason ?? ((int)response.StatusCode).ToString());
+                return new ApnsDetailedResult(new ApnsResult(ApnsOutcome.Unregistered, reason), response.StatusCode, retryAfter);
+            return new ApnsDetailedResult(new ApnsResult(ApnsOutcome.Failed, reason ?? ((int)response.StatusCode).ToString()), response.StatusCode, retryAfter);
         }
     }
 
     /// <summary>Apple's <c>{"reason": "…"}</c>, kept only when it looks like one of Apple's reason names.</summary>
-    private static async Task<string?> ReadReasonAsync(HttpResponseMessage response, CancellationToken ct)
+    public static async Task<string?> ReadReasonAsync(HttpResponseMessage response, CancellationToken ct)
     {
         try
         {
@@ -111,7 +122,7 @@ public sealed partial class ApnsClient(HttpClient http, IOptions<PushOptions> op
 /// <summary>
 /// One notification: what the person reads, and what the app needs to open the right screen.
 /// </summary>
-/// <param name="Kind"><c>gate</c>, <c>run</c>, <c>agent</c> or <c>chat</c>; <c>badge</c> for a count and nothing else.</param>
+/// <param name="Kind"><c>gate</c>, <c>run</c>, <c>agent</c>, <c>chat</c> or <c>room</c>; <c>badge</c> for a count and nothing else.</param>
 /// <param name="Title">One short line.</param>
 /// <param name="Body">What it is about: a repository and number, or an agent's name. Never task text.</param>
 /// <param name="Target">Identifiers the app routes on. Never a secret.</param>
@@ -128,6 +139,9 @@ public sealed record PushMessage(
     /// <summary>The kind of a notification that only sets the count on the app's icon.</summary>
     public const string BadgeKind = "badge";
 
+    /// <summary>When reconstructed by a relay from a wire collapse id, preserves it verbatim.</summary>
+    public string? ExplicitCollapseId { get; init; }
+
     /// <summary>Shows nothing and makes no sound: it corrects the number on the icon.</summary>
     public bool IsBadgeOnly => Kind == BadgeKind;
 
@@ -136,8 +150,8 @@ public sealed record PushMessage(
     /// Every count shares one identifier, so a phone that was out of reach is handed only the
     /// newest: two counts delivered in the wrong order would leave the older one on the icon.
     /// </remarks>
-    public string CollapseId =>
-        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(IsBadgeOnly ? BadgeKind : Key)))[..40].ToLowerInvariant();
+    public string CollapseId => ExplicitCollapseId ??
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(IsBadgeOnly ? BadgeKind : Key)))[..40].ToLowerInvariant();
 
     public byte[] ToPayload()
     {

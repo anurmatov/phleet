@@ -48,22 +48,63 @@ public sealed partial class MySqlConversationStore
         if (!typeAccepted)
             return new ReserveAttachmentResult { Outcome = ReserveOutcome.UnsupportedType };
 
+        return await ReserveRowAsync(
+            request.ConversationId, request.PrincipalId, origin: "client", request.Kind,
+            request.ContentType, request.ByteSize, Digest(request.Sha256, nameof(request.Sha256)),
+            request.FileName, Digest(request.UploadTokenSha256, nameof(request.UploadTokenSha256)), ct);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The row has no upload capability: the south route writes its bytes itself. The column holds
+    /// the digest of random bytes that are then discarded, so no credential can ever match it and
+    /// the north upload route can never touch an agent row.
+    /// </remarks>
+    public async Task<ReserveAttachmentResult> ReserveAgentAttachmentAsync(
+        ReserveAgentAttachmentRequest request, CancellationToken ct = default)
+    {
+        if (request.ByteSize <= 0 || request.ByteSize > ProtocolLimits.MaxAttachmentBytes)
+            return new ReserveAttachmentResult { Outcome = ReserveOutcome.TooLarge };
+
+        var noCapability = Convert.ToHexStringLower(
+            System.Security.Cryptography.SHA256.HashData(
+                System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
+
+        return await ReserveRowAsync(
+            request.ConversationId, principalId: null, origin: "agent", request.Kind,
+            request.ContentType, request.ByteSize, Digest(request.Sha256, nameof(request.Sha256)),
+            request.FileName, noCapability, ct);
+    }
+
+    /// <summary>
+    /// The reservation itself, for either origin: the lock, both caps, and the row.
+    /// </summary>
+    /// <param name="principalId">
+    /// The caller's principal for a client upload. Null for an agent's, whose conversation the
+    /// south route has already checked is the calling agent's.
+    /// </param>
+    private async Task<ReserveAttachmentResult> ReserveRowAsync(
+        string conversationId, string? principalId, string origin, AttachmentKind kind,
+        string contentType, long byteSize, string sha256, string? fileName, string uploadTokenSha256,
+        CancellationToken ct)
+    {
         await using var connection = await OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
 
         // The SAME row lock the accept path takes, so concurrent reserves on one conversation
         // serialize and the committed per-conversation total never exceeds the cap. Taken before the
         // sum, not after: a sum read outside the lock is a number that was true a moment ago.
-        var conversation = await LockConversationAsync(connection, transaction, request.ConversationId, ct)
+        var conversation = await LockConversationAsync(connection, transaction, conversationId, ct)
             ?? throw new ConversationNotFoundException();
 
-        if (!string.Equals(conversation.PrincipalId, request.PrincipalId, StringComparison.Ordinal))
+        if (principalId is not null
+            && !string.Equals(conversation.PrincipalId, principalId, StringComparison.Ordinal))
             throw new ConversationNotFoundException();
 
         var conversationLive = await SumLiveBytesAsync(
-            connection, transaction, request.ConversationId, ct);
+            connection, transaction, conversationId, ct);
 
-        if (conversationLive + request.ByteSize > ProtocolLimits.MaxConversationAttachmentBytes)
+        if (conversationLive + byteSize > ProtocolLimits.MaxConversationAttachmentBytes)
         {
             await transaction.RollbackAsync(ct);
             return new ReserveAttachmentResult { Outcome = ReserveOutcome.QuotaExceeded };
@@ -75,7 +116,7 @@ public sealed partial class MySqlConversationStore
         // It is an operator backstop, and the caller logs it.
         var deploymentLive = await SumLiveBytesAsync(connection, transaction, conversationId: null, ct);
 
-        if (deploymentLive + request.ByteSize > ProtocolLimits.MaxDeploymentAttachmentBytes)
+        if (deploymentLive + byteSize > ProtocolLimits.MaxDeploymentAttachmentBytes)
         {
             await transaction.RollbackAsync(ct);
             return new ReserveAttachmentResult
@@ -90,23 +131,23 @@ public sealed partial class MySqlConversationStore
         await using (var insert = Command(
             """
             INSERT INTO conversation_attachments
-              (id, conversation_id, state, kind, content_type, declared_byte_size, sha256,
+              (id, conversation_id, origin, state, kind, content_type, declared_byte_size, sha256,
                file_name, upload_token_sha256)
-            VALUES (@id, @conv, 'reserved', @kind, @type, @size, @sha, @name, @token)
+            VALUES (@id, @conv, @origin, 'reserved', @kind, @type, @size, @sha, @name, @token)
             """, connection, transaction))
         {
             insert.Parameters.AddWithValue("@id", id);
-            insert.Parameters.AddWithValue("@conv", request.ConversationId);
-            insert.Parameters.AddWithValue("@kind", KindColumn(request.Kind));
+            insert.Parameters.AddWithValue("@conv", conversationId);
+            insert.Parameters.AddWithValue("@origin", origin);
+            insert.Parameters.AddWithValue("@kind", KindColumn(kind));
 
             // The DECLARED type, stored only so the seal can compare against it. It is overwritten
             // with the sniffed one at seal and is never what a fetch serves.
-            insert.Parameters.AddWithValue("@type", request.ContentType);
-            insert.Parameters.AddWithValue("@size", request.ByteSize);
-            insert.Parameters.AddWithValue("@sha", Digest(request.Sha256, nameof(request.Sha256)));
-            insert.Parameters.AddWithValue("@name", (object?)Truncate(request.FileName) ?? DBNull.Value);
-            insert.Parameters.AddWithValue(
-                "@token", Digest(request.UploadTokenSha256, nameof(request.UploadTokenSha256)));
+            insert.Parameters.AddWithValue("@type", contentType);
+            insert.Parameters.AddWithValue("@size", byteSize);
+            insert.Parameters.AddWithValue("@sha", sha256);
+            insert.Parameters.AddWithValue("@name", (object?)Truncate(fileName) ?? DBNull.Value);
+            insert.Parameters.AddWithValue("@token", uploadTokenSha256);
             await insert.ExecuteNonQueryAsync(ct);
         }
 
@@ -223,7 +264,7 @@ public sealed partial class MySqlConversationStore
     {
         await using var connection = await OpenAsync(ct);
         await using var command = Command(
-            AttachmentSelect + " WHERE a.submission_id = @sub ORDER BY a.id", connection);
+            AttachmentSelect + " WHERE a.submission_id = @sub AND a.origin = 'client' ORDER BY a.id", connection);
         command.Parameters.AddWithValue("@sub", submissionId);
 
         var rows = new List<AttachmentMetadata>();
@@ -271,6 +312,7 @@ public sealed partial class MySqlConversationStore
                 SET state = 'bound', submission_id = @sub, event_seq = @seq
               WHERE id IN ({clause})
                 AND conversation_id = @conv
+                AND origin = 'client'
                 AND state = 'sealed'
                 AND submission_id IS NULL
                 AND sealed_at >= DATE_SUB(UTC_TIMESTAMP(6), INTERVAL @window SECOND)
@@ -293,7 +335,8 @@ public sealed partial class MySqlConversationStore
         var bound = new List<AttachmentMetadata>();
 
         await using (var select = Command(
-            AttachmentSelect + " WHERE a.submission_id = @sub ORDER BY a.id", connection, transaction))
+            AttachmentSelect + " WHERE a.submission_id = @sub AND a.origin = 'client' ORDER BY a.id",
+            connection, transaction))
         {
             select.Parameters.AddWithValue("@sub", submissionId);
 
@@ -302,6 +345,95 @@ public sealed partial class MySqlConversationStore
         }
 
         return bound;
+    }
+
+    /// <summary>
+    /// Bind an agent's reply files to the turn's terminal, INSIDE the commit transaction (#847).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only <c>origin='agent'</c> rows of this conversation that are sealed and unbound. A client
+    /// upload, another conversation's row, or one already bound is not an error here: it is simply
+    /// not bound, and not described. The terminal still commits — an answer is never lost to a file.
+    /// </para>
+    /// <para>
+    /// <c>event_seq</c> is the seq the terminal is about to take, known before the append because
+    /// the conversation row is locked, so the descriptors can go on the event that binds them. The
+    /// caller binds only when that append actually writes a new row.
+    /// </para>
+    /// </remarks>
+    private static async Task<IReadOnlyList<AttachmentMetadata>> BindAgentAttachmentsAsync(
+        MySqlConnection connection, MySqlTransaction transaction,
+        string conversationId, string submissionId, ulong eventSeq,
+        IReadOnlyList<string> attachmentIds, CancellationToken ct)
+    {
+        var distinct = attachmentIds.Distinct(StringComparer.Ordinal).ToList();
+        var (clause, parameters) = InClause(distinct);
+
+        await using (var update = Command(
+            $"""
+             UPDATE conversation_attachments
+                SET state = 'bound', submission_id = @sub, event_seq = @seq
+              WHERE id IN ({clause})
+                AND conversation_id = @conv
+                AND origin = 'agent'
+                AND state = 'sealed'
+                AND submission_id IS NULL
+             """, connection, transaction))
+        {
+            foreach (var (name, value) in parameters) update.Parameters.AddWithValue(name, value);
+            update.Parameters.AddWithValue("@sub", submissionId);
+            update.Parameters.AddWithValue("@seq", eventSeq);
+            update.Parameters.AddWithValue("@conv", conversationId);
+            await update.ExecuteNonQueryAsync(ct);
+        }
+
+        // Read back INSIDE the transaction, in the order the agent named them: the reply's files
+        // in the order its markers were written.
+        var bound = new List<AttachmentMetadata>();
+
+        await using (var select = Command(
+            AttachmentSelect + " WHERE a.event_seq = @seq AND a.conversation_id = @conv AND a.origin = 'agent'",
+            connection, transaction))
+        {
+            select.Parameters.AddWithValue("@seq", eventSeq);
+            select.Parameters.AddWithValue("@conv", conversationId);
+
+            await using var reader = await select.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct)) bound.Add(ReadAttachment(reader));
+        }
+
+        return bound
+            .OrderBy(row => distinct.IndexOf(row.AttachmentId))
+            .ToList();
+    }
+
+    /// <summary>Undo <see cref="BindAgentAttachmentsAsync"/> when the terminal was not written.</summary>
+    private static async Task UnbindAgentAttachmentsAsync(
+        MySqlConnection connection, MySqlTransaction transaction, ulong eventSeq, string conversationId,
+        CancellationToken ct)
+    {
+        await using var update = Command(
+            """
+            UPDATE conversation_attachments
+               SET state = 'sealed', submission_id = NULL, event_seq = NULL
+             WHERE event_seq = @seq AND conversation_id = @conv AND origin = 'agent' AND state = 'bound'
+            """, connection, transaction);
+        update.Parameters.AddWithValue("@seq", eventSeq);
+        update.Parameters.AddWithValue("@conv", conversationId);
+        await update.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>
+    /// A terminal payload with <c>attachments</c> set to the files its commit bound (#847). The one
+    /// field the store ever adds to an agent's payload.
+    /// </summary>
+    internal static string WithAttachments(string? payloadJson, IReadOnlyList<AttachmentDescriptor> descriptors)
+    {
+        var payload = (payloadJson is null ? null : System.Text.Json.Nodes.JsonNode.Parse(payloadJson))
+            as System.Text.Json.Nodes.JsonObject ?? [];
+        payload["attachments"] = System.Text.Json.JsonSerializer.SerializeToNode(descriptors, FleetProtocolJson.Options);
+        return payload.ToJsonString();
     }
 
     /// <summary>

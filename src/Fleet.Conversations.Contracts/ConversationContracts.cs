@@ -463,8 +463,9 @@ public sealed record EventDescriptor
     public required string EventId { get; init; }
 
     /// <summary>
-    /// Serialized payload, already restricted to the protocol allowlist. The store adds no field to
-    /// any payload and never inspects it beyond storing it.
+    /// Serialized payload, already restricted to the protocol allowlist. The store adds one field to
+    /// one payload — <c>attachments</c> on a terminal whose commit bound files (#847) — and otherwise
+    /// never inspects it beyond storing it.
     /// </summary>
     public string? PayloadJson { get; init; }
 }
@@ -476,6 +477,13 @@ public sealed record CommitTerminalRequest
     public IReadOnlyList<string>? MergedSubmissionIds { get; init; }
     public required string Epoch { get; init; }
     public required ulong Ordinal { get; init; }
+
+    /// <summary>
+    /// The agent's reply files, uploaded over the south listener before this commit (#847). Bound
+    /// in the commit's transaction and written onto the terminal as <c>attachments</c>; an id that
+    /// does not bind (not an agent upload, not sealed, another conversation) is left out.
+    /// </summary>
+    public IReadOnlyList<string>? AttachmentIds { get; init; }
 }
 
 public sealed record CommitTerminalResult

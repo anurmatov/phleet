@@ -144,13 +144,19 @@ public static class AttachmentEndpoints
             return await RejectAndDelete(store, files, attachmentId, "digest_mismatch", ct);
         }
 
-        // A file that is not an image is stored without being read: no sniff, no pixel bound. Its
-        // recorded type is this service's own choice from the bytes, never the client's word.
+        // A file that is not an image is typed from its first bytes (#847): one of the served types,
+        // never the client's word. Bytes that turn out to be an image are held to the same pixel
+        // bound an image upload is, since they will be shown as one.
         if (row.Kind != AttachmentKind.Image)
         {
-            var fileType = AttachmentFiles.LooksLikePdf(write.Prefix)
-                ? AttachmentFiles.PdfContentType
-                : AttachmentFiles.GenericContentType;
+            var (fileType, filePixels) = SniffServed(write.Prefix);
+
+            if (IsImage(fileType)
+                && (filePixels ?? ReadJpegPixels(files, attachmentId, fileType)) is { } filePixelCount
+                && filePixelCount > ProtocolLimits.MaxAttachmentPixels)
+            {
+                return await RejectAndDelete(store, files, attachmentId, "too_many_pixels", ct);
+            }
 
             var fileSealed = await store.SealAttachmentAsync(new SealAttachmentRequest
             {
@@ -281,9 +287,33 @@ public static class AttachmentEndpoints
         headers["Cache-Control"] = "private, no-store";
         headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
 
-        // The SNIFFED type from the row, which is the only type this system ever recorded.
-        return Results.Stream(bytes, row.ContentType);
+        // The SNIFFED type from the row, which is the only type this system ever recorded — and,
+        // should a row ever hold another, the generic one rather than that.
+        //
+        // Ranges (#847), so a browser can seek a video or an audio file and start playing before
+        // the whole file arrives: 206 with Content-Range, 416 for a range past the end. The headers
+        // above are on every one of those answers.
+        var servedType = AttachmentFiles.ServedTypes.Contains(row.ContentType)
+            ? row.ContentType
+            : AttachmentFiles.GenericContentType;
+        return Results.Stream(bytes, servedType, enableRangeProcessing: true);
     }
+
+    /// <summary>
+    /// The type bytes are recorded and served as, from their first bytes (#847): one of the four
+    /// images, with the pixel count its header declares when it declares one, or
+    /// <see cref="AttachmentFiles.SniffFileType"/>'s answer.
+    /// </summary>
+    internal static (string ContentType, long? Pixels) SniffServed(ReadOnlySpan<byte> prefix)
+    {
+        var image = ImageSniffer.Sniff(prefix);
+        return image.ContentType is { } type
+            ? (type, image.Pixels)
+            : (AttachmentFiles.SniffFileType(prefix), null);
+    }
+
+    internal static bool IsImage(string contentType) =>
+        contentType.StartsWith("image/", StringComparison.Ordinal);
 
     // ── shared ───────────────────────────────────────────────────────────────
 

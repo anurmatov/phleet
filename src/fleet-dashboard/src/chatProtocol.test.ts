@@ -5,7 +5,7 @@ import {
   cancelBody, closeAction, errorCode, eventsUrl, failureAction, isValidIdentifier, loadClientInstanceId,
   newIdentifier, openBody, parseFrame, pickAgent, readAcceptedSeq, readCatchUp, readChatAgents, readLimits, readOpen, readSpeech,
   reconnectDelayMs, sendProblem, shouldSendOnKey, sizeNote, streamUrl, submitBody, utf8Bytes, wsBaseFor,
-  attachmentContentPath, isImageAttachment, readAttachments, readReservation, readThreads, uploadProblem,
+  attachmentContentPath, attachmentViewer, isImageAttachment, readAttachments, readReservation, readThreads, uploadProblem,
 } from './chatProtocol.ts'
 import type { AttachmentRef } from './chatProtocol'
 
@@ -359,6 +359,20 @@ test('files in a transcript entry: read by id, shown as a picture by what the se
   // A name that ends in .png does not make a file a picture.
   assert.equal(isImageAttachment({ kind: 'document', contentType: 'text/html' }), false)
   assert.equal(attachmentContentPath('01JA'), '/v1/attachments/01JA/content')
+})
+
+test('a file is shown by the type the server sniffed: picture, video, audio, or a card that saves it', () => {
+  const viewer = (kind: string, contentType: string) => attachmentViewer({ kind, contentType })
+  assert.equal(viewer('image', 'image/png'), 'image')
+  assert.equal(viewer('other', 'image/webp'), 'image')
+  assert.equal(viewer('video', 'video/mp4'), 'video')
+  assert.equal(viewer('other', 'video/webm'), 'video')
+  for (const type of ['audio/mpeg', 'audio/ogg', 'audio/wav', 'audio/mp4']) assert.equal(viewer('audio', type), 'audio')
+  assert.equal(viewer('document', 'application/pdf'), 'file')
+  assert.equal(viewer('other', 'application/octet-stream'), 'file')
+  // A video type a browser is not promised to play, or a name that says video, is still a file.
+  assert.equal(viewer('video', 'video/x-matroska'), 'file')
+  assert.equal(viewer('video', ''), 'file')
 })
 
 test('a reservation is used only when its upload URL is this origin’s own attachment route', () => {

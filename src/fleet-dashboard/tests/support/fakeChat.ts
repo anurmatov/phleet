@@ -29,6 +29,10 @@ export class FakeChat {
   aroundGate: Promise<void> | null = null
   /** While set, a further page of search matches (#833) waits for it. */
   searchGate: Promise<void> | null = null
+  /** File downloads that never answer, so a player is looked at before it can fail to play (#847). */
+  heldFiles = new Set<string>()
+  /** File downloads the chat service no longer has: `410`. */
+  goneFiles = new Set<string>()
   private sockets: Record<string, WebSocketRoute> = {}
   private uploads: Record<string, { kind: string; contentType: string; byteSize: number; fileName: string }> = {}
   private reserved = 0
@@ -171,6 +175,8 @@ export class FakeChat {
       }
       m = path.match(/^\/v1\/attachments\/([^/]+)\/content$/)
       if (method === 'PUT' && m) return json(201, { attachmentId: m[1], state: 'sealed' })
+      if (method === 'GET' && m && this.goneFiles.has(m[1])) return json(410, { code: 'attachment_gone' })
+      if (method === 'GET' && m && this.heldFiles.has(m[1])) return
       if (method === 'GET' && m) return route.fulfill({ status: 200, contentType: 'image/png', body: PIXEL })
       return json(404, { code: 'not_found' })
     })

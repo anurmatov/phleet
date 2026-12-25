@@ -542,6 +542,166 @@ public sealed class AttachmentStoreTests(MySqlFixture fixture)
         Assert.DoesNotContain(capability, row, StringComparison.Ordinal);
     }
 
+    // ── an agent's reply files (#847) ────────────────────────────────────────
+
+    /// <summary>
+    /// AC1/AC4: an agent row binds through its turn's commit and only there. The terminal carries
+    /// its descriptor; a client upload and another conversation's agent row named in the same commit
+    /// are left out, untouched, and the answer still commits.
+    /// </summary>
+    [Fact]
+    public async Task An_agent_reply_file_binds_through_its_commit_and_is_written_on_the_terminal()
+    {
+        var conversation = await OpenAsync();
+        var other = await OpenAsync();
+        var accept = await AcceptAsync(conversation.ConversationId, "make a clip", []);
+
+        var reply = await AgentSealedAsync(conversation.ConversationId);
+        var client = await SealedAsync(conversation.ConversationId);
+        var foreign = await AgentSealedAsync(other.ConversationId);
+
+        Assert.Equal("agent", await fixture.ScalarRowAsync($"SELECT origin FROM conversation_attachments WHERE id = '{reply}'"));
+        Assert.Equal("client", await fixture.ScalarRowAsync($"SELECT origin FROM conversation_attachments WHERE id = '{client}'"));
+
+        var commit = await CommitAsync(accept.SubmissionId!, [reply, client, foreign]);
+
+        var terminal = (await ReadFromAsync(conversation.ConversationId, 0)).Events
+            .Single(e => e.Kind == ConversationEventKind.TurnFinal);
+        var payload = JsonDocument.Parse(terminal.PayloadJson!).RootElement;
+        Assert.Equal("here it is", payload.GetProperty("text").GetString());
+
+        var descriptor = Assert.Single(payload.GetProperty("attachments").EnumerateArray());
+        Assert.Equal(reply, descriptor.GetProperty("attachmentId").GetString());
+        Assert.Equal("video", descriptor.GetProperty("kind").GetString());
+        Assert.Equal("video/mp4", descriptor.GetProperty("contentType").GetString());
+        Assert.Equal("clip.mp4", descriptor.GetProperty("fileName").GetString());
+
+        Assert.Equal(
+            $"bound/{accept.SubmissionId}/{commit.Seq}",
+            await fixture.ScalarRowAsync($"SELECT CONCAT(state, '/', submission_id, '/', event_seq) FROM conversation_attachments WHERE id = '{reply}'"));
+
+        // A client upload can never be bound by a commit, nor another conversation's file.
+        foreach (var untouched in new[] { client, foreign })
+        {
+            Assert.Equal(
+                "sealed/-",
+                await fixture.ScalarRowAsync($"SELECT CONCAT(state, '/', COALESCE(submission_id, '-')) FROM conversation_attachments WHERE id = '{untouched}'"));
+        }
+
+        // And the submission's own attachments are the person's, never the agent's.
+        Assert.Empty(await _store.GetSubmissionAttachmentsAsync(accept.SubmissionId!));
+    }
+
+    /// <summary>AC4: a submission naming a sealed agent row cannot bind it, and the row still binds through its commit.</summary>
+    [Fact]
+    public async Task A_submission_cannot_bind_an_agent_row()
+    {
+        var conversation = await OpenAsync();
+        var reply = await AgentSealedAsync(conversation.ConversationId);
+
+        await Assert.ThrowsAsync<AttachmentNotBindableException>(
+            () => AcceptAsync(conversation.ConversationId, "mine now", [reply]));
+        Assert.Equal("sealed", await fixture.ScalarRowAsync($"SELECT state FROM conversation_attachments WHERE id = '{reply}'"));
+
+        var accept = await AcceptAsync(conversation.ConversationId, "make a clip", []);
+        await CommitAsync(accept.SubmissionId!, [reply]);
+
+        Assert.Equal("bound", await fixture.ScalarRowAsync($"SELECT state FROM conversation_attachments WHERE id = '{reply}'"));
+    }
+
+    /// <summary>A commit whose ids bind nothing writes the terminal as it came: no attachments key.</summary>
+    [Fact]
+    public async Task A_commit_that_binds_nothing_omits_the_attachments_key()
+    {
+        var conversation = await OpenAsync();
+        var accept = await AcceptAsync(conversation.ConversationId, "make a clip", []);
+
+        await CommitAsync(accept.SubmissionId!, [Ulid.NewUlid()]);
+
+        var terminal = (await ReadFromAsync(conversation.ConversationId, 0)).Events
+            .Single(e => e.Kind == ConversationEventKind.TurnFinal);
+        Assert.False(JsonDocument.Parse(terminal.PayloadJson!).RootElement.TryGetProperty("attachments", out _));
+    }
+
+    /// <summary>AC4: an agent row is held to the same per-conversation cap a client upload is.</summary>
+    [Fact]
+    public async Task An_agent_row_counts_against_the_conversation_cap()
+    {
+        var conversation = await OpenAsync();
+        var nearlyFull = ProtocolLimits.MaxConversationAttachmentBytes - 10;
+        await fixture.ExecuteAsync(
+            "INSERT INTO conversation_attachments (id, conversation_id, state, kind, content_type, declared_byte_size, byte_size, sha256, upload_token_sha256) "
+            + $"VALUES ('{Ulid.NewUlid()}', '{conversation.ConversationId}', 'sealed', 'other', 'application/octet-stream', {nearlyFull}, {nearlyFull}, '{new string('a', 64)}', '{new string('b', 64)}')");
+
+        var refused = await _store.ReserveAgentAttachmentAsync(AgentReserve(conversation.ConversationId, 16));
+
+        Assert.Equal(ReserveOutcome.QuotaExceeded, refused.Outcome);
+        Assert.False(refused.DeploymentCap);
+    }
+
+    private static ReserveAgentAttachmentRequest AgentReserve(string conversationId, long byteSize) => new()
+    {
+        ConversationId = conversationId,
+        Kind = AttachmentKind.Video,
+        ContentType = "video/mp4",
+        ByteSize = byteSize,
+        Sha256 = new string('c', 64),
+        FileName = "clip.mp4",
+    };
+
+    private async Task<string> AgentSealedAsync(string conversationId)
+    {
+        var reserved = await _store.ReserveAgentAttachmentAsync(AgentReserve(conversationId, 16));
+        Assert.Equal(ReserveOutcome.Reserved, reserved.Outcome);
+
+        Assert.True(await _store.SealAttachmentAsync(new SealAttachmentRequest
+        {
+            AttachmentId = reserved.AttachmentId!,
+            ByteSize = 16,
+            Sha256 = new string('c', 64),
+            SniffedContentType = "video/mp4",
+        }));
+
+        return reserved.AttachmentId!;
+    }
+
+    /// <summary>Claim, disposition, start and commit one submission's answer, naming reply files.</summary>
+    private async Task<CommitTerminalResult> CommitAsync(string submissionId, IReadOnlyList<string> attachmentIds)
+    {
+        var messageId = await fixture.ScalarRowAsync(
+            $"SELECT message_id FROM command_outbox WHERE submission_id = '{submissionId}'");
+        var claim = await _store.ClaimDeliveryAsync(new ClaimDeliveryRequest { MessageId = messageId, Owner = "agent-1" });
+        var epoch = Ulid.NewUlid();
+
+        await _store.RecordDispositionAsync(new RecordDispositionRequest
+        {
+            MessageId = messageId, SubmissionId = claim.SubmissionId!, AttemptId = claim.AttemptId!,
+            Disposition = SubmissionDisposition.Ran, Epoch = epoch, Ordinal = 1, Owner = "agent-1",
+        });
+        await _store.StartTurnAsync(new StartTurnRequest
+        {
+            AttemptId = claim.AttemptId!, TurnId = "t-" + Ulid.NewUlid(), Epoch = epoch, Ordinal = 2,
+        });
+
+        return await _store.CommitTerminalAsync(new CommitTerminalRequest
+        {
+            AttemptId = claim.AttemptId!,
+            TerminalEvent = new EventDescriptor
+            {
+                Kind = ConversationEventKind.TurnFinal,
+                EventId = Ulid.NewUlid(),
+                PayloadJson = FleetProtocolJson.Serialize(new TurnFinalPayload
+                {
+                    Text = "here it is", Completion = TurnCompletion.Completed, IsPartial = false, Truncated = false,
+                    MergedSubmissionIds = [claim.SubmissionId!],
+                }),
+            },
+            Epoch = epoch,
+            Ordinal = 3,
+            AttachmentIds = attachmentIds,
+        });
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private Task<OpenConversationResult> OpenAsync() =>

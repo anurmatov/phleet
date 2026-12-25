@@ -187,6 +187,14 @@ public interface IConversationStore
         ReserveAttachmentRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// <b>awaited</b> — reserve an <c>origin='agent'</c> row for a reply file (#847), under the same
+    /// caps and the same lock as <see cref="ReserveAttachmentAsync"/>. The caller has already
+    /// checked the conversation is the calling agent's.
+    /// </summary>
+    Task<ReserveAttachmentResult> ReserveAgentAttachmentAsync(
+        ReserveAgentAttachmentRequest request, CancellationToken ct = default);
+
+    /// <summary>
     /// <b>awaited</b> — mark a reservation sealed once its bytes have been verified.
     /// </summary>
     /// <returns>False when the row was not <c>reserved</c> — a second PUT, or an expired window.</returns>

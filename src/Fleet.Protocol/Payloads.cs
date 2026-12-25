@@ -148,7 +148,28 @@ public sealed record TurnFinalPayload
     public required bool IsPartial { get; init; }
     public required bool Truncated { get; init; }
     public required IReadOnlyList<string> MergedSubmissionIds { get; init; }
+
+    /// <summary>
+    /// Files the agent sent with its reply (#847). Written by the store when <c>/turns:commit</c>
+    /// binds them, never by the agent, and omitted when there are none, so a text-only answer keeps
+    /// its pre-#847 shape.
+    /// </summary>
+    public IReadOnlyList<AttachmentDescriptor>? Attachments { get; init; }
+
+    /// <summary>
+    /// The reply's accepted local files, carried in-process from the turn to the south consumer
+    /// (#847). Never serialized: it holds container paths (Constraint 4).
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<LocalReplyMedia>? LocalMedia { get; init; }
 }
+
+/// <summary>
+/// One file a client reply's marker named, as the agent found it (#847): the marker's kind, the
+/// confined real path, and the size and SHA-256 of the bytes read then. The upload re-reads the
+/// path and sends nothing unless the bytes still match. In-process only.
+/// </summary>
+public sealed record LocalReplyMedia(AttachmentKind Kind, string Path, long ByteSize, string Sha256);
 
 /// <summary>
 /// Terminal. <see cref="Message"/> comes from the fixed table in <see cref="ProtocolErrors"/>.

@@ -114,6 +114,42 @@ test('with read-aloud on, Listen is offered on finished replies only', async () 
   } finally { await server.close() }
 })
 
+test('files show by their sniffed type, the same for the person’s messages and the agent’s answers', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: ChatTranscript } = await server.ssrLoadModule('/src/components/ChatTranscript.tsx')
+    const files = (prefix: string) => [
+      { attachmentId: `${prefix}img`, kind: 'image', contentType: 'image/png', byteSize: 10, fileName: 'shot.png' },
+      { attachmentId: `${prefix}vid`, kind: 'video', contentType: 'video/mp4', byteSize: 2048, fileName: 'clip.mp4' },
+      { attachmentId: `${prefix}aud`, kind: 'audio', contentType: 'audio/mpeg', byteSize: 4096, fileName: 'note.mp3' },
+      { attachmentId: `${prefix}pdf`, kind: 'document', contentType: 'application/pdf', byteSize: 14, fileName: 'notes.pdf' },
+      { attachmentId: `${prefix}bin`, kind: 'other', contentType: 'application/octet-stream', byteSize: 3, fileName: 'data.bin' },
+    ]
+    const entries: Entry[] = [
+      { type: 'you', key: 'e1', seq: 1, at: null, attachments: files('u'), submissionId: 'S1', text: 'mine' },
+      { type: 'agent', key: 'e2', seq: 2, at: null, note: null, text: 'theirs', attachments: files('a') },
+    ]
+    const html = renderToStaticMarkup(createElement(ChatTranscript, {
+      entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {},
+    }))
+    const row = (key: string) => html.slice(html.indexOf(`id="chat-e-${key}"`), key === 'e1' ? html.indexOf('id="chat-e-e2"') : undefined)
+    for (const [key, prefix] of [['e1', 'u'], ['e2', 'a']]) {
+      const markup = row(key)
+      const path = (id: string) => `/v1/attachments/${prefix}${id}/content`
+      assert.match(markup, new RegExp(`<a class="chat-picture" href="${path('img')}"[^>]*><img src="${path('img')}"`), markup)
+      assert.match(markup, new RegExp(`<video src="${path('vid')}" controls="" playsInline="" preload="metadata" aria-label="clip.mp4"`, 'i'), markup)
+      assert.match(markup, new RegExp(`<audio src="${path('aud')}" controls="" preload="metadata" aria-label="note.mp3"`), markup)
+      // A player comes with a link that saves the file; a PDF and anything else are only that link.
+      assert.match(markup, new RegExp(`<a class="chat-media-save" href="${path('vid')}" download="clip.mp4"`), markup)
+      assert.match(markup, new RegExp(`<a class="chat-media-save" href="${path('aud')}" download="note.mp3"`), markup)
+      assert.match(markup, new RegExp(`<a class="chat-file" href="${path('pdf')}" download="notes.pdf"`), markup)
+      assert.match(markup, new RegExp(`<a class="chat-file" href="${path('bin')}" download="data.bin"`), markup)
+      assert.equal((markup.match(/<video|<audio|<img/g) ?? []).length, 3, markup)
+    }
+  } finally { await server.close() }
+})
+
 test('the connection line says where the thread stands and offers only actions that can help', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })

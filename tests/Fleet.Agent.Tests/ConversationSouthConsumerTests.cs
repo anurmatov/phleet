@@ -1250,4 +1250,190 @@ public sealed class ConversationSouthConsumerTests
             };
         }
     }
+
+    // ── an answer's reply files (#847) ───────────────────────────────────────
+
+    /// <summary>
+    /// The south listener for reply files: PUTs answer as <paramref name="putStatus"/> says, and
+    /// each PUT's exact bytes and declared digest are kept.
+    /// </summary>
+    private sealed class ReplyFileSouth(Func<int, HttpStatusCode>? putStatus = null, Action<int>? afterPut = null) : RecordingHandler
+    {
+        public List<(byte[] Bytes, string? Sha256, string Query)> Puts { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var path = request.RequestUri!.AbsolutePath;
+
+            if (request.Method == HttpMethod.Put)
+            {
+                var bytes = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+                Puts.Add((bytes, request.Headers.TryGetValues(AttachmentFiles.ContentSha256Header, out var sha) ? sha.Single() : null,
+                    request.RequestUri.Query));
+                Calls.Enqueue((path, ""));
+                var status = putStatus?.Invoke(Puts.Count) ?? HttpStatusCode.Created;
+                afterPut?.Invoke(Puts.Count);
+                return status != HttpStatusCode.Created
+                    ? new HttpResponseMessage(status) { Content = new StringContent("{}") }
+                    : new HttpResponseMessage(status)
+                    {
+                        Content = new StringContent(FleetProtocolJson.Serialize(new AgentAttachmentResult
+                        {
+                            AttachmentId = $"01JREPLY{Puts.Count:D18}", ContentType = "video/mp4", ByteSize = bytes.Length,
+                        }), Encoding.UTF8, "application/json"),
+                    };
+            }
+
+            Calls.Enqueue((path, await request.Content!.ReadAsStringAsync(cancellationToken)));
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(FleetProtocolJson.Serialize(
+                    new CommitTerminalResult { Seq = 9, Replayed = false, RecoveredAnswer = false }), Encoding.UTF8, "application/json"),
+            };
+        }
+    }
+
+    private static async Task<(string Path, LocalReplyMedia File)> ReplyFileAsync(byte[] bytes)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"fleet-reply-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "clip.mp4");
+        await File.WriteAllBytesAsync(path, bytes);
+
+        var (files, _) = await Fleet.Agent.Interfaces.ClientReplyFiles.ExtractAsync(
+            $"[VIDEO:{path}]", "/tmp", _ => { }, CancellationToken.None);
+        return (path, Assert.Single(files));
+    }
+
+    private static SouthOutboundItem Answer(LocalReplyMedia file) =>
+        Item(SouthOutboundAction.Commit, ConversationEventKind.TurnFinal) with
+        {
+            Event = new EventDescriptor
+            {
+                Kind = ConversationEventKind.TurnFinal,
+                EventId = Ulid.NewUlid(),
+                PayloadJson = FleetProtocolJson.Serialize(new TurnFinalPayload
+                {
+                    Text = "Here it is.", Completion = TurnCompletion.Completed, IsPartial = false, Truncated = false,
+                    MergedSubmissionIds = [SubmissionId],
+                }),
+            },
+            LocalMedia = [file],
+        };
+
+    private static System.Text.Json.JsonElement CommitBody(RecordingHandler south) =>
+        System.Text.Json.JsonDocument.Parse(south.Calls.Single(c => c.Path == "/turns:commit").Body).RootElement;
+
+    private static string CommittedText(RecordingHandler south) =>
+        System.Text.Json.JsonDocument.Parse(CommitBody(south).GetProperty("terminalEvent").GetProperty("payloadJson").GetString()!)
+            .RootElement.GetProperty("text").GetString()!;
+
+    /// <summary>
+    /// AC1: one PUT of exactly the fingerprinted bytes, with their digest, before one commit that
+    /// names the id. The answer's text is unchanged and carries no path.
+    /// </summary>
+    [Fact]
+    public async Task AReplyFile_IsUploadedBeforeTheCommit_WhichNamesIt()
+    {
+        byte[] bytes = [0, 0, 0, 0x18, .. "ftypisom"u8];
+        var (path, file) = await ReplyFileAsync(bytes);
+        var south = new ReplyFileSouth();
+        var (consumer, handoff, _, _) = Build(south);
+        consumer.TrackForTesting(new ConversationSouthConsumer.OwnedDelivery(MessageId, SubmissionId, AttemptId, ConversationId, 1));
+
+        handoff.TryEnqueue(Answer(file));
+        await DrainAsync(consumer, south, expected: 2);
+
+        Assert.Equal([$"/conversations/{ConversationId}/attachments", "/turns:commit"], south.Calls.Select(c => c.Path).ToList());
+        var put = Assert.Single(south.Puts);
+        Assert.Equal(bytes, put.Bytes);
+        Assert.Equal(file.Sha256, put.Sha256);
+        Assert.Equal("?fileName=clip.mp4", put.Query);
+
+        Assert.Equal(["01JREPLY000000000000000001"], CommitBody(south).GetProperty("attachmentIds").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal("Here it is.", CommittedText(south));
+        Assert.DoesNotContain(Path.GetDirectoryName(path)!, south.Calls.Single(c => c.Path == "/turns:commit").Body, StringComparison.Ordinal);
+    }
+
+    /// <summary>A retry resends the bytes that were verified, even when the file changes in between.</summary>
+    [Fact]
+    public async Task ARetriedUpload_ResendsTheSameVerifiedBytes()
+    {
+        byte[] bytes = [1, 2, 3, 4];
+        var (path, file) = await ReplyFileAsync(bytes);
+        var south = new ReplyFileSouth(
+            putStatus: n => n == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Created,
+            afterPut: n => { if (n == 1) File.WriteAllBytes(path, [9, 9, 9, 9]); });
+        var (consumer, handoff, _, _) = Build(south);
+        consumer.TrackForTesting(new ConversationSouthConsumer.OwnedDelivery(MessageId, SubmissionId, AttemptId, ConversationId, 1));
+
+        handoff.TryEnqueue(Answer(file));
+        await DrainAsync(consumer, south, expected: 3);
+
+        Assert.Equal(2, south.Puts.Count);
+        Assert.All(south.Puts, put => Assert.Equal(bytes, put.Bytes));
+        Assert.Single(CommitBody(south).GetProperty("attachmentIds").EnumerateArray());
+    }
+
+    /// <summary>
+    /// AC3: a PUT that still fails after the retry budget costs the answer nothing — it commits
+    /// without the file, and the text says, in the fixed sentence, that it was not confirmed.
+    /// </summary>
+    [Fact]
+    public async Task AnUploadThatFailsAfterRetries_CommitsWithoutItAndSaysSo()
+    {
+        var (_, file) = await ReplyFileAsync([1, 2, 3, 4]);
+        var south = new ReplyFileSouth(putStatus: _ => HttpStatusCode.InternalServerError);
+        var (consumer, handoff, counters, _) = Build(south);
+        consumer.TrackForTesting(new ConversationSouthConsumer.OwnedDelivery(MessageId, SubmissionId, AttemptId, ConversationId, 1));
+
+        handoff.TryEnqueue(Answer(file));
+        await DrainAsync(consumer, south, expected: 6);
+
+        Assert.Equal(5, south.Puts.Count);
+        Assert.False(CommitBody(south).TryGetProperty("attachmentIds", out _));
+        Assert.Equal($"Here it is.\n\n{Fleet.Agent.Interfaces.AgentTransport.VideoUnconfirmedNotice}", CommittedText(south));
+        Assert.Equal(1, counters.CommitCount);
+    }
+
+    /// <summary>
+    /// AC2: a same-size replacement after the turn ended no longer matches its SHA-256, so nothing
+    /// is uploaded and the answer says the file was not confirmed.
+    /// </summary>
+    [Fact]
+    public async Task AFileReplacedAfterTheTurn_IsNotUploaded()
+    {
+        var (path, file) = await ReplyFileAsync([1, 2, 3, 4]);
+        await File.WriteAllBytesAsync(path, [4, 3, 2, 1]);
+        var south = new ReplyFileSouth();
+        var (consumer, handoff, _, _) = Build(south);
+        consumer.TrackForTesting(new ConversationSouthConsumer.OwnedDelivery(MessageId, SubmissionId, AttemptId, ConversationId, 1));
+
+        handoff.TryEnqueue(Answer(file));
+        await DrainAsync(consumer, south, expected: 1);
+
+        Assert.Empty(south.Puts);
+        Assert.Equal(["/turns:commit"], south.Calls.Select(c => c.Path).ToList());
+        Assert.EndsWith(Fleet.Agent.Interfaces.AgentTransport.VideoUnconfirmedNotice, CommittedText(south), StringComparison.Ordinal);
+    }
+
+    /// <summary>The sentence never pushes an answer past the final-text bound.</summary>
+    [Fact]
+    public void TheSentence_KeepsTheAnswerWithinItsBound()
+    {
+        var payload = FleetProtocolJson.Serialize(new TurnFinalPayload
+        {
+            Text = new string('x', ProtocolLimits.MaxFinalTextChars), Completion = TurnCompletion.Completed,
+            IsPartial = false, Truncated = false, MergedSubmissionIds = [],
+        });
+
+        var node = System.Text.Json.Nodes.JsonNode.Parse(
+            ConversationSouthConsumer.WithNotices(payload, [Fleet.Agent.Interfaces.AgentTransport.FileUnconfirmedNotice])!)!;
+
+        var text = node["text"]!.GetValue<string>();
+        Assert.True(text.Length <= ProtocolLimits.MaxFinalTextChars);
+        Assert.EndsWith(Fleet.Agent.Interfaces.AgentTransport.FileUnconfirmedNotice, text, StringComparison.Ordinal);
+        Assert.True(node["truncated"]!.GetValue<bool>());
+    }
 }

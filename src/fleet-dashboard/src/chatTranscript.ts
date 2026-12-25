@@ -48,7 +48,11 @@ export type Entry =
    * What the agent wrote. Shown as Markdown. `note` qualifies it; `text` may be empty. `interim`
    * marks a message written mid-turn, before a tool call: part of what it said, not its answer.
    */
-  | { type: 'agent'; key: string; seq: number; at: number | null; text: string; note: string | null; interim?: true }
+  | {
+      type: 'agent'; key: string; seq: number; at: number | null; text: string; note: string | null; interim?: true
+      /** Files the agent sent with its answer, when it sent any. */
+      attachments?: AttachmentRef[]
+    }
   /** A line that is neither: a notice, a failed or stopped turn, history that expired. */
   | { type: 'system'; key: string; at: number | null; tone: 'info' | 'warn' | 'error'; text: string }
 
@@ -192,6 +196,12 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+/** The files an answer carries, read as a message's are; absent when it carries none. */
+function agentFiles(payload: Record<string, unknown>): { attachments?: AttachmentRef[] } {
+  const attachments = readAttachments(payload)
+  return attachments.length > 0 ? { attachments } : {}
+}
+
 /** Applies one event to a transcript this module owns (a copy made by applyEvents). */
 function apply(t: Transcript, event: WireEvent): void {
   const submissionId = event.identity.submissionId
@@ -264,6 +274,7 @@ function apply(t: Transcript, event: WireEvent): void {
       t.entries.push({
         type: 'agent', key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text),
         note: payload.truncated === true ? 'Recovered from an earlier turn, and shortened.' : 'Recovered from an earlier turn.',
+        ...agentFiles(payload),
       })
       return
 
@@ -271,6 +282,7 @@ function apply(t: Transcript, event: WireEvent): void {
       close(t, event, 'answered')
       t.entries.push({
         type: 'agent', key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text), note: replyNote(payload),
+        ...agentFiles(payload),
       })
       return
 

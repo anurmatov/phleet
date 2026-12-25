@@ -5,7 +5,7 @@ import Icon from './Icon'
 import {
   attachmentWords, dayKey, dayLabel, excerpt, quotedBy, statusLabel, timeLabel, type Entry, type Quoted, type SubmissionStatus,
 } from '../chatTranscript'
-import { attachmentContentPath, isImageAttachment, type AttachmentRef } from '../chatProtocol'
+import { attachmentContentPath, attachmentViewer, type AttachmentRef } from '../chatProtocol'
 import { sizeLabel } from '../chatFiles'
 import type { PendingSend } from '../chatConnection'
 import { IDLE, SpeechPlayer, type Playback } from '../chatSpeech'
@@ -17,21 +17,40 @@ function Time({ at }: { at: number | null }) {
   return <time className="chat-time" dateTime={new Date(at).toISOString()} title={new Date(at).toLocaleString()}>{timeLabel(at)}</time>
 }
 
+const VIEWER_NAMES = { image: 'Picture', video: 'Video', audio: 'Audio', file: 'File' } as const
+
 /**
- * A file that went with a message. A picture is shown; anything else is a link that saves it.
- * The bytes come from the chat service on this origin, with the browser's own sign-in.
+ * A file that went with a message. A picture is shown, a video or an audio file plays in place
+ * with a link that saves it, and anything else — a PDF included — is a link that saves it. Which
+ * is decided by the type the chat service sniffed. The bytes come from the chat service on this
+ * origin, with the browser's own sign-in.
  */
 function Attachment({ attachment }: { attachment: AttachmentRef }) {
   const [gone, setGone] = useState(false)
   const href = attachmentContentPath(attachment.attachmentId)
-  const name = attachment.fileName || (isImageAttachment(attachment) ? 'Picture' : 'File')
+  const viewer = attachmentViewer(attachment)
+  const name = attachment.fileName || VIEWER_NAMES[viewer]
 
   if (gone) return <span className="chat-file chat-file--gone"><Icon name="file" size={16} />{name} is no longer available</span>
-  if (isImageAttachment(attachment)) {
+  if (viewer === 'image') {
     return (
       <a className="chat-picture" href={href} download={attachment.fileName || true} title={`Save ${name}`}>
         <img src={href} alt={name} loading="lazy" onError={() => setGone(true)} />
       </a>
+    )
+  }
+  if (viewer === 'video' || viewer === 'audio') {
+    return (
+      <span className={`chat-media chat-media--${viewer}`}>
+        {viewer === 'video'
+          ? <video src={href} controls playsInline preload="metadata" aria-label={name} onError={() => setGone(true)} />
+          : <audio src={href} controls preload="metadata" aria-label={name} onError={() => setGone(true)} />}
+        <a className="chat-media-save" href={href} download={attachment.fileName || true}>
+          <Icon name="file" size={14} />
+          <span className="chat-file-name">{name}</span>
+          {attachment.byteSize !== null && <span className="chat-file-size">{sizeLabel(attachment.byteSize)}</span>}
+        </a>
+      </span>
     )
   }
   return (
@@ -159,6 +178,11 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, agentLa
           <div className={`chat-bubble chat-bubble--agent chat-markdown${entry.interim ? ' chat-bubble--interim' : ''}`}>
             <span className="chat-sr-only">Agent: </span>
             <AgentMarkdown text={entry.text} copyCode />
+          </div>
+        )}
+        {entry.attachments && entry.attachments.length > 0 && (
+          <div className="chat-attachments">
+            {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} />)}
           </div>
         )}
         {(entry.at !== null || entry.note || !empty) && (

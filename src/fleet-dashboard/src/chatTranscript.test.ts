@@ -412,3 +412,21 @@ test('a page with nothing new changes only whether more is above; an expired-his
   const paged = prependEvents(withGap, [ev(8, 'submission.text', 'S0', { text: 'first' })], false)
   assert.deepEqual(shapes(paged), ['you:first', 'you:hi', `system:warn:${GAP_TEXT}`, 'you:later'])
 })
+
+test('an answer carries the files the agent sent with it, read as a message’s are; one without files has none', () => {
+  const video = { attachmentId: '01JV', kind: 'video', contentType: 'video/mp4', byteSize: 2048, fileName: 'clip.mp4' }
+  const t = fold(
+    ev(1, 'submission.text', 'S1', { text: 'make a clip' }),
+    ev(2, 'turn.started', 'S1'),
+    ev(3, 'turn.final', 'S1', { text: 'Here it is.', completion: 'completed', attachments: [video, { attachmentId: 'bad id' }] }),
+    ev(4, 'submission.text', 'S2', { text: 'thanks' }),
+    ev(5, 'turn.final', 'S2', { text: 'Any time.', completion: 'completed' }),
+    ev(6, 'turn.recovered_answer', 'S2', { text: 'late', attachments: [{ ...video, attachmentId: '01JW' }] }),
+  )
+  const answers = t.entries.filter(e => e.type === 'agent')
+  assert.deepEqual(answers.map(e => e.type === 'agent' ? e.attachments : null), [
+    [video],
+    undefined,
+    [{ ...video, attachmentId: '01JW' }],
+  ])
+})

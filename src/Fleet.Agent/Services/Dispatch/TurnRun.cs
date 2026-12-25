@@ -587,8 +587,26 @@ internal sealed class TurnRun(
             // reply path delivers. The concatenated all-texts form above stays exclusive to
             // the relay callback — the two genuinely differ, and collapsing them into one
             // canonical string would silently change one of the two consumers.
+            //
+            // #847: in first-party chat the reply's file markers become attachments. The files
+            // travel in-process to the south consumer, which uploads them before the commit; a
+            // refused one is the same fixed sentence Telegram sends. The sanitizer strips every
+            // marker, with its path, either way.
+            var replyText = _lastResult;
+            IReadOnlyList<LocalReplyMedia>? replyFiles = null;
+            if (_identity.ChannelId == ConversationSouthAdapter.ClientChannel)
+            {
+                var (files, notices) = await Interfaces.ClientReplyFiles.ExtractAsync(
+                    _lastResult, _agentConfig.WorkDir,
+                    refusal => _logger.LogWarning("Client reply file marker refused ({Refusal})", refusal),
+                    CancellationToken.None);
+                if (notices.Count > 0)
+                    replyText = $"{ProtocolSanitizer.Sanitize(_lastResult, _attachmentDir)}\n\n{string.Join("\n", notices)}";
+                if (files.Count > 0) replyFiles = files;
+            }
+
             var (finalText, finalTruncated) = ProtocolSanitizer.SanitizeAndBound(
-                _lastResult, ProtocolLimits.MaxFinalTextChars, _attachmentDir);
+                replyText, ProtocolLimits.MaxFinalTextChars, _attachmentDir);
             PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                 new TurnFinalPayload
                 {
@@ -597,6 +615,7 @@ internal sealed class TurnRun(
                     IsPartial = _errorResult,
                     Truncated = finalTruncated,
                     MergedSubmissionIds = MergedIds(),
+                    LocalMedia = replyFiles,
                 });
         }
         else if (_lastError is not null)

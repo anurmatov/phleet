@@ -306,6 +306,25 @@ internal sealed class FakeConversationStore : IConversationStore
         return Task.FromResult(NextReserve);
     }
 
+    /// <summary>Agent reply-file reservations this store was asked for, in order (#847).</summary>
+    public List<ReserveAgentAttachmentRequest> AgentReservations { get; } = [];
+
+    /// <summary>Reserves as <see cref="NextReserve"/> says, and holds the row as reserved.</summary>
+    public Task<ReserveAttachmentResult> ReserveAgentAttachmentAsync(
+        ReserveAgentAttachmentRequest request, CancellationToken ct = default)
+    {
+        AgentReservations.Add(request);
+
+        if (NextReserve is { Outcome: ReserveOutcome.Reserved, AttachmentId: { } id })
+        {
+            Attachments[id] = Attachment(
+                id, AttachmentState.Reserved, request.ContentType, request.ByteSize, request.Sha256)
+                with { Kind = request.Kind, FileName = request.FileName };
+        }
+
+        return Task.FromResult(NextReserve);
+    }
+
     /// <summary>
     /// Seals the row, conditionally on it being <c>reserved</c> — the same predicate the real
     /// store's UPDATE carries.

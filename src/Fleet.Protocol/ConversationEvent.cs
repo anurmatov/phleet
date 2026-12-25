@@ -43,6 +43,14 @@ public sealed record ConversationEvent
     public bool IsTerminal => ConversationEventKind.Terminal.Contains(Kind);
 
     /// <summary>
+    /// A <c>turn.final</c>'s accepted local reply files (#847), copied from
+    /// <see cref="TurnFinalPayload.LocalMedia"/> because <see cref="Payload"/> is the serialized
+    /// form and drops them. In-process only: never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<LocalReplyMedia>? LocalMedia { get; init; }
+
+    /// <summary>
     /// Build an envelope from a typed payload record. The payload is serialized through
     /// <see cref="FleetProtocolJson.Options"/>, which is the only supported configuration.
     /// </summary>
@@ -64,6 +72,7 @@ public sealed record ConversationEvent
             Payload = payload is null
                 ? null
                 : JsonSerializer.SerializeToNode(payload, FleetProtocolJson.Options),
+            LocalMedia = (payload as TurnFinalPayload)?.LocalMedia,
         };
 
     /// <summary>Deserialize the payload as a typed record, or null when absent/incompatible.</summary>

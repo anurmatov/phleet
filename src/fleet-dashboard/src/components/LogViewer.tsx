@@ -1,6 +1,9 @@
-import { useRef, useEffect, useState } from 'react'
+import { useRef, useEffect, useMemo, useState } from 'react'
 import type { LogViewerState } from '../hooks/useLogViewer'
+import { groupLogLines, matchesLog, type LogLevel } from '../logFormat'
 import Icon from './Icon'
+
+const LEVEL_LABELS: Record<LogLevel, string> = { error: 'ERR', warn: 'WRN', info: 'INF', debug: 'DBG', plain: '' }
 
 interface LogViewerProps {
   agentName: string
@@ -19,7 +22,6 @@ export default function LogViewer({ agentName, log }: LogViewerProps) {
     toggleAutoScroll: onToggleAutoScroll,
     clear: onClear,
     close: onClose,
-    applyFilter: applyLogFilter,
   } = log
   const logBottomRef = useRef<HTMLDivElement | null>(null)
 
@@ -30,7 +32,8 @@ export default function LogViewer({ agentName, log }: LogViewerProps) {
   }, [logLines, logAutoScroll, logFilter])
 
   const [query, setQuery] = useState('')
-  const filtered = applyLogFilter(logLines).filter(line => line.toLowerCase().includes(query.toLowerCase()))
+  const entries = useMemo(() => groupLogLines(logLines), [logLines])
+  const filtered = entries.filter(entry => matchesLog(entry, logFilter, query))
 
   return (
     <div className="log-fullscreen-overlay">
@@ -70,41 +73,26 @@ export default function LogViewer({ agentName, log }: LogViewerProps) {
       </div>
       <div className="log-search">
         <input type="search" aria-label="Search logs" placeholder="Search logs" value={query} onChange={e => setQuery(e.target.value)} />
-        <span>{filtered.length} / {logLines.length} lines</span>
+        <span>{filtered.length} / {entries.length} entries</span>
       </div>
       <div className="log-body">
         {logLines.length === 0 && (
           <div className="log-empty">Connecting to {agentName}…</div>
         )}
-        {filtered.map((line, i) => {
-          const spaceIdx = line.indexOf(' ')
-          let ts = ''
-          let msg = line
-          if (spaceIdx > 0) {
-            const candidate = line.slice(0, spaceIdx)
-            const d = new Date(candidate)
-            if (!isNaN(d.getTime())) {
-              const hh = String(d.getHours()).padStart(2, '0')
-              const mm = String(d.getMinutes()).padStart(2, '0')
-              const ss = String(d.getSeconds()).padStart(2, '0')
-              const ms = String(d.getMilliseconds()).padStart(3, '0')
-              ts = `${hh}:${mm}:${ss}.${ms}`
-              msg = line.slice(spaceIdx + 1)
-            }
-          }
-          const low = msg.toLowerCase()
-          const isError = low.includes('error') || low.includes('exception')
-          const isWarn  = low.includes('warn')
-          return (
-            <div
-              key={i}
-              className={`log-line${isError ? ' log-line-error' : isWarn ? ' log-line-warn' : ''}`}
-            >
-              {ts && <span className="log-ts">{ts} </span>}
-              {msg}
-            </div>
-          )
-        })}
+        {filtered.map((entry, i) => (
+          <div key={i} className={`log-line log-line-${entry.level}`}>
+            {entry.time && <span className="log-ts" title={entry.timestamp}>{entry.time} </span>}
+            {entry.category && (
+              <>
+                <span className={`log-level log-level-${entry.level}`}>{LEVEL_LABELS[entry.level]}</span>{' '}
+                <span className="log-source" title={entry.category}>{entry.source}</span>{' '}
+              </>
+            )}
+            {entry.lines.map((line, j) => (
+              <span key={j} className={line.stack ? 'log-stack' : undefined}>{j > 0 && '\n'}{line.text}</span>
+            ))}
+          </div>
+        ))}
         <div ref={logBottomRef} />
       </div>
       {logPaused && (

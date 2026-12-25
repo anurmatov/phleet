@@ -13,7 +13,6 @@ export interface LogViewerState {
   clear: () => void
   filter: LogFilter
   setFilter: (filter: LogFilter) => void
-  applyFilter: (lines: string[]) => string[]
   paused: boolean
   togglePause: () => void
   autoScroll: boolean
@@ -75,23 +74,12 @@ export function useLogViewer(kind: 'agent' | 'container' = 'agent'): LogViewerSt
     return () => { closedHere = true; ws.close(); socket.current = null }
   }, [agent, kind])
 
-  function applyFilter(all: string[]): string[] {
-    if (filter === 'all') return all
-    return all.filter(l => {
-      const low = l.toLowerCase()
-      if (filter === 'error') return low.includes('error') || low.includes(' err ') || low.includes('[err') || low.includes('exception')
-      if (filter === 'warn') return low.includes('warn')
-      if (filter === 'info') return low.includes('info')
-      return true
-    })
-  }
-
   return {
     agent,
     toggle: agentName => setAgent(current => current === agentName ? null : agentName),
     close: () => setAgent(null),
     lines, clear: () => { pending.current = []; setLines([]) },
-    filter, setFilter, applyFilter,
+    filter, setFilter,
     paused,
     togglePause: () => {
       const next = !paused

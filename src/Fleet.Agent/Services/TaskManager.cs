@@ -36,9 +36,12 @@ public sealed class TaskManager
     /// One directive's hold on a task id. It is taken before the directive is admitted, so for a
     /// moment it exists while the task is neither queued nor running.
     /// </summary>
-    private sealed class TaskIdReservation(string? executionId)
+    private sealed class TaskIdReservation(string? executionId, WorkflowRunIdentity? workflowRun)
     {
         public string? ExecutionId { get; } = executionId;
+
+        /// <summary>The workflow run the directive belongs to, for the turn's activity card (#876).</summary>
+        public WorkflowRunIdentity? WorkflowRun { get; } = workflowRun;
 
         // Set under _admissionGate at registration. A closed predecessor can still be in
         // _chatTasks after releasing the id, so task-id equality alone does not prove ownership.
@@ -177,6 +180,9 @@ public sealed class TaskManager
     /// </summary>
     private readonly IConversationEventPublisher? _events;
 
+    /// <summary>The owner's activity feed (#876). Sees every event, whatever becomes of it on the bus.</summary>
+    private readonly ActivityReporter? _activity;
+
     /// <summary>
     /// Configured attachment directory, redacted from every client-bound text field. Optional so
     /// existing construction sites are unchanged; when absent, marker stripping still applies.
@@ -203,8 +209,10 @@ public sealed class TaskManager
         TurnBindingPublisher? turnBindings = null,
         QueueLaneCounter? queueCounter = null,
         TimeProvider? timeProvider = null,
-        SkillsHolder? skills = null)
+        SkillsHolder? skills = null,
+        ActivityReporter? activity = null)
     {
+        _activity = activity;
         _queueCounter = queueCounter ?? new();
         _messageQueue = new DispatchQueue(_queueCounter);
         _turnBindings = turnBindings;
@@ -227,7 +235,7 @@ public sealed class TaskManager
             _sink, _logger, host);
         _commands = new TaskCommands(_chatTasks, _userTasks, _agentConfig, _executor, _sessions, _sink, _logger, host);
         _turnDependencies = new TurnRunDependencies(_agentConfig, _executor, _sessions, _logger, _injectionCounter,
-            _sink, _primaryDedup, _intake, host, _telegramAttachmentDir, timeProvider ?? TimeProvider.System, skills);
+            _sink, _primaryDedup, _intake, host, _telegramAttachmentDir, timeProvider ?? TimeProvider.System, skills, activity);
     }
 
     /// <summary>
@@ -284,7 +292,8 @@ public sealed class TaskManager
         long userId = 0,
         ConversationIdentity? identity = null,
         TaskPriority priority = TaskPriority.Routine, long telegramMessageId = 0,
-        bool steeringEligible = false, string? executionId = null, string? coldStartTask = null)
+        bool steeringEligible = false, string? executionId = null, string? coldStartTask = null,
+        WorkflowRunIdentity? workflowRun = null)
     {
         if (source is not (TaskSource.UserMessage or TaskSource.NewCommand)) priority = TaskPriority.Routine;
         var keyed = priority == TaskPriority.PrimaryHuman && telegramMessageId > 0;
@@ -299,7 +308,7 @@ public sealed class TaskManager
         try
         {
             var outcome = await StartTaskCore(chatId, task, displayText, isSessionTask, source, relaySender, correlationId, taskId, images, documents, userId, identity: identity,
-                priority: priority, telegramMessageId: telegramMessageId, steeringEligible: steeringEligible, executionId: executionId, coldStartTask: coldStartTask);
+                priority: priority, telegramMessageId: telegramMessageId, steeringEligible: steeringEligible, executionId: executionId, coldStartTask: coldStartTask, workflowRun: workflowRun);
             if (keyed && outcome is TaskDispatchOutcome.Dropped or TaskDispatchOutcome.QueueFull) _primaryDedup.Complete(chatId, telegramMessageId);
             return outcome;
         }
@@ -322,10 +331,11 @@ public sealed class TaskManager
         long userId = 0,
         ConversationIdentity? identity = null,
         TaskPriority priority = TaskPriority.Routine, long telegramMessageId = 0,
-        bool steeringEligible = false, string? executionId = null, string? coldStartTask = null)
+        bool steeringEligible = false, string? executionId = null, string? coldStartTask = null,
+        WorkflowRunIdentity? workflowRun = null)
     {
         var dispatch = StartTask(chatId, task, displayText, isSessionTask, source, relaySender, correlationId, taskId,
-            images, documents, userId, identity, priority, telegramMessageId, steeringEligible, executionId, coldStartTask);
+            images, documents, userId, identity, priority, telegramMessageId, steeringEligible, executionId, coldStartTask, workflowRun);
         if (dispatch.IsCompletedSuccessfully) return;
         _ = ObserveDetachedStartAsync(dispatch, chatId, source, taskId, correlationId is not null);
     }
@@ -357,7 +367,8 @@ public sealed class TaskManager
         long userId = 0,
         ConversationIdentity? identity = null,
         TaskPriority priority = TaskPriority.Routine, long telegramMessageId = 0,
-        bool steeringEligible = false, string? executionId = null, string? coldStartTask = null)
+        bool steeringEligible = false, string? executionId = null, string? coldStartTask = null,
+        WorkflowRunIdentity? workflowRun = null)
     {
         // A null identity means a caller that predates the seam — synthesize one from the runtime
         // key so every dispatch decision has something to report against, and every existing call
@@ -369,7 +380,7 @@ public sealed class TaskManager
         // Dedup: ignore re-delivered bridge directives with the same taskId. A queued entry keeps
         // the reservation it took here until its own turn ends; HandOver starts it without coming
         // back through this method.
-        var reservation = taskId is null ? null : new TaskIdReservation(string.IsNullOrEmpty(executionId) ? null : executionId);
+        var reservation = taskId is null ? null : new TaskIdReservation(string.IsNullOrEmpty(executionId) ? null : executionId, workflowRun);
         if (taskId is not null && !_activeTaskIds.TryAdd(taskId, reservation!))
         {
             _logger.LogInformation("Duplicate taskId={TaskId} ignored (already in-flight)", taskId);
@@ -635,6 +646,8 @@ public sealed class TaskManager
         var (chatId, taskId, userId, source) = (start.ChatId, start.TaskId, start.UserId, start.Source);
         try
         {
+            _activity?.Start(turnIdentity, source, start.Task, start.DisplayText, start.RelaySender,
+                taskId is not null && _activeTaskIds.TryGetValue(taskId, out var reservation) ? reservation.WorkflowRun : null);
             PublishEvent(chatId, ConversationEventKind.TurnStarted, turnIdentity, new TurnStartedPayload());
 
             // Register in user-level index for cross-chat cancel
@@ -798,6 +811,7 @@ public sealed class TaskManager
     private void PublishEvent<TPayload>(long chatId, string kind, ConversationIdentity? identity, TPayload? payload)
         where TPayload : class
     {
+        _activity?.Observe(kind, identity, payload);
         if (_events is null || identity is null) return;
         try
         {
@@ -1286,8 +1300,11 @@ public sealed class TaskManager
         public void ClearQueue() => owner.ClearQueueInternal();
 
         public void RaiseTaskCompleted(long chatId, string result, string? relaySender, TaskSource source, bool isPartial,
-            string? correlationId, string? taskId, CompletionKind kind) =>
+            string? correlationId, string? taskId, CompletionKind kind)
+        {
+            owner._activity?.ObserveAnswer(result);
             owner.OnTaskCompleted?.Invoke(chatId, result, relaySender, source, isPartial, correlationId, taskId, kind);
+        }
 
         public void RaiseStatusChanged() => owner.OnStatusChanged?.Invoke();
 

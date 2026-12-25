@@ -25,6 +25,23 @@ public sealed class RelayExecutionShapeTests
     }
 
     [Theory]
+    [InlineData(RelayShape.Envelope, false)]
+    [InlineData(RelayShape.Bridge, false)]
+    [InlineData(RelayShape.Agent, false)]
+    [InlineData(RelayShape.Delegation, true)]
+    public void Only_a_delegation_names_its_workflow_run(RelayShape shape, bool written)
+    {
+        var message = new RelayMessage(7, "temporal-bridge", "task", DateTimeOffset.UnixEpoch, WorkflowId: "wf-1",
+            WorkflowNamespace: "default", WorkflowRunId: "run-1");
+        var json = Encoding.UTF8.GetString(RelayWire.Serialize(message, shape));
+
+        Assert.Equal(written, json.EndsWith(",\"WorkflowNamespace\":\"default\",\"WorkflowRunId\":\"run-1\"}", StringComparison.Ordinal));
+        Assert.Equal(written ? "run-1" : null, RelayWire.Deserialize(json)!.WorkflowRunId);
+        Assert.DoesNotContain("WorkflowRunId", Encoding.UTF8.GetString(
+            RelayWire.Serialize(message with { WorkflowNamespace = null, WorkflowRunId = null }, shape)));
+    }
+
+    [Theory]
     [InlineData(RelayShape.Envelope)]
     [InlineData(RelayShape.Bridge)]
     public void Non_task_producers_keep_their_original_shapes(RelayShape shape)

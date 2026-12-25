@@ -18,6 +18,11 @@ namespace Fleet.Contracts;
 /// <c>Repo</c> (#347) is the <c>owner/name</c> a workflow delegation is about. Only the temporal
 /// bridge writes it, it is kept for workflow replay, and the agent ignores it (#346).
 /// </para>
+/// <para>
+/// <c>WorkflowNamespace</c> and <c>WorkflowRunId</c> (#876) name, with <c>WorkflowId</c>, the one
+/// workflow run a delegation belongs to. Only the temporal bridge writes them. A workflow id alone
+/// does not: it repeats across namespaces and across the runs of one workflow.
+/// </para>
 /// </remarks>
 public sealed record RelayMessage(
     long ChatId,
@@ -30,7 +35,9 @@ public sealed record RelayMessage(
     string? WorkflowId = null,
     string? SignalName = null,
     string? Repo = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExecutionId = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ExecutionId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WorkflowNamespace = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WorkflowRunId = null);
 
 /// <summary>The value of <see cref="RelayMessage.Type"/>.</summary>
 public static class RelayMessageType
@@ -120,6 +127,11 @@ public static class RelayWire
         // Keep every older producer's field order and null handling unchanged.
         if (shape is RelayShape.Agent or RelayShape.Delegation)
             written.Add(nameof(RelayMessage.ExecutionId));
+        if (shape is RelayShape.Delegation)
+        {
+            written.Add(nameof(RelayMessage.WorkflowNamespace));
+            written.Add(nameof(RelayMessage.WorkflowRunId));
+        }
 
         return new JsonSerializerOptions
         {

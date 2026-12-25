@@ -28,6 +28,9 @@ public sealed class DelegationExecutionIdWireTests : IDisposable
     private static readonly string[] DirectiveFields =
         ["ChatId", "Sender", "Text", "Timestamp", "Type", "CorrelationId", "TaskId", "WorkflowId", "SignalName", "Repo"];
 
+    /// <summary>The run a directive belongs to (#876), on every one whose namespace and run are known.</summary>
+    private static readonly string[] RunFields = ["WorkflowNamespace", "WorkflowRunId"];
+
     public DelegationExecutionIdWireTests() => Configure("coordinator", loaded: true);
 
     public void Dispose() => Configure(null, loaded: false);
@@ -82,7 +85,7 @@ public sealed class DelegationExecutionIdWireTests : IDisposable
     }
 
     /// <summary>
-    /// With the switch off nothing changes: the in-process activity publishes the same ten fields
+    /// With the switch off nothing changes: the in-process activity publishes the same fields
     /// and no execution id, and its cancel has no query.
     /// </summary>
     [Fact]
@@ -102,7 +105,7 @@ public sealed class DelegationExecutionIdWireTests : IDisposable
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
 
-        Assert.Equal(DirectiveFields, Json(wire.Published[0].Body).EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.Equal([.. DirectiveFields, .. RunFields], Json(wire.Published[0].Body).EnumerateObject().Select(p => p.Name).ToArray());
         Assert.DoesNotContain("ExecutionId", wire.Published[0].Body);
         Assert.Equal($"http://orchestrator.invalid/api/agents/{Agent}/cancel/wf-1%2Freview", Assert.Single(wire.CancelUrls));
     }
@@ -127,7 +130,7 @@ public sealed class DelegationExecutionIdWireTests : IDisposable
         h.Clock.Advance(TimeSpan.FromMinutes(6));
         await h.TickAsync();
         Assert.Equal(2, wire.Published.Count);
-        Assert.Equal(DirectiveFields, Json(wire.Published[1].Body).EnumerateObject().Select(p => p.Name).ToArray());
+        Assert.Equal([.. DirectiveFields, .. RunFields], Json(wire.Published[1].Body).EnumerateObject().Select(p => p.Name).ToArray());
 
         h.Gateway.Heartbeat = ActivityCallOutcome.CancelRequested;
         await h.TickAsync();

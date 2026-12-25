@@ -103,8 +103,8 @@ public sealed class WireContractTests
     public static TheoryData<string, string, string, string?, string?, string?, string?> Received => new()
     {
         // sample file, sender, type, correlationId, taskId, workflowId, signalName
-        { "relay.temporal.directive.json", "temporal-bridge", "directive", null, "wf-1/review", null, null },
-        { "relay.temporal.directive.norepo.json", "temporal-bridge", "directive", null, "wf-1/review", null, null },
+        { "relay.temporal.directive.json", "temporal-bridge", "directive", null, "wf-1/review", "test", null },
+        { "relay.temporal.directive.norepo.json", "temporal-bridge", "directive", null, "wf-1/review", "test", null },
         { "relay.temporal.token-update.json", "temporal-bridge", "token-update", null, null, null, null },
         { "relay.orchestrator.config-update.json", "orchestrator", "config.update", null, null, null, null },
         { "relay.orchestrator.access-request-directive.json", "orchestrator", "access.request", null, null, null, null },
@@ -124,9 +124,9 @@ public sealed class WireContractTests
         var (relay, _, consumer) = await ConnectedRelayAsync(shortName: "receiver");
         await using var _ = relay;
         var received = new List<(long ChatId, string Sender, string Text, string Type, string? CorrelationId,
-            string? TaskId, string? WorkflowId, string? SignalName, string? ExecutionId)>();
-        relay.MessageReceived += (chatId, from, text, kind, correlation, task, workflow, signal, execution) =>
-            received.Add((chatId, from, text, kind, correlation, task, workflow, signal, execution));
+            string? TaskId, string? WorkflowId, string? SignalName, string? ExecutionId, string? Namespace, string? RunId)>();
+        relay.MessageReceived += (chatId, from, text, kind, correlation, task, workflow, signal, execution, ns, run) =>
+            received.Add((chatId, from, text, kind, correlation, task, workflow, signal, execution, ns, run));
 
         await DeliverAsync(consumer(), WireGolden.SampleBytes(sample));
 
@@ -138,6 +138,8 @@ public sealed class WireContractTests
         Assert.Equal(workflowId, message.WorkflowId);
         Assert.Equal(signalName, message.SignalName);
         Assert.Null(message.ExecutionId);
+        // Only a delegation names its run, and always in full (#876).
+        Assert.Equal(workflowId is null ? (null, null) : ("default", "test-run"), (message.Namespace, message.RunId));
 
         using var document = JsonDocument.Parse(WireGolden.Sample(sample));
         Assert.Equal(document.RootElement.GetProperty("Text").GetString(), message.Text);

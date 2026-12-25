@@ -284,8 +284,11 @@ public sealed class DelegationRelay : IDelegationRelay
             Timestamp: DateTimeOffset.UtcNow,
             Type: RelayMessageType.Directive,
             TaskId: taskId,
+            WorkflowId: delegation.WorkflowId,
             Repo: repo,
-            ExecutionId: executionId);
+            ExecutionId: executionId,
+            WorkflowNamespace: string.IsNullOrEmpty(delegation.Namespace) ? null : delegation.Namespace,
+            WorkflowRunId: string.IsNullOrEmpty(delegation.RunId) ? null : delegation.RunId);
 
         var body = RelayWire.Serialize(message, RelayShape.Delegation);
         var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };

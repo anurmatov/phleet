@@ -84,6 +84,7 @@ public static class AgentHostRegistration
         services.Configure<ClientChannelOptions>(configuration.GetSection(ClientChannelOptions.Section));
         services.Configure<ConversationsOptions>(configuration.GetSection(ConversationsOptions.Section));
         services.Configure<AgentUsageOptions>(configuration.GetSection(AgentUsageOptions.Section));
+        services.Configure<AgentActivityOptions>(configuration.GetSection(AgentActivityOptions.Section));
 
         // Register services
         services.AddSingleton<PromptBuilder>();
@@ -92,6 +93,8 @@ public static class AgentHostRegistration
         // Usage feed (default off): the executors hand it each terminal turn; the heartbeat service
         // publishes its queue on a channel of its own.
         services.AddSingleton<UsageReporter>();
+        // Activity feed (#876, default off): TaskManager hands it every turn's events; published the same way.
+        services.AddSingleton<ActivityReporter>();
         services.AddSingleton<ClaudeExecutor>();
         services.AddSingleton<CodexExecutor>();
         services.AddSingleton<GeminiExecutor>();

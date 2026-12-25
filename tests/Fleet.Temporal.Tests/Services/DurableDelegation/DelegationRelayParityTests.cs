@@ -109,7 +109,9 @@ public sealed class DelegationRelayParityTests : IDisposable
         Agent = Agent,
         CurrentInstruction = instruction,
         Repo = repo,
+        Namespace = ActivityEnvironment.DefaultInfo.WorkflowNamespace,
         WorkflowId = ActivityEnvironment.DefaultInfo.WorkflowId,
+        RunId = ActivityEnvironment.DefaultInfo.WorkflowRunId,
         WorkflowType = ActivityEnvironment.DefaultInfo.WorkflowType,
     };
 

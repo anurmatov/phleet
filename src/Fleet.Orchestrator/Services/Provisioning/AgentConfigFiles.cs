@@ -104,10 +104,11 @@ internal static class AgentConfigFiles
         var tools = agent.Tools.Where(t => t.IsEnabled).OrderBy(t => t.ToolName)
             .Select(t => JournalGrants.IsSendGrant(t.ToolName) ? JournalGrants.SendGrant : string.Equals(t.ToolName, JournalFilesGrant, StringComparison.OrdinalIgnoreCase) ? JournalFilesGrant : IsLocalMediaGrant(t.ToolName) ? LocalMediaGrant : t.ToolName).ToList();
 
-        // Codex derives config.toml enabled_tools from AllowedTools (entrypoint.sh). Auto-grant
-        // the same baseline tools that GenerateSettingsJson grants for claude/gemini, but only
-        // for codex: other providers do not read AllowedTools this way.
-        if (string.Equals(agent.Provider, "codex", StringComparison.OrdinalIgnoreCase))
+        // Codex and Gemini derive their provider MCP filters (config.toml enabled_tools and
+        // mcp_config.json enabledTools) from AllowedTools. Auto-grant the same baseline tools
+        // that GenerateSettingsJson grants for Claude.
+        if (string.Equals(agent.Provider, "codex", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(agent.Provider, "gemini", StringComparison.OrdinalIgnoreCase))
         {
             if (!tools.Contains("mcp__fleet-memory__memory_get", StringComparer.OrdinalIgnoreCase))
                 tools.Add("mcp__fleet-memory__memory_get");

@@ -90,7 +90,7 @@ if [ -n "${AGENT_IMAGE:-}" ]; then
         -e HOME=/root -e HARNESS_PREPARE=image -e AGY_EXPECTED_VERSION="$VERSION" \
         -v "$HERE:/harness:ro" -v "$WORK/out:/out" \
         -v "$HERE/fixtures/appsettings.json:/app/appsettings.json:ro" -v "$HERE/fixtures/mcp.json:/workspace/.mcp.json:ro" \
-        "$AGENT_IMAGE" -c 'python3 /harness/acp_handshake.py && exec python3 /harness/checks.py' || RC=$?
+        "$AGENT_IMAGE" -c 'python3 /harness/acp_handshake.py && python3 /harness/acp_tool_grants.py --agent-dll /app/Fleet.Agent.dll && exec python3 /harness/checks.py' || RC=$?
 else
     case "${PLATFORM:-$(docker version --format '{{.Server.Arch}}')}" in
         amd64 | x86_64 | linux/amd64) ARCH=amd64 ;;
@@ -192,12 +192,15 @@ else
             || { cat "$WORK/prepare.out" >&2; fail_infra "prepare config failed"; }
         cp "$WORK/tree/root/.gemini/config/mcp_config.json" "$WORK/in/mcp_config.json" \
             || { cat "$WORK/prepare.out" >&2; fail_assert "prepare config wrote no mcp_config.json for a gemini agent"; }
-        chmod 644 "$WORK/in/mcp_config.json" "$WORK/in/antigravity"
+        python3 "$HERE/acp_tool_grants.py" --prepare-only "$WORK/in/mcp_grants_config.json" \
+            --agent-dll "$AGENT_DLL" --mcp-port 18913 --stdio-script /tmp/stdio_grants_mcp.py --stdio-log /tmp/stdio_calls.jsonl \
+            || fail_assert "prepare config failed for ACP tool grants fixture"
+        chmod 644 "$WORK/in/mcp_config.json" "$WORK/in/mcp_grants_config.json" "$WORK/in/antigravity"
 
         RC=0
         docker run --rm --network none --name "$ID" --platform "linux/$ARCH" -e HOME=/root -e AGY_EXPECTED_VERSION="$VERSION" \
             -v "$HERE:/harness:ro" -v "$WORK/in:/in:ro" -v "$WORK/out:/out" \
-            "$RUNTIME_IMAGE" bash -c 'install -m 0755 /in/antigravity /usr/local/bin/agy && python3 /harness/acp_handshake.py && exec python3 /harness/checks.py' || RC=$?
+            "$RUNTIME_IMAGE" bash -c 'install -m 0755 /in/antigravity /usr/local/bin/agy && python3 /harness/acp_handshake.py && python3 /harness/acp_tool_grants.py --mcp-config /in/mcp_grants_config.json --mcp-port 18913 --stdio-script /tmp/stdio_grants_mcp.py --stdio-log /tmp/stdio_calls.jsonl && exec python3 /harness/checks.py' || RC=$?
     fi
 fi
 

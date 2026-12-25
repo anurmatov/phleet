@@ -167,11 +167,11 @@ public class ContainerProvisioningServiceTests
         Assert.Equal(expected.ReplaceLineEndings("\n"), actual.ReplaceLineEndings("\n"));
     }
 
-    // ── GenerateAppsettingsJson: codex auto-grants ────────────────────────────
-    // entrypoint.sh reads AllowedTools from appsettings.json to generate config.toml
-    // enabled_tools for each MCP server. So the baseline grants (memory_get, notify_cto)
-    // that GenerateSettingsJson injects for claude/gemini must also appear in AllowedTools
-    // for codex agents — but ONLY for codex (other providers don't read AllowedTools this way).
+    // ── GenerateAppsettingsJson: provider MCP filter auto-grants ──────────────
+    // entrypoint.sh reads AllowedTools from appsettings.json to generate Codex config.toml
+    // enabled_tools and Antigravity mcp_config.json enabledTools. So the baseline grants
+    // (memory_get, notify_cto) that GenerateSettingsJson injects for Claude must also appear
+    // in AllowedTools for Codex and Gemini agents.
 
     private static List<string> GetAllowedTools(Agent agent, string ctoAgentName = "acto")
     {
@@ -195,22 +195,26 @@ public class ContainerProvisioningServiceTests
         Provider = provider,
     };
 
-    [Fact]
-    public void GenerateAppsettingsJson_CodexAgent_AutoGrantsBothBaselineTools()
+    [Theory]
+    [InlineData("codex")]
+    [InlineData("gemini")]
+    public void GenerateAppsettingsJson_ProviderWithMcpFilter_AutoGrantsBothBaselineTools(string provider)
     {
-        var agent = MinimalAgent("acanary", "codex");
-        var tools = GetAllowedTools(agent, "acto");
+        var agent = MinimalAgent("agent1", provider);
+        var tools = GetAllowedTools(agent, "agent-cto");
 
         Assert.Contains("mcp__fleet-memory__memory_get", tools);
         Assert.Contains("mcp__fleet-temporal__notify_cto", tools);
     }
 
-    [Fact]
-    public void GenerateAppsettingsJson_CodexCtoAgent_GetsMemoryGetButNotNotifyCto()
+    [Theory]
+    [InlineData("codex")]
+    [InlineData("gemini")]
+    public void GenerateAppsettingsJson_CtoProviderWithMcpFilter_GetsMemoryGetButNotNotifyCto(string provider)
     {
         // CTO self-loop guard: notify_cto is not granted to the CTO agent itself.
-        var agent = MinimalAgent("acto", "codex");
-        var tools = GetAllowedTools(agent, "acto");
+        var agent = MinimalAgent("agent-cto", provider);
+        var tools = GetAllowedTools(agent, "agent-cto");
 
         Assert.Contains("mcp__fleet-memory__memory_get", tools);
         Assert.DoesNotContain("mcp__fleet-temporal__notify_cto", tools);
@@ -218,25 +222,26 @@ public class ContainerProvisioningServiceTests
 
     [Theory]
     [InlineData("claude")]
-    public void GenerateAppsettingsJson_NonCodexAgent_NoAutoGrantsInAllowedTools(string provider)
+    public void GenerateAppsettingsJson_NonFilteredProvider_NoAutoGrantsInAllowedTools(string provider)
     {
-        // claude/gemini get their baseline grants via settings.json (GenerateSettingsJson).
-        // AllowedTools in appsettings.json is not the right place for those providers.
-        var agent = MinimalAgent("adev", provider);
-        var tools = GetAllowedTools(agent, "acto");
+        // Claude gets its baseline grants via settings.json (GenerateSettingsJson).
+        var agent = MinimalAgent("agent1", provider);
+        var tools = GetAllowedTools(agent, "agent-cto");
 
         Assert.DoesNotContain("mcp__fleet-memory__memory_get", tools);
         Assert.DoesNotContain("mcp__fleet-temporal__notify_cto", tools);
     }
 
-    [Fact]
-    public void GenerateAppsettingsJson_CodexAgent_NoDeduplication_WhenToolAlreadyPresent()
+    [Theory]
+    [InlineData("codex")]
+    [InlineData("gemini")]
+    public void GenerateAppsettingsJson_ProviderWithMcpFilter_NoDuplication_WhenToolAlreadyPresent(string provider)
     {
         // If the tool is already in the DB list, don't add it a second time.
-        var agent = MinimalAgent("abot", "codex");
+        var agent = MinimalAgent("agent1", provider);
         agent.Tools.Add(new AgentTool { ToolName = "mcp__fleet-memory__memory_get", IsEnabled = true, AgentId = 0 });
 
-        var tools = GetAllowedTools(agent, "acto");
+        var tools = GetAllowedTools(agent, "agent-cto");
 
         Assert.Single(tools, t => t == "mcp__fleet-memory__memory_get");
     }

@@ -6,11 +6,12 @@ using Microsoft.Extensions.Options;
 namespace Fleet.Agent.Services;
 
 /// <summary>
-/// Fires a lightweight ping to the agent executor on startup to pre-spawn it,
+/// Starts the agent executor's process on startup (<see cref="IAgentExecutor.WarmupAsync"/>),
 /// so it's ready when real tasks arrive via Temporal/RabbitMQ.
 /// Without this, the first Temporal activity delegates a task before the executor
 /// process exists, causing a multi-second cold-start delay that can look like a hang.
-/// Works for all providers (claude, codex).
+/// No turn is sent (#851): a "ping" would stay in the provider's session, and the first real
+/// turn of a new session would lose its new-session line to it.
 /// </summary>
 public sealed class WarmupService : BackgroundService
 {
@@ -44,7 +45,7 @@ public sealed class WarmupService : BackgroundService
         await Task.Delay(_startupDelay, stoppingToken);
 
         _logger.LogInformation(
-            "WarmupService: sending warmup ping to pre-spawn executor process (timeout {TimeoutSeconds}s)",
+            "WarmupService: starting the executor process (timeout {TimeoutSeconds}s)",
             _warmupTimeoutSeconds);
 
         try
@@ -52,21 +53,12 @@ public sealed class WarmupService : BackgroundService
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             cts.CancelAfter(TimeSpan.FromSeconds(_warmupTimeoutSeconds));
 
-            // The ping is a turn the task queue knows nothing about. A real message can arrive while
-            // it runs; tell the queue, so it does not inject a second one into the ping.
+            // The start is executor use the task queue knows nothing about. A real message can
+            // arrive while it runs; tell the queue, so it waits instead of injecting.
             using var sideUse = _taskManager?.BeginExecutorSideUse();
 
-            await foreach (var progress in _executor.ExecuteAsync("ping", ct: cts.Token))
-            {
-                if (progress.EventType == "result")
-                {
-                    if (progress.IsErrorResult)
-                        _logger.LogError("WarmupService: warmup returned error — executor may be misconfigured: {Result}", progress.FinalResult ?? "(no message)");
-                    else
-                        _logger.LogInformation("WarmupService: warmup complete — executor process is ready");
-                    break;
-                }
-            }
+            await _executor.WarmupAsync(cts.Token);
+            _logger.LogInformation("WarmupService: warmup complete — executor process is ready");
         }
         catch (OperationCanceledException)
         {

@@ -211,6 +211,24 @@ public sealed class ClaudeExecutor : IAgentExecutor
     }
 
     /// <summary>
+    /// Starts the claude process, new or with --resume, and writes nothing to it (#851): a message
+    /// would be a turn in the session, and would take the new-session line from the first real
+    /// one. That first turn confirms a resume, as it does after any start.
+    /// </summary>
+    public async Task WarmupAsync(CancellationToken ct)
+    {
+        await _sendLock.WaitAsync(ct);
+        try
+        {
+            EnsureProcess();
+        }
+        finally
+        {
+            _sendLock.Release();
+        }
+    }
+
+    /// <summary>
     /// Send a message to the persistent Claude process, streaming progress events.
     /// The process is started automatically if not running, or restarted with --resume if crashed.
     /// A resume that fails becomes a new session inside this same call (see <see cref="EnsureProcess"/>).
@@ -893,16 +911,22 @@ public sealed class ClaudeExecutor : IAgentExecutor
         if (!ResumeIsUnconfirmed)
             return false;
 
-        _unconfirmedResumeId = null;
-        _session = null;
-        _resumeFailure = why;
-        _sessionFile.Remove();
+        ForgetFailedResume(why);
         await KillProcessAsync();
         // The exit was the resume's, not the harnessExtra start failure (#460); and whatever id the
         // failed process printed is not a session to go back to.
         _exitedBeforeInit = false;
         _lastSessionId = null;
         return true;
+    }
+
+    /// <summary>The session a resume did not load is dropped, with its file; the next start is new. Send lock held.</summary>
+    private void ForgetFailedResume(string why)
+    {
+        _unconfirmedResumeId = null;
+        _session = null;
+        _resumeFailure = why;
+        _sessionFile.Remove();
     }
 
     public void RequestRestart()
@@ -1208,6 +1232,18 @@ public sealed class ClaudeExecutor : IAgentExecutor
     {
         if (_process is not null && !_process.HasExited)
             return;
+
+        // A --resume process that ended on its own before reporting its session did not resume. A
+        // turn finds that out while it runs (AbandonFailedResumeAsync); a process started by
+        // WarmupAsync (#851) can end before any turn, and it is found here. Either way the exit is
+        // the resume's, not the harnessExtra start failure (#460).
+        if (_process is not null && ResumeIsUnconfirmed)
+        {
+            _readerCts?.Cancel();
+            ForgetFailedResume("claude exited before reporting the session");
+            _exitedBeforeInit = false;
+            _lastSessionId = null;
+        }
 
         // A fresh process has no open turn, including after a process that died without a kill.
         CloseTurnFlags();

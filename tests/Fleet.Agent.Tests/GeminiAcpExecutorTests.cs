@@ -38,6 +38,7 @@ public sealed class GeminiAcpExecutorTests : IDisposable
             ask_permission = os.environ.get("FAKE_ACP_ASK_PERMISSION") == "1"
             fail_prompt = os.environ.get("FAKE_ACP_FAIL_PROMPT") == "1"
             tool_name = os.environ.get("FAKE_ACP_TOOL_NAME")
+            fail_config_once = os.environ.get("FAKE_ACP_FAIL_CONFIG_ONCE")
 
             with open(env_log_path, "w") as f:
                 json.dump({
@@ -98,7 +99,11 @@ public sealed class GeminiAcpExecutorTests : IDisposable
                         }})
                         send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": current_session}})
                 elif method == "session/set_config_option":
-                    send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": []}})
+                    if fail_config_once and not os.path.exists(fail_config_once):
+                        open(fail_config_once, "w").close()
+                        send({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32603, "message": "synthetic config failure"}})
+                    else:
+                        send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": []}})
                 elif method == "session/prompt":
                     sid = params["sessionId"]
                     text = params["prompt"][0]["text"].split("\n")[-1]
@@ -176,7 +181,8 @@ public sealed class GeminiAcpExecutorTests : IDisposable
         string? toolName = "run_command",
         string? usageJson = null,
         int usageExit = 0,
-        double usageDelaySeconds = 0)
+        double usageDelaySeconds = 0,
+        bool failConfigOnce = false)
     {
         var opts = Options.Create(new AgentOptions
         {
@@ -219,6 +225,8 @@ public sealed class GeminiAcpExecutorTests : IDisposable
             psi.Environment["FAKE_ACP_FAIL_LOAD"] = failLoad ? "1" : "0";
             psi.Environment["FAKE_ACP_ASK_PERMISSION"] = askPermission ? "1" : "0";
             psi.Environment["FAKE_ACP_FAIL_PROMPT"] = failPrompt ? "1" : "0";
+            if (failConfigOnce)
+                psi.Environment["FAKE_ACP_FAIL_CONFIG_ONCE"] = Path.Combine(_workDir, "config-failed-once");
             if (toolName is null)
                 psi.Environment.Remove("FAKE_ACP_TOOL_NAME");
             else
@@ -582,6 +590,110 @@ public sealed class GeminiAcpExecutorTests : IDisposable
         var result = Assert.Single(events, e => e.FinalResult is not null);
         Assert.False(result.IsErrorResult);
         Assert.Contains("after missing", result.FinalResult);
+    }
+
+    // ── warmup (#851) ────────────────────────────────────────────────────────
+
+    private List<JsonElement> Requests(string method) =>
+        ReadTrace().Where(m => m.TryGetProperty("method", out var meth) && meth.GetString() == method).ToList();
+
+    private List<string?> PromptTexts() =>
+        Requests("session/prompt").Select(p => p.GetProperty("params").GetProperty("prompt")[0].GetProperty("text").GetString()).ToList();
+
+    /// <summary>
+    /// Warmup starts <c>agy acp</c> and opens the session with no <c>session/prompt</c>; the first
+    /// real turn, on the same process, is the one that says the session is new.
+    /// </summary>
+    [Fact]
+    public async Task Warmup_OpensANewSession_WithoutAPrompt_AndTheFirstTurnCarriesTheNewSessionLine()
+    {
+        await using var executor = CreateExecutor();
+
+        await executor.WarmupAsync(CancellationToken.None);
+
+        Assert.Equal("new", executor.SessionOrigin);
+        Assert.Single(Requests("session/new"));
+        Assert.Empty(Requests("session/prompt"));
+
+        await RunAsync(executor, "first task");
+        await RunAsync(executor, "second task");
+
+        Assert.Equal([PromptAssembler.WithNewSessionLine("first task"), "second task"], PromptTexts());
+        Assert.Single(Requests("initialize"));
+    }
+
+    [Fact]
+    public async Task Warmup_OfALoadedSession_AddsNothingToTheFirstTurn()
+    {
+        await using (var first = CreateExecutor())
+            await RunAsync(first, "seed");
+
+        await using var second = CreateExecutor();
+        await second.WarmupAsync(CancellationToken.None);
+        Assert.Equal("resumed", second.SessionOrigin);
+        Assert.Single(Requests("session/load"));
+        Assert.Single(Requests("session/prompt"));
+
+        await RunAsync(second, "after warmup");
+
+        Assert.Equal("after warmup", PromptTexts().Last());
+    }
+
+    private string SessionFilePath => Path.Combine(_workDir, ".fleet", "session.json");
+
+    /// <summary>
+    /// A warmup that fails at the model configuration leaves a session nobody prompted. It is not
+    /// resumed: the first real turn is in a new session and says so; the next one does not.
+    /// </summary>
+    [Fact]
+    public async Task AWarmupThatFailsAtConfiguration_LeavesTheNewSessionLineForTheFirstTurn()
+    {
+        await using var executor = CreateExecutor(failConfigOnce: true);
+
+        await Assert.ThrowsAnyAsync<Exception>(() => executor.WarmupAsync(CancellationToken.None));
+        Assert.False(File.Exists(SessionFilePath));
+
+        await RunAsync(executor, "first task");
+        await RunAsync(executor, "second task");
+
+        Assert.Empty(Requests("session/load"));
+        Assert.Equal([PromptAssembler.WithNewSessionLine("first task"), "second task"], PromptTexts());
+        Assert.True(File.Exists(SessionFilePath));
+    }
+
+    /// <summary>
+    /// An idle credential restart between the warmup and the first turn does not take the line from
+    /// it. After that first turn the session is resumed by the next restart, without the line.
+    /// </summary>
+    [Fact]
+    public async Task AnIdleRestartBeforeTheFirstTurn_LeavesTheNewSessionLineForIt()
+    {
+        await using var executor = CreateExecutor();
+        await executor.WarmupAsync(CancellationToken.None);
+
+        Assert.True(await executor.TryStopProcessAsync());
+        await RunAsync(executor, "first task");
+        Assert.True(await executor.TryStopProcessAsync());
+        await RunAsync(executor, "second task");
+
+        Assert.Equal([PromptAssembler.WithNewSessionLine("first task"), "second task"], PromptTexts());
+        Assert.Single(Requests("session/load"));
+        Assert.Equal("resumed", executor.SessionOrigin);
+    }
+
+    /// <summary>The same across containers: a session only warmed is not the next container's to resume.</summary>
+    [Fact]
+    public async Task ASessionOnlyWarmed_IsNotResumedByTheNextContainer()
+    {
+        await using (var first = CreateExecutor())
+            await first.WarmupAsync(CancellationToken.None);
+
+        await using var second = CreateExecutor();
+        await RunAsync(second, "first task");
+
+        Assert.Empty(Requests("session/load"));
+        Assert.Equal("new", second.SessionOrigin);
+        Assert.Equal([PromptAssembler.WithNewSessionLine("first task")], PromptTexts());
     }
 
     [Fact]

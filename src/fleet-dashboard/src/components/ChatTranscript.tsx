@@ -66,18 +66,35 @@ function GifAttachment({ attachment, href, name, reducedMotion, onOpenImage, onG
   onOpenImage: OpenImage
   onGone: () => void
 }) {
+  const imgRef = useRef<HTMLImageElement>(null)
   const [playing, setPlaying] = useState(!reducedMotion)
   const [stillUrl, setStillUrl] = useState<string | null>(null)
   useEffect(() => {
+    setStillUrl(null)
+  }, [href])
+  useEffect(() => {
     setPlaying(!reducedMotion)
-  }, [reducedMotion])
+    // Capture a still from an already-loaded GIF when reduced motion turns on after load
+    // (onLoad will not refire for an unchanged URL).
+    if (reducedMotion && stillUrl === null) {
+      const img = imgRef.current
+      if (img && img.complete && img.naturalWidth > 0) {
+        const frozen = captureFirstFrame(img)
+        if (frozen) setStillUrl(frozen)
+      }
+    }
+  }, [reducedMotion, stillUrl])
 
-  const src = reducedMotion && !playing ? (stillUrl ?? href) : href
+  const paused = reducedMotion && !playing
+  const awaitingStill = paused && stillUrl === null
+  const src = paused && stillUrl !== null ? stillUrl : href
   return (
     <span className="chat-picture-frame">
-      <button type="button" className="chat-picture chat-picture--gif" data-attachment-id={attachment.attachmentId}
+      <button type="button" className={`chat-picture chat-picture--gif${awaitingStill ? ' chat-picture--paused' : ''}`}
+        data-attachment-id={attachment.attachmentId}
         aria-label={`View ${name}`} aria-haspopup="dialog" onClick={e => onOpenImage(attachment, e.currentTarget)}>
-        <img src={src} alt={name} loading="lazy"
+        <img ref={imgRef} src={src} alt={name} loading="lazy"
+          className={awaitingStill ? 'chat-gif-hidden' : undefined}
           onLoad={e => {
             if (reducedMotion && stillUrl === null) {
               const frozen = captureFirstFrame(e.currentTarget)

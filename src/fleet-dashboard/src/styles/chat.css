@@ -367,6 +367,13 @@ button.chat-quote:hover { border-left-color: var(--accent); color: var(--text); 
   display: inline-block;
   max-width: 100%;
 }
+.chat-picture--paused {
+  min-width: 96px;
+  min-height: 72px;
+}
+.chat-gif-hidden {
+  visibility: hidden;
+}
 .chat-gif-badge {
   position: absolute;
   left: 8px;

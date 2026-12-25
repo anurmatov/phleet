@@ -164,6 +164,8 @@ test('files show by their sniffed type, the same for the person’s messages and
     const reducedGif = renderToStaticMarkup(createElement(ChatTranscript, {
       entries: gifEntry, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, reducedMotion: true,
     }))
+    assert.match(reducedGif, /class="chat-picture chat-picture--gif chat-picture--paused"/, reducedGif)
+    assert.match(reducedGif, /<img src="\/v1\/attachments\/gif1\/content" alt="wave\.gif" loading="lazy" class="chat-gif-hidden"/, reducedGif)
     assert.match(reducedGif, /<button type="button" class="chat-gif-badge chat-gif-toggle" aria-label="Play wave\.gif" aria-pressed="false">▶ GIF<\/button>/, reducedGif)
   } finally { await server.close() }
 })

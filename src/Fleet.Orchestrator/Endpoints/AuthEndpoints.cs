@@ -43,6 +43,8 @@ public static class AuthEndpoints
     public sealed record RegisterDeviceBody(string? EnrollmentCode, string? DeviceName);
     public sealed record TokenBody(string? DeviceId, string? DeviceSecret);
     public sealed record CheckBody(string? Authorization, string? Cookie, string? Agent);
+    public sealed record CreateUserBody(string? DisplayName, string[]? Agents = null, string[]? AllowedAgents = null);
+    public sealed record UpdateUserBody(string? DisplayName, string[]? Agents = null, string[]? AllowedAgents = null);
 
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder app)
     {
@@ -62,6 +64,18 @@ public static class AuthEndpoints
             }
 
             var user = caller.PrincipalId is null ? null : await auth.FindUserAsync(caller.PrincipalId, ct);
+            if (caller.Kind is CallerKind.App or CallerKind.Browser && (user is null || !user.IsActive))
+            {
+                return authenticator.IsRequired
+                    ? Results.Json(new { error = "Unauthorized", authRequired = true }, statusCode: StatusCodes.Status401Unauthorized)
+                    : Results.Ok(new { authRequired = false, signedIn = false });
+            }
+
+            var role = user?.Role ?? (caller.Kind == CallerKind.Service ? UserRole.Owner : null);
+            var allowedAgents = string.Equals(role, UserRole.Member, StringComparison.Ordinal) && caller.PrincipalId is not null
+                ? await auth.ListUserAgentsAsync(caller.PrincipalId, ct)
+                : null;
+
             return Results.Ok(new
             {
                 authRequired = authenticator.IsRequired,
@@ -69,6 +83,8 @@ public static class AuthEndpoints
                 kind = KindName(caller.Kind),
                 userId = caller.PrincipalId,
                 displayName = user?.DisplayName,
+                role,
+                allowedAgents,
                 deviceId = caller.DeviceId,
             });
         });
@@ -100,12 +116,16 @@ public static class AuthEndpoints
             {
                 if (!codes.TryConsume(body!.Code, out principalId))
                     return Unauthorized();
+                if (!authenticator.IsRequired && !string.Equals(principalId, UserRecord.OwnerId, StringComparison.Ordinal))
+                    return AuthRequiredForMultiUser();
             }
             else
             {
                 // The bootstrap token is the deployment's own secret. With none configured the
-                // orchestrator gates nothing, and a session is issued to whoever asks: it adds no
-                // access, it only gives the page a credential to present to the chat service.
+                // orchestrator gates nothing for solo owner deployments, and a session is issued to
+                // whoever asks. Never issue an anonymous owner session if active member users exist.
+                if (!authenticator.IsRequired && await auth.HasActiveNonOwnerUsersAsync(ct))
+                    return AuthRequiredForMultiUser();
                 if (authenticator.IsRequired && !authenticator.IsServiceToken(body?.Token?.Trim()))
                     return Unauthorized();
                 principalId = UserRecord.OwnerId;
@@ -115,9 +135,17 @@ public static class AuthEndpoints
             if (!result.Succeeded)
                 return result.Error == AuthError.DeviceLimit ? DeviceLimit() : Unauthorized();
 
+            var user = await auth.FindUserAsync(principalId, ct);
             var session = result.Value!;
             SessionCookies.Set(http, session.SessionToken, session.ExpiresAt);
-            return Results.Ok(new { signedIn = true, kind = "browser", userId = principalId, deviceId = session.DeviceId });
+            return Results.Ok(new
+            {
+                signedIn = true,
+                kind = "browser",
+                userId = principalId,
+                role = user?.Role ?? UserRole.Owner,
+                deviceId = session.DeviceId,
+            });
         }).RequireRateLimiting(RateLimitPolicy);
 
         app.MapDelete("/api/auth/browser-session", async (HttpContext http,
@@ -156,8 +184,11 @@ public static class AuthEndpoints
         });
 
         app.MapPost("/api/auth/devices", async ([FromBody] RegisterDeviceBody? body,
-            [FromServices] AuthService auth, CancellationToken ct) =>
+            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth, CancellationToken ct) =>
         {
+            if (!authenticator.IsRequired && await auth.HasActiveNonOwnerUsersAsync(ct))
+                return AuthRequiredForMultiUser();
+
             var result = await auth.RegisterDeviceAsync(body?.EnrollmentCode, body?.DeviceName, ct);
             if (!result.Succeeded)
                 return result.Error == AuthError.DeviceLimit ? DeviceLimit() : Unauthorized();
@@ -206,9 +237,9 @@ public static class AuthEndpoints
             var caller = CallerIdentity.Of(http);
             var principal = ManagingPrincipal(http, authenticator);
 
-            // An app may end its own registration: that is "sign out of this phone".
+            // An app (or a member's own browser) may end its own registration: "sign out of this device".
             if (principal is null
-                && caller is { Kind: CallerKind.App, PrincipalId: not null }
+                && caller is { Kind: CallerKind.App or CallerKind.Browser, PrincipalId: not null }
                 && string.Equals(caller.DeviceId, deviceId, StringComparison.Ordinal))
             {
                 principal = caller.PrincipalId;
@@ -227,12 +258,215 @@ public static class AuthEndpoints
             return Results.NoContent();
         });
 
+        // ── users (owner-only, authenticated mode only) ──────────────────────
+
+        app.MapGet("/api/auth/users", async (HttpContext http,
+            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth, CancellationToken ct) =>
+        {
+            if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
+
+            var users = await auth.ListUsersAsync(ct);
+            var items = new List<object>(users.Count);
+            foreach (var u in users)
+            {
+                var devices = await auth.ListDevicesAsync(u.UserId, ct);
+                var allowed = string.Equals(u.Role, UserRole.Member, StringComparison.Ordinal)
+                    ? await auth.ListUserAgentsAsync(u.UserId, ct)
+                    : null;
+                items.Add(new
+                {
+                    userId = u.UserId,
+                    displayName = u.DisplayName,
+                    role = u.Role,
+                    createdAt = u.CreatedAt,
+                    revokedAt = u.RevokedAt,
+                    allowedAgents = allowed,
+                    activeDeviceCount = devices.Count(d => d.IsActive),
+                });
+            }
+
+            return Results.Ok(new { users = items });
+        });
+
+        app.MapPost("/api/auth/users", async (HttpContext http, [FromBody] CreateUserBody? body,
+            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth,
+            [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
+        {
+            if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
+
+            var displayName = AuthService.CleanDisplayName(body?.DisplayName);
+            if (displayName.Length == 0)
+                return Results.BadRequest(new { error = "display_name_required" });
+
+            var requestedAgents = body?.Agents ?? body?.AllowedAgents;
+            var (agents, agentError) = await ValidateAllowedAgentsAsync(requestedAgents, scopes, ct);
+            if (agentError is not null) return agentError;
+
+            var created = await auth.CreateMemberAsync(displayName, agents!, ct);
+            if (created is null)
+                return Results.BadRequest(new { error = "display_name_required" });
+
+            return Results.Json(new
+            {
+                userId = created.UserId,
+                displayName = created.DisplayName,
+                role = created.Role,
+                createdAt = created.CreatedAt,
+                revokedAt = created.RevokedAt,
+                allowedAgents = agents,
+                activeDeviceCount = 0,
+            }, statusCode: StatusCodes.Status201Created);
+        });
+
+        app.MapPut("/api/auth/users/{userId}", async (string userId, HttpContext http, [FromBody] UpdateUserBody? body,
+            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth,
+            [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
+        {
+            if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
+            if (string.Equals(userId, UserRecord.OwnerId, StringComparison.Ordinal))
+                return Results.BadRequest(new { error = "cannot_modify_owner" });
+
+            if (body is null)
+                return Results.BadRequest(new { error = "body_required" });
+
+            if (body.DisplayName is not null && AuthService.CleanDisplayName(body.DisplayName).Length == 0)
+                return Results.BadRequest(new { error = "display_name_required" });
+
+            IReadOnlyList<string>? validatedAgents = null;
+            var requestedAgents = body.Agents ?? body.AllowedAgents;
+            if (requestedAgents is not null)
+            {
+                var (agents, agentError) = await ValidateAllowedAgentsAsync(requestedAgents, scopes, ct);
+                if (agentError is not null) return agentError;
+                validatedAgents = agents;
+            }
+
+            var existing = await auth.FindUserAsync(userId, ct);
+            if (existing is null)
+                return Results.NotFound(new { error = "user_not_found" });
+            if (!existing.IsActive)
+                return Results.Conflict(new { error = "user_revoked" });
+
+            var updated = await auth.UpdateMemberAsync(userId, body.DisplayName, validatedAgents, ct);
+            if (updated is null)
+                return Results.NotFound(new { error = "user_not_found" });
+
+            var allowed = await auth.ListUserAgentsAsync(userId, ct);
+            var devices = await auth.ListDevicesAsync(userId, ct);
+            return Results.Ok(new
+            {
+                userId = updated.UserId,
+                displayName = updated.DisplayName,
+                role = updated.Role,
+                createdAt = updated.CreatedAt,
+                revokedAt = updated.RevokedAt,
+                allowedAgents = allowed,
+                activeDeviceCount = devices.Count(d => d.IsActive),
+            });
+        });
+
+        app.MapPost("/api/auth/users/{userId}/revoke", async (string userId, HttpContext http,
+            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth,
+            [FromServices] BrowserSignInCodeStore codes, CancellationToken ct) =>
+        {
+            if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
+            if (string.Equals(userId, UserRecord.OwnerId, StringComparison.Ordinal))
+                return Results.BadRequest(new { error = "cannot_revoke_owner" });
+
+            var revoked = await auth.RevokeUserAsync(userId, ct);
+            codes.RevokeForPrincipal(userId);
+            authenticator.Forget();
+            if (!revoked)
+                return Results.NotFound(new { error = "user_not_found" });
+
+            return Results.NoContent();
+        });
+
+        app.MapPost("/api/auth/users/{userId}/enrollments", async (string userId, HttpContext http,
+            [FromBody] EnrollmentBody? body, [FromServices] CallerAuthenticator authenticator,
+            [FromServices] AuthService auth, CancellationToken ct) =>
+        {
+            if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
+
+            var user = await auth.FindUserAsync(userId, ct);
+            if (user is null)
+                return Results.NotFound(new { error = "user_not_found" });
+            if (!user.IsActive)
+                return Results.Conflict(new { error = "user_revoked" });
+
+            var result = await auth.IssueEnrollmentCodeAsync(userId, body?.DeviceName, ct);
+            if (!result.Succeeded)
+                return result.Error == AuthError.DeviceLimit ? DeviceLimit() : Results.Conflict(new { error = "user_revoked" });
+
+            return Results.Ok(new
+            {
+                enrollmentCode = result.Value!.EnrollmentCode,
+                expiresInSeconds = result.Value.ExpiresInSeconds,
+            });
+        });
+
+        app.MapPost("/api/auth/users/{userId}/browser-codes", async (string userId, HttpContext http,
+            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth,
+            [FromServices] BrowserSignInCodeStore codes, CancellationToken ct) =>
+        {
+            if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
+
+            var (status, code, expiresInSeconds) = await auth.TryIssueBrowserCodeAsync(userId, codes, ct);
+            if (status == "not_found")
+                return Results.NotFound(new { error = "user_not_found" });
+            if (status != "ok" || code is null)
+                return Results.Conflict(new { error = "user_revoked" });
+
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(new { code, expiresInSeconds });
+        });
+
+        app.MapGet("/api/auth/users/{userId}/devices", async (string userId, HttpContext http,
+            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth, CancellationToken ct) =>
+        {
+            if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
+
+            var user = await auth.FindUserAsync(userId, ct);
+            if (user is null)
+                return Results.NotFound(new { error = "user_not_found" });
+
+            var caller = CallerIdentity.Of(http);
+            var devices = await auth.ListDevicesAsync(userId, ct);
+            return Results.Ok(new
+            {
+                devices = devices.Select(d => new
+                {
+                    deviceId = d.DeviceId,
+                    kind = d.Kind == DeviceKind.Browser ? "browser" : "app",
+                    name = d.Name,
+                    registeredAt = d.RegisteredAt,
+                    lastSeenAt = d.LastSeenAt,
+                    revokedAt = d.RevokedAt,
+                    current = string.Equals(d.DeviceId, caller.DeviceId, StringComparison.Ordinal),
+                }),
+            });
+        });
+
+        app.MapPost("/api/auth/users/{userId}/devices/{deviceId}/revoke", async (string userId, string deviceId,
+            HttpContext http, [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth,
+            CancellationToken ct) =>
+        {
+            if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
+
+            var revoked = await auth.RevokeDeviceAsync(userId, deviceId, ct);
+            authenticator.Forget();
+            if (!revoked)
+                return Results.NotFound(new { error = "device_not_found" });
+
+            return Results.NoContent();
+        });
+
         // ── the chat service asks who a caller is ────────────────────────────
 
         app.MapPost(CheckPath, async (HttpContext http, [FromBody] CheckBody? body,
             [FromServices] JournalTokenService tokens, [FromServices] CallerAuthenticator authenticator,
-            [FromServices] IServiceScopeFactory scopes, [FromServices] AgentRegistry registry,
-            [FromServices] DockerService docker, CancellationToken ct) =>
+            [FromServices] AuthService auth, [FromServices] IServiceScopeFactory scopes,
+            [FromServices] AgentRegistry registry, [FromServices] DockerService docker, CancellationToken ct) =>
         {
             var presented = CallerAuthenticator.BearerOf(http.Request.Headers.Authorization.FirstOrDefault());
             // 403, never 401: a 401 here means "the caller in the question is not signed in". A
@@ -263,8 +497,16 @@ public static class AuthEndpoints
 
             // A device or a browser. The service bearer is the deployment's secret for automation
             // against this API; it names no device, and a conversation belongs to one.
-            if (caller.Kind is not (CallerKind.App or CallerKind.Browser))
+            if (caller.Kind is not (CallerKind.App or CallerKind.Browser) || caller.PrincipalId is null)
                 return Unauthorized();
+
+            var user = await auth.FindUserAsync(caller.PrincipalId, ct);
+            if (user is null || !user.IsActive)
+                return Unauthorized();
+
+            IReadOnlyList<string>? allowedAgents = string.Equals(user.Role, UserRole.Member, StringComparison.Ordinal)
+                ? await auth.ListUserAgentsAsync(user.UserId, ct)
+                : null;
 
             // Asked only when the chat service is about to open or use a conversation with an
             // agent. Answered for a verified caller alone, so the route says nothing about which
@@ -273,23 +515,30 @@ public static class AuthEndpoints
             bool agentReplySupported = false;
             if (!string.IsNullOrEmpty(body.Agent))
             {
-                await using var scope = scopes.CreateAsyncScope();
-                var db = scope.ServiceProvider.GetService<Data.OrchestratorDbContext>();
-                agentChatEnabled = db is not null
-                    && ChatAgents.IsAvailable(tokens)
-                    && ChatAgents.IsUsableName(body.Agent)
-                    // Ordinal, after the query: the database compares names without regard to
-                    // case, and an agent's chat identity is its exact name.
-                    && (await db.Agents.AsNoTracking()
-                            .Where(a => a.Name == body.Agent && a.ChatEnabled)
-                            .Select(a => a.Name)
-                            .ToListAsync(ct))
-                        .Any(name => string.Equals(name, body.Agent, StringComparison.Ordinal));
-                if (agentChatEnabled == true)
+                if (allowedAgents is not null && !allowedAgents.Contains(body.Agent, StringComparer.Ordinal))
                 {
-                    var configured = await db!.Agents.AsNoTracking().Where(a => a.Name == body.Agent)
-                        .Select(a => a.ContainerName).FirstOrDefaultAsync(ct);
-                    agentReplySupported = await ChatAgents.SupportsReplyAsync(registry.Get(body.Agent), configured, docker, ct);
+                    agentChatEnabled = false;
+                }
+                else
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    var db = scope.ServiceProvider.GetService<Data.OrchestratorDbContext>();
+                    agentChatEnabled = db is not null
+                        && ChatAgents.IsAvailable(tokens)
+                        && ChatAgents.IsUsableName(body.Agent)
+                        // Ordinal, after the query: the database compares names without regard to
+                        // case, and an agent's chat identity is its exact name.
+                        && (await db.Agents.AsNoTracking()
+                                .Where(a => a.Name == body.Agent && a.ChatEnabled)
+                                .Select(a => a.Name)
+                                .ToListAsync(ct))
+                            .Any(name => string.Equals(name, body.Agent, StringComparison.Ordinal));
+                    if (agentChatEnabled == true)
+                    {
+                        var configured = await db!.Agents.AsNoTracking().Where(a => a.Name == body.Agent)
+                            .Select(a => a.ContainerName).FirstOrDefaultAsync(ct);
+                        agentReplySupported = await ChatAgents.SupportsReplyAsync(registry.Get(body.Agent), configured, docker, ct);
+                    }
                 }
             }
 
@@ -299,6 +548,9 @@ public static class AuthEndpoints
                 deviceId = caller.DeviceId,
                 credentialId = caller.CredentialId,
                 kind = KindName(caller.Kind),
+                role = user.Role,
+                displayName = user.DisplayName,
+                allowedAgents,
                 agentChatEnabled,
                 agentReplySupported,
             });
@@ -306,14 +558,22 @@ public static class AuthEndpoints
 
         // ── which agents a person can chat with ──────────────────────────────
 
-        app.MapGet("/api/chat/agents", async ([FromServices] JournalTokenService tokens,
-            [FromServices] IServiceScopeFactory scopes, [FromServices] AgentRegistry registry,
-            [FromServices] DockerService docker, CancellationToken ct) =>
+        app.MapGet("/api/chat/agents", async (HttpContext http, [FromServices] JournalTokenService tokens,
+            [FromServices] AuthService auth, [FromServices] IServiceScopeFactory scopes,
+            [FromServices] AgentRegistry registry, [FromServices] DockerService docker, CancellationToken ct) =>
         {
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetService<Data.OrchestratorDbContext>();
             if (db is null || !ChatAgents.IsAvailable(tokens))
                 return Results.Ok(new { available = false, agents = Array.Empty<object>() });
+
+            var caller = CallerIdentity.Of(http);
+            HashSet<string>? allowedSet = null;
+            if (caller.IsMember && caller.PrincipalId is not null)
+            {
+                var allowed = await auth.ListUserAgentsAsync(caller.PrincipalId, ct);
+                allowedSet = new HashSet<string>(allowed, StringComparer.Ordinal);
+            }
 
             var rows = await db.Agents.AsNoTracking()
                 .Where(a => a.ChatEnabled)
@@ -322,7 +582,8 @@ public static class AuthEndpoints
                 .ToListAsync(ct);
 
             var agents = new List<object>();
-            foreach (var row in rows.Where(a => ChatAgents.IsUsableName(a.Name)))
+            foreach (var row in rows.Where(a => ChatAgents.IsUsableName(a.Name)
+                && (allowedSet is null || allowedSet.Contains(a.Name))))
                 agents.Add(new
                 {
                     agentName = row.Name,
@@ -349,10 +610,55 @@ public static class AuthEndpoints
         var caller = CallerIdentity.Of(http);
         return caller.Kind switch
         {
-            CallerKind.Browser or CallerKind.Service => caller.PrincipalId,
+            CallerKind.Browser or CallerKind.Service when caller.IsOwner => caller.PrincipalId,
             CallerKind.None when !authenticator.IsRequired => UserRecord.OwnerId,
             _ => null,
         };
+    }
+
+    private static IResult? RequireOwnerInAuthMode(HttpContext http, CallerAuthenticator authenticator)
+    {
+        if (!authenticator.IsRequired)
+            return AuthRequiredForMultiUser();
+        var caller = CallerIdentity.Of(http);
+        return caller.Kind is CallerKind.Browser or CallerKind.Service && caller.IsOwner
+            ? null
+            : Forbidden();
+    }
+
+    private static async Task<(IReadOnlyList<string>? Agents, IResult? Error)> ValidateAllowedAgentsAsync(
+        string[]? requested, IServiceScopeFactory scopes, CancellationToken ct)
+    {
+        var cleaned = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in requested ?? [])
+        {
+            var name = raw?.Trim() ?? "";
+            if (!ChatAgents.IsUsableName(name))
+                return (null, Results.BadRequest(new { error = "unknown_agent", agent = name }));
+            if (seen.Add(name))
+                cleaned.Add(name);
+        }
+
+        if (cleaned.Count == 0)
+            return (cleaned, null);
+
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetService<Data.OrchestratorDbContext>();
+        if (db is not null)
+        {
+            var known = new HashSet<string>(
+                await db.Agents.AsNoTracking().Select(a => a.Name).ToListAsync(ct),
+                StringComparer.Ordinal);
+            foreach (var name in cleaned)
+            {
+                if (!known.Contains(name))
+                    return (null, Results.BadRequest(new { error = "unknown_agent", agent = name }));
+            }
+        }
+
+        cleaned.Sort(StringComparer.Ordinal);
+        return (cleaned, null);
     }
 
     private static string KindName(CallerKind kind) => kind switch
@@ -368,6 +674,9 @@ public static class AuthEndpoints
 
     private static IResult Forbidden() =>
         Results.Json(new { error = "forbidden" }, statusCode: StatusCodes.Status403Forbidden);
+
+    private static IResult AuthRequiredForMultiUser() =>
+        Results.Json(new { error = "auth_required_for_multi_user" }, statusCode: StatusCodes.Status403Forbidden);
 
     private static IResult DeviceLimit() =>
         Results.Json(new { error = "device_limit" }, statusCode: StatusCodes.Status409Conflict);

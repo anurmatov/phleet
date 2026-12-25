@@ -39,7 +39,8 @@ public sealed record AuthenticatedDevice(
     string TokenId,
     DeviceKind Kind,
     DateTimeOffset ExpiresAt,
-    bool Extended);
+    bool Extended,
+    string Role = UserRole.Owner);
 
 /// <summary>
 /// Every fixed behaviour of sign-in, in one place (docs/sign-in.md).
@@ -95,6 +96,9 @@ public sealed class AuthService(
     /// <summary>Longest a device name is stored. Longer names are cut, not refused.</summary>
     public const int MaxDeviceNameLength = 64;
 
+    /// <summary>Longest a user display name is stored.</summary>
+    public const int MaxDisplayNameLength = 128;
+
     /// <summary>How stale <see cref="DeviceRecord.LastSeenAt"/> may be before a check rewrites it.</summary>
     public static readonly TimeSpan LastSeenResolution = TimeSpan.FromMinutes(5);
 
@@ -138,6 +142,129 @@ public sealed class AuthService(
     public Task<UserRecord?> FindUserAsync(string userId, CancellationToken ct = default) =>
         store.InTransactionAsync((tx, token) => tx.FindUserAsync(userId, token), ct);
 
+    public Task<IReadOnlyList<UserRecord>> ListUsersAsync(CancellationToken ct = default) =>
+        store.InTransactionAsync((tx, token) => tx.ListUsersAsync(token), ct);
+
+    public Task<IReadOnlyList<string>> ListUserAgentsAsync(string userId, CancellationToken ct = default) =>
+        store.InTransactionAsync((tx, token) => tx.ListUserAgentsAsync(userId, token), ct);
+
+    public Task<bool> HasActiveNonOwnerUsersAsync(CancellationToken ct = default) =>
+        store.InTransactionAsync((tx, token) => tx.HasActiveNonOwnerUsersAsync(token), ct);
+
+    /// <summary>Create an active member user and bind their initial agent allowlist in one transaction.</summary>
+    public Task<UserRecord?> CreateMemberAsync(
+        string? displayName, IReadOnlyCollection<string> allowedAgents, CancellationToken ct = default)
+    {
+        var cleanName = CleanDisplayName(displayName);
+        if (cleanName.Length == 0)
+            return Task.FromResult<UserRecord?>(null);
+
+        var userId = "u_" + Credentials.NewRecordId();
+        return store.InTransactionAsync<UserRecord?>(async (tx, token) =>
+        {
+            var now = clock.GetUtcNow();
+            var user = new UserRecord
+            {
+                UserId = userId,
+                DisplayName = cleanName,
+                Role = UserRole.Member,
+                CreatedAt = now,
+            };
+            await tx.SaveUserAsync(user, token);
+            await tx.SetUserAgentsAsync(userId, allowedAgents, now, token);
+            logger.LogInformation("Member user created");
+            return user;
+        }, ct);
+    }
+
+    /// <summary>Update an active member's display name and/or allowed agent set. Never modifies the owner.</summary>
+    public Task<UserRecord?> UpdateMemberAsync(
+        string userId, string? displayName, IReadOnlyCollection<string>? allowedAgents, CancellationToken ct = default)
+    {
+        if (string.Equals(userId, UserRecord.OwnerId, StringComparison.Ordinal))
+            return Task.FromResult<UserRecord?>(null);
+
+        string? cleanName = null;
+        if (displayName is not null)
+        {
+            cleanName = CleanDisplayName(displayName);
+            if (cleanName.Length == 0)
+                return Task.FromResult<UserRecord?>(null);
+        }
+
+        return store.InTransactionAsync<UserRecord?>(async (tx, token) =>
+        {
+            var user = await tx.FindUserAsync(userId, token);
+            if (user is null || !user.IsActive || !string.Equals(user.Role, UserRole.Member, StringComparison.Ordinal))
+                return null;
+
+            var now = clock.GetUtcNow();
+            if (cleanName is not null && !string.Equals(cleanName, user.DisplayName, StringComparison.Ordinal))
+            {
+                user = user with { DisplayName = cleanName };
+                await tx.SaveUserAsync(user, token);
+            }
+
+            if (allowedAgents is not null)
+                await tx.SetUserAgentsAsync(userId, allowedAgents, now, token);
+
+            logger.LogInformation("Member user updated");
+            return user;
+        }, ct);
+    }
+
+    /// <summary>
+    /// Revoke a member user, all of their devices, tokens, push registrations, and unconsumed enrollments
+    /// in one transaction. Refuses to revoke the owner.
+    /// </summary>
+    public Task<bool> RevokeUserAsync(string userId, CancellationToken ct = default)
+    {
+        if (string.Equals(userId, UserRecord.OwnerId, StringComparison.Ordinal))
+            return Task.FromResult(false);
+
+        return store.InTransactionAsync(async (tx, token) =>
+        {
+            var user = await tx.FindUserAsync(userId, token);
+            if (user is null)
+                return false;
+
+            var now = clock.GetUtcNow();
+            if (user.IsActive)
+                await tx.SaveUserAsync(user with { RevokedAt = now }, token);
+
+            foreach (var device in await tx.ListDevicesAsync(userId, token))
+            {
+                if (device.IsActive)
+                    await tx.SaveDeviceAsync(device with { RevokedAt = now }, token);
+                await tx.RevokeTokensForDeviceAsync(device.DeviceId, now, token);
+                await tx.RemovePushDevicesAsync(device.DeviceId, token);
+            }
+
+            await tx.RevokeEnrollmentsForUserAsync(userId, now, token);
+            logger.LogInformation("Member user revoked");
+            return true;
+        }, ct);
+    }
+
+    /// <summary>
+    /// Atomically verify that <paramref name="userId"/> exists and is active, then issue a one-time
+    /// browser sign-in code inside the same serialized store transaction so concurrent revocation
+    /// cannot interleave with issuance.
+    /// </summary>
+    public Task<(string Status, string? Code, int ExpiresInSeconds)> TryIssueBrowserCodeAsync(
+        string userId, BrowserSignInCodeStore codes, CancellationToken ct = default) =>
+        store.InTransactionAsync(async (tx, token) =>
+        {
+            var user = await tx.FindUserAsync(userId, token);
+            if (user is null)
+                return ("not_found", (string?)null, 0);
+            if (!user.IsActive)
+                return ("revoked", (string?)null, 0);
+
+            var (code, expiresInSeconds) = codes.Issue(userId);
+            return ("ok", (string?)code, expiresInSeconds);
+        }, ct);
+
     // ── enrollment ───────────────────────────────────────────────────────────
 
     /// <summary>
@@ -158,7 +285,8 @@ public sealed class AuthService(
 
         var error = await store.InTransactionAsync<AuthError?>(async (tx, token) =>
         {
-            if (await tx.FindUserAsync(principalId, token) is null)
+            var user = await tx.FindUserAsync(principalId, token);
+            if (user is null || !user.IsActive)
                 return AuthError.Unauthorized;
 
             var now = clock.GetUtcNow();
@@ -245,6 +373,10 @@ public sealed class AuthService(
         IAuthStoreTransaction tx, EnrollmentRecord enrollment, string presentedName,
         DateTimeOffset now, CancellationToken ct)
     {
+        var user = await tx.FindUserAsync(enrollment.PrincipalId, ct);
+        if (user is null || !user.IsActive)
+            return Rejected<RegisteredDevice>("enrollment_user_revoked");
+
         // The issue lifetime bounds how long an UNUSED code may sit around.
         if (now >= enrollment.ExpiresAt)
             return await BurnAsync(tx, enrollment, now, "enrollment_expired", ct);
@@ -285,6 +417,10 @@ public sealed class AuthService(
     private async Task<AuthResult<RegisteredDevice>> RecoverRegistrationAsync(
         IAuthStoreTransaction tx, EnrollmentRecord enrollment, DateTimeOffset now, CancellationToken ct)
     {
+        var user = await tx.FindUserAsync(enrollment.PrincipalId, ct);
+        if (user is null || !user.IsActive)
+            return Rejected<RegisteredDevice>("recovery_user_revoked");
+
         var device = enrollment.DeviceId is null
             ? null
             : await tx.FindDeviceAsync(enrollment.DeviceId, ct);
@@ -340,6 +476,10 @@ public sealed class AuthService(
             if (!device.IsActive)
                 return Rejected<MintedToken>("device_revoked");
 
+            var user = await tx.FindUserAsync(device.PrincipalId, token);
+            if (user is null || !user.IsActive)
+                return Rejected<MintedToken>("user_revoked");
+
             var now = clock.GetUtcNow();
             var tokenId = Credentials.NewRecordId();
             var secret = Credentials.NewSecret();
@@ -382,7 +522,8 @@ public sealed class AuthService(
 
         return store.InTransactionAsync(async (tx, token) =>
         {
-            if (await tx.FindUserAsync(principalId, token) is null)
+            var user = await tx.FindUserAsync(principalId, token);
+            if (user is null || !user.IsActive)
                 return Rejected<BrowserSession>("browser_user_unknown");
 
             var now = clock.GetUtcNow();
@@ -475,6 +616,10 @@ public sealed class AuthService(
             if (device is null || !device.IsActive)
                 return Rejected<AuthenticatedDevice>("token_device_revoked");
 
+            var user = await tx.FindUserAsync(device.PrincipalId, ctx);
+            if (user is null || !user.IsActive)
+                return Rejected<AuthenticatedDevice>("token_user_revoked");
+
             var expiresAt = record.ExpiresAt;
             var extended = false;
             if (record.Kind == TokenKind.Session && expiresAt - now < SessionExtendBelow)
@@ -490,7 +635,7 @@ public sealed class AuthService(
                 await tx.SaveDeviceAsync(device with { LastSeenAt = now }, ctx);
 
             return AuthResult<AuthenticatedDevice>.Ok(new AuthenticatedDevice(
-                device.PrincipalId, device.DeviceId, tokenId, device.Kind, expiresAt, extended));
+                device.PrincipalId, device.DeviceId, tokenId, device.Kind, expiresAt, extended, user.Role));
         }, ct);
     }
 
@@ -577,12 +722,16 @@ public sealed class AuthService(
     private Task<AuthResult<T>> Reject<T>(string reason) => Task.FromResult(Rejected<T>(reason));
 
     /// <summary>A name fit to store and show: one line, no control characters, bounded.</summary>
-    internal static string CleanName(string? name)
+    internal static string CleanName(string? name) => CleanText(name, MaxDeviceNameLength);
+
+    internal static string CleanDisplayName(string? name) => CleanText(name, MaxDisplayNameLength);
+
+    private static string CleanText(string? name, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(name))
             return "";
 
         var kept = new string(name.Where(c => !char.IsControl(c)).ToArray()).Trim();
-        return kept.Length <= MaxDeviceNameLength ? kept : kept[..MaxDeviceNameLength].TrimEnd();
+        return kept.Length <= maxLength ? kept : kept[..maxLength].TrimEnd();
     }
 }

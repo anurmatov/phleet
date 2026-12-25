@@ -108,7 +108,8 @@ public static class FleetAccess
                 path,
                 isEdge: request.Headers[OrchestratorAuth.EdgeHeader].FirstOrDefault() == "1",
                 caller.Kind,
-                hasRequestHeader: request.Headers.ContainsKey(OrchestratorAuth.RequestHeader));
+                hasRequestHeader: request.Headers.ContainsKey(OrchestratorAuth.RequestHeader),
+                callerRole: caller.Role);
 
             switch (decision)
             {
@@ -117,6 +118,9 @@ public static class FleetAccess
                     return;
                 case AccessDecision.RequestHeaderRequired:
                     await RefuseAsync(context, StatusCodes.Status403Forbidden, "request_header_required");
+                    return;
+                case AccessDecision.Forbidden:
+                    await RefuseAsync(context, StatusCodes.Status403Forbidden, "forbidden");
                     return;
             }
 
@@ -147,7 +151,7 @@ public static class FleetAccess
             }
 
             var caller = CallerIdentity.Of(context);
-            if (authenticator.IsRequired && caller.Kind == CallerKind.Browser)
+            if (authenticator.IsRequired && caller.Kind == CallerKind.Browser && caller.IsOwner)
             {
                 if (OrchestratorAuth.IsBrowserWriteWithoutHeader(
                         context.Request.Method, caller.Kind,
@@ -158,6 +162,12 @@ public static class FleetAccess
                 }
 
                 await next(context);
+                return;
+            }
+
+            if (authenticator.IsRequired && caller.Kind is CallerKind.Browser or CallerKind.App && !caller.IsOwner)
+            {
+                await RefuseAsync(context, StatusCodes.Status403Forbidden, "forbidden");
                 return;
             }
 

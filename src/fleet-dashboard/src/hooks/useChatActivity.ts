@@ -1,22 +1,33 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import { ChatActivityStore, SEEN_KEY, type ChatActivity } from '../chatActivity'
+import { ChatActivityStore, seenKeyFor, type ChatActivity } from '../chatActivity'
 import { apiFetch } from '../utils'
 
 let store: ChatActivityStore | null = null
+let activePrincipal = 'owner'
 
 function storage(): Storage | null {
   try { return window.localStorage } catch { return null }
 }
 
-/** The page's one record of which chat threads moved on. Made on first use. */
-export function chatActivity(): ChatActivityStore {
-  store ??= new ChatActivityStore({ fetch: apiFetch, storage: storage() })
+/** Discard cached chat activity and re-scope to a different principal (or sign-out). */
+export function resetChatActivity(principalId: string): void {
+  activePrincipal = principalId || 'owner'
+  store = new ChatActivityStore({ fetch: apiFetch, storage: storage(), principalId: activePrincipal })
+}
+
+/** The page's one record of which chat threads moved on for the active principal. */
+export function chatActivity(principalId?: string): ChatActivityStore {
+  const next = principalId || activePrincipal
+  if (!store || next !== activePrincipal) {
+    activePrincipal = next
+    store = new ChatActivityStore({ fetch: apiFetch, storage: storage(), principalId: activePrincipal })
+  }
   return store
 }
 
 /** Which threads have moved on, re-rendering the caller when that changes. */
-export function useChatActivity(): ChatActivity {
-  const activity = chatActivity()
+export function useChatActivity(principalId?: string): ChatActivity {
+  const activity = chatActivity(principalId)
   return useSyncExternalStore(activity.subscribe, activity.snapshot)
 }
 
@@ -28,16 +39,17 @@ const REFRESH_MS = 60_000
  * visible, and when it comes back to the front. Also follows another tab marking a thread read.
  * Mounted once, by the app.
  */
-export function useChatActivityRefresh(): void {
+export function useChatActivityRefresh(principalId = 'owner'): void {
   useEffect(() => {
-    const activity = chatActivity()
+    const activity = chatActivity(principalId)
+    const seenKey = seenKeyFor(principalId)
     const refresh = () => {
       // A deployment without chat is asked once, not every minute.
       if (document.visibilityState === 'visible' && activity.snapshot().available !== false) void activity.refresh()
     }
     void activity.refresh()
     const timer = window.setInterval(refresh, REFRESH_MS)
-    const onStorage = (event: StorageEvent) => { if (event.key === SEEN_KEY) activity.reloadSeen() }
+    const onStorage = (event: StorageEvent) => { if (event.key === seenKey) activity.reloadSeen() }
     document.addEventListener('visibilitychange', refresh)
     window.addEventListener('storage', onStorage)
     return () => {
@@ -45,5 +57,5 @@ export function useChatActivityRefresh(): void {
       document.removeEventListener('visibilitychange', refresh)
       window.removeEventListener('storage', onStorage)
     }
-  }, [])
+  }, [principalId])
 }

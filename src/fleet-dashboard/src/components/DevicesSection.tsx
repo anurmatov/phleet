@@ -6,8 +6,10 @@ import {
 } from '../phoneSetup'
 import { qrMatrix } from '../qrMatrix'
 import { useTick } from '../hooks/useTick'
-import { deviceTitle, readDevices, type DeviceRow } from '../session'
+import { bumpSessionVersion, deviceTitle, readDevices, type DeviceRow } from '../session'
+import { clearChatMemory } from './ChatView'
 import Icon from './Icon'
+import QrCode from './QrCode'
 
 
 /** How long a setup code stays on screen before it hides itself. */
@@ -138,7 +140,18 @@ export default function DevicesSection({ onToast }: { onToast?: (message: string
   }
 
   async function signOut() {
-    try { await apiFetch('/api/auth/browser-session', { method: 'DELETE' }) } catch { /* reload decides */ }
+    try {
+      const response = await apiFetch('/api/auth/browser-session', { method: 'DELETE' })
+      if (!response.ok && response.status !== 401) {
+        onToast?.(`Could not sign out (HTTP ${response.status}).`, false)
+        return
+      }
+    } catch {
+      onToast?.('Could not reach the orchestrator to sign out.', false)
+      return
+    }
+    clearChatMemory()
+    try { bumpSessionVersion(window.localStorage) } catch { /* ignore */ }
     window.location.reload()
   }
 
@@ -239,7 +252,7 @@ export default function DevicesSection({ onToast }: { onToast?: (message: string
 
           {matrix && (
             <div className="phone-setup-result">
-              <QrCode matrix={matrix} />
+              <QrCode matrix={matrix} label="Setup code for the phone" />
               <p className="cred-note" role="status">
                 Scan this with the app. The code connects one phone, once, and stops working after
                 fifteen minutes. It hides itself after two.
@@ -257,22 +270,5 @@ export default function DevicesSection({ onToast }: { onToast?: (message: string
         </div>
       )}
     </section>
-  )
-}
-
-/** Drawn as one path of squares on white, with the four-module quiet zone a reader needs. */
-function QrCode({ matrix }: { matrix: boolean[][] }) {
-  const quiet = 4
-  const size = matrix.length + quiet * 2
-  const path = matrix
-    .flatMap((row, y) => row.map((dark, x) => (dark ? `M${x + quiet} ${y + quiet}h1v1h-1z` : '')))
-    .join('')
-
-  return (
-    <svg viewBox={`0 0 ${size} ${size}`} width={320} height={320} role="img" className="phone-setup-code"
-      aria-label="Setup code for the phone" shapeRendering="crispEdges">
-      <rect width={size} height={size} fill="#fff" />
-      <path d={path} fill="#000" />
-    </svg>
   )
 }

@@ -1939,13 +1939,15 @@ test('chat: a thread that moved on is marked in the navigation and the list; ope
   await expect(page.locator('.chat-bubble--agent')).toHaveText(/answer two/)
   await expect(navBadge(page, 'Chat')).toHaveCount(0)
   await expect(page).not.toHaveTitle(/^\(/)
-  expect(await page.evaluate(() => JSON.parse(window.localStorage.getItem('fleet.chat.seen')!))).toMatchObject({ beta: 3 })
+  expect(await page.evaluate(() => JSON.parse(window.localStorage.getItem('fleet.chat.owner.seen')!))).toMatchObject({ beta: 3 })
+  expect(await page.evaluate(() => window.localStorage.getItem('fleet.chat.seen'))).toBeNull()
 })
 
 test('chat: a browser that never opened chat does not start with every old thread marked', async ({ page }) => {
   await openChat(page, 'agents', chat => exchange(chat, 'alpha', 's1', 'old', 'older'))
   await expect(page.locator('.sidenav-item', { hasText: 'Chat' })).toBeVisible()
-  await expect.poll(() => page.evaluate(() => window.localStorage.getItem('fleet.chat.seen'))).toBe('{"alpha":3}')
+  await expect.poll(() => page.evaluate(() => window.localStorage.getItem('fleet.chat.owner.seen'))).toBe('{"alpha":3}')
+  expect(await page.evaluate(() => window.localStorage.getItem('fleet.chat.seen'))).toBeNull()
   await expect(navBadge(page, 'Chat')).toHaveCount(0)
 })
 

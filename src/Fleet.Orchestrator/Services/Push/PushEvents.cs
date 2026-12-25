@@ -246,12 +246,14 @@ public static class PushMessages
     /// what was said.
     /// </summary>
     /// <param name="seq">The reply's position in the conversation, so each reply is its own notification.</param>
-    public static PushMessage ChatReply(string agentName, string displayName, string conversationId, ulong seq) => new(
+    public static PushMessage ChatReply(
+        string agentName, string displayName, string conversationId, ulong seq, string? principalId = null) => new(
         Kind: "chat",
         Title: displayName,
         Body: "New reply",
         Target: new Dictionary<string, string> { ["agentName"] = agentName, ["conversationId"] = conversationId },
-        Key: string.Join('\u001f', "chat", conversationId, seq.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        Key: string.Join('\u001f', "chat", conversationId, seq.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        PrincipalId: principalId);
 
     /// <summary>
     /// The count on the app's icon and nothing else: no words, no sound. A number of waiting runs

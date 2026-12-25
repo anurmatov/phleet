@@ -12,10 +12,16 @@ browser ┘   (fleet-dashboard nginx) └─ /v1/…        ─▶ fleet-comms  
 
 ## Who is a user
 
-One user, `owner`, created at startup when there is none. When `FLEET_PRIMARY_HUMAN_USER_ID` is set,
-the owner is that Telegram person, so their chat messages get the same priority as their Telegram
-messages ([primary-human priority](primary-human-priority.md)). There are no screens for adding
-people yet; a second person later is a new row, with no change to anything below.
+Two fixed roles exist: `owner` and `member`.
+
+- **`owner`** (`userId: "owner"`, seeded at startup): full administrative access to the dashboard, config, workflows, schedules, secrets, all agents, and user management. When `FLEET_PRIMARY_HUMAN_USER_ID` is set, the owner's chat messages carry primary-human priority and steering eligibility ([primary-human priority](primary-human-priority.md)).
+- **`member`** (opt-in, created by the owner under **Users**): chat-only access to explicitly assigned agents; denied admin, config, workflows, schedules, secrets, WebSocket control streams, and unassigned agents. Member messages run at routine priority without steering.
+
+Solo-user deployments stay unchanged: with `ORCHESTRATOR_AUTH_TOKEN` unset and zero active members, open mode behaves as before and **Users** is hidden. Multi-user management and member sign-in require `ORCHESTRATOR_AUTH_TOKEN`; if active member users exist, startup fails closed when `ORCHESTRATOR_AUTH_TOKEN` is unset.
+
+**Trust boundary:** assigned members share an agent's container context, memory, and tool permissions. Assign only agents whose tools and workspace are safe for that user, or run a dedicated agent per user when isolation is required.
+
+**Rollout and rollback:** deploy in order **Agent → Comms → Orchestrator + Dashboard** before creating any member users. Missing `role` metadata is accepted as `owner` only for `userId == "owner"`; any non-owner missing a role or member missing an array `allowedAgents` fails closed. Before rolling back **Orchestrator** or **Comms** to a pre-multi-user build, revoke all active members first — a pre-multi-user Orchestrator accepts active member credentials without role restrictions, and a pre-multi-user Comms does not enforce member agent allowlists.
 
 ## Three credentials
 

@@ -119,7 +119,7 @@ public sealed class AddSignInMigrationTests : IAsyncLifetime
     [Fact]
     public async Task ALookupDoesNotMatchAnIdThatDiffersOnlyInCase()
     {
-        await MigrateAsync(Target);
+        await using (var db = NewContext()) await db.Database.MigrateAsync();
         await using var provider = NewProvider();
         var store = new EfAuthStore(provider.GetRequiredService<IServiceScopeFactory>());
         var now = DateTimeOffset.UtcNow;
@@ -155,7 +155,7 @@ public sealed class AddSignInMigrationTests : IAsyncLifetime
     [Fact]
     public async Task ABodyThatThrows_LeavesNothingBehind()
     {
-        await MigrateAsync(Target);
+        await using (var db = NewContext()) await db.Database.MigrateAsync();
         await using var provider = NewProvider();
         var store = new EfAuthStore(provider.GetRequiredService<IServiceScopeFactory>());
 

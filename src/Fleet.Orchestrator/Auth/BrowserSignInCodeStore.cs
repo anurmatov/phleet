@@ -79,6 +79,12 @@ public sealed class BrowserSignInCodeStore(MonotonicClock clock, ILogger<Browser
         }
     }
 
+    public void RevokeForPrincipal(string principalId)
+    {
+        lock (_gate)
+            _entries.RemoveAll(e => string.Equals(e.PrincipalId, principalId, StringComparison.Ordinal));
+    }
+
     private void PruneExpiredLocked(DateTimeOffset now) =>
         _entries.RemoveAll(e => now >= e.ExpiresAt);
 }

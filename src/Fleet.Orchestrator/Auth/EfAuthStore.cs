@@ -71,13 +71,16 @@ public sealed class EfAuthStore(IServiceScopeFactory scopes) : IAuthStore
         public async Task<UserRecord?> FindUserAsync(string userId, CancellationToken ct)
         {
             var row = await db.AuthUsers.FindAsync([userId], ct);
-            return row is null || !Same(row.UserId, userId) ? null : new UserRecord
-            {
-                UserId = row.UserId,
-                DisplayName = row.DisplayName,
-                TelegramUserId = row.TelegramUserId,
-                CreatedAt = Utc(row.CreatedAt),
-            };
+            return row is null || !Same(row.UserId, userId) ? null : ToUserRecord(row);
+        }
+
+        public async Task<IReadOnlyList<UserRecord>> ListUsersAsync(CancellationToken ct)
+        {
+            var rows = await db.AuthUsers
+                .OrderBy(u => u.CreatedAt)
+                .ThenBy(u => u.UserId)
+                .ToListAsync(ct);
+            return rows.Select(ToUserRecord).ToList();
         }
 
         public async Task SaveUserAsync(UserRecord record, CancellationToken ct)
@@ -90,8 +93,49 @@ public sealed class EfAuthStore(IServiceScopeFactory scopes) : IAuthStore
             }
 
             row.DisplayName = record.DisplayName;
+            row.Role = record.Role;
             row.TelegramUserId = record.TelegramUserId;
             row.CreatedAt = record.CreatedAt.UtcDateTime;
+            row.RevokedAt = record.RevokedAt?.UtcDateTime;
+            await db.SaveChangesAsync(ct);
+        }
+
+        public async Task<bool> HasActiveNonOwnerUsersAsync(CancellationToken ct)
+        {
+            var rows = await db.AuthUsers
+                .Where(u => u.RevokedAt == null)
+                .Select(u => u.UserId)
+                .ToListAsync(ct);
+            return rows.Any(id => !Same(id, UserRecord.OwnerId));
+        }
+
+        public async Task<IReadOnlyList<string>> ListUserAgentsAsync(string userId, CancellationToken ct)
+        {
+            var rows = await db.AuthUserAgents
+                .Where(a => a.UserId == userId)
+                .OrderBy(a => a.AgentName)
+                .ToListAsync(ct);
+            return rows.Where(a => Same(a.UserId, userId)).Select(a => a.AgentName).ToList();
+        }
+
+        public async Task SetUserAgentsAsync(
+            string userId, IReadOnlyCollection<string> agentNames, DateTimeOffset at, CancellationToken ct)
+        {
+            var existing = await db.AuthUserAgents
+                .Where(a => a.UserId == userId)
+                .ToListAsync(ct);
+            db.AuthUserAgents.RemoveRange(existing.Where(a => Same(a.UserId, userId)));
+
+            foreach (var name in agentNames.Distinct(StringComparer.Ordinal).OrderBy(n => n, StringComparer.Ordinal))
+            {
+                db.AuthUserAgents.Add(new AuthUserAgent
+                {
+                    UserId = userId,
+                    AgentName = name,
+                    CreatedAt = at.UtcDateTime,
+                });
+            }
+
             await db.SaveChangesAsync(ct);
         }
 
@@ -132,6 +176,16 @@ public sealed class EfAuthStore(IServiceScopeFactory scopes) : IAuthStore
             row.ConsumedAt = record.ConsumedAt?.UtcDateTime;
             row.DeviceId = record.DeviceId;
             row.RevokedAt = record.RevokedAt?.UtcDateTime;
+            await db.SaveChangesAsync(ct);
+        }
+
+        public async Task RevokeEnrollmentsForUserAsync(string userId, DateTimeOffset at, CancellationToken ct)
+        {
+            var rows = await db.AuthEnrollments
+                .Where(e => e.UserId == userId && e.RevokedAt == null)
+                .ToListAsync(ct);
+            foreach (var row in rows.Where(e => Same(e.UserId, userId)))
+                row.RevokedAt = at.UtcDateTime;
             await db.SaveChangesAsync(ct);
         }
 
@@ -266,6 +320,16 @@ public sealed class EfAuthStore(IServiceScopeFactory scopes) : IAuthStore
         private const string BrowserKind = "browser";
 
         private static string KindName(DeviceKind kind) => kind == DeviceKind.Browser ? BrowserKind : AppKind;
+
+        private static UserRecord ToUserRecord(AuthUser row) => new()
+        {
+            UserId = row.UserId,
+            DisplayName = row.DisplayName,
+            Role = string.IsNullOrEmpty(row.Role) ? UserRole.Owner : row.Role,
+            TelegramUserId = row.TelegramUserId,
+            CreatedAt = Utc(row.CreatedAt),
+            RevokedAt = Utc(row.RevokedAt),
+        };
 
         private static DeviceRecord ToRecord(AuthDevice row) => new()
         {

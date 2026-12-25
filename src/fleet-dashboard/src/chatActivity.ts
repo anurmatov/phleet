@@ -17,12 +17,16 @@ import type { ChatAgent, ThreadSummary } from './chatProtocol'
 /** Where the seq each thread was shown up to is kept, by agent name. */
 export const SEEN_KEY = 'fleet.chat.seen'
 
+export function seenKeyFor(principalId?: string): string {
+  return principalId ? `fleet.chat.${principalId}.seen` : SEEN_KEY
+}
+
 type SeenStorage = Pick<Storage, 'getItem' | 'setItem'> | null
 
 /** The kept positions, or null when this browser has never kept any (or cannot). */
-export function readSeen(storage: SeenStorage): Record<string, number> | null {
+export function readSeen(storage: SeenStorage, key = SEEN_KEY): Record<string, number> | null {
   let raw: string | null
-  try { raw = storage?.getItem(SEEN_KEY) ?? null } catch { return null }
+  try { raw = storage?.getItem(key) ?? null } catch { return null }
   if (raw === null) return null
   try {
     const value: unknown = JSON.parse(raw)
@@ -37,8 +41,8 @@ export function readSeen(storage: SeenStorage): Record<string, number> | null {
   }
 }
 
-export function writeSeen(storage: SeenStorage, seen: Record<string, number>): void {
-  try { storage?.setItem(SEEN_KEY, JSON.stringify(seen)) } catch { /* kept for this page only */ }
+export function writeSeen(storage: SeenStorage, seen: Record<string, number>, key = SEEN_KEY): void {
+  try { storage?.setItem(key, JSON.stringify(seen)) } catch { /* kept for this page only */ }
 }
 
 /** Whether a thread holds something this browser has not shown. */
@@ -66,6 +70,7 @@ export function unreadAgents(activity: ChatActivity): string[] {
 export interface ActivityDeps {
   fetch(url: string, init?: RequestInit): Promise<Response>
   storage: SeenStorage
+  principalId?: string
 }
 
 export class ChatActivityStore {
@@ -75,10 +80,12 @@ export class ChatActivityStore {
   private baselined: boolean
   private refreshing: Promise<void> | null = null
   private readonly deps: ActivityDeps
+  private readonly seenKey: string
 
   constructor(deps: ActivityDeps) {
     this.deps = deps
-    const kept = readSeen(deps.storage)
+    this.seenKey = seenKeyFor(deps.principalId)
+    const kept = readSeen(deps.storage, this.seenKey)
     this.baselined = kept !== null
     if (kept) this.state = { ...this.state, seen: kept }
   }
@@ -123,7 +130,7 @@ export class ChatActivityStore {
       this.baselined = true
       const seen: Record<string, number> = { ...this.state.seen }
       for (const thread of Object.values(threads)) seen[thread.agent] = Math.max(seen[thread.agent] ?? 0, thread.nextSeq - 1)
-      writeSeen(this.deps.storage, seen)
+      writeSeen(this.deps.storage, seen, this.seenKey)
       this.set({ threads, seen })
       return
     }
@@ -156,17 +163,17 @@ export class ChatActivityStore {
     if (seq <= (this.state.seen[agent] ?? 0)) return
     // Another tab may have moved other threads on since this one read the positions.
     const seen: Record<string, number> = { ...this.state.seen, [agent]: seq }
-    for (const [name, kept] of Object.entries(readSeen(this.deps.storage) ?? {})) {
+    for (const [name, kept] of Object.entries(readSeen(this.deps.storage, this.seenKey) ?? {})) {
       if (kept > (seen[name] ?? 0)) seen[name] = kept
     }
     this.baselined = true
-    writeSeen(this.deps.storage, seen)
+    writeSeen(this.deps.storage, seen, this.seenKey)
     this.set({ seen })
   }
 
   /** Another tab changed the kept positions: take the further of each. */
   reloadSeen(): void {
-    const kept = readSeen(this.deps.storage)
+    const kept = readSeen(this.deps.storage, this.seenKey)
     if (!kept) return
     const seen: Record<string, number> = { ...this.state.seen }
     let changed = false

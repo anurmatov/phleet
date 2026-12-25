@@ -54,6 +54,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
       { view: 'integrations', label: 'Integrations', icon: 'integrations' },
       { view: 'repositories', label: 'Repositories', icon: 'repositories' },
       { view: 'credentials', label: 'Credentials', icon: 'credentials' },
+      { view: 'users', label: 'Users', icon: 'users' },
       { view: 'alerts', label: 'Alerts', icon: 'alerts' },
     ],
   },

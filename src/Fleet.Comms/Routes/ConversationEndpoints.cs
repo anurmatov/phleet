@@ -134,11 +134,14 @@ public static class ConversationEndpoints
         if (!JournalTokens.IsValidSubject(body.Agent))
             return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
 
-        // A conversation is opened only with an agent that accepts chat NOW. Asked of the
-        // orchestrator, which owns that switch; the answer is never cached past ten seconds.
+        // A conversation is opened only with an agent that accepts chat NOW and that the caller is
+        // allowed to access. Asked of the orchestrator, which owns both switches.
+        if (!caller.CanAccessAgent(body.Agent))
+            return Error(ProtocolErrorCode.AgentUnavailable, StatusCodes.Status409Conflict);
+
         var answer = await NorthEndpoints.CheckAsync(http, signIn, body.Agent, ct);
         if (answer?.Caller is null) return Unauthorized();
-        if (answer.AgentChatEnabled != true)
+        if (!answer.Caller.CanAccessAgent(body.Agent) || answer.AgentChatEnabled != true)
             return Error(ProtocolErrorCode.AgentUnavailable, StatusCodes.Status409Conflict);
 
         return await GuardAsync(async () =>
@@ -184,7 +187,7 @@ public static class ConversationEndpoints
 
             return Json(new ConversationListResponse
             {
-                Conversations = rows.Select(row => new ConversationListItem
+                Conversations = rows.Where(row => caller.CanAccessAgent(row.AgentName)).Select(row => new ConversationListItem
                 {
                     ConversationId = row.ConversationId,
                     Agent = row.AgentName,
@@ -225,7 +228,7 @@ public static class ConversationEndpoints
         AuthenticatedPrincipal caller, CancellationToken ct, bool requiresReply = false)
     {
         var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
-        if (conversation is null)
+        if (conversation is null || !caller.CanAccessAgent(conversation.AgentName))
             return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
 
         var answer = await NorthEndpoints.CheckAsync(http, signIn, conversation.AgentName, ct, fresh: requiresReply);
@@ -234,6 +237,9 @@ public static class ConversationEndpoints
         if (answer?.Caller is null
             || !string.Equals(answer.Caller.PrincipalId, caller.PrincipalId, StringComparison.Ordinal))
             return Unauthorized();
+
+        if (!answer.Caller.CanAccessAgent(conversation.AgentName))
+            return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
 
         if (answer.AgentChatEnabled != true)
             return Error(ProtocolErrorCode.AgentUnavailable, StatusCodes.Status409Conflict);
@@ -283,6 +289,13 @@ public static class ConversationEndpoints
 
         return await GuardAsync(async () =>
         {
+            if (!caller.IsOwner)
+            {
+                var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
+                if (conversation is null || !caller.CanAccessAgent(conversation.AgentName))
+                    return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
+            }
+
             var result = await store.ReadAsync(new ReadConversationRequest
             {
                 ConversationId = id,
@@ -344,6 +357,13 @@ public static class ConversationEndpoints
 
         return await GuardAsync(async () =>
         {
+            if (!caller.IsOwner)
+            {
+                var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
+                if (conversation is null || !caller.CanAccessAgent(conversation.AgentName))
+                    return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
+            }
+
             var result = await store.SearchAsync(new SearchConversationRequest
             {
                 ConversationId = id,
@@ -754,6 +774,13 @@ public static class ConversationEndpoints
 
         return await GuardAsync(async () =>
         {
+            if (!caller.IsOwner)
+            {
+                var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
+                if (conversation is null || !caller.CanAccessAgent(conversation.AgentName))
+                    return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
+            }
+
             // The principal is checked before the write, so a cursor cannot be advanced on someone
             // else's conversation — and the refusal is the same not-found every other cross-principal
             // read produces.
@@ -842,6 +869,8 @@ public static class ConversationEndpoints
         {
             kind,
             principalId = caller.PrincipalId,
+            principalDisplayName = string.IsNullOrWhiteSpace(caller.DisplayName) ? null : caller.DisplayName,
+            principalRole = caller.Role,
             channelId = ClientChannelId,
             conversationId,
             submissionId,
@@ -892,6 +921,8 @@ public static class ConversationEndpoints
         {
             kind = ConversationEventKind.SubmissionCancel,
             principalId = caller.PrincipalId,
+            principalDisplayName = string.IsNullOrWhiteSpace(caller.DisplayName) ? null : caller.DisplayName,
+            principalRole = caller.Role,
             channelId = ClientChannelId,
             conversationId,
             submissionId,

@@ -15,7 +15,32 @@ namespace Fleet.Comms.Auth;
 /// <see cref="SignIn.RequestHeader"/>.
 /// </param>
 public sealed record AuthenticatedPrincipal(
-    string PrincipalId, string DeviceId, string CredentialId, bool IsBrowser);
+    string PrincipalId,
+    string DeviceId,
+    string CredentialId,
+    bool IsBrowser,
+    string Role = "owner",
+    string? DisplayName = null,
+    IReadOnlySet<string>? AllowedAgents = null)
+{
+    public bool IsOwner => string.Equals(Role, "owner", StringComparison.Ordinal);
+
+    public bool CanAccessAgent(string? agentName)
+    {
+        if (string.IsNullOrEmpty(agentName)) return false;
+        if (IsOwner) return true;
+        return AllowedAgents is not null && AllowedAgents.Contains(agentName);
+    }
+
+    /// <summary>Identity equality independent of set instance identity for stream ping checks.</summary>
+    public bool SameIdentityAs(AuthenticatedPrincipal? other) =>
+        other is not null
+        && string.Equals(PrincipalId, other.PrincipalId, StringComparison.Ordinal)
+        && string.Equals(DeviceId, other.DeviceId, StringComparison.Ordinal)
+        && string.Equals(CredentialId, other.CredentialId, StringComparison.Ordinal)
+        && IsBrowser == other.IsBrowser
+        && string.Equals(Role, other.Role, StringComparison.Ordinal);
+}
 
 public enum SignInOutcome
 {
@@ -157,7 +182,21 @@ public sealed class OrchestratorSignInCheck : ISignInCheck, IDisposable
 
         var answer = await AskAsync(credential, agent, ct);
 
-        if (answer.Outcome is SignInOutcome.Signed or SignInOutcome.Refused)
+        if (answer.Outcome == SignInOutcome.Signed)
+        {
+            // Keep the 10s positive cache for owner only. Member grants bypass positive caching so
+            // revocation and agent-allowlist edits take effect on the next HTTP request and next ping.
+            if (answer.Caller?.IsOwner == true)
+            {
+                if (_remembered.Count >= MaxRemembered) Sweep();
+                _remembered[key] = (answer, _time.GetTimestamp());
+            }
+            else
+            {
+                _remembered.TryRemove(key, out _);
+            }
+        }
+        else if (answer.Outcome == SignInOutcome.Refused)
         {
             if (_remembered.Count >= MaxRemembered) Sweep();
             _remembered[key] = (answer, _time.GetTimestamp());
@@ -262,6 +301,48 @@ public sealed class OrchestratorSignInCheck : ISignInCheck, IDisposable
         if (principal is null || device is null || credential is null || kind is not ("app" or "browser"))
             return SignInAnswer.Unavailable;
 
+        // Rolling-upgrade compatibility: accept missing role as "owner" ONLY for the seeded owner
+        // principal. Non-owner principals with missing/unknown role or members missing an array
+        // allowedAgents fail closed.
+        string role;
+        if (!root.TryGetProperty("role", out var roleProp) || roleProp.ValueKind == JsonValueKind.Null)
+        {
+            if (!string.Equals(principal, "owner", StringComparison.Ordinal))
+                return SignInAnswer.Unavailable;
+            role = "owner";
+        }
+        else if (roleProp.ValueKind == JsonValueKind.String
+                 && roleProp.GetString() is "owner" or "member" && roleProp.GetString() is { } parsedRole)
+        {
+            role = parsedRole;
+        }
+        else
+        {
+            return SignInAnswer.Unavailable;
+        }
+
+        IReadOnlySet<string>? allowedAgents = null;
+        if (string.Equals(role, "member", StringComparison.Ordinal))
+        {
+            if (!root.TryGetProperty("allowedAgents", out var allowedProp)
+                || allowedProp.ValueKind != JsonValueKind.Array)
+            {
+                return SignInAnswer.Unavailable;
+            }
+
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in allowedProp.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String || item.GetString() is not { Length: > 0 } name)
+                    return SignInAnswer.Unavailable;
+                set.Add(name);
+            }
+
+            allowedAgents = set;
+        }
+
+        var displayName = StringOf(root, "displayName");
+
         bool? chat = root.TryGetProperty("agentChatEnabled", out var value) ? value.ValueKind switch
         {
             JsonValueKind.True => true,
@@ -271,7 +352,7 @@ public sealed class OrchestratorSignInCheck : ISignInCheck, IDisposable
 
         return new SignInAnswer(
             SignInOutcome.Signed,
-            new AuthenticatedPrincipal(principal, device, credential, IsBrowser: kind == "browser"),
+            new AuthenticatedPrincipal(principal, device, credential, IsBrowser: kind == "browser", role, displayName, allowedAgents),
             chat,
             root.TryGetProperty("agentReplySupported", out var reply) && reply.ValueKind == JsonValueKind.True);
     }

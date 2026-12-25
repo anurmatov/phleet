@@ -1,3 +1,4 @@
+using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Models;
@@ -88,9 +89,11 @@ public sealed class PushNotifierService(
         var messages = detector.Observe(running, recentlyFailed, agents, now, gateNamespaces, failureNamespaces);
         if (replies is not null) messages = [.. messages, .. replies.Take()];
 
-        // Every notification carries how many runs are waiting, for the app's icon. When the count
-        // changed and nothing is going out to carry it, one that shows nothing carries it alone.
-        if (detector.TakeBadgeChange(carriedByAnother: messages.Count > 0) is { } badge) messages = [.. messages, badge];
+        // Every owner notification carries how many runs are waiting, for the app's icon. A
+        // member-only chat reply carries no owner badge, so only owner-bound messages count as carriers.
+        var hasOwnerMessage = messages.Any(m =>
+            string.Equals(m.PrincipalId ?? UserRecord.OwnerId, UserRecord.OwnerId, StringComparison.Ordinal));
+        if (detector.TakeBadgeChange(carriedByAnother: hasOwnerMessage) is { } badge) messages = [.. messages, badge];
 
         await delivery.DeliverAsync(messages,
             key => detector.IsCurrent(key) || replies?.IsCurrent(key) == true, ct, detector.WaitingCount);
@@ -146,19 +149,49 @@ public sealed class PushDelivery(IServiceScopeFactory scopes, IApnsClient client
         var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
         if (db is null) return;
 
-        var devices = await db.PushDevices.Where(d => d.AuthDeviceId == null
-            || db.AuthDevices.Any(a => a.DeviceId == d.AuthDeviceId && a.RevokedAt == null)).ToListAsync(ct);
-        var byId = devices.ToDictionary(d => d.DeviceId, StringComparer.Ordinal);
+        // Resolve each active push device to its owning principal. Legacy registrations without an
+        // AuthDeviceId belong to the owner; revoked devices and revoked users receive nothing.
+        var allPush = await db.PushDevices.ToListAsync(ct);
+        var authDeviceIds = allPush.Where(d => d.AuthDeviceId is not null).Select(d => d.AuthDeviceId!).Distinct(StringComparer.Ordinal).ToList();
+        var authDevices = authDeviceIds.Count == 0
+            ? new Dictionary<string, AuthDevice>(StringComparer.Ordinal)
+            : (await db.AuthDevices.AsNoTracking()
+                    .Where(a => authDeviceIds.Contains(a.DeviceId) && a.RevokedAt == null)
+                    .ToListAsync(ct))
+                .ToDictionary(a => a.DeviceId, StringComparer.Ordinal);
+        var userIds = authDevices.Values.Select(a => a.UserId).Distinct(StringComparer.Ordinal).ToList();
+        var activeUsers = userIds.Count == 0
+            ? new Dictionary<string, AuthUser>(StringComparer.Ordinal)
+            : (await db.AuthUsers.AsNoTracking()
+                    .Where(u => userIds.Contains(u.UserId) && u.RevokedAt == null)
+                    .ToListAsync(ct))
+                .ToDictionary(u => u.UserId, StringComparer.Ordinal);
+
+        var devices = new List<(PushDevice Device, string PrincipalId, string Role)>();
+        foreach (var d in allPush)
+        {
+            if (d.AuthDeviceId is null)
+            {
+                devices.Add((d, UserRecord.OwnerId, UserRole.Owner));
+                continue;
+            }
+            if (authDevices.TryGetValue(d.AuthDeviceId, out var ad) && activeUsers.TryGetValue(ad.UserId, out var u))
+                devices.Add((d, u.UserId, string.IsNullOrEmpty(u.Role) ? UserRole.Owner : u.Role));
+        }
+
+        var byId = devices.ToDictionary(d => d.Device.DeviceId, StringComparer.Ordinal);
         foreach (var removed in _owed.Keys.Where(k => !byId.ContainsKey(k.DeviceId)).ToList()) _owed.Remove(removed);
 
-        // What a device missed earlier, then each new message to every device. Recorded as owed
-        // before it is sent, so a pass that stops part-way leaves the rest for the next one.
+        // What a device missed earlier, then each new message to devices belonging to its target
+        // principal (owner-only by default for workflow, alert, and badge notifications).
         var sends = _owed.Keys.ToList();
         foreach (var message in messages)
         {
-            foreach (var device in devices)
+            var targetPrincipal = message.PrincipalId ?? UserRecord.OwnerId;
+            foreach (var entry in devices)
             {
-                var key = (message.Key, device.DeviceId);
+                if (!string.Equals(entry.PrincipalId, targetPrincipal, StringComparison.Ordinal)) continue;
+                var key = (message.Key, entry.Device.DeviceId);
                 if (_owed.TryAdd(key, (message, 0))) sends.Add(key);
             }
         }
@@ -166,20 +199,45 @@ public sealed class PushDelivery(IServiceScopeFactory scopes, IApnsClient client
         var forget = new List<PushDevice>();
         foreach (var key in sends)
         {
-            var device = byId[key.DeviceId];
+            var (device, principalId, role) = byId[key.DeviceId];
             if (forget.Contains(device)) continue;
             var (message, attempts) = _owed[key];
-            // A pass may hold a snapshot while another request revokes the phone. Check again
-            // just before each send, including retries and rows created by a concurrent PUT.
-            if (!await db.PushDevices.AsNoTracking().AnyAsync(d => d.Id == device.Id && d.Token == device.Token
-                && (d.AuthDeviceId == null || db.AuthDevices.Any(a => a.DeviceId == d.AuthDeviceId && a.RevokedAt == null)), ct))
+            var targetPrincipal = message.PrincipalId ?? UserRecord.OwnerId;
+            // Drop retries if this device ID was re-registered to a different principal since the
+            // notification was queued.
+            if (!string.Equals(principalId, targetPrincipal, StringComparison.Ordinal))
+            {
+                _owed.Remove(key);
+                continue;
+            }
+            // A pass may hold a snapshot while another request revokes the phone or user, rebinds
+            // the device ID, or removes an agent assignment. Check again just before each send.
+            var stillActive = await db.PushDevices.AsNoTracking().AnyAsync(d => d.Id == device.Id && d.Token == device.Token
+                && (d.AuthDeviceId == null
+                    ? targetPrincipal == UserRecord.OwnerId
+                    : db.AuthDevices.Any(a => a.DeviceId == d.AuthDeviceId && a.UserId == targetPrincipal && a.RevokedAt == null
+                        && db.AuthUsers.Any(u => u.UserId == a.UserId && u.RevokedAt == null))), ct);
+            if (stillActive && message.Kind == "chat" && string.Equals(role, UserRole.Member, StringComparison.Ordinal))
+            {
+                var agentName = message.Target.GetValueOrDefault("agentName");
+                stillActive = !string.IsNullOrEmpty(agentName)
+                    && (await db.AuthUserAgents.AsNoTracking()
+                            .Where(a => a.UserId == principalId && a.AgentName == agentName)
+                            .Select(a => new { a.UserId, a.AgentName })
+                            .ToListAsync(ct))
+                        .Any(a => string.Equals(a.UserId, principalId, StringComparison.Ordinal)
+                               && string.Equals(a.AgentName, agentName, StringComparison.Ordinal));
+            }
+            if (!stillActive)
             {
                 _owed.Remove(key);
                 continue;
             }
             // The count as it is now, not as it was when the notification was made: one sent again
-            // minutes later must not put an old number back on the icon.
-            var result = await client.SendAsync(device.Token, badge is null ? message : message with { Badge = badge }, ct);
+            // minutes later must not put an old number back on the icon. Members never receive the
+            // owner's waiting-workflow badge count.
+            var effectiveBadge = string.Equals(principalId, UserRecord.OwnerId, StringComparison.Ordinal) ? badge : null;
+            var result = await client.SendAsync(device.Token, effectiveBadge is null ? message : message with { Badge = effectiveBadge }, ct);
             switch (result.Outcome)
             {
                 case ApnsOutcome.Accepted:

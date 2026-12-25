@@ -12,6 +12,7 @@ public sealed class InMemoryAuthStore : IAuthStore
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<string, UserRecord> _users = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HashSet<string>> _userAgents = new(StringComparer.Ordinal);
     private readonly Dictionary<string, EnrollmentRecord> _enrollments = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DeviceRecord> _devices = new(StringComparer.Ordinal);
     private readonly Dictionary<string, TokenRecord> _tokens = new(StringComparer.Ordinal);
@@ -33,13 +34,13 @@ public sealed class InMemoryAuthStore : IAuthStore
         {
             // Work on a copy. Nothing the body writes is visible to anyone else until commit, so a
             // body that throws — or a commit that fails — leaves no partial state behind.
-            var scratch = new Transaction(_users, _enrollments, _devices, _tokens);
+            var scratch = new Transaction(_users, _userAgents, _enrollments, _devices, _tokens);
             var result = await body(scratch, ct);
 
             if (FailOnCommit)
                 throw new AuthStoreUnavailableException("The sign-in store failed to commit.");
 
-            scratch.CommitInto(_users, _enrollments, _devices, _tokens);
+            scratch.CommitInto(_users, _userAgents, _enrollments, _devices, _tokens);
             return result;
         }
         finally
@@ -56,11 +57,14 @@ public sealed class InMemoryAuthStore : IAuthStore
 
     private sealed class Transaction(
         Dictionary<string, UserRecord> users,
+        Dictionary<string, HashSet<string>> userAgents,
         Dictionary<string, EnrollmentRecord> enrollments,
         Dictionary<string, DeviceRecord> devices,
         Dictionary<string, TokenRecord> tokens) : IAuthStoreTransaction
     {
         private readonly Dictionary<string, UserRecord> _users = new(users, StringComparer.Ordinal);
+        private readonly Dictionary<string, HashSet<string>> _userAgents =
+            userAgents.ToDictionary(kv => kv.Key, kv => new HashSet<string>(kv.Value, StringComparer.Ordinal), StringComparer.Ordinal);
         private readonly Dictionary<string, EnrollmentRecord> _enrollments = new(enrollments, StringComparer.Ordinal);
         private readonly Dictionary<string, DeviceRecord> _devices = new(devices, StringComparer.Ordinal);
         private readonly Dictionary<string, TokenRecord> _tokens = new(tokens, StringComparer.Ordinal);
@@ -68,9 +72,32 @@ public sealed class InMemoryAuthStore : IAuthStore
         public Task<UserRecord?> FindUserAsync(string userId, CancellationToken ct) =>
             Task.FromResult(_users.GetValueOrDefault(userId));
 
+        public Task<IReadOnlyList<UserRecord>> ListUsersAsync(CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<UserRecord>>(_users.Values
+                .OrderBy(u => u.CreatedAt)
+                .ThenBy(u => u.UserId, StringComparer.Ordinal)
+                .ToList());
+
         public Task SaveUserAsync(UserRecord record, CancellationToken ct)
         {
             _users[record.UserId] = record;
+            return Task.CompletedTask;
+        }
+
+        public Task<bool> HasActiveNonOwnerUsersAsync(CancellationToken ct) =>
+            Task.FromResult(_users.Values.Any(u =>
+                u.IsActive && !string.Equals(u.UserId, UserRecord.OwnerId, StringComparison.Ordinal)));
+
+        public Task<IReadOnlyList<string>> ListUserAgentsAsync(string userId, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<string>>(
+                _userAgents.TryGetValue(userId, out var set)
+                    ? set.OrderBy(a => a, StringComparer.Ordinal).ToList()
+                    : []);
+
+        public Task SetUserAgentsAsync(
+            string userId, IReadOnlyCollection<string> agentNames, DateTimeOffset at, CancellationToken ct)
+        {
+            _userAgents[userId] = new HashSet<string>(agentNames, StringComparer.Ordinal);
             return Task.CompletedTask;
         }
 
@@ -80,6 +107,19 @@ public sealed class InMemoryAuthStore : IAuthStore
         public Task SaveEnrollmentAsync(EnrollmentRecord record, CancellationToken ct)
         {
             _enrollments[record.EnrollmentId] = record;
+            return Task.CompletedTask;
+        }
+
+        public Task RevokeEnrollmentsForUserAsync(string userId, DateTimeOffset at, CancellationToken ct)
+        {
+            foreach (var enrollment in _enrollments.Values
+                         .Where(e => string.Equals(e.PrincipalId, userId, StringComparison.Ordinal)
+                                     && e.RevokedAt is null)
+                         .ToList())
+            {
+                _enrollments[enrollment.EnrollmentId] = enrollment with { RevokedAt = at };
+            }
+
             return Task.CompletedTask;
         }
 
@@ -153,11 +193,13 @@ public sealed class InMemoryAuthStore : IAuthStore
 
         public void CommitInto(
             Dictionary<string, UserRecord> userTarget,
+            Dictionary<string, HashSet<string>> userAgentTarget,
             Dictionary<string, EnrollmentRecord> enrollmentTarget,
             Dictionary<string, DeviceRecord> deviceTarget,
             Dictionary<string, TokenRecord> tokenTarget)
         {
             Replace(userTarget, _users);
+            Replace(userAgentTarget, _userAgents);
             Replace(enrollmentTarget, _enrollments);
             Replace(deviceTarget, _devices);
             Replace(tokenTarget, _tokens);

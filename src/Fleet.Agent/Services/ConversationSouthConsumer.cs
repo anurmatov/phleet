@@ -353,7 +353,8 @@ public sealed class ConversationSouthConsumer : BackgroundService
         ConversationState state, OwnedDelivery owned, CommandEnvelope envelope, CancellationToken ct)
     {
         var open = _intake.OpenAuthorized(
-            ConversationSouthAdapter.ClientChannel, owned.ConversationId, envelope.PrincipalId ?? "");
+            ConversationSouthAdapter.ClientChannel, owned.ConversationId, envelope.PrincipalId ?? "",
+            envelope.PrincipalDisplayName, envelope.PrincipalRole);
 
         if (open.Success)
         {
@@ -433,7 +434,8 @@ public sealed class ConversationSouthConsumer : BackgroundService
         try
         {
             var open = _intake.OpenAuthorized(
-                ConversationSouthAdapter.ClientChannel, owned.ConversationId, envelope.PrincipalId ?? "");
+                ConversationSouthAdapter.ClientChannel, owned.ConversationId, envelope.PrincipalId ?? "",
+                envelope.PrincipalDisplayName, envelope.PrincipalRole);
 
             if (!open.Success)
             {
@@ -1128,6 +1130,8 @@ public sealed class ConversationSouthConsumer : BackgroundService
     {
         [JsonPropertyName("kind")] public string? Kind { get; init; }
         [JsonPropertyName("principalId")] public string? PrincipalId { get; init; }
+        [JsonPropertyName("principalDisplayName")] public string? PrincipalDisplayName { get; init; }
+        [JsonPropertyName("principalRole")] public string? PrincipalRole { get; init; }
         [JsonPropertyName("channelId")] public string? ChannelId { get; init; }
         [JsonPropertyName("conversationId")] public string? ConversationId { get; init; }
         [JsonPropertyName("submissionId")] public string? SubmissionId { get; init; }

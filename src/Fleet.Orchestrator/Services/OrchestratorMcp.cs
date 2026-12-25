@@ -24,5 +24,5 @@ public static class OrchestratorMcp
     public static IApplicationBuilder UseMcpAgentIdentity(this IApplicationBuilder app) =>
         app.UseAgentIdentity(
             context => IsMcpPath(context.Request.Path),
-            isOperator: context => CallerIdentity.Of(context).Kind is CallerKind.Service or CallerKind.Browser);
+            isOperator: context => CallerIdentity.Of(context) is { Kind: CallerKind.Service or CallerKind.Browser, IsOwner: true });
 }

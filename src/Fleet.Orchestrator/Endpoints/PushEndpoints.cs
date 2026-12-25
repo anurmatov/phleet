@@ -28,7 +28,7 @@ public static partial class PushEndpoints
     public sealed record RegisterBody(string? Token);
 
     /// <summary>What the chat service says when an agent replied and no client was attached.</summary>
-    public sealed record ChatReplyBody(string? Agent, string? ConversationId, ulong? Seq);
+    public sealed record ChatReplyBody(string? Agent, string? ConversationId, ulong? Seq, string? PrincipalId = null);
 
     [GeneratedRegex(@"\A[0-9A-HJKMNP-TV-Z]{26}\z")]
     private static partial Regex ConversationIdShape();
@@ -67,9 +67,28 @@ public static partial class PushEndpoints
                 .FirstOrDefault(a => string.Equals(a.Name, body.Agent, StringComparison.Ordinal));
             if (agent is null) return Results.NoContent();
 
+            var principalId = string.IsNullOrWhiteSpace(body.PrincipalId) ? UserRecord.OwnerId : body.PrincipalId.Trim();
+            var user = (await db.AuthUsers.AsNoTracking()
+                    .Where(u => u.UserId == principalId)
+                    .ToListAsync(ct))
+                .FirstOrDefault(u => string.Equals(u.UserId, principalId, StringComparison.Ordinal));
+            if (user is not null && user.RevokedAt is not null) return Results.NoContent();
+            if (user is null && !string.Equals(principalId, UserRecord.OwnerId, StringComparison.Ordinal))
+                return Results.NoContent();
+            if (user is not null && string.Equals(user.Role, UserRole.Member, StringComparison.Ordinal))
+            {
+                var allowed = (await db.AuthUserAgents.AsNoTracking()
+                        .Where(a => a.UserId == principalId && a.AgentName == agent.Name)
+                        .Select(a => new { a.UserId, a.AgentName })
+                        .ToListAsync(ct))
+                    .Any(a => string.Equals(a.UserId, principalId, StringComparison.Ordinal)
+                           && string.Equals(a.AgentName, agent.Name, StringComparison.Ordinal));
+                if (!allowed) return Results.NoContent();
+            }
+
             var queued = replies.Enqueue(PushMessages.ChatReply(
                 agent.Name, string.IsNullOrWhiteSpace(agent.DisplayName) ? agent.Name : agent.DisplayName,
-                body.ConversationId, seq));
+                body.ConversationId, seq, principalId));
 
             return queued
                 ? Results.Accepted()
@@ -103,6 +122,8 @@ public static partial class PushEndpoints
             var now = DateTime.UtcNow;
             var device = await db.PushDevices.FirstOrDefaultAsync(d => d.DeviceId == deviceId, ct);
             var caller = CallerIdentity.Of(http);
+            if (caller.IsMember && caller.Kind != CallerKind.App)
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (caller.Kind == CallerKind.App && device is not null
                 && !string.Equals(device.AuthDeviceId, caller.DeviceId, StringComparison.Ordinal))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -112,6 +133,9 @@ public static partial class PushEndpoints
                 // here too; delivery independently filters revoked owners before sending.
                 var owner = await db.AuthDevices.AsNoTracking().FirstOrDefaultAsync(d => d.DeviceId == caller.DeviceId, ct);
                 if (owner is null || owner.RevokedAt is not null || owner.DeviceId != caller.DeviceId)
+                    return Results.Unauthorized();
+                var user = await db.AuthUsers.AsNoTracking().FirstOrDefaultAsync(u => u.UserId == owner.UserId, ct);
+                if (user is null || user.RevokedAt is not null || user.UserId != owner.UserId)
                     return Results.Unauthorized();
             }
             if (device is null)
@@ -138,7 +162,10 @@ public static partial class PushEndpoints
             var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
             if (db is null) return Results.Problem("Database is not configured");
             var device = await db.PushDevices.FirstOrDefaultAsync(d => d.DeviceId == deviceId, ct);
-            if (CallerIdentity.Of(http) is { Kind: CallerKind.App } caller
+            var caller = CallerIdentity.Of(http);
+            if (caller.IsMember && caller.Kind != CallerKind.App)
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            if (caller.Kind == CallerKind.App
                 && device is not null && !string.Equals(device.AuthDeviceId, caller.DeviceId, StringComparison.Ordinal))
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (device is not null)

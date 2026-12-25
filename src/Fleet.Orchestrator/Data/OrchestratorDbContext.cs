@@ -24,6 +24,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
 
     // Sign-in (Auth/): users, their devices, one-time enrollment codes and issued tokens.
     public DbSet<AuthUser> AuthUsers => Set<AuthUser>();
+    public DbSet<AuthUserAgent> AuthUserAgents => Set<AuthUserAgent>();
     public DbSet<AuthDevice> AuthDevices => Set<AuthDevice>();
     public DbSet<AuthEnrollment> AuthEnrollments => Set<AuthEnrollment>();
     public DbSet<AuthToken> AuthTokens => Set<AuthToken>();
@@ -264,6 +265,19 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.HasKey(x => x.UserId);
             e.Property(x => x.UserId).HasMaxLength(64);
             e.Property(x => x.DisplayName).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Role).HasMaxLength(16).IsRequired().HasDefaultValue(Auth.UserRole.Owner);
+        });
+
+        modelBuilder.Entity<AuthUserAgent>(e =>
+        {
+            e.ToTable("auth_user_agents");
+            e.HasKey(x => new { x.UserId, x.AgentName });
+            e.Property(x => x.UserId).HasMaxLength(64);
+            e.Property(x => x.AgentName).HasMaxLength(100);
+            e.HasOne(x => x.User)
+             .WithMany()
+             .HasForeignKey(x => x.UserId)
+             .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<AuthDevice>(e =>

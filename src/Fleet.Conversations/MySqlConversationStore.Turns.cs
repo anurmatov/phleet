@@ -310,6 +310,7 @@ public sealed partial class MySqlConversationStore
             Seq = seq ?? 0,
             Replayed = false,
             RecoveredAnswer = lateTerminal,
+            PrincipalId = conversation.PrincipalId,
         };
     }
 

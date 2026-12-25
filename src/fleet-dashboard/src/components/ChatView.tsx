@@ -10,6 +10,10 @@ import {
 import { ChatConnection, pendingToShow, type ChatDeps, type ChatState, type OutgoingFile } from '../chatConnection'
 import { agoLabel, foldTrail, formatElapsed, isTurnRunning, type Quoted, type Transcript } from '../chatTranscript'
 import { agentStanding, isUnread, sortChatAgents, threadPreview } from '../chatActivity'
+import {
+  readScopedDictated, readScopedDraft, readScopedLastAgent,
+  writeScopedDictated, writeScopedDraft, writeScopedLastAgent,
+} from '../chatStorage'
 import { browserJpegEncoder, prepareFile, sizeLabel } from '../chatFiles'
 import { micProblem, transcribe, withDictation } from '../chatSpeech'
 import { chatActivity, useChatActivity } from '../hooks/useChatActivity'
@@ -19,43 +23,50 @@ import type { AgentState } from '../types'
 import ChatTranscript, { entryElementId } from './ChatTranscript'
 import Icon from './Icon'
 
-const LAST_AGENT_KEY = 'fleet.chat.lastAgent'
-const DRAFT_KEY = 'fleet.chat.draft.'
-const DICTATED_KEY = 'fleet.chat.dictated.'
-
-/** Files picked and not sent yet, per agent, kept while the page is open. */
+/** Files picked and not sent yet, per principal+agent, kept while the page is open. */
 const draftFiles = new Map<string, OutgoingFile[]>()
-/** The message being answered and not sent yet, per agent, kept while the page is open. */
+/** The message being answered and not sent yet, per principal+agent, kept while the page is open. */
 const draftReplies = new Map<string, Quoted>()
-/** Per-agent state survives tab/page navigation, but never a page reload or sign-out reload. */
+/** Per-principal+agent state survives tab/page navigation, but never a page reload or account switch. */
 const threads = new Map<string, ChatState>()
+/** Bumped by clearChatMemory so an unmounting thread's dispose() never writes stale state back. */
+let chatMemoryGeneration = 0
+
+/** Discard all in-memory chat drafts, reply targets, and thread state on sign-out or account switch. */
+export function clearChatMemory(): void {
+  chatMemoryGeneration++
+  for (const list of draftFiles.values()) {
+    for (const f of list) if (f.previewUrl) URL.revokeObjectURL(f.previewUrl)
+  }
+  draftFiles.clear()
+  draftReplies.clear()
+  threads.clear()
+}
+
+function threadKey(principalId: string, agentName: string): string {
+  return `${principalId}:${agentName}`
+}
 
 function storage(): Storage | null {
   try { return window.localStorage } catch { return null }
 }
 
-/** Unsent words per agent, kept in this browser so a reload or a closed tab loses nothing. */
-function readDraft(agentName: string): string {
-  try { return storage()?.getItem(DRAFT_KEY + agentName) ?? '' } catch { return '' }
+/** Unsent words per principal+agent, kept in this browser so a reload or a closed tab loses nothing. */
+function readDraft(principalId: string, agentName: string): string {
+  return readScopedDraft(storage(), principalId, agentName)
 }
 
-function writeDraft(agentName: string, text: string): void {
-  try {
-    if (text === '') storage()?.removeItem(DRAFT_KEY + agentName)
-    else storage()?.setItem(DRAFT_KEY + agentName, text)
-  } catch { /* kept for this page only */ }
+function writeDraft(principalId: string, agentName: string, text: string): void {
+  writeScopedDraft(storage(), principalId, agentName, text)
 }
 
 /** Whether the unsent words were dictated (#831), kept beside them so a reload keeps both. */
-function readDictated(agentName: string): boolean {
-  try { return storage()?.getItem(DICTATED_KEY + agentName) === '1' } catch { return false }
+function readDictated(principalId: string, agentName: string): boolean {
+  return readScopedDictated(storage(), principalId, agentName)
 }
 
-function writeDictated(agentName: string, dictated: boolean): void {
-  try {
-    if (dictated) storage()?.setItem(DICTATED_KEY + agentName, '1')
-    else storage()?.removeItem(DICTATED_KEY + agentName)
-  } catch { /* kept for this page only */ }
+function writeDictated(principalId: string, agentName: string, dictated: boolean): void {
+  writeScopedDictated(storage(), principalId, agentName, dictated)
 }
 
 /** A finger, not a keyboard: Enter is a new line there, and Send is the button. */
@@ -190,7 +201,10 @@ type AgentList =
  * The list says how each agent is doing and which threads have moved on. On a phone the list and
  * the thread take turns on the screen.
  */
-export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoWelcomeAgent, onAutoWelcomeSent }: {
+export default function ChatView({
+  initialAgent, fleetAgents, onOpenAgent, autoWelcomeAgent, onAutoWelcomeSent,
+  principalId = 'owner', isMember = false,
+}: {
   initialAgent: string
   /** The fleet as the Agents page shows it, by name: for how each agent is doing. */
   fleetAgents: Record<string, AgentState>
@@ -199,10 +213,14 @@ export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoW
   /** When set for the opened agent and its transcript is empty, sends one introductory greeting. */
   autoWelcomeAgent?: string | null
   onAutoWelcomeSent?: () => void
+  /** Active signed-in user id for scoping drafts and thread caches. */
+  principalId?: string
+  /** True for non-owner member sessions (chat-only shell). */
+  isMember?: boolean
 }) {
   const [list, setList] = useState<AgentList>({ status: 'loading' })
   const [selected, setSelected] = useState<string>('')
-  const activity = useChatActivity()
+  const activity = useChatActivity(principalId)
   // The "3m" beside a thread moves with the clock, not with anything this page receives.
   useTick(30_000)
 
@@ -218,18 +236,17 @@ export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoW
         return
       }
       setList({ status: 'ok', available: answer.available, agents: answer.agents })
-      let remembered = ''
-      try { remembered = storage()?.getItem(LAST_AGENT_KEY) ?? '' } catch { /* none */ }
+      const remembered = readScopedLastAgent(storage(), principalId)
       const names = answer.agents.map(a => a.agentName)
       setSelected(current => pickAgent(names, initialAgent, current, remembered))
     } catch {
       setList({ status: 'error', message: 'The orchestrator did not answer.' })
     }
-  }, [initialAgent])
+  }, [initialAgent, principalId])
 
   useEffect(() => { void load() }, [load])
   // Where each thread stands, for the marks in the list.
-  useEffect(() => { void chatActivity().refresh() }, [])
+  useEffect(() => { void chatActivity(principalId).refresh() }, [principalId])
   const sortedAgents = useMemo(
     () => (list.status === 'ok' ? sortChatAgents(list.agents, activity.threads) : []),
     [list, activity.threads],
@@ -238,7 +255,7 @@ export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoW
   function choose(agentName: string) {
     setSelected(agentName)
     if (agentName) {
-      try { storage()?.setItem(LAST_AGENT_KEY, agentName) } catch { /* a convenience only */ }
+      writeScopedLastAgent(storage(), principalId, agentName)
     }
     window.history.replaceState(null, '', agentName ? `#chat/${encodeURIComponent(agentName)}` : '#chat')
   }
@@ -262,7 +279,9 @@ export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoW
   if (list.agents.length === 0) {
     return (
       <div className="chat-view-message">
-        No agent has chat turned on. Turn it on in an agent’s settings (Config → General → Chat).
+        {isMember
+          ? 'No agents are assigned to your account yet. Ask the fleet owner to assign an agent.'
+          : 'No agent has chat turned on. Turn it on in an agent\u2019s settings (Config \u2192 General \u2192 Chat).'}
       </div>
     )
   }
@@ -301,7 +320,8 @@ export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoW
         })}
       </nav>
       {agent
-        ? <ChatThread key={agent.agentName} agent={agent} fleetAgent={fleetAgents[agent.agentName]}
+        ? <ChatThread key={`${principalId}:${agent.agentName}`} principalId={principalId} isMember={isMember}
+            agent={agent} fleetAgent={fleetAgents[agent.agentName]}
             autoWelcome={autoWelcomeAgent === agent.agentName}
             onAutoWelcomeSent={onAutoWelcomeSent}
             onBack={() => choose('')} onOpenAgent={onOpenAgent} />
@@ -310,7 +330,9 @@ export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoW
   )
 }
 
-function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack, onOpenAgent }: {
+function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack, onOpenAgent }: {
+  principalId: string
+  isMember: boolean
   agent: ChatAgent
   fleetAgent: AgentState | undefined
   autoWelcome: boolean
@@ -318,11 +340,12 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   onBack: () => void
   onOpenAgent: (agentName: string) => void
 }) {
+  const scopeKey = threadKey(principalId, agent.agentName)
   const connection = useRef<ChatConnection | null>(null)
   const [state, setState] = useState<ChatState | null>(null)
-  const [draft, setDraftState] = useState(() => readDraft(agent.agentName))
-  const [files, setFilesState] = useState<OutgoingFile[]>(() => draftFiles.get(agent.agentName) ?? [])
-  const [replyTo, setReplyToState] = useState<Quoted | null>(() => draftReplies.get(agent.agentName) ?? null)
+  const [draft, setDraftState] = useState(() => readDraft(principalId, agent.agentName))
+  const [files, setFilesState] = useState<OutgoingFile[]>(() => draftFiles.get(scopeKey) ?? [])
+  const [replyTo, setReplyToState] = useState<Quoted | null>(() => draftReplies.get(scopeKey) ?? null)
   const [preparing, setPreparing] = useState(0)
   const [composerError, setComposerError] = useState('')
   const [dragging, setDragging] = useState(false)
@@ -338,30 +361,34 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
   const autoWelcomeConsumed = useRef(false)
   // The draft holds dictated words (#831): set when a transcript goes in, cleared when the draft
   // is sent or emptied. Sent as `transcribed` so the agent knows the words may be mis-heard.
-  const [draftDictated, setDraftDictatedState] = useState(() => readDraft(agent.agentName).trim() !== '' && readDictated(agent.agentName))
+  const [draftDictated, setDraftDictatedState] = useState(
+    () => readDraft(principalId, agent.agentName).trim() !== '' && readDictated(principalId, agent.agentName),
+  )
   const setDraftDictated = useCallback((value: boolean) => {
     setDraftDictatedState(value)
-    writeDictated(agent.agentName, value)
-  }, [agent.agentName])
+    writeDictated(principalId, agent.agentName, value)
+  }, [principalId, agent.agentName])
   const latestDraft = useRef(draft)
   useEffect(() => { latestDraft.current = draft }, [draft])
   const dictated = useCallback((text: string) => {
     const next = withDictation(latestDraft.current, text)
     latestDraft.current = next
     setDraftState(next)
-    writeDraft(agent.agentName, next)
+    writeDraft(principalId, agent.agentName, next)
     setDraftDictated(true)
     setComposerError('')
     input.current?.focus()
-  }, [agent.agentName, setDraftDictated])
+  }, [principalId, agent.agentName, setDraftDictated])
   const dictation = useDictation(dictated, setComposerError)
   const [recordable] = useState(canRecord)
 
   useEffect(() => {
+    const gen = chatMemoryGeneration
     const chat = new ChatConnection(agent.agentName, browserDeps(), next => {
-      threads.set(agent.agentName, next)
+      if (gen !== chatMemoryGeneration) return
+      threads.set(scopeKey, next)
       setState(next)
-    }, threads.get(agent.agentName))
+    }, threads.get(scopeKey))
     connection.current = chat
     setState(chat.current)
     chat.start()
@@ -372,7 +399,7 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
       chat.dispose()
       if (connection.current === chat) connection.current = null
     }
-  }, [agent.agentName])
+  }, [agent.agentName, scopeKey])
 
   // First-run handoff: once a freshly created agent's empty thread goes live, kick off one greeting.
   useEffect(() => {
@@ -392,22 +419,22 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
 
   const setDraft = (value: string) => {
     setDraftState(value)
-    writeDraft(agent.agentName, value)
+    writeDraft(principalId, agent.agentName, value)
     if (value.trim() === '') setDraftDictated(false)
     setComposerError('')
   }
 
   const setFiles = (next: OutgoingFile[]) => {
     setFilesState(next)
-    if (next.length === 0) draftFiles.delete(agent.agentName)
-    else draftFiles.set(agent.agentName, next)
+    if (next.length === 0) draftFiles.delete(scopeKey)
+    else draftFiles.set(scopeKey, next)
   }
 
   const setReplyTo = useCallback((next: Quoted | null) => {
     setReplyToState(next)
-    if (next) draftReplies.set(agent.agentName, next)
-    else draftReplies.delete(agent.agentName)
-  }, [agent.agentName])
+    if (next) draftReplies.set(scopeKey, next)
+    else draftReplies.delete(scopeKey)
+  }, [scopeKey])
   // Start a reply: remember what it answers and put the cursor where the answer is typed.
   const startReply = useCallback((quoted: Quoted) => {
     setReplyTo(quoted)
@@ -429,17 +456,17 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
       const entry = entries[i]
       if (entry.type !== 'system') said = { fromUser: entry.type === 'you', text: entry.text }
     }
-    chatActivity().noteThread(agent.agentName, conversationId, lastSeq, at, said)
-    if (document.visibilityState === 'visible') chatActivity().markSeen(agent.agentName, lastSeq)
-  }, [agent.agentName, conversationId, lastSeq])
+    chatActivity(principalId).noteThread(agent.agentName, conversationId, lastSeq, at, said)
+    if (document.visibilityState === 'visible') chatActivity(principalId).markSeen(agent.agentName, lastSeq)
+  }, [principalId, agent.agentName, conversationId, lastSeq])
   useEffect(() => {
     const onVisible = () => {
       const seq = connection.current?.current.transcript.lastSeq ?? 0
-      if (document.visibilityState === 'visible' && seq > 0) chatActivity().markSeen(agent.agentName, seq)
+      if (document.visibilityState === 'visible' && seq > 0) chatActivity(principalId).markSeen(agent.agentName, seq)
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
-  }, [agent.agentName])
+  }, [principalId, agent.agentName])
 
   // Follow new messages while the reader is at the bottom; leave them alone when they scrolled up,
   // and say that something arrived.
@@ -660,7 +687,7 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
       }
       setPreparing(n => n - 1)
     }
-    setFiles([...(draftFiles.get(agent.agentName) ?? []), ...added])
+    setFiles([...(draftFiles.get(scopeKey) ?? []), ...added])
     setComposerError(problem)
   }
 
@@ -711,7 +738,7 @@ function ChatThread({ agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack,
             <Icon name="search" />
           </button>
         )}
-        {fleetAgent && (
+        {!isMember && fleetAgent && (
           <button type="button" className="icon-btn" onClick={() => onOpenAgent(agent.agentName)}
             aria-label={`${agent.displayName} on the Agents page`} title="Open on the Agents page">
             <Icon name="agents" />

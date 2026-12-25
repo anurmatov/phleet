@@ -11,7 +11,7 @@ namespace Fleet.Comms;
 public interface IChatReplyNotifier
 {
     /// <summary>Fire and forget: never throws, never delays the agent's commit.</summary>
-    void Replied(string agent, string conversationId, ulong seq);
+    void Replied(string agent, string conversationId, ulong seq, string? principalId = null);
 }
 
 /// <summary>
@@ -42,21 +42,21 @@ public sealed class OrchestratorChatReplyNotifier : IChatReplyNotifier, IDisposa
 
     public void Dispose() => _http.Dispose();
 
-    public void Replied(string agent, string conversationId, ulong seq)
+    public void Replied(string agent, string conversationId, ulong seq, string? principalId = null)
     {
         if (_uri is null) return;
-        _ = SendAsync(agent, conversationId, seq);
+        _ = SendAsync(agent, conversationId, seq, principalId);
     }
 
     /// <summary>Awaitable for tests; production calls <see cref="Replied"/>.</summary>
-    internal async Task SendAsync(string agent, string conversationId, ulong seq)
+    internal async Task SendAsync(string agent, string conversationId, ulong seq, string? principalId = null)
     {
         try
         {
             using var deadline = new CancellationTokenSource(Timeout);
             using var request = new HttpRequestMessage(HttpMethod.Post, _uri);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _token);
-            request.Content = JsonContent.Create(new { agent, conversationId, seq });
+            request.Content = JsonContent.Create(new { agent, conversationId, seq, principalId });
 
             using var response = await _http.SendAsync(request, deadline.Token);
             if (!response.IsSuccessStatusCode)

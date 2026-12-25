@@ -13,6 +13,9 @@ public enum AccessDecision
 
     /// <summary>A browser's write arrived without <see cref="OrchestratorAuth.RequestHeader"/>. 403.</summary>
     RequestHeaderRequired,
+
+    /// <summary>The caller is signed in, but its role is not permitted on this route. 403.</summary>
+    Forbidden,
 }
 
 /// <summary>
@@ -98,9 +101,29 @@ public static class OrchestratorAuth
     /// </para>
     /// </remarks>
     public static AccessDecision Decide(
-        bool authRequired, string method, string path, bool isEdge, CallerKind caller, bool hasRequestHeader)
+        bool authRequired, string method, string path, bool isEdge, CallerKind caller, bool hasRequestHeader,
+        string? callerRole = UserRole.Owner)
     {
-        if (!authRequired || IsPublicAuthRoute(method, path) || IsSecretIntakeRoute(method, path) || IsConfigApi(path))
+        if (!authRequired || IsPublicAuthRoute(method, path))
+            return AccessDecision.Allow;
+
+        // Authenticated non-owners (members or any missing/unknown role) are restricted to their
+        // chat/session/self-device/push surface only — never admin, config, MCP, WebSocket, or secret intake.
+        if (caller is CallerKind.App or CallerKind.Browser
+            && !string.Equals(callerRole, UserRole.Owner, StringComparison.Ordinal))
+        {
+            if (path.Equals("/health", StringComparison.OrdinalIgnoreCase))
+                return AccessDecision.Allow;
+
+            if (!IsMemberAllowedRoute(method, path))
+                return AccessDecision.Forbidden;
+
+            return IsBrowserWriteWithoutHeader(method, caller, hasRequestHeader)
+                ? AccessDecision.RequestHeaderRequired
+                : AccessDecision.Allow;
+        }
+
+        if (IsSecretIntakeRoute(method, path) || IsConfigApi(path))
             return AccessDecision.Allow;
 
         var needsCredential = isEdge
@@ -114,6 +137,44 @@ public static class OrchestratorAuth
         return IsBrowserWriteWithoutHeader(method, caller, hasRequestHeader)
             ? AccessDecision.RequestHeaderRequired
             : AccessDecision.Allow;
+    }
+
+    /// <summary>
+    /// The small set of authenticated routes a <see cref="UserRole.Member"/> may reach on the orchestrator.
+    /// Everything else is denied fail-closed.
+    /// </summary>
+    public static bool IsMemberAllowedRoute(string method, string path)
+    {
+        if (HttpMethods.IsDelete(method)
+            && path.Equals("/api/auth/browser-session", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (HttpMethods.IsGet(method)
+            && path.Equals("/api/chat/agents", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (HttpMethods.IsPost(method)
+            && path.StartsWith("/api/auth/devices/", StringComparison.OrdinalIgnoreCase)
+            && path.EndsWith("/revoke", StringComparison.OrdinalIgnoreCase))
+        {
+            const string prefix = "/api/auth/devices/";
+            const string suffix = "/revoke";
+            if (path.Length > prefix.Length + suffix.Length)
+            {
+                var segment = path[prefix.Length..^suffix.Length];
+                return segment.Length > 0 && !segment.Contains('/');
+            }
+        }
+
+        if ((HttpMethods.IsPut(method) || HttpMethods.IsDelete(method))
+            && path.StartsWith("/api/push/devices/", StringComparison.OrdinalIgnoreCase))
+        {
+            const string prefix = "/api/push/devices/";
+            var segment = path[prefix.Length..];
+            return segment.Length > 0 && !segment.Contains('/');
+        }
+
+        return false;
     }
 
     /// <summary>

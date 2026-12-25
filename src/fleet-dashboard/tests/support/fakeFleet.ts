@@ -1,4 +1,5 @@
 import type { Page, Route, WebSocketRoute } from '@playwright/test'
+import type { ActivityItem, ActivityStep } from '../../src/types'
 
 // A stand-in for the orchestrator, held in the test process. Only HTTP and WebSocket IO is
 // substituted: App, every view and every handler are the production modules. Writes change the
@@ -61,12 +62,23 @@ export function configOf(name: string) {
   }
 }
 
+/** A card of the activity feed: a finished turn of alpha unless told otherwise. */
+export function activityCard(id: number, over: Partial<ActivityItem> = {}): ActivityItem {
+  return {
+    id, kind: 'turn', origin: 'relay', agent: 'alpha', sender: 'beta', title: `Card ${id}`, status: 'done', lastStep: 'Read', stepCount: 1,
+    rev: 1, namespace: null, workflowId: null, runId: null, startedAt: T0, updatedAt: T0, endedAt: '2026-11-12T12:02:10Z', ...over,
+  }
+}
+
 export class FakeFleet {
   calls: Call[] = []
   /** `"METHOD /path"` → the refusal that request gets. */
   refuse: Record<string, { status: number; json: unknown }> = {}
   socket: WebSocketRoute | undefined
   logSocket: WebSocketRoute | undefined
+  activitySocket: WebSocketRoute | undefined
+  activity: ActivityItem[] = [activityCard(1)]
+  activitySteps: Record<number, ActivityStep[]> = {}
 
   agents = [
     agent('alpha'),
@@ -133,6 +145,15 @@ export class FakeFleet {
     this.socket!.send(JSON.stringify({ type: 'workflows', data: list }))
   }
 
+  /** Changes a card as the orchestrator does: a new revision, and a frame unless nobody is to hear of it. */
+  pushActivity(id: number, over: Partial<ActivityItem>, frame = true) {
+    const known = this.activity.find(c => c.id === id)
+    const next = { ...(known ?? activityCard(id, { rev: 0 })), ...over }
+    next.rev += 1
+    this.activity = [...this.activity.filter(c => c.id !== id), next]
+    if (frame) this.activitySocket!.send(JSON.stringify({ type: 'item', item: next }))
+  }
+
   async install(page: Page) {
     await page.route('**/*', route => {
       const host = new URL(route.request().url()).hostname
@@ -140,6 +161,7 @@ export class FakeFleet {
     })
     await page.routeWebSocket(/\/ws$/, ws => { this.socket = ws })
     await page.routeWebSocket(/\/ws\/logs\//, ws => { this.logSocket = ws })
+    await page.routeWebSocket(/\/ws\/activity$/, ws => { this.activitySocket = ws })
     await page.route('**/v1/**', route => route.fulfill({ status: 404, json: { error: 'not_found' } }))
     await page.route('**/api/**', route => this.handle(route))
   }
@@ -156,7 +178,7 @@ export class FakeFleet {
     const refusal = this.refuse[`${method} ${path}`]
     if (refusal) { await route.fulfill({ status: refusal.status, json: refusal.json }); return }
 
-    const answer = method === 'GET' ? this.read(path) : this.write(method, path, body as Record<string, unknown> | null)
+    const answer = method === 'GET' ? this.readActivity(path, url.searchParams) ?? this.read(path) : this.write(method, path, body as Record<string, unknown> | null)
     if (answer === undefined) { await route.fulfill({ status: 404, json: { error: `no route for ${method} ${path}` } }); return }
     await route.fulfill({ json: answer })
   }
@@ -166,6 +188,26 @@ export class FakeFleet {
       name: v.name, currentVersion: v.currentVersion, isActive: v.isActive, totalVersions: v.versions.length, agents: v.agents,
       currentBytes: v.versions.find(x => x.versionNumber === v.currentVersion)?.content.length ?? 0,
     }))
+  }
+
+  private readActivity(path: string, query: URLSearchParams): unknown {
+    if (path === '/api/activity') {
+      const filter = query.get('filter')!
+      const cards = this.activity
+        .filter(c => filter === 'active' ? c.endedAt === null : filter === 'errors' ? c.status === 'failed' || c.status === 'unknown'
+          : filter === 'relays' ? c.origin === 'relay' : filter === 'workflows' ? c.origin === 'workflow' : true)
+        .filter(c => query.has('agent') ? c.agent === query.get('agent') : c.status !== 'idle')
+        .filter(c => c.id < Number(query.get('before') ?? Infinity))
+        .sort((a, b) => b.id - a.id)
+      const items = cards.slice(0, Number(query.get('limit')))
+      return { items, nextBefore: cards.length > items.length ? items[items.length - 1].id : null }
+    }
+    const item = this.activity.find(c => path === `/api/activity/${c.id}/steps`)
+    return item && {
+      item, nextAfter: null,
+      steps: (this.activitySteps[item.id] ?? []).filter(s => s.seq > Number(query.get('after'))),
+      turns: item.kind === 'run' ? this.activity.filter(c => c.kind === 'turn' && c.runId === item.runId && c.namespace === item.namespace) : [],
+    }
   }
 
   private read(path: string): unknown {

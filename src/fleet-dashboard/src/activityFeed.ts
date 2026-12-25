@@ -325,9 +325,13 @@ export class ActivityFeed {
       }
     } catch (e) {
       const detail = this.details.get(id)
-      if (detail) this.setDetail(id, { ...detail, loading: false, error: errorMessage(e, 'Could not read the steps.') })
+      if (detail && !this.reading.get(id))
+        this.setDetail(id, { ...detail, loading: false, error: errorMessage(e, 'Could not read the steps.') })
     } finally {
+      // Asked for again while this read was failing, as after a reconnect: that read still has to happen.
+      const again = this.reading.get(id) && this.details.has(id)
       this.reading.delete(id)
+      if (again) void this.readSteps(id)
     }
   }
 

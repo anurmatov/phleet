@@ -201,6 +201,35 @@ test('an open card reads its steps in pages, then only what came after them, one
   assert.deepEqual([feed.snapshot().details.size, server.calls], [0, []])
 })
 
+test('a steps read that fails only after the reconnect does not lose the read the reconnect asked for', async () => {
+  const server = new Server()
+  server.cards = [running(1)]
+  server.steps[1] = [step(0), step(1)]
+  const feed = await follow(server)
+  feed.toggle(1)
+  await drain()
+
+  // The read of step 1's successor hangs with the connection.
+  let fail = (_: Error) => {}
+  const { get } = server.deps
+  server.deps.get = <T,>(url: string) => {
+    if (!url.includes('/steps')) return get<T>(url)
+    server.deps.get = get
+    return new Promise<T>((_, reject) => { fail = reject })
+  }
+  server.frame(server.change(1, { stepCount: 2 }))
+  server.socket().close()
+  server.change(1, { status: 'done', endedAt: AT })
+  server.steps[1].push(step(2, 'the result'))
+  await server.retry()
+  assert.deepEqual(feed.snapshot().details.get(1)!.steps.map(s => s.seq), [0, 1])
+
+  fail(new Error('network'))
+  await drain()
+  const detail = feed.snapshot().details.get(1)!
+  assert.deepEqual([detail.steps.map(s => s.seq), detail.loading, detail.error], [[0, 1, 2], false, null])
+})
+
 test('an open run gets its new turns, and not those of another run', async () => {
   const run = { namespace: 'ns1', workflowId: 'wf-1', runId: 'run-1', origin: 'workflow' } as const
   const server = new Server()

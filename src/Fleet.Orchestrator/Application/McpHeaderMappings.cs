@@ -142,7 +142,8 @@ public static class McpHeaderMappings
         if (AgentConfigFiles.IsLocalMediaEndpoint(mcpName))
             return (AgentConfigFiles.LocalMediaEndpointFault, "This name is reserved for the agent's own media server.");
         if (string.Equals(mcpName, AgentConfigFiles.JournalMcpServerName, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(mcpName, AgentConfigFiles.JournalFilesServerName, StringComparison.OrdinalIgnoreCase))
+            || string.Equals(mcpName, AgentConfigFiles.JournalFilesServerName, StringComparison.OrdinalIgnoreCase)
+            || AgentConfigFiles.IsSendServer(mcpName))
             return (Invalid, $"{Invalid}: {mcpName} is a built-in endpoint whose headers are provisioned; it takes no header mappings");
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)

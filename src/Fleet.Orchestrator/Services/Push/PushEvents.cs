@@ -250,7 +250,7 @@ public static class PushMessages
         string agentName, string displayName, string conversationId, ulong seq, string? principalId = null) => new(
         Kind: "chat",
         Title: displayName,
-        Body: "New reply",
+        Body: "New message",
         Target: new Dictionary<string, string> { ["agentName"] = agentName, ["conversationId"] = conversationId },
         Key: string.Join('\u001f', "chat", conversationId, seq.ToString(System.Globalization.CultureInfo.InvariantCulture)),
         PrincipalId: principalId);

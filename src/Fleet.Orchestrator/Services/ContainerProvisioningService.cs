@@ -70,6 +70,7 @@ public sealed class ContainerProvisioningService(
             ? ["container not found — not running"]
             : ContainerSpecDiff.ComputeDiff(desired, actual);
         if (ProvisioningFaults.DescribeIdentityFault(agent, config) is { } identityFault) diffs = [.. diffs, identityFault];
+        if (ProvisioningFaults.DescribeSendEndpointFault(agent, journalTokens, config["Chat:SouthUrl"]) is { } sendFault) diffs = [.. diffs, sendFault];
         if (secretFault is not null) diffs = [.. diffs, secretFault];
         // #593: the fault only; resolved header values never leave provisioning.
         else if (AgentConfigFiles.ResolveMcpHeaders(agent, envValues, bindings, secretPlan!).Fault is { } headerFault)
@@ -172,6 +173,8 @@ public sealed class ContainerProvisioningService(
             return Refuse(providerFault);
         if (ProvisioningFaults.DescribeIdentityFault(agent, config) is { } identityFault)
             return Refuse(identityFault);
+        if (ProvisioningFaults.DescribeSendEndpointFault(agent, journalTokens, config["Chat:SouthUrl"]) is { } sendFault)
+            return Refuse(sendFault);
         if (_policy.DescribeJournalProvisioningFault(agent) is { } journalFault)
             return Refuse(journalFault);
 

@@ -79,7 +79,10 @@ public sealed partial class JournalReadMcpTests
         Assert.Equal("POST", response.Content.Headers.Allow.Single());
     }
 
-    /// <summary>MUST NOT 8: the endpoint exists on the journal listener and on no other.</summary>
+    /// <summary>
+    /// MUST NOT 8: the endpoint exists on the journal listener and on no other. The south listener
+    /// has an MCP endpoint of its own (#868), with its own tools, and never this one.
+    /// </summary>
     [Fact]
     public async Task The_mcp_route_is_mapped_on_the_journal_listener_only()
     {
@@ -102,7 +105,8 @@ public sealed partial class JournalReadMcpTests
             Journal = new() { TokenKeys = JournalTestHost.KeyA },
         });
         await south.StartAsync();
-        Assert.DoesNotContain(RoutePatterns(south.Services), p => p.Contains("mcp", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal([SendTools.Path], RoutePatterns(south.Services)
+            .Where(p => p.Contains("mcp", StringComparison.OrdinalIgnoreCase)).Select(p => p.TrimEnd('/')).Distinct());
 
         var request = new HttpRequestMessage(HttpMethod.Post, JournalMcp.Path) { Content = new StringContent("{}") };
         request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {JournalTestHost.SouthToken("example-agent")}");

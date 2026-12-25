@@ -206,8 +206,8 @@ configuration only; the headers are written at the next reprovision.
   supplies. A Telegram bot token or a hosted-model key is never a header.
 - **Where.** Transport `http` only, on Claude, Codex and Gemini (the providers whose pinned CLI
   sends MCP headers), at an absolute `http://` or `https://` URL with no user name or password in
-  it, bound references or not. Other transports and the built-in `fleet-comms-journal` and
-  `fleet-journal-files` endpoints are refused.
+  it, bound references or not. Other transports and the built-in `fleet-comms-journal`,
+  `fleet-journal-files` and `fleet-comms` endpoints are refused.
 - **Bound or not.** A bound Env Ref becomes its placeholder from that provision's plan, whatever
   name the binding exposes it under; the real value is never read for a header. The endpoint must be
   `https://` on port 443 at one of the binding's hosts, and the header must be the binding's header,
@@ -249,6 +249,7 @@ because it makes the orchestrator send requests, so it needs a credential on eve
 | The same, where the binding would not send it (another host, port, scheme or header) | Nothing: the endpoint is not asked | `misconfigured`, with the reason |
 | A header mapped to a GitHub App secret | Nothing: its key is not a header value | `needs_agent_secret`; its tools are granted by name |
 | `fleet-comms-journal` | A read token for that agent, as provisioning mints | Its tools |
+| `fleet-comms` | A send token for that agent, as provisioning mints, and only to the origin of `Chat:SouthUrl` | Its tools; `misconfigured` at any other address |
 
 Only saved endpoints are asked: an address typed into the dialog is asked after it is saved, never
 before. A redirect is not followed, each server has 10 seconds, and the answer holds tool names,

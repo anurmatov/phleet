@@ -1230,7 +1230,12 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
   }
 
   return {
-    nodes: [startNode, ...rootBox.nodes, doneNode],
+    // The canvas gets new node objects on every click. Without `measured`, React Flow hides them
+    // until it measures them again, and a rebuild that lands on a measurement leaves them hidden.
+    nodes: [startNode, ...rootBox.nodes, doneNode].map(n => ({
+      ...n,
+      measured: { width: Number(n.style?.width), height: Number(n.style?.height) },
+    })),
     edges: topEdges,
     matchedIds,
   }

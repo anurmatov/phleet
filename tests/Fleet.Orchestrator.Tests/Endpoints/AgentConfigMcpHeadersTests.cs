@@ -306,6 +306,7 @@ public sealed class AgentConfigMcpHeadersTests : IAsyncLifetime
     [InlineData("example", "stdio", "codex", McpHeaderMappings.Unsupported)]
     [InlineData("fleet-comms-journal", "http", "claude", McpHeaderMappings.Invalid)]
     [InlineData("fleet-journal-files", "http", "claude", McpHeaderMappings.Invalid)]
+    [InlineData("fleet-comms", "http", "claude", McpHeaderMappings.Invalid)]
     public async Task Put_refuses_unsupported_endpoints_and_providers(string name, string transport, string provider, string expected)
     {
         var response = await _client.PutAsJsonAsync("/api/agents/agent1/config", new

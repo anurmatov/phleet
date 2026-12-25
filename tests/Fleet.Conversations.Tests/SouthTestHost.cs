@@ -1,4 +1,5 @@
 using Fleet.Comms;
+using Fleet.Comms.Auth;
 using Fleet.Comms.Configuration;
 using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
@@ -68,7 +69,8 @@ internal sealed class SouthTestHost : IAsyncDisposable
     /// </remarks>
     public HttpMessageHandler CreateHandler() => _app.GetTestServer().CreateHandler();
 
-    public static async Task<SouthTestHost> StartAsync(IConversationStore store, IChatReplyNotifier? replies = null)
+    public static async Task<SouthTestHost> StartAsync(
+        IConversationStore store, IChatReplyNotifier? replies = null, ISendTargetCheck? targets = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseSetting(WebHostDefaults.ServerUrlsKey, string.Empty);
@@ -79,7 +81,7 @@ internal sealed class SouthTestHost : IAsyncDisposable
         {
             ConversationConnectionString = "configured",
             Journal = new() { TokenKeys = Key },
-        }, replies: replies);
+        }, replies: replies, targets: targets);
 
         await app.StartAsync();
         return new SouthTestHost(app, app.GetTestClient());

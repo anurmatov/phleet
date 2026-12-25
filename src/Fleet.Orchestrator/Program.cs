@@ -286,6 +286,8 @@ app.MapLocalModelCheckEndpoints();
 app.MapJournalCrossChatAuthorization();
 // POST /internal/telegram-tool-access — fleet-telegram's uncached send_message grant and allowlist check.
 app.MapTelegramToolAccess();
+// POST /internal/chat/send-target — whom an agent may message first, asked by the chat service (#868).
+app.MapChatSendEndpoints();
 app.MapCommsJournalEndpoints();
 
 // REST: the /api/output-styles surface (#317) — list, read, create, update and delete.

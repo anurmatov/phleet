@@ -261,6 +261,17 @@ internal sealed class FakeConversationStore : IConversationStore
     public Task<AppendBatchResult> AppendBatchAsync(
         AppendBatchRequest request, CancellationToken ct = default) => throw new NotSupportedException();
 
+    /// <summary>Messages agents sent first, in order (#868).</summary>
+    public List<AppendAgentMessageRequest> AgentMessages { get; } = [];
+
+    public Task<AppendAgentMessageResult> AppendAgentMessageAsync(
+        AppendAgentMessageRequest request, CancellationToken ct = default)
+    {
+        if (Unavailable) throw new InvalidOperationException("the conversation database is unreachable");
+        AgentMessages.Add(request);
+        return Task.FromResult(new AppendAgentMessageResult(ConversationId, "01JEVENT000000000000000001", NextSeq));
+    }
+
     public Task<CommitTerminalResult> CommitTerminalAsync(
         CommitTerminalRequest request, CancellationToken ct = default) => throw new NotSupportedException();
 

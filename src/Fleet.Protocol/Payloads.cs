@@ -115,11 +115,20 @@ public sealed record TurnNoticePayload
     public bool? Truncated { get; init; }
 }
 
-/// <summary>A stale answer from a prior turn, preserved across a drain.</summary>
+/// <summary>
+/// Agent text that belongs to no running turn: a stale answer from a prior turn, preserved across a
+/// drain, or a message the agent sent first (#868).
+/// </summary>
 public sealed record TurnRecoveredAnswerPayload
 {
     public required string Text { get; init; }
     public bool? Truncated { get; init; }
+
+    /// <summary>
+    /// True when the agent sent this first, so a client does not label it "recovered". Only
+    /// <c>true</c> is ever written; anything else is null and omitted.
+    /// </summary>
+    public bool? Proactive { get; init; }
 }
 
 /// <summary>

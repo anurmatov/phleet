@@ -1889,7 +1889,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
                 // The arguments in full: what is shown of them is cut where it is shown
                 // (AgentOptions.ToolArgsTruncateLength). Only the log line is cut here.
                 var argsJson = toolUse.Input is not null ? JsonSerializer.Serialize(toolUse.Input, ToolArgsJson) : "{}";
-                self._logger.LogInformation("Tool call: {ToolName}({Args})", toolUse.Name ?? "unknown", TruncateText(argsJson, 500));
+                self._logger.LogInformation("Tool call: {ToolName}({Args})", toolUse.Name ?? "unknown", SendToolLog.Preview(toolUse.Name, TruncateText(argsJson, 500)));
 
                 calls.Add(new AgentProgress
                 {

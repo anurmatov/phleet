@@ -30,6 +30,25 @@ internal static class ProvisioningFaults
             ? "agent_identity_origin_untrusted: a built-in MCP endpoint has an untrusted destination" : null;
     }
 
+    /// <summary>
+    /// Why the agent's <see cref="SignIn.SendServer"/> MCP entry cannot be given its token (#868), or
+    /// null, also when it has no such entry. The token speaks as the agent to the chat service, so it
+    /// is written only beside that service's own address.
+    /// </summary>
+    internal static string? DescribeSendEndpointFault(Agent agent, JournalTokenService tokens, string? southUrl)
+    {
+        if (!AgentConfigFiles.HasSendEndpoint(agent)) return null;
+        if (!ChatAgents.IsEffective(agent, tokens))
+            return $"chat_send_unavailable: the {SignIn.SendServer} MCP endpoint needs chat, which does not apply to this agent. "
+                + "Turn chat on, or remove the endpoint";
+
+        var chatOrigin = AgentConfigFiles.OriginOf(ChatAgents.SouthUrlOrDefault(southUrl));
+        return chatOrigin is null || agent.McpEndpoints.Any(e =>
+                AgentConfigFiles.IsSendServer(e.McpName) && AgentConfigFiles.OriginOf(e.Url) != chatOrigin)
+            ? $"chat_send_origin_untrusted: the {SignIn.SendServer} MCP endpoint is not at the chat service's address (Chat:SouthUrl)"
+            : null;
+    }
+
     internal static IEnumerable<string> SendWarnings(Agent agent)
     {
         if (JournalGrants.HasSendGrant(agent) && !JournalGrants.SendEffective(agent))

@@ -138,6 +138,7 @@ internal static class ContainerSpecBuilder
             $"./workspaces/{containerName}/codex:/root/.codex",
             $"./workspaces/{containerName}/.generated/.mcp.json:/workspace/.mcp.json:ro",
             $"./workspaces/{containerName}/.generated/roles:/app/roles:ro",
+            $"./agent-skills/{containerName}:/app/skills:ro",
         };
 
         // docker.sock is only mounted when the agent's MountDockerSock flag is on

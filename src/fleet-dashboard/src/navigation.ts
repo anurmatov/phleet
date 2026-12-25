@@ -35,6 +35,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     label: 'Knowledge',
     items: [
       { view: 'instructions', label: 'Instructions', icon: 'instructions' },
+      { view: 'skills', label: 'Skills', icon: 'instructions' },
       { view: 'output-styles', label: 'Output Styles', icon: 'styles' },
       { view: 'memory', label: 'Memory', icon: 'memory' },
     ],

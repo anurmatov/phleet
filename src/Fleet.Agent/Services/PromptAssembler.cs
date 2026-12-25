@@ -50,6 +50,9 @@ public sealed class PromptAssembler
     /// <summary><paramref name="task"/> with <see cref="NewSessionLine"/> above it.</summary>
     public static string WithNewSessionLine(string task) => $"{NewSessionLine}\n{task}";
 
+    internal static string WithSkillsNotice(string task, string? notice) =>
+        notice is null ? task : $"{notice}\n{task}";
+
     private readonly IAgentExecutor _executor;
 
     public PromptAssembler(IAgentExecutor executor)

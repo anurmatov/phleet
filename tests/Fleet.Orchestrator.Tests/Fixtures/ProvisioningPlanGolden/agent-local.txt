@@ -24,6 +24,7 @@ binds:
   ./workspaces/fleet-agent-local/codex:/root/.codex
   ./workspaces/fleet-agent-local/.generated/.mcp.json:/workspace/.mcp.json:ro
   ./workspaces/fleet-agent-local/.generated/roles:/app/roles:ro
+  ./agent-skills/fleet-agent-local:/app/skills:ro
   ./secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro
 networks:
   fleet-net
@@ -74,6 +75,7 @@ POST /v1.41/containers/fleet-agent-local/start
       "<base>/workspaces/fleet-agent-local/codex:/root/.codex",
       "<base>/workspaces/fleet-agent-local/.generated/.mcp.json:/workspace/.mcp.json:ro",
       "<base>/workspaces/fleet-agent-local/.generated/roles:/app/roles:ro",
+      "<base>/agent-skills/fleet-agent-local:/app/skills:ro",
       "<base>/secret-proxy/ca/ca.crt:/usr/local/share/ca-certificates/fleet-secrets.crt:ro"
     ],
     "RestartPolicy": {

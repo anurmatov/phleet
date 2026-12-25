@@ -434,6 +434,21 @@ namespace Fleet.Orchestrator.Migrations
                     b.ToTable("agent_project_access", (string)null);
                 });
 
+            modelBuilder.Entity("Fleet.Orchestrator.Data.AgentSkill", b =>
+                {
+                    b.Property<int>("AgentId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("SkillId")
+                        .HasColumnType("int");
+
+                    b.HasKey("AgentId", "SkillId");
+
+                    b.HasIndex("SkillId");
+
+                    b.ToTable("agent_skills", (string)null);
+                });
+
             modelBuilder.Entity("Fleet.Orchestrator.Data.AgentTelegramGroup", b =>
                 {
                     b.Property<int>("Id")
@@ -1093,6 +1108,58 @@ namespace Fleet.Orchestrator.Migrations
                     b.ToTable("secret_bindings", (string)null);
                 });
 
+            modelBuilder.Entity("Fleet.Orchestrator.Data.Skill", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<int>("CurrentVersion")
+                        .HasColumnType("int");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Name")
+                        .IsUnique();
+
+                    b.ToTable("skills", (string)null);
+                });
+
+            modelBuilder.Entity("Fleet.Orchestrator.Data.SkillVersion", b =>
+                {
+                    b.Property<int>("SkillId")
+                        .HasColumnType("int");
+
+                    b.Property<int>("VersionNumber")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("mediumtext");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("varchar(160)");
+
+                    b.HasKey("SkillId", "VersionNumber");
+
+                    b.ToTable("skill_versions", (string)null);
+                });
+
             modelBuilder.Entity("Fleet.Orchestrator.Data.WidgetCardEntity", b =>
                 {
                     b.Property<string>("Id")
@@ -1335,6 +1402,25 @@ namespace Fleet.Orchestrator.Migrations
                     b.Navigation("Agent");
                 });
 
+            modelBuilder.Entity("Fleet.Orchestrator.Data.AgentSkill", b =>
+                {
+                    b.HasOne("Fleet.Orchestrator.Data.Agent", "Agent")
+                        .WithMany()
+                        .HasForeignKey("AgentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Fleet.Orchestrator.Data.Skill", "Skill")
+                        .WithMany()
+                        .HasForeignKey("SkillId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Agent");
+
+                    b.Navigation("Skill");
+                });
+
             modelBuilder.Entity("Fleet.Orchestrator.Data.AgentTelegramGroup", b =>
                 {
                     b.HasOne("Fleet.Orchestrator.Data.Agent", "Agent")
@@ -1420,6 +1506,17 @@ namespace Fleet.Orchestrator.Migrations
                     b.Navigation("Repository");
                 });
 
+            modelBuilder.Entity("Fleet.Orchestrator.Data.SkillVersion", b =>
+                {
+                    b.HasOne("Fleet.Orchestrator.Data.Skill", "Skill")
+                        .WithMany("Versions")
+                        .HasForeignKey("SkillId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Skill");
+                });
+
             modelBuilder.Entity("Fleet.Orchestrator.Data.WorkflowDefinitionVersion", b =>
                 {
                     b.HasOne("Fleet.Orchestrator.Data.WorkflowDefinition", "WorkflowDefinition")
@@ -1465,6 +1562,11 @@ namespace Fleet.Orchestrator.Migrations
                 });
 
             modelBuilder.Entity("Fleet.Orchestrator.Data.ProjectContext", b =>
+                {
+                    b.Navigation("Versions");
+                });
+
+            modelBuilder.Entity("Fleet.Orchestrator.Data.Skill", b =>
                 {
                     b.Navigation("Versions");
                 });

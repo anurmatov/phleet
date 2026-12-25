@@ -1,0 +1,78 @@
+using System.Text.Json;
+using Fleet.Contracts;
+using Fleet.Orchestrator.Data;
+using Fleet.Orchestrator.Services;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+
+namespace Fleet.Orchestrator.Tests.Services;
+
+public sealed class SkillFilesTests
+{
+    [Theory]
+    [InlineData("../outside")]
+    [InlineData("skill\n")]
+    [InlineData("Uppercase")]
+    [InlineData("a/b")]
+    public void InvalidSlugIsRejected(string value) => Assert.False(SkillFiles.IsSlug(value));
+
+    [Fact]
+    public async Task HostEditsAndDeassignmentReconcileOutsideTheWorkspace()
+    {
+        using var root = new TempDirectory();
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new OrchestratorDbContext(new DbContextOptionsBuilder<OrchestratorDbContext>()
+            .UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+        var agent = new Agent
+        {
+            Name = "agent-a", DisplayName = "Agent A", Role = "test", Model = "test",
+            ContainerName = "agent-a",
+        };
+        var skill = new Skill
+        {
+            Name = "test-skill",
+            Versions = [new() { VersionNumber = 1, Description = "First trigger", Content = "First body" }],
+        };
+        db.AgentSkills.Add(new() { Agent = agent, Skill = skill });
+        await db.SaveChangesAsync();
+
+        var directory = Path.Combine(root.Path, "agent-skills", agent.ContainerName);
+        var file = Path.Combine(directory, skill.Name, "SKILL.md");
+        var index = Path.Combine(directory, "index.json");
+        await SkillFiles.SyncAsync(db, agent, root.Path, default);
+        Assert.Equal("First body", await File.ReadAllTextAsync(file));
+        Assert.False(Directory.Exists(Path.Combine(root.Path, "workspaces")));
+        Assert.Equal(new SkillIndexEntry("test-skill", "First trigger", 1),
+            Assert.Single(JsonSerializer.Deserialize<SkillIndexEntry[]>(await File.ReadAllTextAsync(index))!));
+
+        skill.Versions.Add(new() { VersionNumber = 2, Description = "Second trigger", Content = "Second body" });
+        skill.CurrentVersion = 2;
+        await db.SaveChangesAsync();
+        await SkillFiles.SyncAsync(db, agent, root.Path, default);
+        Assert.Equal("Second body", await File.ReadAllTextAsync(file));
+        db.AgentSkills.Remove(await db.AgentSkills.SingleAsync());
+        await db.SaveChangesAsync();
+        await SkillFiles.SyncAsync(db, agent, root.Path, default);
+        Assert.False(File.Exists(file));
+        Assert.Equal("[]", await File.ReadAllTextAsync(index));
+        Assert.True(await SkillFiles.MatchesIndexAsync(directory, []));
+        Assert.False(await SkillFiles.MatchesIndexAsync(directory, [new("test-skill", "Second trigger", 2)]));
+
+        if (!OperatingSystem.IsWindows())
+        {
+            var writable = Directory.CreateDirectory(Path.Combine(root.Path, "workspaces", "alias")).FullName;
+            Directory.CreateSymbolicLink(Path.Combine(root.Path, "agent-skills", "alias"), writable);
+            agent.ContainerName = "alias";
+            await Assert.ThrowsAsync<InvalidOperationException>(() => SkillFiles.SyncAsync(db, agent, root.Path, default));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(writable));
+        }
+    }
+
+    private sealed class TempDirectory : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory().FullName;
+        public void Dispose() => Directory.Delete(Path, recursive: true);
+    }
+}

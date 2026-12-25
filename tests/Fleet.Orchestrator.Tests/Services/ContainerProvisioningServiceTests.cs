@@ -363,6 +363,7 @@ public class ContainerProvisioningServiceTests
         "./workspaces/fleet-agolden/codex:/root/.codex",
         "./workspaces/fleet-agolden/.generated/.mcp.json:/workspace/.mcp.json:ro",
         "./workspaces/fleet-agolden/.generated/roles:/app/roles:ro",
+        "./agent-skills/fleet-agolden:/app/skills:ro",
         credentialBind,
     ];
 

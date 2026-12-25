@@ -30,6 +30,7 @@ import TabBar from './components/TabBar'
 import AgentsView from './components/AgentsView'
 import WorkflowsView from './components/WorkflowsView'
 import InstructionsView from './components/InstructionsView'
+import SkillsView from './components/SkillsView'
 import ProjectsView from './components/ProjectsView'
 import { IntegrationsView } from './components/GitHubIntegration'
 import ProjectContextsView from './components/ProjectContextsView'
@@ -543,6 +544,7 @@ export default function App() {
           />
         )}
 
+        {activeView === 'skills' && <SkillsView agents={sorted.map(agent => agent.agentName)} />}
         {activeView === 'instructions' && (
           <InstructionsView
             state={instr}

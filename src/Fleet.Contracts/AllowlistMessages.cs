@@ -42,6 +42,9 @@ public sealed class ConfigUpdateMessage
 
     [JsonPropertyName("removed_group_ids")]
     public IReadOnlyList<long> RemovedGroupIds { get; init; } = [];
+    [JsonPropertyName("skills_changed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SkillsChanged { get; init; }
 }
 
 /// <summary>

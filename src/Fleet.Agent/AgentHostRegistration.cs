@@ -373,6 +373,7 @@ public static class AgentHostRegistration
         services.AddSingleton<TaskManager>();
         services.AddSingleton<CommandDispatcher>();
         services.AddSingleton<PromptAssembler>();
+        services.AddSingleton<SkillsHolder>();
         services.AddSingleton<MessageRouter>();
         services.AddSingleton<GroupBehavior>();
 

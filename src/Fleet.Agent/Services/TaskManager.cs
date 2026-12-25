@@ -202,7 +202,8 @@ public sealed class TaskManager
         IMessageSink? sink = null,
         TurnBindingPublisher? turnBindings = null,
         QueueLaneCounter? queueCounter = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        SkillsHolder? skills = null)
     {
         _queueCounter = queueCounter ?? new();
         _messageQueue = new DispatchQueue(_queueCounter);
@@ -226,7 +227,7 @@ public sealed class TaskManager
             _sink, _logger, host);
         _commands = new TaskCommands(_chatTasks, _userTasks, _agentConfig, _executor, _sessions, _sink, _logger, host);
         _turnDependencies = new TurnRunDependencies(_agentConfig, _executor, _sessions, _logger, _injectionCounter,
-            _sink, _primaryDedup, _intake, host, _telegramAttachmentDir, timeProvider ?? TimeProvider.System);
+            _sink, _primaryDedup, _intake, host, _telegramAttachmentDir, timeProvider ?? TimeProvider.System, skills);
     }
 
     /// <summary>

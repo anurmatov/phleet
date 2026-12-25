@@ -19,7 +19,8 @@ internal sealed record TurnRunDependencies(
     QueueIntake Intake,
     IDispatchHost Host,
     string? TelegramAttachmentDir,
-    TimeProvider Time);
+    TimeProvider Time,
+    SkillsHolder? Skills = null);
 
 /// <summary>
 /// One registered turn, from its first executor read to its terminal event: the executor loop,
@@ -129,7 +130,9 @@ internal sealed class TurnRun(
                 var firstEvent = true;
                 _stall?.Dispose();
                 _stall = WatchForStall(ct);
-                await foreach (var progress in _executor.ExecuteAsync(_currentTask, _currentImages, _currentDocuments, _stall.Token))
+                var skills = deps.Skills?.Prepare() ?? default;
+                var prompt = PromptAssembler.WithSkillsNotice(_currentTask, skills.Notice);
+                await foreach (var progress in _executor.ExecuteAsync(prompt, _currentImages, _currentDocuments, _stall.Token))
                 {
                     _stall.Touch();
                     var guardsThisEvent = steeringResidue && firstEvent;
@@ -148,6 +151,9 @@ internal sealed class TurnRun(
 
                     await HandleProgressAsync(progress, guardsThisEvent);
                 }
+
+                if (_lastResult is not null && !_errorResult && !_processExitResult)
+                    deps.Skills?.Delivered(skills.Snapshot);
 
                 // The read is over. The watch must not outlive it: a timer that ran out later, while
                 // the answer is being delivered, would make an unrelated cancellation look like a stall.

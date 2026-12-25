@@ -12,7 +12,7 @@ namespace Fleet.Agent.Services;
 /// </summary>
 public sealed class PromptBuilder(
     IOptions<AgentOptions> config, ILogger<PromptBuilder> logger, IOptions<TelegramOptions>? telegram = null,
-    AgentHarness? harness = null)
+    AgentHarness? harness = null, SkillsHolder? skills = null)
 {
     private readonly AgentOptions _config = config.Value;
 
@@ -200,6 +200,13 @@ public sealed class PromptBuilder(
             sb.AppendLine("literal characters does NOT apply here — use them when they aid clarity.");
             sb.AppendLine("The ~35-character line-length guideline inside fenced blocks still applies");
             sb.AppendLine("(mobile fences wrap rather than scroll, so long lines collapse into noise).");
+        }
+
+        if (skills?.Index() is { Count: > 0 } index)
+        {
+            sb.AppendLine().AppendLine("## Available Skills");
+            foreach (var skill in index)
+                sb.Append("- ").AppendLine(SkillsHolder.Describe(skill));
         }
 
         return sb.ToString();

@@ -90,6 +90,9 @@ test('all seeded UWE workflows round-trip losslessly, validate cleanly, and lay 
         ids.add(n.id)
         assert.ok(Number.isFinite(n.position.x), `${name} (${direction}): non-finite x on ${n.id}`)
         assert.ok(Number.isFinite(n.position.y), `${name} (${direction}): non-finite y on ${n.id}`)
+        // Without a size on every rebuild, React Flow hides the node until it measures it again.
+        assert.ok(n.measured?.width && n.measured.height, `${name} (${direction}): no measured size on ${n.id}`)
+        assert.deepEqual(n.measured, n.style, `${name} (${direction}): measured size differs from the layout on ${n.id}`)
       }
 
       for (const e of edges) {

@@ -211,6 +211,28 @@ async function copyInstall() {
       </div>
     </section>
 
+    <section id="mobile" class="ph-section ph-band">
+      <div class="ph-container">
+        <div class="ph-section-head">
+          <span class="ph-eyebrow">iOS app</span>
+          <h2 class="ph-h2">Phleet Console for iOS.</h2>
+          <p class="ph-section-sub">
+            Your phone talks straight to your own Phleet server — no Phleet account and no cloud server in between.
+            Reach it from outside your home network with Tailscale (stays 100% private on your tailnet) or a Cloudflare Tunnel (works on any phone with no VPN), with zero open router ports; try the built-in demo before connecting.
+          </p>
+        </div>
+        <div class="ph-cta-row">
+          <a
+            class="ph-btn ph-btn-primary"
+            href="https://apps.apple.com/app/phleet-console/id6812988884"
+            target="_blank"
+            rel="noopener noreferrer"
+          >Download on the App Store</a>
+          <a class="ph-btn ph-btn-secondary" :href="withBase('/docs/phone-setup-code.html')">Phone setup guide</a>
+        </div>
+      </div>
+    </section>
+
     <!-- Footer -->
     <footer class="ph-footer">
       <div class="ph-container ph-footer-inner">
@@ -443,7 +465,7 @@ async function copyInstall() {
   padding: 64px 0;
 }
 
-#quickstart { scroll-margin-top: var(--vp-nav-height); }
+#quickstart, #mobile { scroll-margin-top: var(--vp-nav-height); }
 
 .ph-band {
   background: var(--ph-surface);

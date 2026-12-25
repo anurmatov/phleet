@@ -171,3 +171,26 @@ test('technical guides publish expandable figures and render API sequences local
     assert.doesNotMatch(svg, /@import|https:\/\//)
   }
 })
+
+test('homepage, README, and phone setup guide link Phleet Console on the App Store with remote access guidance', () => {
+  const appStoreUrl = 'https://apps.apple.com/app/phleet-console/id6812988884'
+  const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
+  const home = read('index.html')
+  const phoneDoc = read('docs/phone-setup-code.html')
+  const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+
+  for (const [label, content] of [['homepage', home], ['phone-setup-code', phoneDoc]]) {
+    assert.ok(content.includes(`href="${appStoreUrl}"`), `${label} missing App Store link`)
+    assert.match(content, /Tailscale/i, `${label} missing Tailscale guidance`)
+    assert.match(content, /Cloudflare Tunnel/i, `${label} missing Cloudflare Tunnel guidance`)
+    assert.match(content, /zero open router ports/i, `${label} missing zero open router ports note`)
+    assert.match(content, /built-in demo/i, `${label} missing built-in demo note`)
+  }
+  assert.ok(home.includes('id="mobile"'))
+  assert.ok(home.includes('href="/docs/phone-setup-code.html"'))
+  assert.ok(readme.includes(appStoreUrl))
+  assert.match(readme, /Tailscale/i)
+  assert.match(readme, /Cloudflare Tunnel/i)
+  assert.match(readme, /zero open router ports/i)
+  assert.match(readme, /built-in demo/i)
+})

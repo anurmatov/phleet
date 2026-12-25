@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { apiFetch, heartbeatAge } from '../utils'
 import {
   copyPhoneSetupCode, emptyPhoneSetupForm, phoneSetupCode, phoneSetupFormProblem, phoneSetupProblemMessage,
-  DEVICE_NAME_MAX_LENGTH, type PhoneSetupForm,
+  DEVICE_NAME_MAX_LENGTH, PHLEET_CONSOLE_APP_STORE_URL, type PhoneSetupForm,
 } from '../phoneSetup'
 import { qrMatrix } from '../qrMatrix'
 import { useTick } from '../hooks/useTick'
@@ -221,6 +221,10 @@ export default function DevicesSection({ onToast }: { onToast?: (message: string
               value={form.origin} onChange={e => change({ origin: e.target.value })}
               autoComplete="off" spellCheck={false} />
           </div>
+          <p className="cred-note">
+            Remote phones connect directly over your Tailscale HTTPS address or Cloudflare Tunnel with no open router ports.{' '}
+            <a href={PHLEET_CONSOLE_APP_STORE_URL} target="_blank" rel="noopener noreferrer">Get Phleet Console on the App Store</a>.
+          </p>
 
           <div className="wfd-form-row wfd-form-row-inline">
             <div>

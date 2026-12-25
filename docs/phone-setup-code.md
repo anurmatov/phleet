@@ -1,8 +1,11 @@
 # Phone setup code
 
-The dashboard shows a QR code that the [iOS app](https://github.com/anurmatov/phleet-ios) scans to
-connect: **Credentials → Devices → Connect a phone**. One scan sets up everything — the Fleet, Runs
-and Chat tabs use the one device credential it produces ([sign-in](sign-in.md)).
+Download [Phleet Console on the App Store](https://apps.apple.com/app/phleet-console/id6812988884)
+([source](https://github.com/anurmatov/phleet-ios)) and scan the QR code from **Credentials → Devices → Connect a phone**.
+One scan sets up everything — the Fleet, Runs and Chat tabs use the one device credential it produces ([sign-in](sign-in.md)).
+
+Your phone talks straight to your own Phleet server — no Phleet account and no cloud server in between.
+Reach it from outside your home network with Tailscale (stays 100% private on your tailnet) or a Cloudflare Tunnel (works on any phone with no VPN), with zero open router ports; try the built-in demo before connecting.
 
 ## Reaching your server over HTTPS
 

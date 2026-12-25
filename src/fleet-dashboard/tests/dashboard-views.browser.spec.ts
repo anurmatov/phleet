@@ -1949,6 +1949,34 @@ test('chat: a browser that never opened chat does not start with every old threa
   await expect(navBadge(page, 'Chat')).toHaveCount(0)
 })
 
+test('chat: sidebar sorts by most recent activity with alphabetical fallback and promotes on live send without losing selection', async ({ page }) => {
+  const older = new Date(Date.now() - 10 * 60_000).toISOString()
+  const newer = new Date(Date.now() - 5 * 60_000).toISOString()
+  await openChat(page, 'chat/alpha', chat => {
+    chat.agents = [
+      { agentName: 'alpha', displayName: 'Alpha', replySupported: true },
+      { agentName: 'beta', displayName: 'Beta', replySupported: true },
+      { agentName: 'zeta', displayName: 'Zeta', replySupported: true },
+      { agentName: 'delta', displayName: 'Delta', replySupported: true },
+    ]
+    chat.push('alpha', 'turn.final', 's1', { text: 'older', completion: 'completed' }, older)
+    chat.push('beta', 'turn.final', 's2', { text: 'newest', completion: 'completed' }, newer)
+  })
+
+  // Beta (5m ago) first, Alpha (10m ago) second, then inactive agents (Delta, Zeta) alphabetically.
+  await expect(page.locator('.chat-agent .chat-agent-name')).toHaveText(['Beta', 'Alpha', 'Delta', 'Zeta'])
+  await expect(chatAgent(page, 'Alpha')).toHaveAttribute('aria-current', 'true')
+
+  // Sending a new message to Alpha promotes Alpha to the top while keeping it selected.
+  const input = page.getByLabel('Message Alpha')
+  await input.fill('fresh message')
+  await input.press('Enter')
+
+  await expect(page.locator('.chat-bubble--you')).toHaveText('You: fresh message')
+  await expect(page.locator('.chat-agent .chat-agent-name')).toHaveText(['Alpha', 'Beta', 'Delta', 'Zeta'])
+  await expect(chatAgent(page, 'Alpha')).toHaveAttribute('aria-current', 'true')
+})
+
 test('chat: Enter sends; a running turn shows its tools and can be stopped; the answer replaces it', async ({ page }) => {
   const { chat } = await openChat(page, 'chat/alpha')
   const input = page.getByLabel('Message Alpha')

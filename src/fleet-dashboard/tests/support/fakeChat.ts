@@ -42,12 +42,12 @@ export class FakeChat {
   }
 
   /** Appends an event to a conversation and, when the page is attached to it, streams it. */
-  push(agent: string, kind: string, submissionId: string, payload: Record<string, unknown> = {}) {
+  push(agent: string, kind: string, submissionId: string, payload: Record<string, unknown> = {}, emittedAt = new Date().toISOString()) {
     const id = `c-${agent}`
     const list = (this.events[id] ??= [])
     const seq = list.length + 1
     const event = {
-      protocol: PROTOCOL, eventId: `${id}-e${seq}`, seq, emittedAt: new Date().toISOString(), kind,
+      protocol: PROTOCOL, eventId: `${id}-e${seq}`, seq, emittedAt, kind,
       identity: { principalId: 'owner', role: 'owner', channelId: 'client', conversationId: id, submissionId, attempt: 1 },
       payload,
     }
@@ -93,7 +93,7 @@ export class FakeChat {
             const said = [...list].reverse().find(e => ['submission.text', 'turn.final', 'turn.message'].includes(e.kind as string))
             return {
               conversationId, agent: conversationId.slice(2), externalRef: 'main', nextSeq: list.length + 1, retainedFloorSeq: 1,
-              lastActivityAt: new Date().toISOString(),
+              lastActivityAt: (list[list.length - 1]?.emittedAt as string | undefined) ?? new Date().toISOString(),
               ...(said ? { lastMessage: { from: said.kind === 'submission.text' ? 'user' : 'agent', text: (said.payload as { text: string }).text } } : {}),
             }
           }),

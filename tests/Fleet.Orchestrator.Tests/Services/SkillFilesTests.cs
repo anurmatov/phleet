@@ -52,13 +52,24 @@ public sealed class SkillFilesTests
         await db.SaveChangesAsync();
         await SkillFiles.SyncAsync(db, agent, root.Path, default);
         Assert.Equal("Second body", await File.ReadAllTextAsync(file));
+        var expected = await SkillFiles.AssignedAsync(db, agent.Id);
+        Assert.True(await SkillFiles.MatchesAsync(directory, expected));
+        await File.WriteAllTextAsync(file, "stale body");
+        Assert.False(await SkillFiles.MatchesAsync(directory, expected));
+        File.Delete(file);
+        Directory.CreateDirectory(file);
+        await Assert.ThrowsAnyAsync<IOException>(() => SkillFiles.SyncAsync(db, agent, root.Path, default));
+        Assert.False(await SkillFiles.MatchesAsync(directory, expected));
+        Directory.Delete(file);
+        await SkillFiles.SyncAsync(db, agent, root.Path, default);
+        Assert.True(await SkillFiles.MatchesAsync(directory, expected));
         db.AgentSkills.Remove(await db.AgentSkills.SingleAsync());
         await db.SaveChangesAsync();
         await SkillFiles.SyncAsync(db, agent, root.Path, default);
         Assert.False(File.Exists(file));
         Assert.Equal("[]", await File.ReadAllTextAsync(index));
-        Assert.True(await SkillFiles.MatchesIndexAsync(directory, []));
-        Assert.False(await SkillFiles.MatchesIndexAsync(directory, [new("test-skill", "Second trigger", 2)]));
+        Assert.True(await SkillFiles.MatchesAsync(directory, []));
+        Assert.False(await SkillFiles.MatchesAsync(directory, [new(new("test-skill", "Second trigger", 2), "Second body")]));
 
         if (!OperatingSystem.IsWindows())
         {

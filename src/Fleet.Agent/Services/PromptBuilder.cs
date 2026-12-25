@@ -32,7 +32,9 @@ public sealed class PromptBuilder(
     /// </summary>
     internal string ContentRoot { get; init; } = AppContext.BaseDirectory;
 
-    public string BuildSystemPrompt()
+    public string BuildSystemPrompt() => BuildSystemPrompt(out _);
+
+    internal string BuildSystemPrompt(out string resumeInstructions)
     {
         var sb = new StringBuilder();
 
@@ -202,6 +204,8 @@ public sealed class PromptBuilder(
             sb.AppendLine("(mobile fences wrap rather than scroll, so long lines collapse into noise).");
         }
 
+        // Live skills are delivered on turns, not part of the persisted resume identity.
+        resumeInstructions = sb.ToString();
         if (skills?.Index() is { Count: > 0 } index)
         {
             sb.AppendLine().AppendLine("## Available Skills");
@@ -371,9 +375,11 @@ public sealed class PromptBuilder(
     /// Throws on any write failure. Never falls back to inline delivery; a write
     /// failure must be loud and fatal to prevent silent re-exposure of E2BIG risk.
     /// </summary>
-    public string WriteSystemPromptFile()
+    public string WriteSystemPromptFile() => WriteSystemPromptFile(out _);
+
+    internal string WriteSystemPromptFile(out string resumeInstructions)
     {
-        var content = BuildSystemPrompt();
+        var content = BuildSystemPrompt(out resumeInstructions);
         var filePath = Path.Combine(_config.WorkDir, "system-prompt.md");
         var tmpPath = filePath + ".tmp";
 

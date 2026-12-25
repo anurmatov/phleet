@@ -42,26 +42,19 @@ internal static partial class SkillFiles
         try
         {
             // Query inside the lock, so a delayed writer never republishes an old snapshot.
-            var versions = await (
-                from link in db.AgentSkills.AsNoTracking()
-                join version in db.SkillVersions.AsNoTracking()
-                    on new { link.SkillId, VersionNumber = link.Skill.CurrentVersion }
-                    equals new { version.SkillId, version.VersionNumber }
-                where link.AgentId == agent.Id && link.Skill.IsActive
-                orderby link.Skill.Name
-                select new { link.Skill.Name, version.Description, version.Content, version.VersionNumber }
-            ).ToListAsync(ct);
+            var versions = await AssignedAsync(db, agent.Id, ct);
             Directory.CreateDirectory(NoLink(root));
             Directory.CreateDirectory(NoLink(directory));
             var entries = new List<SkillIndexEntry>();
-            foreach (var version in versions.OrderBy(v => v.Name, StringComparer.Ordinal))
+            foreach (var version in versions)
             {
-                if (!IsSlug(version.Name) || !Fits(version.Description, version.Content))
+                var entry = version.Entry;
+                if (!IsSlug(entry.Name) || !Fits(entry.Description, version.Content))
                     throw new InvalidOperationException("Invalid stored skill.");
-                var slugDir = NoLink(Path.Combine(directory, version.Name));
+                var slugDir = NoLink(Path.Combine(directory, entry.Name));
                 Directory.CreateDirectory(slugDir);
                 await ReplaceAsync(Path.Combine(slugDir, "SKILL.md"), version.Content, ct);
-                entries.Add(new(version.Name, version.Description, version.VersionNumber));
+                entries.Add(entry);
             }
 
             var assigned = entries.Select(x => x.Name).ToHashSet(StringComparer.Ordinal);
@@ -81,16 +74,41 @@ internal static partial class SkillFiles
         }
     }
 
-    internal static async Task<bool> MatchesIndexAsync(
-        string directory, IReadOnlyList<SkillIndexEntry> expected)
+    internal sealed record Playbook(SkillIndexEntry Entry, string Content);
+
+    internal static async Task<Playbook[]> AssignedAsync(OrchestratorDbContext db, int agentId, CancellationToken ct = default)
+    {
+        var rows = await (
+            from link in db.AgentSkills.AsNoTracking()
+            join version in db.SkillVersions.AsNoTracking()
+                on new { link.SkillId, VersionNumber = link.Skill.CurrentVersion }
+                equals new { version.SkillId, version.VersionNumber }
+            where link.AgentId == agentId && link.Skill.IsActive
+            select new { link.Skill.Name, version.Description, version.Content, version.VersionNumber }
+        ).ToListAsync(ct);
+        return rows.OrderBy(v => v.Name, StringComparer.Ordinal)
+            .Select(v => new Playbook(new(v.Name, v.Description, v.VersionNumber), v.Content)).ToArray();
+    }
+
+    internal static async Task<bool> MatchesAsync(
+        string directory, IReadOnlyList<Playbook> expected)
     {
         try
         {
             NoLink(Path.GetDirectoryName(directory)!);
             NoLink(directory);
             var index = await File.ReadAllTextAsync(NoLink(Path.Combine(directory, "index.json")));
-            return JsonSerializer.Deserialize<SkillIndexEntry[]>(index) is { } actual
-                && expected.SequenceEqual(actual);
+            if (JsonSerializer.Deserialize<SkillIndexEntry[]>(index) is not { } actual
+                || !expected.Select(p => p.Entry).SequenceEqual(actual))
+                return false;
+            foreach (var playbook in expected)
+            {
+                if (!IsSlug(playbook.Entry.Name)) return false;
+                var slugDir = NoLink(Path.Combine(directory, playbook.Entry.Name));
+                var body = await File.ReadAllTextAsync(NoLink(Path.Combine(slugDir, "SKILL.md")));
+                if (body != playbook.Content) return false;
+            }
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {

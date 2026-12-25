@@ -1008,9 +1008,9 @@ public sealed class CodexExecutor : IAgentExecutor
         if (_readRateLimitsAtStart && OnCodexOwnProvider)
             await ReadRateLimitsAsync(ct);
 
-        var systemPromptPath = _promptBuilder.WriteSystemPromptFile();
+        var systemPromptPath = _promptBuilder.WriteSystemPromptFile(out var resumeInstructions);
         var baseInstructions = await File.ReadAllTextAsync(systemPromptPath, ct);
-        var instructionsHash = ProviderSessionFile.HashInstructions(baseInstructions);
+        var instructionsHash = ProviderSessionFile.HashInstructions(resumeInstructions);
 
         // Hosted provider (#335 D3): defined per thread through config overrides, pointed at the
         // loopback forwarder. No config.toml is written. The endpoint and its token are this

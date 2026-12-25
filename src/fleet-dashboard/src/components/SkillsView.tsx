@@ -24,6 +24,7 @@ export default function SkillsView({ agents }: { agents: string[] }) {
   const [agent, setAgent] = useState('')
   const [assignment, setAssignment] = useState<Assignment | null>(null)
   const [revision, setRevision] = useState(0)
+  const [detailRevision, setDetailRevision] = useState(0)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
@@ -46,7 +47,7 @@ export default function SkillsView({ agents }: { agents: string[] }) {
       setContent(active?.content ?? '')
     }).catch(e => { if (current) setError(errorMessage(e)) })
     return () => { current = false }
-  }, [revision, selection])
+  }, [detailRevision, selection])
 
   useEffect(() => {
     let current = true
@@ -64,6 +65,7 @@ export default function SkillsView({ agents }: { agents: string[] }) {
       const result = await apiSend<SyncResult>(path, method, body)
       setNotice(result.sync?.map(s => `${s.agent}: ${labels[s.status] ?? s.status}`).join(' · ') || 'Saved')
       setRevision(n => n + 1)
+      if (path.startsWith('/api/skills/')) setDetailRevision(n => n + 1)
       if (path === '/api/skills' && method === 'POST') setSelection(name)
     } catch (e) {
       setError(errorMessage(e))

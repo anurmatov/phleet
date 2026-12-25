@@ -88,12 +88,14 @@ public sealed class ClaudeSessionResumeTests : IAsyncLifetime
 
     /// <summary>The whole round: a session started in one container is the one the next container resumes.</summary>
     [Fact]
-    public async Task TheSessionOneContainerStarted_IsResumedByTheNext()
+    public async Task TheSessionOneContainerStarted_IsResumedEvenAfterSkillsChange()
     {
         var first = Agent();
         await first.TurnAsync("first task");
         await first.Executor.DisposeAsync();
 
+        File.WriteAllText(Path.Combine(_contentRoot, "skills-index.json"),
+            """[{"Name":"review","Description":"Review diffs","Version":1}]""");
         var second = Agent();
         await second.TurnAsync("second task");
 
@@ -366,7 +368,8 @@ public sealed class ClaudeSessionResumeTests : IAsyncLifetime
     });
 
     private PromptBuilder NewPromptBuilder(IOptions<AgentOptions> options) =>
-        new(options, NullLogger<PromptBuilder>.Instance) { ContentRoot = _contentRoot };
+        new(options, NullLogger<PromptBuilder>.Instance,
+            skills: new SkillsHolder(Path.Combine(_contentRoot, "skills-index.json"))) { ContentRoot = _contentRoot };
 
     private StandInAgent Agent(
         Refusal? resumeBehaviour = null, bool newSessionExits = false, bool firstProcessDiesAfterInit = false)

@@ -99,16 +99,11 @@ internal static class SkillOperations
     {
         var target = await db.Agents.FirstOrDefaultAsync(a => a.Name == agent);
         if (target is null) return Results.NotFound();
-        var index = await db.AgentSkills.AsNoTracking()
-            .Where(a => a.AgentId == target.Id && a.Skill.IsActive)
-            .Select(a => new SkillIndexEntry(a.Skill.Name,
-                a.Skill.Versions.Where(v => v.VersionNumber == a.Skill.CurrentVersion)
-                    .Select(v => v.Description).First(), a.Skill.CurrentVersion)).ToListAsync();
+        var playbooks = await SkillFiles.AssignedAsync(db, target.Id);
         var status = await MountStatus(services, target);
-        if (status == "synced" && !await SkillFiles.MatchesIndexAsync(
-                SkillDirectory(services, target), index.OrderBy(s => s.Name, StringComparer.Ordinal).ToArray()))
+        if (status == "synced" && !await SkillFiles.MatchesAsync(SkillDirectory(services, target), playbooks))
             status = "not_synced";
-        return Results.Ok(new { Assigned = index.Select(s => s.Name), Status = status });
+        return Results.Ok(new { Assigned = playbooks.Select(p => p.Entry.Name), Status = status });
     }
     private static Task<Skill?> Find(OrchestratorDbContext db, string slug) =>
         SkillFiles.IsSlug(slug) ? db.Skills.Include(s => s.Versions).SingleOrDefaultAsync(s => s.Name == slug)

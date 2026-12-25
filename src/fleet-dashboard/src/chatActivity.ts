@@ -136,12 +136,15 @@ export class ChatActivityStore {
   ): void {
     const held = this.state.threads[agent]
     if (held && held.conversationId === conversationId && held.nextSeq > lastSeq) return
-    const newest = lastMessage ?? (held?.conversationId === conversationId ? held.lastMessage : undefined)
+    const sameConversation = held?.conversationId === conversationId
+    const newest = lastMessage ?? (sameConversation ? held.lastMessage : undefined)
+    const prevAt = sameConversation ? held.lastActivityAt : null
+    const nextAt = at !== null && prevAt !== null ? Math.max(at, prevAt) : (at ?? prevAt)
     this.set({
       threads: {
         ...this.state.threads,
         [agent]: {
-          conversationId, agent, nextSeq: lastSeq + 1, lastActivityAt: at ?? held?.lastActivityAt ?? null,
+          conversationId, agent, nextSeq: lastSeq + 1, lastActivityAt: nextAt,
           ...(newest ? { lastMessage: newest } : {}),
         },
       },
@@ -227,4 +230,40 @@ export function threadPreview(thread: ThreadSummary | undefined): string | null 
   const line = last.text.replace(/\s+/g, ' ').trim()
   const words = line === '' ? 'Sent a file' : line.length > PREVIEW_CHARS ? `${line.slice(0, PREVIEW_CHARS)}…` : line
   return last.fromUser ? `You: ${words}` : words
+}
+
+function activityTime(thread: ThreadSummary | undefined): number | null {
+  const at = thread?.lastActivityAt
+  return typeof at === 'number' && Number.isFinite(at) ? at : null
+}
+
+function compareNames(a: string, b: string): number {
+  const lowerA = a.toLowerCase()
+  const lowerB = b.toLowerCase()
+  if (lowerA !== lowerB) return lowerA < lowerB ? -1 : 1
+  if (a !== b) return a < b ? -1 : 1
+  return 0
+}
+
+/**
+ * Orders chat agents by most recent thread activity first (`lastActivityAt` descending).
+ * Agents without a conversation or `lastActivityAt` appear after active ones; ties break
+ * case-insensitively by display name, then agent name.
+ */
+export function sortChatAgents(
+  agents: readonly ChatAgent[],
+  threads: Readonly<Record<string, ThreadSummary>>,
+): ChatAgent[] {
+  return [...agents].sort((a, b) => {
+    const aAt = activityTime(threads[a.agentName])
+    const bAt = activityTime(threads[b.agentName])
+    if (aAt !== bAt) {
+      if (aAt === null) return 1
+      if (bAt === null) return -1
+      return bAt - aAt
+    }
+    const labelDiff = compareNames(a.displayName || a.agentName, b.displayName || b.agentName)
+    if (labelDiff !== 0) return labelDiff
+    return compareNames(a.agentName, b.agentName)
+  })
 }

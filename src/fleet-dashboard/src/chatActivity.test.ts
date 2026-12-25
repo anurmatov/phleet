@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ChatActivityStore, SEEN_KEY, agentStanding, isUnread, readSeen, threadPreview, unreadAgents } from './chatActivity.ts'
+import { ChatActivityStore, SEEN_KEY, agentStanding, isUnread, readSeen, sortChatAgents, threadPreview, unreadAgents } from './chatActivity.ts'
 import { PROTOCOL } from './chatProtocol.ts'
 
 class MemoryStorage {
@@ -163,4 +163,85 @@ test('a thread’s line in the list: its newest message, marked when it is the p
   assert.equal(threadPreview(store.snapshot().threads.agent1), 'You: thanks')
   store.noteThread('agent1', 'c-agent1', 12, null)
   assert.equal(threadPreview(store.snapshot().threads.agent1), 'You: thanks')
+})
+
+test('sortChatAgents orders by most recent lastActivityAt descending with case-insensitive alphabetical fallback', () => {
+  const agents = [
+    { agentName: 'zeta', displayName: 'Zeta' },
+    { agentName: 'beta', displayName: 'beta' },
+    { agentName: 'alpha', displayName: 'Alpha' },
+    { agentName: 'delta', displayName: 'Delta' },
+    { agentName: 'gamma', displayName: 'gamma' },
+  ]
+  const threads = {
+    zeta: { conversationId: 'c-zeta', agent: 'zeta', nextSeq: 3, lastActivityAt: 3000 },
+    beta: { conversationId: 'c-beta', agent: 'beta', nextSeq: 2, lastActivityAt: 1000 },
+    gamma: { conversationId: 'c-gamma', agent: 'gamma', nextSeq: 1, lastActivityAt: null },
+  }
+
+  // Active threads newest-first (zeta 3000, beta 1000), then inactive (alpha, Delta, gamma) alphabetically.
+  assert.deepEqual(
+    sortChatAgents(agents, threads).map(a => a.agentName),
+    ['zeta', 'beta', 'alpha', 'delta', 'gamma'],
+  )
+  // Does not mutate the caller's array.
+  assert.deepEqual(agents.map(a => a.agentName), ['zeta', 'beta', 'alpha', 'delta', 'gamma'])
+})
+
+test('sortChatAgents breaks equal timestamps case-insensitively by displayName then agentName', () => {
+  const agents = [
+    { agentName: 'z-agent', displayName: 'charlie' },
+    { agentName: 'b-agent', displayName: 'Bravo' },
+    { agentName: 'a-agent', displayName: 'Bravo' },
+    { agentName: 'd-agent', displayName: 'alpha' },
+  ]
+  const threads = {
+    'z-agent': { conversationId: 'c1', agent: 'z-agent', nextSeq: 2, lastActivityAt: 5000 },
+    'b-agent': { conversationId: 'c2', agent: 'b-agent', nextSeq: 2, lastActivityAt: 5000 },
+    'a-agent': { conversationId: 'c3', agent: 'a-agent', nextSeq: 2, lastActivityAt: 5000 },
+    'd-agent': { conversationId: 'c4', agent: 'd-agent', nextSeq: 2, lastActivityAt: 5000 },
+  }
+
+  assert.deepEqual(
+    sortChatAgents(agents, threads).map(a => a.agentName),
+    ['d-agent', 'a-agent', 'b-agent', 'z-agent'],
+  )
+})
+
+test('live activity via noteThread promotes an agent to the top without moving timestamps backwards', async () => {
+  const agents = [
+    { agentName: 'agent1', displayName: 'Agent 1' },
+    { agentName: 'agent2', displayName: 'Agent 2' },
+    { agentName: 'agent3', displayName: 'Agent 3' },
+  ]
+  const s = service(
+    { status: 200, body: { available: true, agents } },
+    list(
+      { ...thread('agent1', 5), lastActivityAt: '2026-11-14T10:00:00+00:00' },
+      { ...thread('agent2', 5), lastActivityAt: '2026-11-14T10:05:00+00:00' },
+    ),
+  )
+  const store = new ChatActivityStore({ fetch: s.fetch, storage: null })
+  await store.refresh()
+
+  assert.deepEqual(
+    sortChatAgents(store.snapshot().agents, store.snapshot().threads).map(a => a.agentName),
+    ['agent2', 'agent1', 'agent3'],
+  )
+
+  // A live message on agent3 promotes it to the top.
+  const newer = Date.parse('2026-11-14T10:10:00+00:00')
+  store.noteThread('agent3', 'c-agent3', 1, newer, { fromUser: true, text: 'hi' })
+  assert.deepEqual(
+    sortChatAgents(store.snapshot().agents, store.snapshot().threads).map(a => a.agentName),
+    ['agent3', 'agent2', 'agent1'],
+  )
+
+  // Progress advancing seq with an older entry timestamp never pulls lastActivityAt backwards.
+  store.noteThread('agent3', 'c-agent3', 2, Date.parse('2026-11-14T10:01:00+00:00'))
+  assert.equal(store.snapshot().threads.agent3.lastActivityAt, newer)
+  assert.deepEqual(
+    sortChatAgents(store.snapshot().agents, store.snapshot().threads).map(a => a.agentName),
+    ['agent3', 'agent2', 'agent1'],
+  )
 })

@@ -1,5 +1,5 @@
 import {
-  useCallback, useEffect, useLayoutEffect, useRef, useState,
+  useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent,
 } from 'react'
 import { apiFetch } from '../utils'
@@ -9,7 +9,7 @@ import {
 } from '../chatProtocol'
 import { ChatConnection, pendingToShow, type ChatDeps, type ChatState, type OutgoingFile } from '../chatConnection'
 import { agoLabel, foldTrail, formatElapsed, isTurnRunning, type Quoted, type Transcript } from '../chatTranscript'
-import { agentStanding, isUnread, threadPreview } from '../chatActivity'
+import { agentStanding, isUnread, sortChatAgents, threadPreview } from '../chatActivity'
 import { browserJpegEncoder, prepareFile, sizeLabel } from '../chatFiles'
 import { micProblem, transcribe, withDictation } from '../chatSpeech'
 import { chatActivity, useChatActivity } from '../hooks/useChatActivity'
@@ -230,6 +230,10 @@ export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoW
   useEffect(() => { void load() }, [load])
   // Where each thread stands, for the marks in the list.
   useEffect(() => { void chatActivity().refresh() }, [])
+  const sortedAgents = useMemo(
+    () => (list.status === 'ok' ? sortChatAgents(list.agents, activity.threads) : []),
+    [list, activity.threads],
+  )
 
   function choose(agentName: string) {
     setSelected(agentName)
@@ -270,7 +274,7 @@ export default function ChatView({ initialAgent, fleetAgents, onOpenAgent, autoW
     <div className={`chat-view${agent ? ' chat-view--thread' : ''}`}>
       <nav className="chat-agents" aria-label="Agents to chat with">
         <div className="chat-agents-title">Chat</div>
-        {list.agents.map(a => {
+        {sortedAgents.map(a => {
           const standing = agentStanding(fleetAgents[a.agentName])
           const thread = activity.threads[a.agentName]
           const unread = a.agentName !== selected && isUnread(thread, activity.seen[a.agentName])

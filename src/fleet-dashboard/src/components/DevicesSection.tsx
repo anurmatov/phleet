@@ -140,7 +140,16 @@ export default function DevicesSection({ onToast }: { onToast?: (message: string
   }
 
   async function signOut() {
-    try { await apiFetch('/api/auth/browser-session', { method: 'DELETE' }) } catch { /* reload decides */ }
+    try {
+      const response = await apiFetch('/api/auth/browser-session', { method: 'DELETE' })
+      if (!response.ok && response.status !== 401) {
+        onToast?.(`Could not sign out (HTTP ${response.status}).`, false)
+        return
+      }
+    } catch {
+      onToast?.('Could not reach the orchestrator to sign out.', false)
+      return
+    }
     clearChatMemory()
     try { bumpSessionVersion(window.localStorage) } catch { /* ignore */ }
     window.location.reload()

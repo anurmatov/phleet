@@ -491,8 +491,9 @@ public sealed class SouthSurfaceTests(MySqlFixture fixture)
 
     private sealed class RecordingReplies : IChatReplyNotifier
     {
-        public List<(string Agent, string ConversationId, ulong Seq)> Calls { get; } = [];
-        public void Replied(string agent, string conversationId, ulong seq) => Calls.Add((agent, conversationId, seq));
+        public List<(string Agent, string ConversationId, ulong Seq, string? PrincipalId)> Calls { get; } = [];
+        public void Replied(string agent, string conversationId, ulong seq, string? principalId = null) =>
+            Calls.Add((agent, conversationId, seq, principalId));
     }
 
     /// <summary>Claim, run and start one turn, ready for its terminal.</summary>
@@ -542,6 +543,7 @@ public sealed class SouthSurfaceTests(MySqlFixture fixture)
         Assert.Equal(SouthTestHost.Agent, call.Agent);
         Assert.Equal(conversationId, call.ConversationId);
         Assert.Equal(commit.Seq, call.Seq);
+        Assert.Equal("p_owner", call.PrincipalId);
 
         // The agent retrying its commit is a replay, and was already announced.
         var replay = await SouthTestHost.ReadAsync<CommitTerminalResult>(await host.PostAsync("/turns:commit", request));

@@ -56,9 +56,9 @@ public sealed class MultiUserAuthTests
             body: new { displayName = "Member One", allowedAgents = new[] { "nonexistent" } });
         Assert.Equal(HttpStatusCode.BadRequest, badCreate.StatusCode);
 
-        // Create member assigned only to agent1.
+        // Create member assigned only to agent1 (using the documented `agents` field).
         var createResp = await host.SendAsync(HttpMethod.Post, "/api/auth/users", cookie: ownerCookie, requestHeader: true,
-            body: new { displayName = "Member One", allowedAgents = new[] { "agent1" } });
+            body: new { displayName = "Member One", agents = new[] { "agent1" } });
         Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
         var created = await SignInHost.JsonAsync(createResp);
         var memberId = created.GetProperty("userId").GetString()!;
@@ -115,15 +115,23 @@ public sealed class MultiUserAuthTests
         var checkUnassigned = await SignInHost.JsonAsync(await CheckAsync(host, cookie: memberCookie, agent: "agent2"));
         Assert.False(checkUnassigned.GetProperty("agentChatEnabled").GetBoolean());
 
-        // Owner updates member allowlist to agent2; check reflects immediately.
+        // Owner updates member allowlist via `agents`; check reflects immediately.
         var updateResp = await host.SendAsync(HttpMethod.Put, $"/api/auth/users/{memberId}", cookie: ownerCookie, requestHeader: true,
-            body: new { displayName = "Member Renamed", allowedAgents = new[] { "agent2" } });
+            body: new { displayName = "Member Renamed", agents = new[] { "agent2" } });
         Assert.Equal(HttpStatusCode.OK, updateResp.StatusCode);
 
         var checkAfterEdit = await SignInHost.JsonAsync(await CheckAsync(host, cookie: memberCookie, agent: "agent1"));
         Assert.False(checkAfterEdit.GetProperty("agentChatEnabled").GetBoolean());
         Assert.Equal("Member Renamed", checkAfterEdit.GetProperty("displayName").GetString());
         Assert.Equal(["agent2"], checkAfterEdit.GetProperty("allowedAgents").EnumerateArray().Select(e => e.GetString()!).ToArray());
+
+        // Clearing agents via PUT {"agents":[]} immediately removes access.
+        var clearResp = await host.SendAsync(HttpMethod.Put, $"/api/auth/users/{memberId}", cookie: ownerCookie, requestHeader: true,
+            body: new { agents = Array.Empty<string>() });
+        Assert.Equal(HttpStatusCode.OK, clearResp.StatusCode);
+        var checkAfterClear = await SignInHost.JsonAsync(await CheckAsync(host, cookie: memberCookie, agent: "agent2"));
+        Assert.False(checkAfterClear.GetProperty("agentChatEnabled").GetBoolean());
+        Assert.Empty(checkAfterClear.GetProperty("allowedAgents").EnumerateArray());
     }
 
     [Fact]
@@ -216,13 +224,101 @@ public sealed class MultiUserAuthTests
         Assert.Equal(ApnsTokenB, apns.Sent[0].Token);
         Assert.Null(apns.Sent[0].Message.Badge);
 
-        // Unassigning agent1 stops member chat-reply push delivery.
+        // Unassigning agent1 via `agents: []` stops member chat-reply push delivery.
         apns.Sent.Clear();
         (await host.SendAsync(HttpMethod.Put, $"/api/auth/users/{member}", cookie: ownerCookie, requestHeader: true,
-            body: new { allowedAgents = Array.Empty<string>() })).EnsureSuccessStatusCode();
+            body: new { agents = Array.Empty<string>() })).EnsureSuccessStatusCode();
         var memberChat2 = PushMessages.ChatReply("agent1", "Agent 1", "01JCONVERSATION00000000001", 2, member);
         await delivery.DeliverAsync([memberChat2], _ => true, CancellationToken.None, badge: 3);
         Assert.Empty(apns.Sent);
+    }
+
+    [Fact]
+    public async Task PushDelivery_DropsRetriedOwnerPush_WhenDeviceIdIsReRegisteredToMember()
+    {
+        await using var host = await SignInHost.StartAsync(durable: true, push: true);
+        await SeedAgentsAsync(host, ("agent1", true));
+
+        var (ownerCookie, ownerDeviceId, _, ownerAccess) = await host.EnrolledAppAsync();
+        (await host.SendAsync(HttpMethod.Put, "/api/push/devices/shared-install-id", bearer: ownerAccess,
+            body: new { token = ApnsTokenA })).EnsureSuccessStatusCode();
+
+        // Fail first attempt so the owner notification stays queued in _owed for retry.
+        var apns = new FailOnceApns();
+        var delivery = new PushDelivery(host.Services.GetRequiredService<IServiceScopeFactory>(), apns, NullLogger.Instance);
+        var ownerAlert = PushMessages.BadgeOnly(2);
+        await delivery.DeliverAsync([ownerAlert], _ => true, CancellationToken.None, badge: 2);
+        Assert.Equal(1, delivery.Owed);
+        Assert.Single(apns.Sent);
+        Assert.Equal(ApnsTokenA, apns.Sent[0].Token);
+
+        // Revoke owner device (deletes push row) and enroll a member reusing the same install device ID.
+        (await host.SendAsync(HttpMethod.Post, $"/api/auth/devices/{ownerDeviceId}/revoke", cookie: ownerCookie, requestHeader: true))
+            .EnsureSuccessStatusCode();
+        var memberId = (await SignInHost.JsonAsync(await host.SendAsync(HttpMethod.Post, "/api/auth/users",
+            cookie: ownerCookie, requestHeader: true, body: new { displayName = "Member Reuse", agents = new[] { "agent1" } })))
+            .GetProperty("userId").GetString()!;
+        var code = (await SignInHost.JsonAsync(await host.SendAsync(HttpMethod.Post, $"/api/auth/users/{memberId}/enrollments",
+            cookie: ownerCookie, requestHeader: true, body: new { deviceName = "Reused Phone" }))).GetProperty("enrollmentCode").GetString()!;
+        var reg = await SignInHost.JsonAsync(await host.RegisterAsync(code));
+        var memberAccess = (await SignInHost.JsonAsync(await host.TokenAsync(
+            reg.GetProperty("deviceId").GetString(), reg.GetProperty("deviceSecret").GetString()))).GetProperty("accessToken").GetString()!;
+        (await host.SendAsync(HttpMethod.Put, "/api/push/devices/shared-install-id", bearer: memberAccess,
+            body: new { token = ApnsTokenB })).EnsureSuccessStatusCode();
+
+        // Next delivery pass must drop the owed owner notification rather than delivering it to the member.
+        apns.Sent.Clear();
+        await delivery.DeliverAsync([], _ => true, CancellationToken.None, badge: 2);
+        Assert.Empty(apns.Sent);
+        Assert.Equal(0, delivery.Owed);
+    }
+
+    [Fact]
+    public async Task PushPass_MemberReplyDoesNotSuppressOwnerBadgeClear()
+    {
+        await using var host = await SignInHost.StartAsync(durable: true, push: true);
+        await SeedAgentsAsync(host, ("agent1", true));
+        var (ownerCookie, _, _, ownerAccess) = await host.EnrolledAppAsync();
+        (await host.SendAsync(HttpMethod.Put, "/api/push/devices/owner-phone", bearer: ownerAccess,
+            body: new { token = ApnsTokenA })).EnsureSuccessStatusCode();
+
+        var memberId = (await SignInHost.JsonAsync(await host.SendAsync(HttpMethod.Post, "/api/auth/users",
+            cookie: ownerCookie, requestHeader: true, body: new { displayName = "Member Badge", agents = new[] { "agent1" } })))
+            .GetProperty("userId").GetString()!;
+        var code = (await SignInHost.JsonAsync(await host.SendAsync(HttpMethod.Post, $"/api/auth/users/{memberId}/enrollments",
+            cookie: ownerCookie, requestHeader: true, body: new { deviceName = "Member Phone" }))).GetProperty("enrollmentCode").GetString()!;
+        var reg = await SignInHost.JsonAsync(await host.RegisterAsync(code));
+        var memberAccess = (await SignInHost.JsonAsync(await host.TokenAsync(
+            reg.GetProperty("deviceId").GetString(), reg.GetProperty("deviceSecret").GetString()))).GetProperty("accessToken").GetString()!;
+        (await host.SendAsync(HttpMethod.Put, "/api/push/devices/member-phone", bearer: memberAccess,
+            body: new { token = ApnsTokenB })).EnsureSuccessStatusCode();
+
+        var apns = new RecordingApns();
+        var detector = new PushEventDetector(TimeSpan.FromMinutes(1), new OperatorStops());
+        var delivery = new PushDelivery(host.Services.GetRequiredService<IServiceScopeFactory>(), apns, NullLogger.Instance);
+        var replies = new ChatReplyPushes(TimeProvider.System);
+        var now = DateTimeOffset.UtcNow;
+
+        // Pass 1: seed with 1 waiting human gate.
+        var waiting = new Models.WorkflowSummary(
+            "wf-1", "r-1", "UwePrImplementationWorkflow", "fleet", "fleet", "Running", now.AddMinutes(-5),
+            PrNumber: 42, Repo: "example/project", Phase: "merge-approval", GateRef: "gate-a");
+        await PushNotifierService.PassAsync(detector, delivery, [waiting], [], [], now, CancellationToken.None, replies);
+        Assert.Equal(1, detector.WaitingCount);
+        apns.Sent.Clear();
+
+        // Pass 2: gate clears (0 waiting) in the same pass a member receives a chat reply.
+        replies.Enqueue(PushMessages.ChatReply("agent1", "Agent 1", "01JCONVERSATION00000000001", 1, memberId));
+        await PushNotifierService.PassAsync(detector, delivery, [], [], [], now.AddSeconds(5), CancellationToken.None, replies);
+
+        // Owner receives badge=0 update AND member receives chat reply without owner badge.
+        var ownerPush = Assert.Single(apns.Sent, s => s.Token == ApnsTokenA);
+        Assert.Equal(PushMessage.BadgeKind, ownerPush.Message.Kind);
+        Assert.Equal(0, ownerPush.Message.Badge);
+
+        var memberPush = Assert.Single(apns.Sent, s => s.Token == ApnsTokenB);
+        Assert.Equal("chat", memberPush.Message.Kind);
+        Assert.Null(memberPush.Message.Badge);
     }
 
     [Theory]
@@ -286,6 +382,22 @@ public sealed class MultiUserAuthTests
         public Task<ApnsResult> SendAsync(string deviceToken, PushMessage message, CancellationToken ct)
         {
             Sent.Add((deviceToken, message));
+            return Task.FromResult(new ApnsResult(ApnsOutcome.Accepted));
+        }
+    }
+
+    private sealed class FailOnceApns : IApnsClient
+    {
+        private bool _failedOnce;
+        public List<(string Token, PushMessage Message)> Sent { get; } = [];
+        public Task<ApnsResult> SendAsync(string deviceToken, PushMessage message, CancellationToken ct)
+        {
+            Sent.Add((deviceToken, message));
+            if (!_failedOnce)
+            {
+                _failedOnce = true;
+                return Task.FromResult(new ApnsResult(ApnsOutcome.Failed, "transient"));
+            }
             return Task.FromResult(new ApnsResult(ApnsOutcome.Accepted));
         }
     }

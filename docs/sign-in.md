@@ -21,7 +21,7 @@ Solo-user deployments stay unchanged: with `ORCHESTRATOR_AUTH_TOKEN` unset and z
 
 **Trust boundary:** assigned members share an agent's container context, memory, and tool permissions. Assign only agents whose tools and workspace are safe for that user, or run a dedicated agent per user when isolation is required.
 
-**Rollout and rollback:** upgrade `fleet-comms` and `fleet-dashboard` before creating members on `fleet-orchestrator`. Missing `role` metadata is accepted as `owner` only for `userId == "owner"`; any non-owner missing a role or member missing an array `allowedAgents` fails closed. Revoke or remove active members before rolling `fleet-comms` or `fleet-dashboard` back to a pre-multi-user build.
+**Rollout and rollback:** deploy in order **Agent → Comms → Orchestrator + Dashboard** before creating any member users. Missing `role` metadata is accepted as `owner` only for `userId == "owner"`; any non-owner missing a role or member missing an array `allowedAgents` fails closed. Before rolling back **Orchestrator** or **Comms** to a pre-multi-user build, revoke all active members first — a pre-multi-user Orchestrator accepts active member credentials without role restrictions, and a pre-multi-user Comms does not enforce member agent allowlists.
 
 ## Three credentials
 

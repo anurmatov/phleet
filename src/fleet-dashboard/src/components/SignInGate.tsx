@@ -53,7 +53,7 @@ async function establishOpenSession(): Promise<void> {
 
 interface HashSignInOutcome {
   session: SessionState
-  signInError: string
+  inviteError: string
   /** Non-null when an invite `#signin=` link was opened in an already signed-in browser. */
   pendingInviteCode: string | null
 }
@@ -70,7 +70,7 @@ function takeSignInHash(): string | null {
   return code
 }
 
-async function redeemSignInCode(code: string): Promise<{ session: SessionState; signInError: string }> {
+async function redeemSignInCode(code: string): Promise<{ session: SessionState; inviteError: string }> {
   try {
     // Plain fetch: a refusal here is an answer about the one-time code, not a revoked session.
     const response = await fetch('/api/auth/browser-session', {
@@ -80,13 +80,13 @@ async function redeemSignInCode(code: string): Promise<{ session: SessionState; 
       body: JSON.stringify({ code, deviceName: describeBrowser(navigator.userAgent) }),
     })
     if (!response.ok) {
-      return { session: { status: 'signed-out' }, signInError: signInCodeProblem(response.status) }
+      return { session: { status: 'signed-out' }, inviteError: signInCodeProblem(response.status) }
     }
     clearChatMemory()
     bumpSessionVersion(sessionStorageLike())
-    return { session: await fetchSession(), signInError: '' }
+    return { session: await fetchSession(), inviteError: '' }
   } catch {
-    return { session: { status: 'unreachable', httpStatus: 0 }, signInError: '' }
+    return { session: { status: 'unreachable', httpStatus: 0 }, inviteError: '' }
   }
 }
 
@@ -94,15 +94,15 @@ async function resolveWithSignInCode(code: string): Promise<HashSignInOutcome> {
   const current = await fetchSession()
   if (current.status === 'open') {
     await establishOpenSession()
-    return { session: current, signInError: '', pendingInviteCode: null }
+    return { session: current, inviteError: '', pendingInviteCode: null }
   }
   if (current.status === 'signed-in') {
     // Never silently drop an invite opened in an already signed-in browser: hold the code in
     // memory and ask the user whether to sign out and continue with the invite.
-    return { session: current, signInError: '', pendingInviteCode: code }
+    return { session: current, inviteError: '', pendingInviteCode: code }
   }
   if (current.status !== 'signed-out') {
-    return { session: current, signInError: '', pendingInviteCode: null }
+    return { session: current, inviteError: '', pendingInviteCode: null }
   }
   const redeemed = await redeemSignInCode(code)
   return { ...redeemed, pendingInviteCode: null }
@@ -118,13 +118,18 @@ export default function SignInGate({ children, signedOut }: {
   signedOut?: ReactNode
 }) {
   const [state, setState] = useState<GateState>({ status: 'checking' })
-  const [signInError, setSignInError] = useState('')
+  const [inviteError, setInviteError] = useState('')
   const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(null)
   const [switchingInvite, setSwitchingInvite] = useState(false)
+  const [switchError, setSwitchError] = useState('')
   const stateRef = useRef<GateState>(state)
   useEffect(() => { stateRef.current = state }, [state])
 
-  const applySession = useCallback((next: SessionState, nextError = '') => {
+  // Monotonic sequence so delayed session responses never overwrite newer switches or rechecks.
+  const checkSeqRef = useRef(0)
+  const recheckLoopRef = useRef({ running: false, rerun: false })
+
+  const applySession = useCallback((next: SessionState, nextInviteError = '') => {
     const prev = stateRef.current
     if (next.status === 'signed-in' && next.userId === 'owner') {
       migrateLegacyOwnerChatStorage(sessionStorageLike())
@@ -136,11 +141,12 @@ export default function SignInGate({ children, signedOut }: {
       clearChatMemory()
       resetChatActivity(next.status === 'signed-in' ? next.userId : 'owner')
     }
-    setSignInError(nextError)
+    setInviteError(nextInviteError)
     setState(next)
   }, [])
 
   const check = useCallback(async (acceptHash = false, isCancelled?: () => boolean) => {
+    const seq = ++checkSeqRef.current
     if (acceptHash) {
       if (!pendingHashSignIn) {
         const code = takeSignInHash()
@@ -148,18 +154,19 @@ export default function SignInGate({ children, signedOut }: {
       }
       if (pendingHashSignIn) {
         const result = await pendingHashSignIn
-        if (isCancelled?.()) return
         pendingHashSignIn = null
+        if (isCancelled?.() || seq !== checkSeqRef.current) return
+        setSwitchError('')
         setPendingInviteCode(result.pendingInviteCode)
-        applySession(result.session, result.signInError)
+        applySession(result.session, result.inviteError)
         return
       }
     }
     const session = await fetchSession()
-    if (isCancelled?.()) return
+    if (isCancelled?.() || seq !== checkSeqRef.current) return
     if (session.status === 'open') {
       await establishOpenSession()
-      if (isCancelled?.()) return
+      if (isCancelled?.() || seq !== checkSeqRef.current) return
     }
     applySession(session, '')
   }, [applySession])
@@ -171,59 +178,111 @@ export default function SignInGate({ children, signedOut }: {
   }, [check])
 
   // Recheck `/api/auth/session` on 401s, cross-tab session-version bumps, and tab focus.
-  // Applies sign-outs AND userId/role switches, clearing prior in-memory chat state.
+  // Invalidates any in-flight check and reruns if a switch arrives mid-request so stale responses
+  // never overwrite a newer account state. Also catches same-document `#signin=` hash navigations.
   useEffect(() => {
-    let pending = false
-    const recheck = async () => {
-      if (pending) return
-      pending = true
+    let cancelled = false
+    const triggerRecheck = async () => {
+      checkSeqRef.current++
+      recheckLoopRef.current.rerun = true
+      if (recheckLoopRef.current.running) return
+      recheckLoopRef.current.running = true
       try {
-        const session = await fetchSession()
-        if (session.status === 'unreachable') return
-        if (sessionIdentityChanged(stateRef.current, session)) {
-          setPendingInviteCode(null)
-          applySession(session, '')
+        while (recheckLoopRef.current.rerun && !cancelled) {
+          recheckLoopRef.current.rerun = false
+          const mySeq = ++checkSeqRef.current
+          const session = await fetchSession()
+          if (cancelled || mySeq !== checkSeqRef.current || recheckLoopRef.current.rerun) continue
+          if (session.status === 'unreachable') continue
+          if (sessionIdentityChanged(stateRef.current, session)) {
+            setPendingInviteCode(null)
+            setSwitchError('')
+            applySession(session, '')
+          }
         }
-      } finally { pending = false }
+      } finally {
+        recheckLoopRef.current.running = false
+      }
     }
     const onStorage = (event: StorageEvent) => {
-      if (event.key === SESSION_VERSION_KEY) void recheck()
+      if (event.key === SESSION_VERSION_KEY) void triggerRecheck()
     }
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') void recheck()
+      if (document.visibilityState === 'visible') void triggerRecheck()
     }
-    window.addEventListener(SIGNED_OUT_EVENT, recheck)
+    const onHashChange = () => {
+      const code = takeSignInHash()
+      if (!code) return
+      const current = stateRef.current
+      if (current.status === 'signed-in') {
+        setSwitchError('')
+        setPendingInviteCode(code)
+      } else if (current.status === 'signed-out') {
+        const mySeq = ++checkSeqRef.current
+        setState({ status: 'checking' })
+        void redeemSignInCode(code).then(result => {
+          if (cancelled || mySeq !== checkSeqRef.current) return
+          applySession(result.session, result.inviteError)
+        })
+      }
+    }
+    window.addEventListener(SIGNED_OUT_EVENT, triggerRecheck)
     window.addEventListener('storage', onStorage)
+    window.addEventListener('hashchange', onHashChange)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
-      window.removeEventListener(SIGNED_OUT_EVENT, recheck)
+      cancelled = true
+      window.removeEventListener(SIGNED_OUT_EVENT, triggerRecheck)
       window.removeEventListener('storage', onStorage)
+      window.removeEventListener('hashchange', onHashChange)
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [applySession])
 
-  const signOut = useCallback(async () => {
-    try { await apiFetch('/api/auth/browser-session', { method: 'DELETE' }) } catch { /* recheck decides */ }
+  const signOut = useCallback(async (): Promise<boolean> => {
+    try {
+      const response = await apiFetch('/api/auth/browser-session', { method: 'DELETE' })
+      // Only treat confirmed logout (2xx) or already-signed-out (401) as signed out.
+      if (!response.ok && response.status !== 401) return false
+    } catch {
+      return false
+    }
+    checkSeqRef.current++
     clearChatMemory()
     resetChatActivity('owner')
     bumpSessionVersion(sessionStorageLike())
     setPendingInviteCode(null)
-    setSignInError('')
+    setSwitchError('')
+    setInviteError('')
     setState({ status: 'signed-out' })
+    return true
   }, [])
 
   const continueWithInvite = useCallback(async () => {
     if (!pendingInviteCode || switchingInvite) return
     const code = pendingInviteCode
     setSwitchingInvite(true)
+    setSwitchError('')
     try {
-      try { await apiFetch('/api/auth/browser-session', { method: 'DELETE' }) } catch { /* proceed to redeem */ }
+      let logoutResponse: Response
+      try {
+        logoutResponse = await apiFetch('/api/auth/browser-session', { method: 'DELETE' })
+      } catch {
+        setSwitchError('Could not reach the orchestrator to sign out of the current session. Try again.')
+        return
+      }
+      if (!logoutResponse.ok && logoutResponse.status !== 401) {
+        setSwitchError(`Could not sign out of the current session (HTTP ${logoutResponse.status}). Try again.`)
+        return
+      }
+      const mySeq = ++checkSeqRef.current
       clearChatMemory()
       resetChatActivity('owner')
       bumpSessionVersion(sessionStorageLike())
       const result = await redeemSignInCode(code)
+      if (mySeq !== checkSeqRef.current) return
       setPendingInviteCode(null)
-      applySession(result.session, result.signInError)
+      applySession(result.session, result.inviteError)
     } finally {
       setSwitchingInvite(false)
     }
@@ -239,12 +298,13 @@ export default function SignInGate({ children, signedOut }: {
             This browser is already signed in as <strong>{label}</strong> ({state.role}).
             To open this invite link, sign out of the current session first.
           </p>
+          {switchError && <p className="signin-error" role="alert">{switchError}</p>}
           <button className="config-save-btn" onClick={() => void continueWithInvite()} disabled={switchingInvite}>
             {switchingInvite ? 'Switching account…' : 'Sign out and continue with invite'}
           </button>
           <button
             className="wfd-cancel-btn signin-secondary-btn"
-            onClick={() => setPendingInviteCode(null)}
+            onClick={() => { setPendingInviteCode(null); setSwitchError('') }}
             disabled={switchingInvite}
           >
             Keep current session
@@ -280,28 +340,40 @@ export default function SignInGate({ children, signedOut }: {
             </button>
           </>
         )}
-        {state.status === 'signed-out' && (
+        {state.status === 'signed-out' && inviteError && (
+          <>
+            <p className="signin-error" role="alert">{inviteError}</p>
+            <button
+              type="button"
+              className="wfd-cancel-btn signin-secondary-btn"
+              onClick={() => setInviteError('')}
+            >
+              Owner? Sign in with orchestrator token
+            </button>
+          </>
+        )}
+        {state.status === 'signed-out' && !inviteError && (
           <SignInForm
-            initialError={signInError}
             onSignedIn={() => {
+              checkSeqRef.current++
               clearChatMemory()
               bumpSessionVersion(sessionStorageLike())
-              setSignInError('')
+              setInviteError('')
               setState({ status: 'checking' })
               void check()
             }}
           />
         )}
       </div>
-      {state.status === 'signed-out' && signedOut}
+      {state.status === 'signed-out' && !inviteError && signedOut}
     </div>
   )
 }
 
-function SignInForm({ initialError, onSignedIn }: { initialError?: string; onSignedIn: () => void }) {
+function SignInForm({ onSignedIn }: { onSignedIn: () => void }) {
   const [token, setToken] = useState('')
   const [deviceName, setDeviceName] = useState(() => describeBrowser(navigator.userAgent))
-  const [error, setError] = useState(initialError ?? '')
+  const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
   async function submit(event: FormEvent) {

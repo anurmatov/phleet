@@ -90,9 +90,10 @@ export default function App() {
 
 function MemberApp({ session, onSignOut }: {
   session: Extract<ActiveSession, { status: 'signed-in' }>
-  onSignOut: () => Promise<void>
+  onSignOut: () => Promise<boolean>
 }) {
   const [theme, setTheme] = useState<ThemeChoice>(() => readTheme(window.localStorage))
+  const [signOutError, setSignOutError] = useState('')
   const initialAgent = useMemo(() => {
     const parsed = parseViewHash(window.location.hash)
     return parsed?.view === 'chat' ? parsed.param : ''
@@ -111,6 +112,12 @@ function MemberApp({ session, onSignOut }: {
     setTheme(next)
   }
 
+  async function handleSignOut() {
+    setSignOutError('')
+    const ok = await onSignOut()
+    if (!ok) setSignOutError('Could not sign out. Try again.')
+  }
+
   return (
     <div className="member-shell">
       <header className="app-header member-header">
@@ -119,11 +126,12 @@ function MemberApp({ session, onSignOut }: {
           <span className="brand-name">phleet</span>
         </span>
         <div className="app-header-right">
+          {signOutError && <span className="signin-error" role="alert">{signOutError}</span>}
           <span className="pill">{session.displayName || session.userId}</span>
           <button className="icon-btn" onClick={cycleTheme} title={themeLabel(theme)} aria-label={themeLabel(theme)}>
             <Icon name={theme === 'system' ? 'system' : theme === 'light' ? 'sun' : 'moon'} />
           </button>
-          <button className="wfd-cancel-btn" onClick={() => void onSignOut()}>Sign out</button>
+          <button className="wfd-cancel-btn" onClick={() => void handleSignOut()}>Sign out</button>
         </div>
       </header>
       <main className="member-main">

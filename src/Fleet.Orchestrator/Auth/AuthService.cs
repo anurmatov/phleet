@@ -246,6 +246,25 @@ public sealed class AuthService(
         }, ct);
     }
 
+    /// <summary>
+    /// Atomically verify that <paramref name="userId"/> exists and is active, then issue a one-time
+    /// browser sign-in code inside the same serialized store transaction so concurrent revocation
+    /// cannot interleave with issuance.
+    /// </summary>
+    public Task<(string Status, string? Code, int ExpiresInSeconds)> TryIssueBrowserCodeAsync(
+        string userId, BrowserSignInCodeStore codes, CancellationToken ct = default) =>
+        store.InTransactionAsync(async (tx, token) =>
+        {
+            var user = await tx.FindUserAsync(userId, token);
+            if (user is null)
+                return ("not_found", (string?)null, 0);
+            if (!user.IsActive)
+                return ("revoked", (string?)null, 0);
+
+            var (code, expiresInSeconds) = codes.Issue(userId);
+            return ("ok", (string?)code, expiresInSeconds);
+        }, ct);
+
     // ── enrollment ───────────────────────────────────────────────────────────
 
     /// <summary>

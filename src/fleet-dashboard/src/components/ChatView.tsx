@@ -29,9 +29,12 @@ const draftFiles = new Map<string, OutgoingFile[]>()
 const draftReplies = new Map<string, Quoted>()
 /** Per-principal+agent state survives tab/page navigation, but never a page reload or account switch. */
 const threads = new Map<string, ChatState>()
+/** Bumped by clearChatMemory so an unmounting thread's dispose() never writes stale state back. */
+let chatMemoryGeneration = 0
 
 /** Discard all in-memory chat drafts, reply targets, and thread state on sign-out or account switch. */
 export function clearChatMemory(): void {
+  chatMemoryGeneration++
   for (const list of draftFiles.values()) {
     for (const f of list) if (f.previewUrl) URL.revokeObjectURL(f.previewUrl)
   }
@@ -380,7 +383,9 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
   const [recordable] = useState(canRecord)
 
   useEffect(() => {
+    const gen = chatMemoryGeneration
     const chat = new ChatConnection(agent.agentName, browserDeps(), next => {
+      if (gen !== chatMemoryGeneration) return
       threads.set(scopeKey, next)
       setState(next)
     }, threads.get(scopeKey))

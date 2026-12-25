@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { apiFetch, heartbeatAge } from '../utils'
 import {
   buildWebInviteUrl, deviceTitle, readDevices, readUsers,
@@ -22,9 +22,9 @@ export const SHARED_CONTEXT_WARNING =
 
 type PanelState =
   | { kind: 'edit'; user: UserSummary; displayName: string; allowedAgents: string[] }
-  | { kind: 'web-invite'; user: UserSummary; url: string | null; error: string; busy: boolean }
-  | { kind: 'ios-invite'; user: UserSummary; form: PhoneSetupForm; code: string | null; error: string; busy: boolean }
-  | { kind: 'devices'; user: UserSummary; devices: DeviceRow[] | null; error: string; confirming: string | null }
+  | { kind: 'web-invite'; requestId: number; user: UserSummary; url: string | null; error: string; busy: boolean }
+  | { kind: 'ios-invite'; requestId: number; user: UserSummary; form: PhoneSetupForm; code: string | null; error: string; busy: boolean }
+  | { kind: 'devices'; requestId: number; user: UserSummary; devices: DeviceRow[] | null; error: string; confirming: string | null }
 
 /**
  * Owner-only Users page (authenticated mode only): create, edit, and revoke member users, manage
@@ -42,6 +42,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
   const [creating, setCreating] = useState(false)
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null)
   const [panel, setPanel] = useState<PanelState | null>(null)
+  const panelRequestRef = useRef(0)
   const [savingEdit, setSavingEdit] = useState(false)
   const [editError, setEditError] = useState('')
   const [copyResult, setCopyResult] = useState<{ value: string; allowed: boolean } | null>(null)
@@ -114,7 +115,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
       const response = await apiFetch('/api/auth/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ displayName: newName.trim(), allowedAgents: newAgents }),
+        body: JSON.stringify({ displayName: newName.trim(), agents: newAgents }),
       })
       if (!response.ok) {
         setCreateError(`Could not create member (HTTP ${response.status}).`)
@@ -141,7 +142,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
       const response = await apiFetch(`/api/auth/users/${encodeURIComponent(panel.user.userId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ displayName: panel.displayName.trim(), allowedAgents: panel.allowedAgents }),
+        body: JSON.stringify({ displayName: panel.displayName.trim(), agents: panel.allowedAgents }),
       })
       if (!response.ok) {
         setEditError(`Could not update member (HTTP ${response.status}).`)
@@ -165,7 +166,10 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
         onToast?.(`${user.displayName} could not be revoked (HTTP ${response.status}).`, false)
         return
       }
-      if (panel && panel.user.userId === user.userId) setPanel(null)
+      if (panel && panel.user.userId === user.userId) {
+        panelRequestRef.current++
+        setPanel(null)
+      }
       onToast?.(`${user.displayName} was revoked.`, true)
       await load()
     } catch {
@@ -173,42 +177,55 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
     }
   }
 
+  function closePanel() {
+    panelRequestRef.current++
+    setPanel(null)
+  }
+
   async function openWebInvite(user: UserSummary) {
-    setPanel({ kind: 'web-invite', user, url: null, error: '', busy: true })
+    const requestId = ++panelRequestRef.current
+    setPanel({ kind: 'web-invite', requestId, user, url: null, error: '', busy: true })
     try {
       const response = await apiFetch(`/api/auth/users/${encodeURIComponent(user.userId)}/browser-codes`, { method: 'POST' })
+      if (panelRequestRef.current !== requestId) return
       if (!response.ok) {
-        setPanel({
-          kind: 'web-invite',
-          user,
-          url: null,
-          error: response.status === 409
-            ? 'This member has been revoked and cannot be invited.'
-            : `Could not issue browser invite (HTTP ${response.status}).`,
-          busy: false,
-        })
+        const msg = response.status === 409
+          ? 'This member has been revoked and cannot be invited.'
+          : `Could not issue browser invite (HTTP ${response.status}).`
+        setPanel(current =>
+          current && current.kind === 'web-invite' && current.requestId === requestId && current.user.userId === user.userId
+            ? { ...current, url: null, error: msg, busy: false }
+            : current)
         return
       }
       const issued = await response.json() as { code?: string }
+      if (panelRequestRef.current !== requestId) return
       if (!issued.code) {
-        setPanel({ kind: 'web-invite', user, url: null, error: 'The orchestrator did not issue a code.', busy: false })
+        setPanel(current =>
+          current && current.kind === 'web-invite' && current.requestId === requestId && current.user.userId === user.userId
+            ? { ...current, url: null, error: 'The orchestrator did not issue a code.', busy: false }
+            : current)
         return
       }
-      setPanel({
-        kind: 'web-invite',
-        user,
-        url: buildWebInviteUrl(window.location.origin, issued.code),
-        error: '',
-        busy: false,
-      })
+      const url = buildWebInviteUrl(window.location.origin, issued.code)
+      setPanel(current =>
+        current && current.kind === 'web-invite' && current.requestId === requestId && current.user.userId === user.userId
+          ? { ...current, url, error: '', busy: false }
+          : current)
     } catch {
-      setPanel({ kind: 'web-invite', user, url: null, error: 'The orchestrator did not answer.', busy: false })
+      if (panelRequestRef.current !== requestId) return
+      setPanel(current =>
+        current && current.kind === 'web-invite' && current.requestId === requestId && current.user.userId === user.userId
+          ? { ...current, url: null, error: 'The orchestrator did not answer.', busy: false }
+          : current)
     }
   }
 
   function openIosInvite(user: UserSummary) {
+    const requestId = ++panelRequestRef.current
     setPanel({
       kind: 'ios-invite',
+      requestId,
       user,
       form: emptyPhoneSetupForm(window.location.origin),
       code: null,
@@ -224,49 +241,75 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
       setPanel({ ...panel, error: phoneSetupProblemMessage(problem), code: null })
       return
     }
-    setPanel({ ...panel, busy: true, error: '' })
+    const targetUserId = panel.user.userId
+    const formSnapshot = panel.form
+    const requestId = ++panelRequestRef.current
+    setPanel({ ...panel, requestId, busy: true, error: '' })
     try {
-      const response = await apiFetch(`/api/auth/users/${encodeURIComponent(panel.user.userId)}/enrollments`, {
+      const response = await apiFetch(`/api/auth/users/${encodeURIComponent(targetUserId)}/enrollments`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ deviceName: panel.form.deviceName.trim() }),
+        body: JSON.stringify({ deviceName: formSnapshot.deviceName.trim() }),
       })
+      if (panelRequestRef.current !== requestId) return
       if (!response.ok) {
         const msg = response.status === 409
           ? 'Could not issue code: this user is revoked or at the device limit.'
           : `The orchestrator did not issue a code (HTTP ${response.status}).`
-        setPanel(current => current && current.kind === 'ios-invite' ? { ...current, busy: false, error: msg } : current)
+        setPanel(current =>
+          current && current.kind === 'ios-invite' && current.requestId === requestId && current.user.userId === targetUserId
+            ? { ...current, busy: false, error: msg }
+            : current)
         return
       }
       const issued = await response.json() as { enrollmentCode?: string }
-      const built = phoneSetupCode(panel.form, issued.enrollmentCode ?? '')
+      if (panelRequestRef.current !== requestId) return
+      const built = phoneSetupCode(formSnapshot, issued.enrollmentCode ?? '')
       if ('problem' in built) {
-        setPanel(current => current && current.kind === 'ios-invite'
-          ? { ...current, busy: false, error: phoneSetupProblemMessage(built.problem) }
-          : current)
+        setPanel(current =>
+          current && current.kind === 'ios-invite' && current.requestId === requestId && current.user.userId === targetUserId
+            ? { ...current, busy: false, error: phoneSetupProblemMessage(built.problem) }
+            : current)
         return
       }
-      setPanel(current => current && current.kind === 'ios-invite'
-        ? { ...current, busy: false, code: built.code, error: '' }
-        : current)
+      setPanel(current =>
+        current && current.kind === 'ios-invite' && current.requestId === requestId && current.user.userId === targetUserId
+          ? { ...current, busy: false, code: built.code, error: '' }
+          : current)
     } catch {
-      setPanel(current => current && current.kind === 'ios-invite'
-        ? { ...current, busy: false, error: 'The orchestrator did not answer.' }
-        : current)
+      if (panelRequestRef.current !== requestId) return
+      setPanel(current =>
+        current && current.kind === 'ios-invite' && current.requestId === requestId && current.user.userId === targetUserId
+          ? { ...current, busy: false, error: 'The orchestrator did not answer.' }
+          : current)
     }
   }
 
   async function openDevices(user: UserSummary) {
-    setPanel({ kind: 'devices', user, devices: null, error: '', confirming: null })
+    const requestId = ++panelRequestRef.current
+    setPanel({ kind: 'devices', requestId, user, devices: null, error: '', confirming: null })
     try {
       const response = await apiFetch(`/api/auth/users/${encodeURIComponent(user.userId)}/devices`)
+      if (panelRequestRef.current !== requestId) return
       if (!response.ok) {
-        setPanel({ kind: 'devices', user, devices: null, error: `Devices could not be read (HTTP ${response.status}).`, confirming: null })
+        setPanel(current =>
+          current && current.kind === 'devices' && current.requestId === requestId && current.user.userId === user.userId
+            ? { ...current, devices: null, error: `Devices could not be read (HTTP ${response.status}).` }
+            : current)
         return
       }
-      setPanel({ kind: 'devices', user, devices: readDevices(await response.json()), error: '', confirming: null })
+      const rows = readDevices(await response.json())
+      if (panelRequestRef.current !== requestId) return
+      setPanel(current =>
+        current && current.kind === 'devices' && current.requestId === requestId && current.user.userId === user.userId
+          ? { ...current, devices: rows, error: '' }
+          : current)
     } catch {
-      setPanel({ kind: 'devices', user, devices: null, error: 'Devices could not be read.', confirming: null })
+      if (panelRequestRef.current !== requestId) return
+      setPanel(current =>
+        current && current.kind === 'devices' && current.requestId === requestId && current.user.userId === user.userId
+          ? { ...current, devices: null, error: 'Devices could not be read.' }
+          : current)
     }
   }
 
@@ -300,7 +343,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
           </p>
         </div>
         {!adding && (
-          <button className="config-save-btn" onClick={() => { setAdding(true); setCreateError(''); setPanel(null) }}>
+          <button className="config-save-btn" onClick={() => { setAdding(true); setCreateError(''); closePanel() }}>
             <Icon name="plus" size={16} />Add member
           </button>
         )}
@@ -358,6 +401,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
                   <div className="users-row-actions">
                     <button className="cred-action-btn" onClick={() => {
                       setEditError('')
+                      panelRequestRef.current++
                       setPanel({ kind: 'edit', user, displayName: user.displayName, allowedAgents: [...(user.allowedAgents ?? [])] })
                     }}>Edit</button>
                     <button className="cred-action-btn" onClick={() => void openWebInvite(user)}>Web invite</button>
@@ -390,7 +434,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
         <section className="cred-section">
           <div className="cred-section-header">
             <div className="cred-section-title">Edit {panel.user.displayName}</div>
-            <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+            <button className="wfd-cancel-btn" onClick={closePanel}>Close</button>
           </div>
           <form onSubmit={saveEdit}>
             <div className="config-row">
@@ -409,7 +453,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
               <button className="config-save-btn" type="submit" disabled={savingEdit || !panel.displayName.trim()}>
                 {savingEdit ? 'Saving…' : 'Save changes'}
               </button>
-              <button className="wfd-cancel-btn" type="button" onClick={() => setPanel(null)}>Cancel</button>
+              <button className="wfd-cancel-btn" type="button" onClick={closePanel}>Cancel</button>
             </div>
           </form>
         </section>
@@ -419,7 +463,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
         <section className="cred-section">
           <div className="cred-section-header">
             <div className="cred-section-title">Web sign-in invite for {panel.user.displayName}</div>
-            <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+            <button className="wfd-cancel-btn" onClick={closePanel}>Close</button>
           </div>
           {panel.busy && <p className="cred-note" role="status">Issuing one-time sign-in link…</p>}
           {panel.error && <p className="cred-note cred-note-error" role="alert">{panel.error}</p>}
@@ -457,33 +501,45 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
         <section className="cred-section">
           <div className="cred-section-header">
             <div className="cred-section-title">iOS app setup for {panel.user.displayName}</div>
-            <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+            <button className="wfd-cancel-btn" onClick={closePanel}>Close</button>
           </div>
           <div className="phone-setup">
             <div className="config-row">
               <label className="config-label" htmlFor="member-ios-name">Name for the phone (optional)</label>
               <input id="member-ios-name" className="config-input" value={panel.form.deviceName}
                 maxLength={DEVICE_NAME_MAX_LENGTH}
-                onChange={e => setPanel({ ...panel, form: { ...panel.form, deviceName: e.target.value }, code: null, error: '' })}
+                onChange={e => {
+                  const requestId = ++panelRequestRef.current
+                  setPanel({ ...panel, requestId, form: { ...panel.form, deviceName: e.target.value }, code: null, error: '', busy: false })
+                }}
                 autoComplete="off" />
             </div>
             <div className="config-row">
               <label className="config-label" htmlFor="member-ios-origin">Address the phone will use</label>
               <input id="member-ios-origin" className="config-input" value={panel.form.origin}
-                onChange={e => setPanel({ ...panel, form: { ...panel.form, origin: e.target.value }, code: null, error: '' })}
+                onChange={e => {
+                  const requestId = ++panelRequestRef.current
+                  setPanel({ ...panel, requestId, form: { ...panel.form, origin: e.target.value }, code: null, error: '', busy: false })
+                }}
                 autoComplete="off" spellCheck={false} />
             </div>
             <div className="wfd-form-row wfd-form-row-inline">
               <div>
                 <label className="config-label" htmlFor="member-ios-client-id">Access client ID (optional)</label>
                 <input id="member-ios-client-id" className="config-input" value={panel.form.accessClientId}
-                  onChange={e => setPanel({ ...panel, form: { ...panel.form, accessClientId: e.target.value }, code: null, error: '' })}
+                  onChange={e => {
+                    const requestId = ++panelRequestRef.current
+                    setPanel({ ...panel, requestId, form: { ...panel.form, accessClientId: e.target.value }, code: null, error: '', busy: false })
+                  }}
                   autoComplete="off" spellCheck={false} />
               </div>
               <div>
                 <label className="config-label" htmlFor="member-ios-client-secret">Access client secret (optional)</label>
                 <input id="member-ios-client-secret" className="config-input" type="password" value={panel.form.accessClientSecret}
-                  onChange={e => setPanel({ ...panel, form: { ...panel.form, accessClientSecret: e.target.value }, code: null, error: '' })}
+                  onChange={e => {
+                    const requestId = ++panelRequestRef.current
+                    setPanel({ ...panel, requestId, form: { ...panel.form, accessClientSecret: e.target.value }, code: null, error: '', busy: false })
+                  }}
                   autoComplete="off" spellCheck={false} />
               </div>
             </div>
@@ -494,7 +550,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
                     {panel.busy ? 'Asking…' : 'Show iOS QR code'}
                   </button>
                 : <button className="config-save-btn" onClick={() => setPanel({ ...panel, code: null })}>Hide code</button>}
-              <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+              <button className="wfd-cancel-btn" onClick={closePanel}>Close</button>
             </div>
             {panel.code && qrData && (
               <div className="phone-setup-result">
@@ -520,7 +576,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
         <section className="cred-section">
           <div className="cred-section-header">
             <div className="cred-section-title">Devices for {panel.user.displayName}</div>
-            <button className="wfd-cancel-btn" onClick={() => setPanel(null)}>Close</button>
+            <button className="wfd-cancel-btn" onClick={closePanel}>Close</button>
           </div>
           {panel.error && <p className="cred-note cred-note-error" role="alert">{panel.error}</p>}
           {panel.devices === null && !panel.error && <p className="cred-note">Loading devices…</p>}

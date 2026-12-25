@@ -89,9 +89,11 @@ public sealed class PushNotifierService(
         var messages = detector.Observe(running, recentlyFailed, agents, now, gateNamespaces, failureNamespaces);
         if (replies is not null) messages = [.. messages, .. replies.Take()];
 
-        // Every notification carries how many runs are waiting, for the app's icon. When the count
-        // changed and nothing is going out to carry it, one that shows nothing carries it alone.
-        if (detector.TakeBadgeChange(carriedByAnother: messages.Count > 0) is { } badge) messages = [.. messages, badge];
+        // Every owner notification carries how many runs are waiting, for the app's icon. A
+        // member-only chat reply carries no owner badge, so only owner-bound messages count as carriers.
+        var hasOwnerMessage = messages.Any(m =>
+            string.Equals(m.PrincipalId ?? UserRecord.OwnerId, UserRecord.OwnerId, StringComparison.Ordinal));
+        if (detector.TakeBadgeChange(carriedByAnother: hasOwnerMessage) is { } badge) messages = [.. messages, badge];
 
         await delivery.DeliverAsync(messages,
             key => detector.IsCurrent(key) || replies?.IsCurrent(key) == true, ct, detector.WaitingCount);
@@ -200,11 +202,21 @@ public sealed class PushDelivery(IServiceScopeFactory scopes, IApnsClient client
             var (device, principalId, role) = byId[key.DeviceId];
             if (forget.Contains(device)) continue;
             var (message, attempts) = _owed[key];
-            // A pass may hold a snapshot while another request revokes the phone or user, or removes
-            // an agent assignment. Check again just before each send.
+            var targetPrincipal = message.PrincipalId ?? UserRecord.OwnerId;
+            // Drop retries if this device ID was re-registered to a different principal since the
+            // notification was queued.
+            if (!string.Equals(principalId, targetPrincipal, StringComparison.Ordinal))
+            {
+                _owed.Remove(key);
+                continue;
+            }
+            // A pass may hold a snapshot while another request revokes the phone or user, rebinds
+            // the device ID, or removes an agent assignment. Check again just before each send.
             var stillActive = await db.PushDevices.AsNoTracking().AnyAsync(d => d.Id == device.Id && d.Token == device.Token
-                && (d.AuthDeviceId == null || db.AuthDevices.Any(a => a.DeviceId == d.AuthDeviceId && a.RevokedAt == null
-                    && db.AuthUsers.Any(u => u.UserId == a.UserId && u.RevokedAt == null))), ct);
+                && (d.AuthDeviceId == null
+                    ? targetPrincipal == UserRecord.OwnerId
+                    : db.AuthDevices.Any(a => a.DeviceId == d.AuthDeviceId && a.UserId == targetPrincipal && a.RevokedAt == null
+                        && db.AuthUsers.Any(u => u.UserId == a.UserId && u.RevokedAt == null))), ct);
             if (stillActive && message.Kind == "chat" && string.Equals(role, UserRole.Member, StringComparison.Ordinal))
             {
                 var agentName = message.Target.GetValueOrDefault("agentName");

@@ -3,12 +3,12 @@ import type { ActiveSession } from '../session'
 
 export interface SessionContextValue {
   session: ActiveSession
-  signOut: () => Promise<void>
+  signOut: () => Promise<boolean>
 }
 
 const defaultValue: SessionContextValue = {
   session: { status: 'open' },
-  signOut: async () => {},
+  signOut: async () => true,
 }
 
 export const SessionContext = createContext<SessionContextValue>(defaultValue)

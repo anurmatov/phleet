@@ -43,8 +43,8 @@ public static class AuthEndpoints
     public sealed record RegisterDeviceBody(string? EnrollmentCode, string? DeviceName);
     public sealed record TokenBody(string? DeviceId, string? DeviceSecret);
     public sealed record CheckBody(string? Authorization, string? Cookie, string? Agent);
-    public sealed record CreateUserBody(string? DisplayName, string[]? AllowedAgents);
-    public sealed record UpdateUserBody(string? DisplayName, string[]? AllowedAgents);
+    public sealed record CreateUserBody(string? DisplayName, string[]? Agents = null, string[]? AllowedAgents = null);
+    public sealed record UpdateUserBody(string? DisplayName, string[]? Agents = null, string[]? AllowedAgents = null);
 
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder app)
     {
@@ -298,7 +298,8 @@ public static class AuthEndpoints
             if (displayName.Length == 0)
                 return Results.BadRequest(new { error = "display_name_required" });
 
-            var (agents, agentError) = await ValidateAllowedAgentsAsync(body?.AllowedAgents, scopes, ct);
+            var requestedAgents = body?.Agents ?? body?.AllowedAgents;
+            var (agents, agentError) = await ValidateAllowedAgentsAsync(requestedAgents, scopes, ct);
             if (agentError is not null) return agentError;
 
             var created = await auth.CreateMemberAsync(displayName, agents!, ct);
@@ -332,9 +333,10 @@ public static class AuthEndpoints
                 return Results.BadRequest(new { error = "display_name_required" });
 
             IReadOnlyList<string>? validatedAgents = null;
-            if (body.AllowedAgents is not null)
+            var requestedAgents = body.Agents ?? body.AllowedAgents;
+            if (requestedAgents is not null)
             {
-                var (agents, agentError) = await ValidateAllowedAgentsAsync(body.AllowedAgents, scopes, ct);
+                var (agents, agentError) = await ValidateAllowedAgentsAsync(requestedAgents, scopes, ct);
                 if (agentError is not null) return agentError;
                 validatedAgents = agents;
             }
@@ -409,13 +411,12 @@ public static class AuthEndpoints
         {
             if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
 
-            var user = await auth.FindUserAsync(userId, ct);
-            if (user is null)
+            var (status, code, expiresInSeconds) = await auth.TryIssueBrowserCodeAsync(userId, codes, ct);
+            if (status == "not_found")
                 return Results.NotFound(new { error = "user_not_found" });
-            if (!user.IsActive)
+            if (status != "ok" || code is null)
                 return Results.Conflict(new { error = "user_revoked" });
 
-            var (code, expiresInSeconds) = codes.Issue(userId);
             http.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new { code, expiresInSeconds });
         });

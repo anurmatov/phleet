@@ -18,6 +18,11 @@ public static partial class ProtocolSanitizer
     [GeneratedRegex(@"\[IMAGE:[^\]]*\]", RegexOptions.IgnoreCase)]
     private static partial Regex ImageMarker();
 
+    // #843: [VIDEO:/path] and [FILE:/path] carry a local path just as [IMAGE:] does. Matched as the
+    // transport matches them, upper case, so prose such as "[file: notes]" is left alone.
+    [GeneratedRegex(@"\[(?:VIDEO|FILE):[^\]]*\]")]
+    private static partial Regex LocalFileMarker();
+
     [GeneratedRegex(@"\[reply_to:\s*-?\d+\]", RegexOptions.IgnoreCase)]
     private static partial Regex ReplyToMarker();
 
@@ -38,6 +43,7 @@ public static partial class ProtocolSanitizer
             return "";
 
         var result = ImageMarker().Replace(text, "");
+        result = LocalFileMarker().Replace(result, "");
         result = ReplyToMarker().Replace(result, "");
         result = TaskFailedMarker().Replace(result, "");
 

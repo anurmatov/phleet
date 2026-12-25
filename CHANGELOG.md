@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Videos and files in Telegram replies:** An agent can send a local video with `[VIDEO:/absolute/path.mp4]` and any other file, such as a PDF, with `[FILE:/absolute/path]`, through its own bot. No shared storage credentials are needed. Only files inside the agent's working directory or the temp directory, of 1 byte to 50 MiB, are sent; anything else gets a fixed notice without the path. See [Telegram](docs/telegram.md).
+
 - **PDF tools in the agent image:** `pdftotext`, `pdfinfo` and `pdftoppm` (Poppler) are installed, so agents on any provider can read a PDF attachment offline. The build fails if any of them is missing. Poppler's packages are recorded per build in `/usr/share/doc/phleet/poppler-packages.txt` (see `THIRD-PARTY-NOTICES.md`).
 
 - **Search in chat:** Web chat has a search bar (the search button in a thread's header, or Ctrl/⌘+F) that finds your messages and the agent's answers, with a match count and older/newer arrows. A match in old history is opened in place with the messages around it, highlighted, and **Jump to latest** returns to the end. New Comms routes: `GET /v1/conversations/{id}/search` and `aroundSeq` on `GET /v1/conversations/{id}/events`. Upgrade Comms with or before the dashboard. See [Search](docs/first-party-api.md).

@@ -30,6 +30,19 @@ public class ProtocolPrivacyTests
         Assert.Contains("done", result);
     }
 
+    /// <summary>#843: [VIDEO:] and [FILE:] carry a local path as [IMAGE:] does; ordinary prose stays.</summary>
+    [Fact]
+    public void VideoAndFileMarkers_AreRemovedTogetherWithTheirPaths()
+    {
+        var result = ProtocolSanitizer.Sanitize("clip [VIDEO:/workspace/out/clip.mp4] report [FILE:/tmp/report.pdf] see [file: notes]");
+
+        Assert.DoesNotContain("/workspace", result);
+        Assert.DoesNotContain("/tmp", result);
+        Assert.DoesNotContain("VIDEO", result);
+        Assert.DoesNotContain("FILE:", result);
+        Assert.Contains("[file: notes]", result);
+    }
+
     [Fact]
     public void ReplyToMarker_IsRemoved()
     {

@@ -27,37 +27,156 @@ const overflow = (row: Locator): Locator => row.locator('.agent-row-actions').ge
 const navBadge = (page: Page, label: string): Locator =>
   page.locator('.sidenav-item', { has: page.locator('.sidenav-item-label', { hasText: new RegExp(`^${label}$`) }) }).locator('.sidenav-badge')
 
-test('assigning a skill keeps unsaved trigger and playbook edits', async ({ page }) => {
+test('skills: show counts, version history and sync without discarding the draft', async ({ page }) => {
   const fleet = new FakeFleet()
   await fleet.install(page)
-  let assigned: string[] = []
+  let agents: string[] = []
+  let archived = false
   await page.route('**/api/skills', route => route.fulfill({ json: [
-    { name: 'review', description: 'Saved trigger', isActive: true, currentVersion: 1 },
+    { name: 'review', description: 'Saved trigger', isActive: !archived, currentVersion: 2, totalVersions: 2,
+      currentBytes: 14, agents },
   ] }))
-  await page.route('**/api/skills/review', route => route.fulfill({ json: {
-    name: 'review', isActive: true, currentVersion: 1,
-    versions: [{ versionNumber: 1, description: 'Saved trigger', content: 'Saved playbook' }],
-  } }))
-  await page.route('**/api/agents/alpha/skills', route => route.fulfill({
-    json: { assigned, status: 'synced' },
-  }))
+  await page.route('**/api/skills/review', route => {
+    if (route.request().method() === 'DELETE') {
+      archived = true
+      agents = []
+      return route.fulfill({ json: { sync: [] } })
+    }
+    return route.fulfill({ json: {
+      name: 'review', isActive: !archived, currentVersion: 2,
+      versions: [
+        { versionNumber: 2, description: 'Saved trigger', content: 'Saved playbook' },
+        { versionNumber: 1, description: 'Old trigger', content: 'Old playbook' },
+      ],
+    } })
+  })
   await page.route('**/api/agents/alpha/skills/review', route => {
     expect(route.request().method()).toBe('PUT')
-    assigned = ['review']
+    agents = ['alpha']
     return route.fulfill({ json: { sync: [{ agent: 'alpha', status: 'synced' }] } })
   })
   await page.goto('/#skills')
-  await page.getByRole('combobox', { name: 'Skill', exact: true }).selectOption('review')
-  const trigger = page.getByLabel('Trigger')
-  const playbook = page.getByLabel('Playbook Markdown')
+  await expect(navBadge(page, 'Skills')).toHaveText('1')
+  const row = page.locator('.instr-row').filter({ has: page.getByRole('button', { name: 'review Saved trigger' }) })
+  await expect(row).toContainText('14 B')
+  await row.getByRole('button', { name: 'review Saved trigger' }).click()
+  const trigger = row.getByLabel('Trigger', { exact: true })
+  const playbook = row.getByLabel('Playbook Markdown')
   await expect(trigger).toHaveValue('Saved trigger')
   await trigger.fill('Unsaved trigger')
   await playbook.fill('Unsaved playbook')
-  await page.getByRole('combobox', { name: 'Agent', exact: true }).selectOption('alpha')
-  await page.getByRole('checkbox', { name: 'review' }).click()
-  await expect(page.getByRole('checkbox', { name: 'review' })).toBeChecked()
+  await row.getByRole('checkbox', { name: 'alpha' }).click()
+  await expect(row.getByRole('checkbox', { name: 'alpha' })).toBeChecked()
+  await expect(row.getByRole('status')).toContainText('alpha: Synced')
+  await expect(row.getByTitle('alpha')).toHaveText('1 agent')
   await expect(trigger).toHaveValue('Unsaved trigger')
   await expect(playbook).toHaveValue('Unsaved playbook')
+  await row.getByRole('button', { name: 'Revert' }).click()
+  await expect(playbook).toHaveValue('Saved playbook')
+  await row.getByRole('button', { name: /Compare.*v2/i }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await row.getByRole('button', { name: 'archive', exact: true }).click()
+  expect(archived).toBe(false)
+  await row.getByRole('button', { name: 'confirm archive?' }).click()
+  await expect(navBadge(page, 'Skills')).toHaveCount(0)
+  await expect(row).toHaveCount(0)
+  await page.getByRole('button', { name: 'Show archived (1)' }).click()
+  await expect(row.getByLabel('Trigger', { exact: true })).toBeDisabled()
+})
+
+test('skills: create, edit and roll back with UTF-8 size validation', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  const versions: { versionNumber: number; description: string; content: string }[] = []
+  await page.route('**/api/skills', route => {
+    if (route.request().method() === 'POST') {
+      expect(route.request().postDataJSON()).toEqual({ name: 'review', description: 'First trigger', content: 'First playbook' })
+      versions.unshift({ versionNumber: 1, description: 'First trigger', content: 'First playbook' })
+      return route.fulfill({ status: 201, json: { name: 'review', version: 1 } })
+    }
+    return route.fulfill({ json: versions.length === 0 ? [] : [{
+      name: 'review', description: versions[0].description, isActive: true, agents: [],
+      currentVersion: versions.length, totalVersions: versions.length, currentBytes: versions[0].content.length,
+    }] })
+  })
+  await page.route('**/api/skills/review', route => {
+    if (route.request().method() === 'PATCH') {
+      expect(route.request().postDataJSON()).toEqual({ description: 'Updated trigger', content: 'Updated playbook' })
+      versions.unshift({ versionNumber: 2, ...route.request().postDataJSON() })
+      return route.fulfill({ json: { version: 2, sync: [] } })
+    }
+    return route.fulfill({ json: { currentVersion: versions.length, versions } })
+  })
+  await page.route('**/api/skills/review/rollback', route => {
+    expect(route.request().postDataJSON()).toEqual({ version: 1 })
+    versions.unshift({ ...versions[1], versionNumber: 3 })
+    return route.fulfill({ json: { version: 3, sync: [] } })
+  })
+  await page.goto('/#skills')
+  await page.getByRole('button', { name: 'New skill' }).click()
+  const create = page.getByRole('button', { name: 'Create', exact: true })
+  await page.getByLabel('Slug').fill('Bad slug')
+  const trigger = page.getByLabel('Trigger', { exact: true })
+  const content = page.getByLabel('Playbook Markdown')
+  await trigger.fill('First trigger')
+  await expect(create).toBeDisabled()
+  await page.getByLabel('Slug').fill('review')
+  await content.fill('é'.repeat(32769))
+  await expect(page.getByText('65,538 / 65,536 bytes')).toBeVisible()
+  await expect(create).toBeDisabled()
+  await content.fill('First playbook')
+  await create.click()
+  await expect(trigger).toHaveValue('First trigger')
+  await trigger.fill('Updated trigger')
+  await content.fill('Updated playbook')
+  await page.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(page.getByText('2 versions')).toBeVisible()
+  await page.getByRole('button', { name: 'rollback', exact: true }).click()
+  expect(versions).toHaveLength(2)
+  await page.getByRole('button', { name: 'confirm rollback?' }).click()
+  await expect(page.getByText('3 versions')).toBeVisible()
+  await expect(content).toHaveValue('First playbook')
+})
+
+test('skills: agent config assigns and removes live without saving agent config', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  let assigned = false
+  const writes: string[] = []
+  await page.route('**/api/skills', route => route.fulfill({ json: [
+    { name: 'review', description: 'Review a patch', isActive: true, currentVersion: 1,
+      totalVersions: 1, currentBytes: 0, agents: assigned ? ['alpha'] : [] },
+    { name: 'old', description: 'Archived skill', isActive: false },
+  ] }))
+  await page.route('**/api/agents/alpha/skills', route => route.fulfill({
+    json: { assigned: assigned ? ['review'] : [], status: 'rollout_required' },
+  }))
+  await page.route('**/api/agents/alpha/skills/review', route => {
+    const method = route.request().method()
+    writes.push(method)
+    assigned = method === 'PUT'
+    return route.fulfill({ json: { sync: [{ agent: 'alpha', status: assigned ? 'synced' : 'not_synced' }] } })
+  })
+  await page.goto('/#agents')
+  const alpha = agentRow(page, 'alpha')
+  await overflow(alpha).click()
+  await alpha.locator('.agent-row-overflow').getByRole('button', { name: 'edit config' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('tab', { name: 'Skills', exact: true }).click()
+  const panel = dialog.getByRole('tabpanel')
+  await expect(panel.getByRole('status')).toHaveText('Rollout required')
+  await expect(panel.getByText('Review a patch')).toBeVisible()
+  await expect(panel.getByText('Archived skill')).toHaveCount(0)
+  const checkbox = panel.getByRole('checkbox', { name: 'review' })
+  await checkbox.click()
+  await expect(checkbox).toBeChecked()
+  await expect(panel.getByRole('status')).toHaveText('Synced')
+  await checkbox.click()
+  await expect(checkbox).not.toBeChecked()
+  await expect(panel.getByRole('status')).toHaveText('Not synced')
+  expect(writes).toEqual(['PUT', 'DELETE'])
+  expect(fleet.writes('PUT', '/api/agents/alpha/config')).toHaveLength(0)
 })
 
 // ── Every view, from its hash route ─────────────────────────────────────────────────────────────
@@ -442,8 +561,8 @@ test('agents: memory project access is its own write and re-reads the list', asy
   await overflow(alpha).click()
   await alpha.locator('.agent-row-overflow').getByRole('button', { name: 'edit config' }).click()
   const dialog = page.locator('.config-modal-sectioned')
-  await dialog.getByRole('tab', { name: /Instructions/ }).click()
-  const access = dialog.locator('.config-section-panel[data-section="instructions"]')
+  await dialog.getByRole('tab', { name: /Projects/ }).click()
+  const access = dialog.locator('.config-section-panel[data-section="projects"]')
   await expect(access.getByText('Memory Project Access')).toBeVisible()
   await access.getByPlaceholder(/project/i).last().fill('docs')
   await access.getByRole('button', { name: /^\+?\s*add$/i }).last().click()

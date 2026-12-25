@@ -4,7 +4,7 @@ import { countCustomized } from '../constants.ts'
 // it, and each section's "N customized" count. Layout only — every field keeps its component, hint,
 // validation and save behaviour. Kept free of JSX so `node --test` can run it.
 
-export type SectionId = 'general' | 'model' | 'instructions' | 'tools' | 'telegram' | 'advanced'
+export type SectionId = 'general' | 'model' | 'instructions' | 'projects' | 'skills' | 'tools' | 'telegram' | 'advanced'
 
 /** One field, by its `ConfigEdits` key (or a dialog-only id), and the providers that show it (all when absent). */
 export interface SectionField {
@@ -40,11 +40,9 @@ export const CONFIG_SECTIONS: readonly ConfigSection[] = [
       { key: 'effectiveHarness', only: HARNESS_EXTRA },
     ],
   },
-  {
-    id: 'instructions', label: 'Instructions & projects', fields: [
-      { key: 'instructions' }, { key: 'projects' }, { key: 'outputStyle' }, { key: 'memoryProjectAccess' },
-    ],
-  },
+  { id: 'instructions', label: 'Instructions', fields: [{ key: 'instructions' }, { key: 'outputStyle' }] },
+  { id: 'projects', label: 'Projects', fields: [{ key: 'projects' }, { key: 'memoryProjectAccess' }] },
+  { id: 'skills', label: 'Skills', fields: [{ key: 'skillAssignments' }] },
   { id: 'tools', label: 'Tools & MCP', fields: [{ key: 'tools' }, { key: 'mcpEndpoints' }] },
   {
     id: 'telegram', label: 'Telegram', fields: [

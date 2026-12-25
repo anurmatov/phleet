@@ -14,6 +14,8 @@ import ModelSelector from './ModelSelector'
 import FieldHint from './FieldHint'
 import Modal from './Modal'
 import LocalModelFields from './LocalModelFields'
+import type { useSkills } from '../hooks/useSkills'
+import AgentSkillsPanel from './AgentSkillsPanel'
 import InstructionPicker from './InstructionPicker'
 import ProjectAssignmentTable from './ProjectAssignmentTable'
 import EffectiveHarnessView from './EffectiveHarnessView'
@@ -30,6 +32,7 @@ interface AgentConfigModalProps {
   configLoading: boolean
   configReprovisionConfirm: boolean
   allInstructions: InstructionSummary[]
+  skillCatalog: ReturnType<typeof useSkills>
   outputStyles: OutputStyleSummary[]
   /** Which projects exist, with their canonical-context size — the rows of the project assignment table. */
   projectContexts: ProjectContextSummary[]
@@ -104,6 +107,7 @@ export default function AgentConfigModal({
   configLoading,
   configReprovisionConfirm,
   allInstructions,
+  skillCatalog,
   outputStyles,
   projectContexts,
   promptSizeLimits,
@@ -296,16 +300,6 @@ export default function AgentConfigModal({
                     />
                   </div>
                   <div className="config-field">
-                    <label className="config-label">Projects</label>
-                    <FieldHint>Saving updates access to project memory and connected GitHub repositories. Size is the current context in UTF-8 bytes. <strong>Reprovision to update instructions.</strong></FieldHint>
-                    <ProjectAssignmentTable
-                      contexts={projectContexts}
-                      value={configEdits}
-                      sizeLimit={promptSizeLimits ? promptSizeLimits.projectContext.limitBytes : undefined}
-                      onChange={({ projects }) => onEditsChange({ projects })}
-                    />
-                  </div>
-                  <div className="config-field">
                     <label className="config-label">
                       Output Style
                       {/* Opens in a new tab on purpose: reading what you are about to impose on every
@@ -344,6 +338,18 @@ export default function AgentConfigModal({
                       )}
                     </select>
                   </div>
+                </SectionPanel>
+                <SectionPanel {...panel('projects')}>
+                  <div className="config-field">
+                    <label className="config-label">Projects</label>
+                    <FieldHint>Saving updates access to project memory and connected GitHub repositories. Size is the current context in UTF-8 bytes. <strong>Reprovision to update instructions.</strong></FieldHint>
+                    <ProjectAssignmentTable
+                      contexts={projectContexts}
+                      value={configEdits}
+                      sizeLimit={promptSizeLimits ? promptSizeLimits.projectContext.limitBytes : undefined}
+                      onChange={({ projects }) => onEditsChange({ projects })}
+                    />
+                  </div>
                   <div className="config-section-label">Memory Project Access</div>
                   <div className="config-field">
                     <FieldHint>These grants apply only to memory. A wildcard (*) grants access to all project memory. GitHub access requires project membership.</FieldHint>
@@ -378,6 +384,9 @@ export default function AgentConfigModal({
                       </>
                     )}
                   </div>
+                </SectionPanel>
+                <SectionPanel {...panel('skills')}>
+                  {section === 'skills' && <AgentSkillsPanel key={agentName} agent={agentName} catalog={skillCatalog} />}
                 </SectionPanel>
                 <SectionPanel {...panel('tools')}>
                   <ToolsEditor

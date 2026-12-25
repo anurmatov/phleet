@@ -104,7 +104,11 @@ public sealed partial class MySqlConversationStore : IConversationStore
         OpenConversationRequest request, bool afterLostRace, CancellationToken ct)
     {
         await using var connection = await OpenAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(ct);
+
+        // READ COMMITTED, so a lookup that finds nothing locks no gap. Under the default isolation
+        // two first openers each hold the gap the other's insert needs, and one of them fails with
+        // a deadlock instead of finding the winner's row below.
+        await using var transaction = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct);
 
         // A new conversation always names its agent. An empty name is what rows from before
         // conversations had agents carry, and opening one of those would hand back a conversation

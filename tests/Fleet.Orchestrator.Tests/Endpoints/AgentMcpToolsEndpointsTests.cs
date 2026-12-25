@@ -57,6 +57,7 @@ public sealed class AgentMcpToolsEndpointsTests : IAsyncLifetime
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
                 ["AgentIdentity:Key"] = new string('A', 43),
+            ["Journal:TokenKey"] = new string('A', 43),
             ["Provisioning:EnvFilePath"] = _envFile,
             ["FleetMemory:McpUrl"] = "http://fleet-memory:3100/mcp",
         });
@@ -129,6 +130,37 @@ public sealed class AgentMcpToolsEndpointsTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.MethodNotAllowed, response.StatusCode);
         Assert.Empty(_lister.Asked);
+    }
+
+    /// <summary>
+    /// The chat service's own tools (#868) are listed with the token provisioning mints, and that
+    /// token goes to the chat service's address and nowhere else: a row that names the server but
+    /// points elsewhere is not asked at all.
+    /// </summary>
+    [Theory]
+    [InlineData("http://fleet-comms:8082/mcp", true, true)]
+    [InlineData("http://elsewhere.example.test:8082/mcp", true, false)]
+    [InlineData("http://fleet-comms:8082/mcp", false, false)]
+    public async Task TheChatServicesTools_AreAskedWithASendToken_OnlyAtItsOwnAddress(string url, bool chat, bool asked)
+    {
+        await SeedAsync((agent, _) =>
+        {
+            agent.ChatEnabled = chat;
+            agent.McpEndpoints.Add(new AgentMcpEndpoint { McpName = "fleet-comms", Url = url, TransportType = "http" });
+        });
+
+        var (body, raw) = await ListAsync();
+
+        Assert.DoesNotContain("cj1.", raw);
+        Assert.Equal(asked ? "ok" : "misconfigured", Server(body, "fleet-comms").GetProperty("status").GetString());
+        var target = _lister.Asked.SingleOrDefault(t => t.Name == "fleet-comms");
+        Assert.Equal(asked, target is not null);
+        if (target is null) return;
+
+        Assert.Equal(new Uri(url), target.Url);
+        var tokens = _app.Services.GetRequiredService<JournalTokenService>();
+        Assert.True(tokens.TryVerify(Assert.Single(target.Headers).Value["Bearer ".Length..], Fleet.Shared.SignIn.SendTokenPurpose, out var subject));
+        Assert.Equal("agent1", subject);
     }
 
     [Fact]

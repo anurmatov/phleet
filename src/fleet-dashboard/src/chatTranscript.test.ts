@@ -207,6 +207,21 @@ test('a recovered answer is shown as the agent’s, labelled', () => {
   assert.deepEqual(t.entries, [{ type: 'agent', key: 'e1', seq: 1, at: null, text: 'from before', note: 'Recovered from an earlier turn.' }])
 })
 
+test('a message the agent sent first has no label and leaves the running turn to its own answer', () => {
+  const during = fold(
+    ev(1, 'submission.text', 'A', { text: 'hi' }),
+    ev(2, 'turn.started', 'A'),
+    ev(3, 'turn.recovered_answer', '', { text: 'by the way', proactive: true }),
+  )
+  assert.deepEqual(during.entries.at(-1), { type: 'agent', key: 'e3', seq: 3, at: null, text: 'by the way', note: null })
+  assert.equal(isTurnRunning(during), true)
+
+  const after = applyEvents(during, [ev(4, 'turn.final', 'A', { text: 'done' })])
+  assert.equal(isTurnRunning(after), false)
+  assert.equal(after.status.A, 'answered')
+  assert.deepEqual(shapes(after), ['you:hi', 'agent:by the way', 'agent:done'])
+})
+
 test('expired history is shown once, before what follows it', () => {
   let t = applyGap(emptyTranscript(), { fromSeq: 1, toSeq: 9 })
   t = applyGap(t, { fromSeq: 1, toSeq: 9 })

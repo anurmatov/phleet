@@ -81,6 +81,7 @@ Apple cannot be recalled.
 | `POST /api/auth/devices/{deviceId}/revoke` | cookie or service bearer for any device; an app for itself only | `204` |
 | `GET /api/chat/agents` | any | `{available, agents: [{agentName, displayName}]}` |
 | `POST /internal/auth/check` | the chat service's own token | who a forwarded credential names, and whether an agent accepts chat |
+| `POST /internal/chat/send-target` | the same token | whom an agent may send a message to first, if anyone ([messages an agent sends first](comms-deployment.md#messages-an-agent-sends-first)) |
 
 The routes that take no credential admit 30 requests per minute per client address. Every failure on
 them is the same `401`. No route returns or logs a secret after the response that issues it, and

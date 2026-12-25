@@ -273,7 +273,9 @@ function apply(t: Transcript, event: WireEvent): void {
     case 'turn.recovered_answer':
       t.entries.push({
         type: 'agent', key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text),
-        note: payload.truncated === true ? 'Recovered from an earlier turn, and shortened.' : 'Recovered from an earlier turn.',
+        // A message the agent sent first (#868) is recovered from nothing.
+        note: payload.proactive === true ? null
+          : payload.truncated === true ? 'Recovered from an earlier turn, and shortened.' : 'Recovered from an earlier turn.',
         ...agentFiles(payload),
       })
       return

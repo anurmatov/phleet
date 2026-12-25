@@ -54,7 +54,7 @@ public class ProtocolContractTests
         { ConversationEventKind.TurnStarted, new TurnStartedPayload() },
         { ConversationEventKind.TurnProgress, new TurnProgressPayload { Activity = ProgressActivity.Tool, ToolName = "Read" } },
         { ConversationEventKind.TurnNotice, new TurnNoticePayload { Text = "notice" } },
-        { ConversationEventKind.TurnRecoveredAnswer, new TurnRecoveredAnswerPayload { Text = "recovered" } },
+        { ConversationEventKind.TurnRecoveredAnswer, new TurnRecoveredAnswerPayload { Text = "recovered", Proactive = true } },
         { ConversationEventKind.TurnMessage, new TurnMessagePayload { Text = "reading the file first", Truncated = true } },
         { ConversationEventKind.TurnFinal, new TurnFinalPayload { Text = "answer", Completion = TurnCompletion.Completed, IsPartial = false, Truncated = false, MergedSubmissionIds = ["s_0000000000000001"] } },
         { ConversationEventKind.TurnError, new TurnErrorPayload { Code = ProtocolErrorCode.ExecutorError, Message = ProtocolErrors.ExecutorError } },
@@ -97,6 +97,18 @@ public class ProtocolContractTests
             """{"protocol":"fleet.conversation.v1","eventId":"01JEXAMPLE0000000000000001","seq":4,"emittedAt":"2026-01-01T12:00:00+00:00","kind":"turn.progress","identity":{"principalId":"p_0000000000000001","role":"owner","channelId":"example-adapter","conversationId":"c_0000000000000001","submissionId":"s_0000000000000001","turnId":"t_0000000000000001","attempt":1},"payload":{"activity":"tool","toolName":"Read"}}""";
 
         Assert.Equal(expected, json);
+    }
+
+    /// <summary>
+    /// The mark on a message the agent sent first (#868) is <c>true</c> or absent, so a recovered
+    /// answer is written exactly as before and an older client reads either.
+    /// </summary>
+    [Fact]
+    public void Proactive_IsWrittenOnlyWhenTrue()
+    {
+        Assert.Equal("""{"text":"hi"}""", FleetProtocolJson.Serialize(new TurnRecoveredAnswerPayload { Text = "hi" }));
+        Assert.Equal("""{"text":"hi","proactive":true}""",
+            FleetProtocolJson.Serialize(new TurnRecoveredAnswerPayload { Text = "hi", Proactive = true }));
     }
 
     /// <summary>The snake_case-lower enum policy is what makes multi-word values wire-correct.</summary>
@@ -335,7 +347,7 @@ public class ProtocolContractTests
             "attempt", "replyToEventId", "policyScope",
             // payload fields enumerated in D5
             "code", "message", "disposition", "queuePosition", "activity", "toolName", "text",
-            "truncated", "completion", "isPartial", "mergedSubmissionIds", "reason", "target",
+            "truncated", "proactive", "completion", "isPartial", "mergedSubmissionIds", "reason", "target",
             "accepted", "hadRunningTask",
         };
 

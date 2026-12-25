@@ -65,11 +65,12 @@ public static class McpToolPlan
         string fleetMemoryMcpUrl,
         Func<string?> journalReadToken,
         string? serviceToken = null,
-        IReadOnlyCollection<string>? identityOrigins = null)
+        IReadOnlyCollection<string>? identityOrigins = null,
+        string? sendToken = null)
     {
         var entries = new List<McpPlanEntry>();
         foreach (var endpoint in agent.McpEndpoints.OrderBy(e => e.McpName, StringComparer.Ordinal))
-            entries.Add(WithServiceIdentity(Plan(agent, endpoint, envValues, bindings, journalReadToken), serviceToken, identityOrigins));
+            entries.Add(WithServiceIdentity(Plan(agent, endpoint, envValues, bindings, journalReadToken, sendToken), serviceToken, identityOrigins));
 
         // Every agent is given fleet-memory, whether or not it has a row for it.
         if (!agent.McpEndpoints.Any(e => e.McpName.Equals("fleet-memory", StringComparison.OrdinalIgnoreCase)))
@@ -78,7 +79,7 @@ public static class McpToolPlan
             {
                 McpName = "fleet-memory", Url = fleetMemoryMcpUrl, TransportType = McpHeaderMappings.HttpTransport,
             };
-            entries.Add(WithServiceIdentity(Plan(agent, implicitMemory, envValues, bindings, journalReadToken), serviceToken, identityOrigins));
+            entries.Add(WithServiceIdentity(Plan(agent, implicitMemory, envValues, bindings, journalReadToken, sendToken), serviceToken, identityOrigins));
         }
 
         return [.. entries.OrderBy(e => e.Name, StringComparer.Ordinal)];
@@ -108,7 +109,7 @@ public static class McpToolPlan
 
     private static McpPlanEntry Plan(
         Agent agent, AgentMcpEndpoint endpoint, IReadOnlyDictionary<string, string> envValues,
-        IReadOnlyCollection<SecretBinding> bindings, Func<string?> journalReadToken)
+        IReadOnlyCollection<SecretBinding> bindings, Func<string?> journalReadToken, string? sendToken)
     {
         var name = endpoint.McpName;
         McpPlanEntry NotAsked(string status, string reason) => new(name, null, McpServerTools.NotAsked(name, status, reason));
@@ -142,6 +143,16 @@ public static class McpToolPlan
             if (journalReadToken() is not { Length: > 0 } token)
                 return NotAsked(McpServerTools.Misconfigured, "The journal key is not configured, so the journal cannot be asked.");
             headers["Authorization"] = $"Bearer {token}";
+            return new(name, new McpListTarget(name, url, sse, headers), null);
+        }
+
+        if (AgentConfigFiles.IsSendServer(name))
+        {
+            // Null unless the address is the chat service's own: the token goes nowhere else.
+            if (sendToken is null)
+                return NotAsked(McpServerTools.Misconfigured,
+                    "Chat does not apply to this agent, or this is not the chat service's address. Reprovisioning refuses it too.");
+            headers["Authorization"] = $"Bearer {sendToken}";
             return new(name, new McpListTarget(name, url, sse, headers), null);
         }
 

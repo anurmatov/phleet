@@ -421,6 +421,14 @@ public sealed record DispositionResult
     public required bool Replayed { get; init; }
 }
 
+// ─────────────────────────────────────────────────────────────── a message the agent sends first
+
+/// <summary>A message an agent sends outside any turn (#868).</summary>
+/// <param name="Thread">Whose thread with which agent. Created when it does not exist yet.</param>
+public sealed record AppendAgentMessageRequest(OpenConversationRequest Thread, string Text);
+
+public sealed record AppendAgentMessageResult(string ConversationId, string EventId, ulong Seq);
+
 // ─────────────────────────────────────────────────────────────── turns
 
 public sealed record StartTurnRequest

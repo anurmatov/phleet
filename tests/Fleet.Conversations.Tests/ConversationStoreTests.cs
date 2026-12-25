@@ -59,6 +59,124 @@ public sealed class ConversationStoreTests(MySqlFixture fixture)
         Assert.Equal(1UL, first.RetainedFloorSeq);
     }
 
+    // ───────────────────────────────────────────────────────── a message the agent sends first (#868)
+
+    private Task<AppendAgentMessageResult> SendAsync(string principal, string text, string agent = SouthTestHost.Agent) =>
+        _store.AppendAgentMessageAsync(new AppendAgentMessageRequest(
+            new OpenConversationRequest
+            {
+                ChannelId = "client", ExternalRef = "main", PrincipalId = principal, AgentName = agent,
+            }, text));
+
+    /// <summary>
+    /// The first message opens the thread, as one durable event of no submission, and it is the line
+    /// the conversation list shows.
+    /// </summary>
+    [Fact]
+    public async Task A_message_the_agent_sends_first_opens_the_thread_and_is_its_preview()
+    {
+        var principal = "p_" + Ulid.NewUlid();
+
+        var sent = await SendAsync(principal, "the build is green");
+
+        var thread = Assert.Single(await _store.ListConversationsAsync("client", principal, 10));
+        Assert.Equal(sent.ConversationId, thread.ConversationId);
+        Assert.Equal("main", thread.ExternalRef);
+        Assert.Equal("the build is green", thread.LastMessage!.Text);
+
+        var read = await _store.ReadAsync(new ReadConversationRequest
+        {
+            ConversationId = sent.ConversationId, PrincipalId = principal, AfterSeq = 0, Limit = 10,
+        });
+        var stored = Assert.Single(read.Events);
+        Assert.Equal(sent.EventId, stored.EventId);
+        Assert.Equal(sent.Seq, stored.Seq);
+        Assert.Equal(ConversationEventKind.TurnRecoveredAnswer, stored.Kind);
+        Assert.Equal("""{"text":"the build is green","proactive":true}""", stored.PayloadJson!.Replace(": ", ":").Replace(", ", ","));
+        Assert.Null(stored.SubmissionId);
+        Assert.Null(stored.AttemptId);
+        Assert.False(stored.IsTerminal);
+        Assert.Equal(EventRetentionClass.Durable, stored.RetentionClass);
+    }
+
+    /// <summary>
+    /// Several first messages at once, many times over: one thread, every message kept. Two openers
+    /// that each find no thread must not deadlock on the gap they both looked at.
+    /// </summary>
+    [Fact]
+    public async Task Concurrent_first_messages_open_one_thread_and_lose_none()
+    {
+        for (var round = 0; round < 25; round++)
+        {
+            var principal = "p_" + Ulid.NewUlid();
+
+            var sent = await Task.WhenAll(Enumerable.Range(0, 4).Select(i => Task.Run(() => SendAsync(principal, $"m{i}"))));
+
+            Assert.Single(sent.Select(s => s.ConversationId).Distinct());
+            Assert.Equal([1UL, 2UL, 3UL, 4UL], sent.Select(s => s.Seq).Order());
+            Assert.Single(await _store.ListConversationsAsync("client", principal, 10));
+        }
+    }
+
+    /// <summary>
+    /// Sent while a turn runs, it changes nothing about that turn: the agent's own append stream
+    /// carries on at its next ordinal and the turn's terminal still closes it.
+    /// </summary>
+    [Fact]
+    public async Task A_message_sent_during_a_turn_leaves_the_turn_to_its_own_terminal()
+    {
+        var principal = "p_" + Ulid.NewUlid();
+        var conversationId = (await SendAsync(principal, "hello")).ConversationId;
+        var accepted = await AcceptAsync(conversationId);
+        var claim = await _store.ClaimDeliveryAsync(new ClaimDeliveryRequest
+        {
+            MessageId = await MessageIdForAsync(accepted.SubmissionId), Owner = "agent-1",
+        });
+        await _store.RecordDispositionAsync(new RecordDispositionRequest
+        {
+            MessageId = await MessageIdForAsync(accepted.SubmissionId), SubmissionId = accepted.SubmissionId,
+            AttemptId = claim.AttemptId!, Disposition = SubmissionDisposition.Ran, Epoch = "e", Ordinal = 1, Owner = "agent-1",
+        });
+        await _store.StartTurnAsync(new StartTurnRequest { AttemptId = claim.AttemptId!, TurnId = "t", Epoch = "e", Ordinal = 2 });
+
+        var during = await SendAsync(principal, "by the way");
+
+        var committed = await _store.CommitTerminalAsync(new CommitTerminalRequest
+        {
+            AttemptId = claim.AttemptId!,
+            TerminalEvent = new EventDescriptor
+            {
+                Kind = ConversationEventKind.TurnFinal, EventId = Ulid.NewUlid(), PayloadJson = """{"text":"done"}""",
+            },
+            Epoch = "e", Ordinal = 3,
+        });
+
+        Assert.False(committed.Replayed);
+        Assert.True(committed.Seq > during.Seq);
+
+        var events = (await _store.ReadAsync(new ReadConversationRequest
+        {
+            ConversationId = conversationId, PrincipalId = principal, AfterSeq = 0, Limit = 50,
+        })).Events;
+        Assert.Equal(ConversationEventKind.TurnFinal, events[^1].Kind);
+        Assert.Equal(accepted.SubmissionId, events[^1].SubmissionId);
+        Assert.Equal(ConversationEventKind.TurnRecoveredAnswer, events[^2].Kind);
+        Assert.Null(events[^2].SubmissionId);
+    }
+
+    [Fact]
+    public async Task A_message_goes_only_to_the_sending_agents_thread()
+    {
+        var principal = "p_" + Ulid.NewUlid();
+
+        var one = await SendAsync(principal, "from one", "agent-one");
+        var two = await SendAsync(principal, "from two", "agent-two");
+
+        Assert.NotEqual(one.ConversationId, two.ConversationId);
+        Assert.Equal("agent-one", await _store.FindAgentAsync(AgentTargetKind.Conversation, one.ConversationId));
+        Assert.Equal("agent-two", await _store.FindAgentAsync(AgentTargetKind.Conversation, two.ConversationId));
+    }
+
     // ───────────────────────────────────────────────────────── a conversation's agent (#530 D9)
 
     [Fact]

@@ -32,6 +32,11 @@ namespace Fleet.Comms.Routes;
 /// as an unknown conversation, unless that belongs to a conversation with the token's agent. One
 /// agent's token cannot act on another agent's conversation (#530 MUST NOT 5).
 /// </para>
+/// <para>
+/// The one exception is <see cref="SendTools.Path"/>, which takes the agent's
+/// <c>cj1.send.&lt;agent name&gt;</c> token and refuses this one (#868): that token sits in an MCP
+/// config, so it must open nothing else here.
+/// </para>
 /// </remarks>
 public static class SouthEndpoints
 {
@@ -63,7 +68,12 @@ public static class SouthEndpoints
         // the surface does not answer "that route exists" either.
         app.Use(async (context, next) =>
         {
-            if (AgentOf(context, keys) is { } agent)
+            // StartsWithSegments, because it ignores case and a trailing slash exactly as routing does.
+            var purpose = context.Request.Path.StartsWithSegments(SendTools.Path)
+                ? SignIn.SendTokenPurpose
+                : SignIn.AgentTokenPurpose;
+
+            if (AgentOf(context, purpose, keys) is { } agent)
             {
                 context.Items[AgentItem] = agent;
                 await next(context);
@@ -75,6 +85,8 @@ public static class SouthEndpoints
             await context.Response.WriteAsync(
                 FleetProtocolJson.Serialize(ErrorResponse.For(ProtocolErrorCode.Unauthorized)));
         });
+
+        app.MapMcp(SendTools.Path);
 
         var group = app.MapGroup(string.Empty);
 
@@ -389,7 +401,7 @@ public static class SouthEndpoints
     }
 
     /// <summary>Where the middleware leaves the calling agent's name for the routes.</summary>
-    private const string AgentItem = "south.agent";
+    internal const string AgentItem = "south.agent";
 
     private static IEnumerable<(AgentTargetKind, string?)> Submissions(IReadOnlyList<string>? ids) =>
         (ids ?? []).Select(id => (AgentTargetKind.Submission, (string?)id));
@@ -444,11 +456,11 @@ public static class SouthEndpoints
     /// sign-in token and any other purpose verify as nothing here.
     /// </para>
     /// </remarks>
-    private static string? AgentOf(HttpContext context, IReadOnlyList<byte[]> keys)
+    private static string? AgentOf(HttpContext context, string purpose, IReadOnlyList<byte[]> keys)
     {
         var header = context.Request.Headers.Authorization.ToString();
         var presented = header.StartsWith("Bearer ", StringComparison.Ordinal) ? header["Bearer ".Length..] : "";
 
-        return JournalTokens.TryVerify(presented, SignIn.AgentTokenPurpose, keys, out var agent) ? agent : null;
+        return JournalTokens.TryVerify(presented, purpose, keys, out var agent) ? agent : null;
     }
 }

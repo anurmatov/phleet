@@ -110,7 +110,7 @@ public sealed class ChatReplyPushTests : IAsyncLifetime
         var message = Assert.Single(Replies.Take());
         Assert.Equal("chat", message.Kind);
         Assert.Equal("Builder", message.Title);
-        Assert.Equal("New reply", message.Body);
+        Assert.Equal("New message", message.Body);
         Assert.Equal("builder", message.Target["agentName"]);
         Assert.Equal(ConversationId, message.Target["conversationId"]);
         Assert.True(Replies.IsCurrent(message.Key));
@@ -183,7 +183,7 @@ public sealed class ChatReplyPushTests : IAsyncLifetime
         using var json = JsonDocument.Parse(payload);
 
         Assert.Equal("Builder", json.RootElement.GetProperty("aps").GetProperty("alert").GetProperty("title").GetString());
-        Assert.Equal("New reply", json.RootElement.GetProperty("aps").GetProperty("alert").GetProperty("body").GetString());
+        Assert.Equal("New message", json.RootElement.GetProperty("aps").GetProperty("alert").GetProperty("body").GetString());
         var phleet = json.RootElement.GetProperty("phleet");
         Assert.Equal("chat", phleet.GetProperty("kind").GetString());
         Assert.Equal("builder", phleet.GetProperty("agentName").GetString());

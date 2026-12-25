@@ -204,6 +204,38 @@ public sealed partial class MySqlConversationStore
         return allocated;
     }
 
+    /// <inheritdoc/>
+    public async Task<AppendAgentMessageResult> AppendAgentMessageAsync(
+        AppendAgentMessageRequest request, CancellationToken ct = default)
+    {
+        var conversationId = (await OpenConversationAsync(request.Thread, ct)).ConversationId;
+
+        await using var connection = await OpenAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+
+        var conversation = await LockConversationAsync(connection, transaction, conversationId, ct)
+            ?? throw new ConversationNotFoundException();
+
+        // Unfenced, like submission.text: it is not part of the agent's append stream, so it must
+        // not move that stream's epoch or ordinal.
+        var eventId = Ulid.NewUlid();
+        var seq = await WriteEventAsync(
+            connection, transaction, conversation,
+            eventId: eventId,
+            kind: ConversationEventKind.TurnRecoveredAnswer,
+            payloadJson: FleetProtocolJson.Serialize(
+                new TurnRecoveredAnswerPayload { Text = request.Text, Proactive = true }),
+            submissionId: null,
+            attemptId: null,
+            retentionClass: EventRetentionClass.Durable,
+            isTerminal: false,
+            ordinal: null,
+            ct);
+
+        await transaction.CommitAsync(ct);
+        return new AppendAgentMessageResult(conversationId, eventId, seq);
+    }
+
     private async Task WriteCommandOutboxAsync(
         MySqlConnection connection, MySqlTransaction transaction,
         string messageId, string conversationId, string? submissionId,

@@ -17,6 +17,10 @@ internal static class AgentConfigFiles
     internal const string JournalFilesGrant = "mcp__fleet-journal-files__fetch_attachment";
     internal static bool HasFilesGrant(Agent agent) => agent.Tools.Any(t => t.IsEnabled && string.Equals(t.ToolName, JournalFilesGrant, StringComparison.OrdinalIgnoreCase));
 
+    internal static bool IsSendServer(string name) =>
+        string.Equals(name, SignIn.SendServer, StringComparison.OrdinalIgnoreCase);
+    internal static bool HasSendEndpoint(Agent agent) => agent.McpEndpoints.Any(e => IsSendServer(e.McpName));
+
     internal const string LocalMediaServerName = "local-media";
     internal const string LocalMediaGrant = "mcp__local-media__send_media";
     internal const string LocalMediaEndpointFault = "local_media_endpoint_reserved";
@@ -453,7 +457,7 @@ internal static class AgentConfigFiles
         OriginOf(url) is { } origin && origins.Contains(origin);
 
     /// <summary>The scheme, host and port of an <c>http(s)</c> address without user info; null for anything else.</summary>
-    private static string? OriginOf(string? url) =>
+    internal static string? OriginOf(string? url) =>
         Uri.TryCreate(url?.Trim(), UriKind.Absolute, out var uri)
         && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
         && uri.UserInfo.Length == 0

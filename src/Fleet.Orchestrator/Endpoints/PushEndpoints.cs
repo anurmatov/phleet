@@ -68,23 +68,7 @@ public static partial class PushEndpoints
             if (agent is null) return Results.NoContent();
 
             var principalId = string.IsNullOrWhiteSpace(body.PrincipalId) ? UserRecord.OwnerId : body.PrincipalId.Trim();
-            var user = (await db.AuthUsers.AsNoTracking()
-                    .Where(u => u.UserId == principalId)
-                    .ToListAsync(ct))
-                .FirstOrDefault(u => string.Equals(u.UserId, principalId, StringComparison.Ordinal));
-            if (user is not null && user.RevokedAt is not null) return Results.NoContent();
-            if (user is null && !string.Equals(principalId, UserRecord.OwnerId, StringComparison.Ordinal))
-                return Results.NoContent();
-            if (user is not null && string.Equals(user.Role, UserRole.Member, StringComparison.Ordinal))
-            {
-                var allowed = (await db.AuthUserAgents.AsNoTracking()
-                        .Where(a => a.UserId == principalId && a.AgentName == agent.Name)
-                        .Select(a => new { a.UserId, a.AgentName })
-                        .ToListAsync(ct))
-                    .Any(a => string.Equals(a.UserId, principalId, StringComparison.Ordinal)
-                           && string.Equals(a.AgentName, agent.Name, StringComparison.Ordinal));
-                if (!allowed) return Results.NoContent();
-            }
+            if (!await ChatAgents.IsReachableAsync(db, principalId, agent.Name, ct)) return Results.NoContent();
 
             var queued = replies.Enqueue(PushMessages.ChatReply(
                 agent.Name, string.IsNullOrWhiteSpace(agent.DisplayName) ? agent.Name : agent.DisplayName,

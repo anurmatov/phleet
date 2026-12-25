@@ -110,6 +110,15 @@ public interface IConversationStore
         AppendBatchRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// <b>awaited</b> — a message the agent sends first (#868), as a durable
+    /// <c>turn.recovered_answer</c> with <c>proactive: true</c> that names no submission. It leaves
+    /// any running turn and the agent's append fence alone. The caller has established that this
+    /// agent may write to this person.
+    /// </summary>
+    Task<AppendAgentMessageResult> AppendAgentMessageAsync(
+        AppendAgentMessageRequest request, CancellationToken ct = default);
+
+    /// <summary>
     /// <b>staged</b> — TX3 and the late-terminal branch. Commits the terminal; the claim is already
     /// <c>done</c> and is not touched here.
     /// </summary>

@@ -53,6 +53,29 @@ public static class SignIn
     /// </summary>
     public const string AgentTokenPurpose = "south";
 
+    /// <summary>
+    /// The purpose of the token in an agent's <see cref="SendServer"/> MCP entry (#868). Its subject
+    /// is the agent's name. The chat service accepts it on its MCP endpoint and nowhere else, so an
+    /// MCP config never holds the <see cref="AgentTokenPurpose"/> token, which can commit turns.
+    /// </summary>
+    public const string SendTokenPurpose = "send";
+
+    /// <summary>The MCP server an agent messages people first through, and its two tools (#868).</summary>
+    public const string SendServer = "fleet-comms";
+    public const string SendToOwnerTool = "send_to_owner";
+    public const string SendToUserTool = "send_to_user";
+
+    /// <summary>
+    /// Where the chat service asks whom an agent's message may go to, before it writes it. It
+    /// presents its <see cref="CheckTokenPurpose"/> token.
+    /// </summary>
+    public const string SendTargetPath = "/internal/chat/send-target";
+
+    /// <summary>The refusals <see cref="SendTargetPath"/> answers, returned to the agent as they are.</summary>
+    public const string SendNotGranted = "not_granted";
+    public const string SendChatUnavailable = "chat_unavailable";
+    public const string SendUserNotReachable = "user_not_reachable";
+
     /// <summary>Whether a request changes something.</summary>
     public static bool IsWrite(string? method) =>
         !(string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase)

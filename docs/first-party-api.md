@@ -34,14 +34,15 @@ kinds of caller**, and conflating them is the single most expensive mistake avai
 | Designed by | #276 §4.9, amended by #277 D-4 | **this document** |
 | Reachability | private, service-to-service | public, TLS, hostile network |
 | Caller | trusted process | untrusted device |
-| Credential | each agent's own `cj1.south.<agent>` token | a browser session cookie or an app access token, checked by the orchestrator (§3) |
+| Credential | each agent's own `cj1.south.<agent>` token; on `POST /mcp` only, its `cj1.send.<agent>` token | a browser session cookie or an app access token, checked by the orchestrator (§3) |
 
 ### The south endpoint list is NOT served on the north listener
 
 `POST /conversations` · `POST /submissions` · `POST /events:append` · `POST /turns:start` ·
 `POST /leases:heartbeat` · `POST /turns:commit` · `POST /cursors` ·
 `GET /conversations/{id}/events` · `GET /conversations/{id}/tail` ·
-`PUT /conversations/{id}/attachments` (an agent's reply file, #847)
+`PUT /conversations/{id}/attachments` (an agent's reply file, #847) · `POST /mcp` (messages an agent
+sends first, #868)
 
 **None of these is reachable from the north listener.** `/events:append` is why this is stated as a
 list rather than a principle: on a device-reachable listener it lets a client write arbitrary events

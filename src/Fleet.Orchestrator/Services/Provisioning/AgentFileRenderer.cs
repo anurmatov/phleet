@@ -56,6 +56,11 @@ internal sealed class AgentFileRenderer(
             agent, mappedHeaders,
             AgentConfigFiles.IdentityTokenFor(agent, Fleet.Shared.Mcp.AgentIdentitySettings.From(config).Keys),
             AgentConfigFiles.IdentityOrigins(config), fleetMemoryMcpUrl);
+        if (ChatAgents.SendTokenFor(agent, journalTokens, config["Chat:SouthUrl"]) is { } sendToken)
+            mappedHeaders = new Dictionary<string, IReadOnlyDictionary<string, string>>(mappedHeaders, StringComparer.OrdinalIgnoreCase)
+            {
+                [SignIn.SendServer] = new Dictionary<string, string> { ["Authorization"] = $"Bearer {sendToken}" },
+            };
         var hasMappedHeaders = mappedHeaders is { Count: > 0 };
         var appsettings = AgentConfigFiles.GenerateAppsettingsJson(
             agent, ctoAgentName, style, journal, _policy.PrimaryHumanRawValue(), chat, hasMappedHeaders);

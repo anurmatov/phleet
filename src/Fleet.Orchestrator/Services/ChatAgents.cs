@@ -1,7 +1,9 @@
 using System.Text.RegularExpressions;
 using System.Text.Json;
+using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Data;
 using Fleet.Shared;
+using Microsoft.EntityFrameworkCore;
 
 namespace Fleet.Orchestrator.Services;
 
@@ -99,6 +101,44 @@ public static partial class ChatAgents
         agent.ChatEnabled && IsUsableName(agent.Name) && IsAvailable(tokens);
 
     /// <summary>
+    /// Whether <paramref name="agentName"/> may reach a person: the owner always, anyone else only
+    /// while they are active and this agent is among theirs. A blank id is nobody, never the owner.
+    /// </summary>
+    internal static async Task<bool> IsReachableAsync(
+        OrchestratorDbContext db, string? principalId, string agentName, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(principalId)) return false;
+        if (string.Equals(principalId, UserRecord.OwnerId, StringComparison.Ordinal)) return true;
+
+        // Ordinal after each query: the database compares ids and names without regard to case.
+        var users = await db.AuthUsers.AsNoTracking().Where(u => u.UserId == principalId).ToListAsync(ct);
+        if (!users.Any(u => u.RevokedAt is null && string.Equals(u.UserId, principalId, StringComparison.Ordinal)))
+            return false;
+
+        var allowed = await db.AuthUserAgents.AsNoTracking()
+            .Where(a => a.UserId == principalId && a.AgentName == agentName)
+            .ToListAsync(ct);
+        return allowed.Any(a => string.Equals(a.UserId, principalId, StringComparison.Ordinal)
+                             && string.Equals(a.AgentName, agentName, StringComparison.Ordinal));
+    }
+
+    /// <summary>The chat service's agent-facing address: <c>Chat:SouthUrl</c>, or the default.</summary>
+    internal static string SouthUrlOrDefault(string? configured) =>
+        string.IsNullOrWhiteSpace(configured) ? DefaultSouthUrl : configured.Trim().TrimEnd('/');
+
+    /// <summary>
+    /// The token for the agent's <see cref="SignIn.SendServer"/> MCP entry (#868), or null when it
+    /// has no such entry or the entry may not have one
+    /// (<see cref="ProvisioningFaults.DescribeSendEndpointFault"/>). It names the agent and nothing
+    /// else, so it must reach only the chat service.
+    /// </summary>
+    internal static string? SendTokenFor(Agent agent, JournalTokenService tokens, string? southUrl) =>
+        AgentConfigFiles.HasSendEndpoint(agent)
+        && ProvisioningFaults.DescribeSendEndpointFault(agent, tokens, southUrl) is null
+            ? tokens.Mint(SignIn.SendTokenPurpose, agent.Name)
+            : null;
+
+    /// <summary>
     /// The <c>Conversations</c> section for an agent chat applies to, or null for any other.
     /// </summary>
     internal static ChatProvisioning? BuildProvisioning(
@@ -107,10 +147,10 @@ public static partial class ChatAgents
         if (!IsEffective(agent, tokens)) return null;
 
         return new ChatProvisioning(
-            string.IsNullOrWhiteSpace(southUrl) ? DefaultSouthUrl : southUrl.Trim().TrimEnd('/'),
+            SouthUrlOrDefault(southUrl),
             tokens.Mint(SignIn.AgentTokenPurpose, agent.Name),
             // Sign-in's owner follows the deployment's primary human (AuthService.EnsureOwnerAsync),
             // so when one is named, the owner principal IS that person.
-            primaryHumanUserId is null ? null : Fleet.Orchestrator.Auth.UserRecord.OwnerId);
+            primaryHumanUserId is null ? null : UserRecord.OwnerId);
     }
 }

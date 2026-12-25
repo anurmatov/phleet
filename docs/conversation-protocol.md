@@ -101,7 +101,7 @@ originally. Inbound attachments ride `submission.text`; outbound ones ride `turn
 | `turn.started` | — |
 | `turn.progress` | `activity` ∈ `typing`\|`tool`, `toolName?` |
 | `turn.notice` | `text`, `truncated?` |
-| `turn.recovered_answer` | `text`, `truncated?` |
+| `turn.recovered_answer` | `text`, `truncated?`, `proactive?` — agent text that belongs to no running turn: an answer kept from an earlier turn, or with `proactive: true` a message the agent sent first (#868), which names no submission, ends no turn and is not labelled "recovered" |
 | `turn.message` | `text`, `truncated?` — a whole assistant message written mid-turn, before a tool call (#286) |
 | `turn.final` | `text`, `completion` ∈ `completed`\|`incomplete`\|`idle`\|`failed`, `isPartial`, `truncated`, `mergedSubmissionIds[]`, `attachments[]?` |
 | `turn.error` | `code`, `message` |
@@ -317,6 +317,7 @@ putting an image decoder in the process that holds the transcript and the auth s
 | Attachment submit window, from `sealed_at` | 60 min | `attachment_not_found`; row and bytes swept |
 | Outbound `turn.final.text` | 64 KiB | truncate, `truncated: true` |
 | Outbound notice / recovered-answer text | 4 KiB | truncate, `truncated: true` |
+| Message the agent sends first (`proactive: true`) | 64 Ki chars | refused as `invalid_text`, never cut |
 | Outbound mid-turn message (`turn.message`) | 16 Ki chars | truncate, `truncated: true` |
 | Outbound `toolName` | 64 chars | truncate silently |
 | Any serialized event | 128 KiB | drop + counter; if terminal, see above |

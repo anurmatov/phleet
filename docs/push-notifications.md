@@ -58,7 +58,7 @@ the thing:
   ("Merge approval waiting", "example/project · PR #42")
 - a failure: the same subject and the workflow type
 - an agent: its name
-- a chat reply: the agent's display name and "New reply"
+- a chat message from an agent: the agent's display name and "New message"
 
 It never carries task text, a comment, a failure message, a reply's text or any output. Alongside the
 visible text it carries the identifiers the app needs to open the right screen: namespace, workflow
@@ -72,7 +72,8 @@ run was cancelled — a notification with the count and nothing else is sent: no
 at Apple's low priority. A number of waiting runs says nothing about any of them.
 
 A chat reply is reported by the chat service, not detected here: when an answer commits and no
-client is attached, Fleet.Comms calls `POST /internal/push/chat-reply` with its own
+client is attached, or an agent [sends a message first](comms-deployment.md#messages-an-agent-sends-first),
+Fleet.Comms calls `POST /internal/push/chat-reply` with its own
 `cj1.chat-push.fleet-comms` token. The route is internal, never proxied, and does nothing while push
 is off. The notification goes out at once rather than on the next 30-second pass.
 

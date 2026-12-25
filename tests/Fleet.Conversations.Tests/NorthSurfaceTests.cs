@@ -127,6 +127,79 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
     }
 
     /// <summary>
+    /// A message the agent sends first (#868), over HTTP on both sides: it reaches the stream that is
+    /// already open, it is the thread's preview in the list, and the phone is told all the same.
+    /// </summary>
+    [Fact]
+    public async Task A_message_the_agent_sends_first_reaches_an_open_stream_the_list_and_the_phone()
+    {
+        var store = fixture.CreateStore();
+        var agent = "agent-" + Ulid.NewUlid();
+        var conversation = await store.OpenConversationAsync(new OpenConversationRequest
+        {
+            ChannelId = "client", ExternalRef = "main", PrincipalId = OwnerPrincipal, AgentName = agent,
+        });
+
+        await using var north = await NorthHost.StartAsync(store);
+        var token = await north.EnrolledTokenAsync();
+        using var socket = await north.StreamAsync(conversation.ConversationId, token);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var buffer = new byte[16 * 1024];
+        await socket.ReceiveAsync(buffer, deadline.Token); // hello
+
+        var phone = new RecordingPhone();
+        await using var south = await SouthTestHost.StartAsync(store, phone, new OwnerOnly());
+        var request = new HttpRequestMessage(HttpMethod.Post, "/mcp")
+        {
+            Content = JsonContent.Create(new
+            {
+                jsonrpc = "2.0", id = 1, method = "tools/call",
+                @params = new { name = "send_to_owner", arguments = new { text = "the build is green" } },
+            }),
+        };
+        request.Headers.Accept.ParseAdd("application/json");
+        request.Headers.Accept.ParseAdd("text/event-stream");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", JournalTokens.Mint(
+            JournalTokens.ParseKeys(SouthTestHost.Key)[0], Fleet.Shared.SignIn.SendTokenPurpose, agent));
+        var answered = await south.Client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, answered.StatusCode);
+
+        ConversationEvent received;
+        do
+        {
+            var frame = await socket.ReceiveAsync(buffer, deadline.Token);
+            received = FleetProtocolJson.Deserialize<ConversationEvent>(Encoding.UTF8.GetString(buffer, 0, frame.Count))!;
+        }
+        while (received.Kind != ConversationEventKind.TurnRecoveredAnswer);
+
+        var payload = received.PayloadAs<TurnRecoveredAnswerPayload>()!;
+        Assert.Equal("the build is green", payload.Text);
+        Assert.True(payload.Proactive);
+        Assert.Contains(received.EventId, await answered.Content.ReadAsStringAsync());
+
+        var list = await (await north.GetAsync("/v1/conversations", token)).Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        var listed = Assert.Single(list.GetProperty("conversations").EnumerateArray(),
+            c => c.GetProperty("conversationId").GetString() == conversation.ConversationId);
+        Assert.Contains("the build is green", listed.GetProperty("lastMessage").GetRawText());
+
+        Assert.Equal((agent, conversation.ConversationId, OwnerPrincipal), Assert.Single(phone.Told));
+    }
+
+    private sealed class OwnerOnly : ISendTargetCheck
+    {
+        public Task<SendTarget> CheckAsync(string agent, string tool, string? userId, CancellationToken ct) =>
+            Task.FromResult(new SendTarget(OwnerPrincipal, null));
+    }
+
+    private sealed class RecordingPhone : IChatReplyNotifier
+    {
+        public List<(string Agent, string ConversationId, string? PrincipalId)> Told { get; } = [];
+
+        public void Replied(string agent, string conversationId, ulong seq, string? principalId = null) =>
+            Told.Add((agent, conversationId, principalId));
+    }
+
+    /// <summary>
     /// A 128-character <c>submissionId</c> — the maximum the server publishes — is accepted and
     /// stored whole.
     /// </summary>

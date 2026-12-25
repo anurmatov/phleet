@@ -56,7 +56,10 @@ public static class ConversationEventKind
     /// <summary>A user-facing runtime warning emitted mid-turn.</summary>
     public const string TurnNotice = "turn.notice";
 
-    /// <summary>A stale answer from a prior turn, preserved across a drain.</summary>
+    /// <summary>
+    /// Agent text outside any running turn: a stale answer from a prior turn, preserved across a
+    /// drain, or — with <c>proactive: true</c> — a message the agent sent first (#868).
+    /// </summary>
     public const string TurnRecoveredAnswer = "turn.recovered_answer";
 
     /// <summary>

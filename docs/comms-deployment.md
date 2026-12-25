@@ -169,9 +169,45 @@ never a Telegram turn or another conversation's.
 
 When an agent's answer commits and no client has a stream open on that conversation, Comms asks the
 orchestrator (`POST /internal/push/chat-reply`, its own `cj1.chat-push.fleet-comms` token) to notify
-the phone: "<agent> · New reply", identifiers only, never the text. It needs push notifications to be
+the phone: "<agent> · New message", identifiers only, never the text. It needs push notifications to be
 on ([push notifications](push-notifications.md)); otherwise nothing is sent. A notification that
 cannot be delivered is simply lost — the reply itself is durable.
+
+#### Messages an agent sends first
+
+Two MCP tools let an agent write to a person without being asked (#868). The message lands in that
+person's thread with the agent, in the dashboard and the phone app, and always sends the
+notification above, also while a client has the thread open.
+
+| Tool | Who gets it |
+|---|---|
+| `send_to_owner(text)` | the owner |
+| `send_to_user(user_id, text)` | the owner, or a member who may chat with this agent. `user_id` is the id shown as `user=` in that person's messages, never a display name |
+
+They work with chat alone: no journal, no Telegram. To give them to an agent:
+
+1. Add the MCP endpoint `fleet-comms` with URL `http://fleet-comms:8082/mcp` and transport `http`.
+2. Grant `mcp__fleet-comms__send_to_owner`, `mcp__fleet-comms__send_to_user`, or both. No template does.
+3. Reprovision. This puts the agent's own `cj1.send.<agent name>` token in that endpoint's entry. It
+   is refused when the endpoint is not at the origin of `Chat:SouthUrl` (`chat_send_origin_untrusted`)
+   or chat does not apply to the agent (`chat_send_unavailable`).
+
+A useful line for the agent's instructions: "Prefer `send_to_owner` for updates to the owner."
+
+Text is Markdown, up to 65,536 characters. The answer is `{conversation_id, message_id}` or an error:
+
+| Error | Meaning |
+|---|---|
+| `not_granted` | this agent has no enabled grant for the tool |
+| `chat_unavailable` | chat does not apply to this agent |
+| `user_not_reachable` | no such person, or they are revoked or may not chat with this agent. One answer for all three |
+| `invalid_text` | the text is empty or too long. Nothing is cut |
+| `unavailable` | the orchestrator or the database did not answer. Try again |
+
+Comms asks the orchestrator before every send (`POST /internal/chat/send-target`), so disabling a
+grant, revoking a person or removing an agent from their list applies to the next call. Messages are
+not de-duplicated: if an answer is lost after the write, sending again repeats the message. The `send`
+token opens `/mcp` on this listener and nothing else, and the `south` token does not open `/mcp`.
 
 #### Dictation and read-aloud (opt-in)
 

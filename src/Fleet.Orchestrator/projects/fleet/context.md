@@ -257,6 +257,7 @@ configuration management:
 - `manage_agent_telegram_groups(agent_name, action, group_id)` — add/remove allowed Telegram group IDs per agent
 - `manage_agent_instructions(agent_name, action, instruction_name, load_order?)` — add/update/remove instruction assignments per agent
 - `list_instruction_versions`, `update_instruction`, `rollback_instruction`, `diff_instruction_versions` — versioned instruction management
+- `set_instruction_active(instruction_name, is_active)` — retire or re-enable an instruction (never deactivates `base`)
 - `preview_agent_provision` — diff desired (DB) vs actual (Docker) container spec
 - `ensure_networks_exist` — create missing Docker networks from DB
 

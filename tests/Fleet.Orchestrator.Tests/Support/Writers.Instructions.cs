@@ -16,4 +16,7 @@ internal static partial class Writers
 
     public static RollbackInstructionTool RollbackInstructionTool(IServiceScopeFactory scopes, PromptSizePolicy policy) =>
         new(new InstructionWriter(scopes, policy));
+
+    public static SetInstructionActiveTool SetInstructionActiveTool(IServiceScopeFactory scopes, PromptSizePolicy policy) =>
+        new(new InstructionWriter(scopes, policy));
 }

@@ -1356,15 +1356,13 @@ public sealed class ConversationSouthConsumerTests
         Assert.DoesNotContain(Path.GetDirectoryName(path)!, south.Calls.Single(c => c.Path == "/turns:commit").Body, StringComparison.Ordinal);
     }
 
-    /// <summary>A retry resends the bytes that were verified, even when the file changes in between.</summary>
+    /// <summary>A retry of an unchanged file, verified again before it, resends the same bytes.</summary>
     [Fact]
-    public async Task ARetriedUpload_ResendsTheSameVerifiedBytes()
+    public async Task ARetriedUpload_OfAnUnchangedFile_ResendsTheSameBytes()
     {
         byte[] bytes = [1, 2, 3, 4];
-        var (path, file) = await ReplyFileAsync(bytes);
-        var south = new ReplyFileSouth(
-            putStatus: n => n == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Created,
-            afterPut: n => { if (n == 1) File.WriteAllBytes(path, [9, 9, 9, 9]); });
+        var (_, file) = await ReplyFileAsync(bytes);
+        var south = new ReplyFileSouth(putStatus: n => n == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Created);
         var (consumer, handoff, _, _) = Build(south);
         consumer.TrackForTesting(new ConversationSouthConsumer.OwnedDelivery(MessageId, SubmissionId, AttemptId, ConversationId, 1));
 
@@ -1374,6 +1372,30 @@ public sealed class ConversationSouthConsumerTests
         Assert.Equal(2, south.Puts.Count);
         Assert.All(south.Puts, put => Assert.Equal(bytes, put.Bytes));
         Assert.Single(CommitBody(south).GetProperty("attachmentIds").EnumerateArray());
+        Assert.Equal("Here it is.", CommittedText(south));
+    }
+
+    /// <summary>
+    /// AC2: a same-size replacement between a failed PUT and its retry is caught before the retry,
+    /// which is never sent. The answer commits without the file and says so.
+    /// </summary>
+    [Fact]
+    public async Task AFileReplacedAfterAFailedUpload_StopsTheRetries_AndSaysSo()
+    {
+        var (path, file) = await ReplyFileAsync([1, 2, 3, 4]);
+        var south = new ReplyFileSouth(
+            putStatus: n => n == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.Created,
+            afterPut: n => { if (n == 1) File.WriteAllBytes(path, [9, 9, 9, 9]); });
+        var (consumer, handoff, _, _) = Build(south);
+        consumer.TrackForTesting(new ConversationSouthConsumer.OwnedDelivery(MessageId, SubmissionId, AttemptId, ConversationId, 1));
+
+        handoff.TryEnqueue(Answer(file));
+        await DrainAsync(consumer, south, expected: 2);
+
+        Assert.Single(south.Puts);
+        Assert.Equal([$"/conversations/{ConversationId}/attachments", "/turns:commit"], south.Calls.Select(c => c.Path).ToList());
+        Assert.False(CommitBody(south).TryGetProperty("attachmentIds", out _));
+        Assert.Equal($"Here it is.\n\n{Fleet.Agent.Interfaces.AgentTransport.VideoUnconfirmedNotice}", CommittedText(south));
     }
 
     /// <summary>

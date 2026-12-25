@@ -133,6 +133,44 @@ public sealed class ClientReplyOwnershipTests
         Assert.DoesNotContain(Stale, Assert.Single(h.Completions).Text);
     }
 
+    /// <summary>
+    /// #847: the turn a queued follow-up continues still carries its reply file, and a refused
+    /// marker its fixed sentence, on its own terminal. The continuation's terminal carries neither.
+    /// </summary>
+    [Fact]
+    public async Task RefusedInjection_InboxContinuation_KeepsTheFirstFinalsReplyFile()
+    {
+        var clip = Path.Combine(Path.GetTempPath(), $"reply-file-{Guid.NewGuid():N}.mp4");
+        await File.WriteAllBytesAsync(clip, [0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]);
+        try
+        {
+            await using var h = new Harness();
+            h.Executor.InjectionResult = MidTurnInjectionResult.NoActiveTurn();
+            await h.SubmitAsync("s_host");
+            await h.Executor.WaitForTurnsAsync(1);
+            Assert.Equal(TaskDispatchOutcome.Queued, await h.SubmitAsync("s_child"));
+            h.Executor.Release(0, Result($"{Owned} [VIDEO:{clip}] [FILE:/etc/passwd]"));
+            await h.Executor.WaitForTurnsAsync(2);
+            h.Executor.Release(1, Result("SYNTHETIC_CONTINUATION"));
+            await h.WaitIdleAsync();
+            await h.Pump.DrainOnceAsync(default);
+
+            var finals = h.Adapter.Events.Where(e => e.Kind == ConversationEventKind.TurnFinal).ToArray();
+            Assert.Equal(2, finals.Length);
+            Assert.Equal(new[] { "s_host" }, finals[0].PayloadAs<TurnFinalPayload>()!.MergedSubmissionIds);
+            var file = Assert.Single(finals[0].LocalMedia!);
+            Assert.Equal((AttachmentKind.Video, clip, 8L), (file.Kind, file.Path, file.ByteSize));
+            Assert.Equal($"{Owned}\n\n{Fleet.Agent.Interfaces.AgentTransport.FileUnconfirmedNotice}",
+                finals[0].PayloadAs<TurnFinalPayload>()!.Text);
+            Assert.Null(finals[1].LocalMedia);
+            Assert.Equal("SYNTHETIC_CONTINUATION", finals[1].PayloadAs<TurnFinalPayload>()!.Text);
+        }
+        finally
+        {
+            File.Delete(clip);
+        }
+    }
+
     [Fact]
     public async Task ConfiguredPrimary_QueuesThenSteers_WithoutMovingReplyOrCallbackOwnership()
     {

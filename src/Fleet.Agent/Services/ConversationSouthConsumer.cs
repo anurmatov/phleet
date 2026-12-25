@@ -831,9 +831,10 @@ public sealed class ConversationSouthConsumer : BackgroundService
     /// fixed sentence added to its text for each file that was not sent.
     /// </summary>
     /// <remarks>
-    /// Each file is read once and checked against the fingerprint taken when the turn ended — the
-    /// same confined path, size and SHA-256 — and only those bytes are sent, on every retry. A file
-    /// that changed is not sent at all.
+    /// Before every attempt the file is read again and checked against the fingerprint taken when
+    /// the turn ended — the same confined path, size and SHA-256 — and only those bytes are sent. A
+    /// file that changed, before the first attempt or between two, is not sent again and ends the
+    /// retries.
     /// </remarks>
     private async Task<(IReadOnlyList<string>? Ids, EventDescriptor Event)> UploadReplyFilesAsync(
         string conversationId, SouthOutboundItem item, CancellationToken ct)
@@ -847,17 +848,24 @@ public sealed class ConversationSouthConsumer : BackgroundService
         {
             try
             {
-                var bytes = await Interfaces.ClientReplyFiles.ReadUnchangedAsync(file, _workDir, ct);
-                if (bytes is null)
+                // Null is "the file changed": a result, not a failure, so it is never retried.
+                var uploaded = await _client.ExecuteWithRetryAsync<AgentAttachmentResult?>(
+                    async token =>
+                    {
+                        var bytes = await Interfaces.ClientReplyFiles.ReadUnchangedAsync(file, _workDir, token);
+                        return bytes is null
+                            ? null
+                            : await _client.UploadAttachmentAsync(conversationId, Path.GetFileName(file.Path), bytes, file.Sha256, token);
+                    },
+                    "attachments:upload", RetryAttempts, ct);
+
+                if (uploaded is null)
                 {
                     _logger.LogWarning("south reply file changed after the turn ended; not sent: kind={Kind}", file.Kind);
                     notices.Add(Interfaces.ClientReplyFiles.NoticeFor(file.Kind));
                     continue;
                 }
 
-                var uploaded = await _client.ExecuteWithRetryAsync(
-                    token => _client.UploadAttachmentAsync(conversationId, Path.GetFileName(file.Path), bytes, file.Sha256, token),
-                    "attachments:upload", RetryAttempts, ct);
                 ids.Add(uploaded.AttachmentId);
             }
             catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)

@@ -525,6 +525,24 @@ public class ConversationTurnLifecycleTests
         }
     }
 
+    /// <summary>A reply at the final-text limit loses its tail to the sentence, never the sentence.</summary>
+    [Fact]
+    public async Task AMaxLengthClientAnswer_KeepsTheRefusalSentence()
+    {
+        var reply = new string('x', ProtocolLimits.MaxFinalTextChars) + " [FILE:/etc/passwd]";
+        var harness = ConversationHarness.Build(
+            ExecutorYielding(() => Yield(reply)), channelId: ConversationSouthAdapter.ClientChannel);
+        var (key, identity) = harness.OpenClientConversation();
+
+        await harness.Manager.StartTask(key, "task", "display", isSessionTask: true, identity: identity);
+        await WaitUntilIdleAsync(harness.Manager, key);
+
+        var payload = Assert.Single(harness.Drain(), e => e.Kind == ConversationEventKind.TurnFinal).PayloadAs<TurnFinalPayload>()!;
+        Assert.True(payload.Truncated);
+        Assert.True(payload.Text.Length <= ProtocolLimits.MaxFinalTextChars);
+        Assert.EndsWith($"x\n\n{Fleet.Agent.Interfaces.AgentTransport.FileUnconfirmedNotice}", payload.Text, StringComparison.Ordinal);
+    }
+
     /// <summary>Any other channel is untouched: no file is read and no sentence is added.</summary>
     [Fact]
     public async Task AnotherChannelsAnswer_CarriesNoReplyFiles()

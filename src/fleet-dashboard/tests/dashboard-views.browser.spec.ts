@@ -2071,6 +2071,104 @@ test('chat: files in messages and answers show by their type: a picture, a playe
   await expect(page.locator('video[src="/v1/attachments/gvid/content"]')).toHaveCount(0)
 })
 
+test('chat: loaded images open in a keyboard-accessible gallery with explicit download', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha')
+  await expect(page.getByText('No messages yet.')).toBeVisible()
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1600
+    canvas.height = 1200
+    const context = canvas.getContext('2d')!
+    context.fillStyle = '#2356a1'
+    context.fillRect(0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await page.route('**/v1/attachments/diagram/content', route => route.fulfill({
+    contentType: 'image/png', headers: { 'Content-Disposition': 'attachment; filename="diagram.png"' },
+    body: Buffer.from(png, 'base64'),
+  }))
+  const image = (attachmentId: string) => ({
+    attachmentId, kind: 'image', contentType: 'image/png', byteSize: 2048, fileName: `${attachmentId}.png`,
+  })
+  chat.goneFiles.add('expired')
+  chat.heldFiles.add('pending')
+  chat.push('alpha', 'submission.text', 's1', { text: 'Diagram', attachments: [image('diagram'), image('expired')] })
+  chat.push('alpha', 'turn.final', 's1', {
+    text: 'Reply', completion: 'completed', attachments: [image('reply'), image('pending')],
+  })
+  await expect(page.getByText('expired.png is no longer available')).toBeVisible()
+  await expect.poll(() => page.getByRole('img', { name: 'reply.png' }).evaluate(img =>
+    (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  const opener = page.getByRole('button', { name: 'View diagram.png' })
+  const downloads: string[] = []
+  page.on('download', file => downloads.push(file.suggestedFilename()))
+  await opener.click()
+
+  const dialog = page.getByRole('dialog', { name: 'Image viewer' })
+  const stage = dialog.locator('.chat-lightbox-stage')
+  const displayed = dialog.getByRole('img')
+  const close = dialog.getByRole('button', { name: 'Close image viewer' })
+  const size = () => displayed.evaluate(img => img.getBoundingClientRect().width)
+  await expect(close).toBeFocused()
+  await expect(dialog).toHaveAttribute('aria-modal', 'true')
+  await expect(dialog.getByText('1 / 2')).toBeVisible()
+  await expect(dialog.getByText('2 KB')).toBeVisible()
+  expect(downloads).toEqual([])
+  const save = dialog.getByRole('link', { name: 'Download diagram.png' })
+  await expect(save).toHaveAttribute('download', 'diagram.png')
+  await expect(save).toHaveAttribute('href', '/v1/attachments/diagram/content')
+
+  const fitted = await size()
+  expect(fitted).toBeLessThan(1600)
+  await dialog.getByRole('button', { name: 'Zoom in' }).click()
+  await expect.poll(size).toBeGreaterThan(fitted)
+  const box = (await stage.boundingBox())!
+  const scroll = () => stage.evaluate(el => el.scrollTop)
+  const beforeDrag = await scroll()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 - 90, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(scroll).toBeGreaterThan(beforeDrag)
+  await dialog.getByRole('button', { name: 'Zoom out' }).click()
+  await expect.poll(size).toBeCloseTo(fitted, 0)
+  await dialog.getByRole('button', { name: 'Actual size' }).click()
+  await expect.poll(size).toBe(1600)
+  await page.keyboard.press('0')
+  await expect.poll(size).toBeCloseTo(fitted, 0)
+  await displayed.dblclick()
+  await expect.poll(size).toBeGreaterThan(fitted)
+  await displayed.dblclick()
+  await expect.poll(size).toBeCloseTo(fitted, 0)
+  await displayed.hover()
+  await page.keyboard.down('Control')
+  await page.mouse.wheel(0, -120)
+  await page.keyboard.up('Control')
+  await expect.poll(size).toBeGreaterThan(fitted)
+
+  await dialog.getByRole('button', { name: 'Next image' }).click()
+  await expect(dialog.getByText('2 / 2')).toBeVisible()
+  await expect(displayed).toHaveAttribute('alt', 'reply.png')
+  await page.keyboard.press('ArrowLeft')
+  await expect(displayed).toHaveAttribute('alt', 'diagram.png')
+  await expect.poll(size).toBeCloseTo(fitted, 0)
+  await page.keyboard.press('ArrowRight')
+  await expect(displayed).toHaveAttribute('alt', 'reply.png')
+  await dialog.getByRole('button', { name: 'Previous image' }).click()
+  await expect(displayed).toHaveAttribute('alt', 'diagram.png')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+
+  await opener.click()
+  await close.click()
+  await expect(dialog).toHaveCount(0)
+  await opener.click()
+  await stage.click({ position: { x: 2, y: 2 } })
+  await expect(dialog).toHaveCount(0)
+  await expect(opener).toBeFocused()
+})
+
 test('chat: a deployment with files off says so once and stops offering them; the words are kept', async ({ page }) => {
   const { chat } = await openChat(page, 'chat/alpha', c => { c.filesOn = false })
   await page.getByLabel('Message Alpha').fill('look at this')

@@ -766,3 +766,42 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
   .chat-picture img { max-width: min(240px, 100%); max-height: 240px; }
   .chat-attachments:has(> :nth-child(2)) .chat-picture img { width: 112px; height: 112px; }
 }
+
+/* Keep the transcript's rows in the scroll view's flex layout. The native dialog is in the top layer. */
+.chat-transcript-entries { display: contents; }
+button.chat-picture { padding: 0; cursor: zoom-in; max-width: 100%; }
+.chat-lightbox {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: rgb(0 0 0 / 90%);
+  color: var(--text);
+}
+.chat-lightbox[open] { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.chat-lightbox::backdrop { background: rgb(0 0 0 / 50%); }
+.chat-lightbox-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 6px 12px;
+  background: var(--surface-2);
+}
+.chat-lightbox-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.chat-lightbox-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-lightbox-name small { flex: none; color: var(--text-2); }
+.chat-lightbox-tools { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.chat-lightbox-tools .icon-btn { font-size: var(--fs-m); text-decoration: none; }
+.chat-lightbox-tools .icon-btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.chat-lightbox-tools .chat-lightbox-fit { width: auto; min-width: var(--control); padding-inline: 6px; }
+.chat-lightbox-stage { overflow: auto; overscroll-behavior: contain; scrollbar-width: none; color: white; }
+.chat-lightbox-canvas { display: grid; place-items: center; width: max-content; height: max-content; min-width: 100%; min-height: 100%; }
+.chat-lightbox-canvas img { display: block; user-select: none; cursor: zoom-in; max-width: none; }
+.chat-lightbox-stage--zoomed img { cursor: grab; touch-action: none; }
+.chat-lightbox-stage--zoomed img:active { cursor: grabbing; }

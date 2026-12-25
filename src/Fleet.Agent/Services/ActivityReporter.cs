@@ -127,8 +127,9 @@ public sealed class ActivityReporter
     });
 
     /// <summary>
-    /// The turn's full answer, before any sanitizing: the only place where its
-    /// <c>[TASK_FAILED: …]</c> marker can still be read.
+    /// The open card's own answer, before any sanitizing: the only place where its
+    /// <c>[TASK_FAILED: …]</c> marker can still be read. Not the relay's text, which joins the
+    /// answers of every merged turn.
     /// </summary>
     public void ObserveAnswer(string answer) => Guarded(() =>
     {

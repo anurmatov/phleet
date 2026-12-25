@@ -453,6 +453,7 @@ internal sealed class TurnRun(
                 {
                     var (continuationText, continuationTruncated, continuationFiles) =
                         await PrepareFinalReplyAsync(_lastResult ?? "", continuationImages);
+                    deps.Activity?.ObserveAnswer(_lastResult ?? "");
                     PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                         new TurnFinalPayload
                         {
@@ -598,6 +599,7 @@ internal sealed class TurnRun(
             // the relay callback — the two genuinely differ, and collapsing them into one
             // canonical string would silently change one of the two consumers.
             var (finalText, finalTruncated, replyFiles) = await PrepareFinalReplyAsync(_lastResult, finalImages);
+            deps.Activity?.ObserveAnswer(_lastResult);
             PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                 new TurnFinalPayload
                 {

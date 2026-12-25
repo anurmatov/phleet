@@ -1300,11 +1300,8 @@ public sealed class TaskManager
         public void ClearQueue() => owner.ClearQueueInternal();
 
         public void RaiseTaskCompleted(long chatId, string result, string? relaySender, TaskSource source, bool isPartial,
-            string? correlationId, string? taskId, CompletionKind kind)
-        {
-            owner._activity?.ObserveAnswer(result);
+            string? correlationId, string? taskId, CompletionKind kind) =>
             owner.OnTaskCompleted?.Invoke(chatId, result, relaySender, source, isPartial, correlationId, taskId, kind);
-        }
 
         public void RaiseStatusChanged() => owner.OnStatusChanged?.Invoke();
 

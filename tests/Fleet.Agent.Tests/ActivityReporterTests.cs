@@ -146,6 +146,27 @@ public sealed class ActivityReporterTests
         Assert.Equal(("second", "done", "second answer"), (cards[1].First().Title, cards[1].Last().Status, cards[1].Last().Text));
     }
 
+    /// <summary>The relay gets the answers of merged turns as one text; each card is judged by its own.</summary>
+    [Theory]
+    [InlineData("[TASK_FAILED: no access]\nask the owner", "all good", "failed", "Task failed: no access\nask the owner", "done", "all good")]
+    [InlineData("all good", "[TASK_FAILED: no access]\nask the owner", "done", "all good", "failed", "Task failed: no access\nask the owner")]
+    public async Task AMergedContinuation_FailsOnlyTheCardWhoseAnswerSaysSo(
+        string firstAnswer, string secondAnswer, string firstStatus, string firstText, string secondStatus, string secondText)
+    {
+        var release = new TaskCompletionSource();
+        var script = new Script(turn => [Answer(turn == 1 ? firstAnswer : secondAnswer)], hold: release.Task);
+        var rig = new Rig(script);
+
+        await rig.Manager.StartTask(7, "first", "first", isSessionTask: true);
+        await script.Started;
+        await rig.Manager.StartTask(7, "second", "second", isSessionTask: true);
+        release.SetResult();
+        var events = await rig.EventsAsync(endings: 2);
+
+        Assert.Equal([(firstStatus, firstText), (secondStatus, secondText)],
+            events.Where(e => e.Kind == "ended").Select(e => (e.Status!, e.Text!)));
+    }
+
     /// <summary>A directive that waited in the agent's queue still names the run that sent it.</summary>
     [Fact]
     public async Task AQueuedDirective_KeepsItsRun()

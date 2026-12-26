@@ -16,8 +16,9 @@ namespace Fleet.Comms.Routes;
 /// stores them and shows a member only their own; that two people share a room is known here.
 /// </summary>
 /// <remarks>
-/// <b>Both must be in the room now: whoever asks, and whoever is asked about.</b> The internal route
-/// this reads from answers for anyone, so a check of the caller alone would show a member everyone.
+/// <b>Both must be in the room at one moment: whoever asks, and whoever is asked about.</b> The
+/// internal route this reads from answers for anyone, so a check of the caller alone would show a
+/// member everyone.
 /// Every way it can fail is one <c>404</c>, the same as for a picture nobody set.
 /// </remarks>
 public static class AvatarProxyEndpoints
@@ -41,10 +42,8 @@ public static class AvatarProxyEndpoints
 
         return await ConversationEndpoints.GuardAsync(async () =>
         {
-            // Null unless it is an open room the caller is in.
-            var room = (await store.FindConversationAsync(id, caller.PrincipalId, ct))?.Room;
-            var there = kind switch { Avatars.User => room?.Members, Avatars.Agent => room?.Agents, _ => null };
-            if (there?.Contains(actorId, StringComparer.Ordinal) != true) return NotFound();
+            // One question about both of them, so that a change of the room cannot come in between.
+            if (!await store.ShareRoomAsync(id, caller.PrincipalId, kind, actorId, ct)) return NotFound();
 
             var picture = await avatars.ReadAsync(kind, actorId, ct);
             if (picture is null) return Error(ProtocolErrorCode.Internal, StatusCodes.Status503ServiceUnavailable);

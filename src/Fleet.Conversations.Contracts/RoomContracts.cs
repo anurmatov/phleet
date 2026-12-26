@@ -35,6 +35,14 @@ public interface IRoomStore
     Task<bool> IsRoomMemberAsync(string roomId, string principalId, CancellationToken ct = default);
 
     /// <summary>
+    /// Whether this person and this actor, an <see cref="EventActor.User"/> or an
+    /// <see cref="EventActor.Agent"/>, are in this open room <b>at one and the same moment</b>. Asking
+    /// about them one after the other could pair somebody who has left with somebody who came after.
+    /// </summary>
+    Task<bool> ShareRoomAsync(
+        string roomId, string principalId, string actorKind, string actorId, CancellationToken ct = default);
+
+    /// <summary>
     /// The people a message in the room may notify: everyone in it who has not muted it. Null when
     /// it is not an open room.
     /// </summary>

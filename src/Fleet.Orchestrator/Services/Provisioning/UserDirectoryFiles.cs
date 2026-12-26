@@ -19,15 +19,23 @@ internal static class UserDirectoryFiles
     internal static async Task<UserDirectoryEntry[]> ForAgentAsync(
         OrchestratorDbContext db, string agentName, CancellationToken ct)
     {
-        // Ordinal after the query: the database compares names without regard to case.
-        var assigned = (await db.AuthUserAgents.AsNoTracking().Where(a => a.AgentName == agentName).ToListAsync(ct))
-            .Where(a => string.Equals(a.AgentName, agentName, StringComparison.Ordinal))
-            .Select(a => a.UserId)
-            .ToHashSet(StringComparer.Ordinal);
-        var active = await db.AuthUsers.AsNoTracking().Where(u => u.RevokedAt == null).ToListAsync(ct);
+        // One statement, so people and grants are of the same moment: an edit that moves a member to
+        // another agent with a note for it must not show that note to this one.
+        var active = await db.AuthUsers.AsNoTracking()
+            .Where(u => u.RevokedAt == null)
+            .Select(u => new
+            {
+                User = u,
+                Grants = db.AuthUserAgents.Where(a => a.UserId == u.UserId && a.AgentName == agentName).ToList(),
+            })
+            .ToListAsync(ct);
 
+        // Ordinal after the query: the database compares names and ids without regard to case.
         return active
-            .Where(u => IsOwner(u) || assigned.Contains(u.UserId))
+            .Where(row => IsOwner(row.User) || row.Grants.Any(a =>
+                string.Equals(a.AgentName, agentName, StringComparison.Ordinal)
+                && string.Equals(a.UserId, row.User.UserId, StringComparison.Ordinal)))
+            .Select(row => row.User)
             .OrderByDescending(IsOwner).ThenBy(u => u.UserId, StringComparer.Ordinal)
             .Select(u => new UserDirectoryEntry(
                 u.UserId, u.DisplayName, IsOwner(u) ? UserRole.Owner : UserRole.Member, u.Notes, u.TelegramUserId))

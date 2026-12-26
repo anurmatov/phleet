@@ -1,7 +1,9 @@
+using System.Data.Common;
 using Fleet.Contracts;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using MySqlConnector;
@@ -107,9 +109,54 @@ public sealed class AddUserProfilesMigrationTests : IAsyncLifetime
         Assert.Equal(["owner"], (await UserDirectoryFiles.ForAgentAsync(db, "agent3", default)).Select(u => u.UserId));
     }
 
-    private OrchestratorDbContext NewContext() => new(
+    /// <summary>The note is for agent2. An edit that lands while agent1's list is being read must not show it to agent1.</summary>
+    [Fact]
+    public async Task AMemberMovedWhileTheDirectoryIsRead_NeverShowsTheFormerAgentTheirNewNotes()
+    {
+        await MigrateAsync(Target);
+        await QueryAsync(_connectionString, """
+            INSERT INTO auth_users (UserId, DisplayName, Role, Notes, CreatedAt) VALUES
+            ('u_a', 'Moved', 'member', 'For agent1', UTC_TIMESTAMP(6));
+            INSERT INTO auth_user_agents (UserId, AgentName, CreatedAt) VALUES ('u_a', 'agent1', UTC_TIMESTAMP(6));
+            """);
+        var move = new AfterTheFirstRead(() => QueryAsync(_connectionString, """
+            START TRANSACTION;
+            UPDATE auth_users SET Notes = 'For agent2 only' WHERE UserId = 'u_a';
+            UPDATE auth_user_agents SET AgentName = 'agent2' WHERE UserId = 'u_a';
+            COMMIT;
+            """));
+
+        await using (var db = NewContext(move))
+            Assert.Equal(["For agent1"], (await UserDirectoryFiles.ForAgentAsync(db, "agent1", default)).Select(u => u.Notes));
+
+        Assert.True(move.Ran);
+        await using (var db = NewContext())
+        {
+            Assert.Empty(await UserDirectoryFiles.ForAgentAsync(db, "agent1", default));
+            Assert.Equal(["For agent2 only"], (await UserDirectoryFiles.ForAgentAsync(db, "agent2", default)).Select(u => u.Notes));
+        }
+    }
+
+    private sealed class AfterTheFirstRead(Func<Task> change) : DbCommandInterceptor
+    {
+        public bool Ran { get; private set; }
+
+        public override async ValueTask<DbDataReader> ReaderExecutedAsync(
+            DbCommand command, CommandExecutedEventData eventData, DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            if (!Ran)
+            {
+                Ran = true;
+                await change();
+            }
+            return result;
+        }
+    }
+
+    private OrchestratorDbContext NewContext(params IInterceptor[] interceptors) => new(
         new DbContextOptionsBuilder<OrchestratorDbContext>()
             .UseMySql(_connectionString, new MySqlServerVersion(new Version(8, 0, 0)))
+            .AddInterceptors(interceptors)
             .Options);
 
     private async Task MigrateAsync(string target)

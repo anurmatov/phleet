@@ -117,6 +117,7 @@ public partial class DashboardNginxConfigTests
             ["location /health"] = "$orchestrator_upstream",
             ["location /v1/"] = "$comms_upstream",
             [SearchLocation] = "$comms_upstream",
+            [LinkPreviewLocation] = "$comms_upstream",
         };
         Assert.Equal(
             expected.OrderBy(e => e.Key).Select(e => (e.Key, e.Value)),
@@ -190,22 +191,22 @@ public partial class DashboardNginxConfigTests
         Assert.Contains(chat, d => d is { Name: "proxy_read_timeout", Value: "3600s" });
     }
 
-    /// <summary>
-    /// #833: what someone searched their chat for is in the query string, so the search route is
-    /// proxied exactly like the rest of /v1/ and never written to the access log.
-    /// </summary>
-    [Fact]
-    public void ChatSearch_IsProxiedToTheChatServiceAndNotLogged()
+    // Search terms and signed URLs are in the query string and must stay out of access logs.
+    [Theory]
+    [InlineData(SearchLocation)]
+    [InlineData(LinkPreviewLocation)]
+    public void PrivateChatQuery_IsProxiedToTheChatServiceAndNotLogged(string location)
     {
-        var search = In(SearchLocation);
+        var route = In(location);
 
-        Assert.Contains(search, d => d is { Name: "access_log", Value: "off" });
-        Assert.Contains(search, d => d is { Name: "proxy_set_header", Value: "Host $host" });
-        Assert.Contains(search, d => d is { Name: "proxy_set_header", Value: "X-Real-IP $remote_addr" });
+        Assert.Contains(route, d => d is { Name: "access_log", Value: "off" });
+        Assert.Contains(route, d => d is { Name: "proxy_set_header", Value: "Host $host" });
+        Assert.Contains(route, d => d is { Name: "proxy_set_header", Value: "X-Real-IP $remote_addr" });
         Assert.DoesNotContain(Directives.Value, d => d.Name == "access_log" && d.Value != "off");
     }
 
     private const string SearchLocation = "location ~ ^/v1/conversations/[^/]+/search$";
+    private const string LinkPreviewLocation = "location = /v1/link-preview";
 
     [Theory]
     [InlineData("X-Content-Type-Options \"nosniff\" always")]

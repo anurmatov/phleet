@@ -1,10 +1,11 @@
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Fleet.Protocol;
 
 /// <summary>What counts as a reaction (#878): exactly one emoji, as a reader sees one.</summary>
-public static class ReactionEmoji
+public static partial class ReactionEmoji
 {
     /// <summary>
     /// The emoji without the space around it, or null when it is not one: empty, more than one
@@ -18,27 +19,21 @@ public static class ReactionEmoji
         if (Encoding.UTF8.GetByteCount(emoji) > ProtocolLimits.MaxReactionEmojiBytes) return null;
         if (StringInfo.GetNextTextElementLength(emoji) != emoji.Length) return null;
 
-        foreach (var rune in emoji.EnumerateRunes())
-            if (IsPictograph(rune.Value)) return emoji;
-        return null;
+        return IsPictograph(emoji.EnumerateRunes().First()) || KeycapOrFlag().IsMatch(emoji) ? emoji : null;
     }
 
     /// <summary>
-    /// Whether a scalar draws a picture: the blocks Unicode keeps its <c>Extended_Pictographic</c>
-    /// characters in, the two letters a flag is made of, and the box around a keycap. .NET has no
-    /// property to ask for this.
+    /// Whether Unicode calls this character <c>Extended_Pictographic</c>: every emoji starts with one,
+    /// but for <see cref="KeycapOrFlag"/>. .NET has no property to ask for this, but it knows: nothing
+    /// else is joined to another picture by U+200D into one text element (UAX #29, GB11).
     /// </summary>
-    private static bool IsPictograph(int scalar) => scalar
-        is 0x00A9 or 0x00AE                    // © ®
-        or 0x203C or 0x2049 or 0x2122 or 0x2139 // ‼ ⁉ ™ ℹ
-        or 0x20E3                              // the box of 1️⃣
-        or (>= 0x2194 and <= 0x21AA)           // arrows
-        or (>= 0x2300 and <= 0x23FF)           // ⌚ ⏰
-        or 0x24C2                              // Ⓜ
-        or (>= 0x25AA and <= 0x25FE)           // ▶ ◻
-        or (>= 0x2600 and <= 0x27BF)           // ☀ ❤ ✅
-        or 0x2934 or 0x2935
-        or (>= 0x2B05 and <= 0x2B55)           // ⬅ ⭐
-        or 0x3030 or 0x303D or 0x3297 or 0x3299
-        or (>= 0x1F000 and <= 0x1FAFF);        // everything since, flags included
+    private static bool IsPictograph(Rune rune)
+    {
+        var joined = $"{rune}\u200D\u2764";
+        return StringInfo.GetNextTextElementLength(joined) == joined.Length;
+    }
+
+    /// <summary>The emoji made of characters that are only text by themselves: 1️⃣, and the two letters of a flag.</summary>
+    [GeneratedRegex(@"^(?:[0-9#*]\uFE0F?\u20E3|(?:\uD83C[\uDDE6-\uDDFF]){2})\z", RegexOptions.CultureInvariant)]
+    private static partial Regex KeycapOrFlag();
 }

@@ -16,8 +16,9 @@ public sealed class MinioFileFetcher
     public const string DefaultEndpoint = "http://fleet-minio:9000";
     public const string DefaultBucketName = "share";
 
-    /// <summary>Telegram Bot API upload limits: 10 MiB for photos, 50 MiB for documents.</summary>
+    /// <summary>Telegram Bot API upload limits: 10 MiB for photos, 50 MiB for videos and documents.</summary>
     public const int MaxPhotoBytes = 10 * 1024 * 1024;
+    public const int MaxVideoBytes = 50 * 1024 * 1024;
     public const int MaxDocumentBytes = 50 * 1024 * 1024;
 
     private static readonly TimeSpan FetchTimeout = TimeSpan.FromSeconds(30);
@@ -25,6 +26,11 @@ public sealed class MinioFileFetcher
     private static readonly HashSet<string> PhotoExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".png", ".jpg", ".jpeg", ".webp",
+    };
+
+    private static readonly HashSet<string> VideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".mp4", ".mov", ".m4v", ".webm",
     };
 
     private readonly HttpClient _http;
@@ -185,13 +191,18 @@ public sealed class MinioFileFetcher
     public async Task<MinioFetchResult> FetchAsync(string fileUrl, string? fileType, CancellationToken ct)
     {
         var normalizedType = string.IsNullOrWhiteSpace(fileType) ? "auto" : fileType.Trim().ToLowerInvariant();
-        if (normalizedType is not ("auto" or "photo" or "document"))
-            return MinioFetchResult.Fail($"Invalid file_type '{fileType}' — expected 'auto', 'photo', or 'document'");
+        if (normalizedType is not ("auto" or "photo" or "video" or "document"))
+            return MinioFetchResult.Fail($"Invalid file_type '{fileType}' — expected 'auto', 'photo', 'video', or 'document'");
 
         if (!TryResolve(fileUrl, out var uri, out var fileName, out var resolveError))
             return MinioFetchResult.Fail(resolveError);
 
-        var maxBytes = normalizedType == "photo" ? MaxPhotoBytes : MaxDocumentBytes;
+        var maxBytes = normalizedType switch
+        {
+            "photo" => MaxPhotoBytes,
+            "video" => MaxVideoBytes,
+            _ => MaxDocumentBytes,
+        };
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(FetchTimeout);
@@ -233,14 +244,15 @@ public sealed class MinioFileFetcher
                 return MinioFetchResult.Fail("File in MinIO is empty (0 bytes)");
 
             var bytes = buffer.ToArray();
-            var isPhoto = normalizedType switch
+            var kind = normalizedType switch
             {
-                "photo" => true,
-                "document" => false,
-                _ => IsPhotoExtension(fileName) && bytes.Length <= MaxPhotoBytes,
+                "photo" => TelegramAttachmentKind.Photo,
+                "video" => TelegramAttachmentKind.Video,
+                "document" => TelegramAttachmentKind.Document,
+                _ => DetectKind(fileName, bytes.Length),
             };
 
-            return MinioFetchResult.Ok(bytes, fileName, isPhoto);
+            return MinioFetchResult.Ok(bytes, fileName, kind);
         }
     }
 
@@ -257,15 +269,29 @@ public sealed class MinioFileFetcher
         && string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase)
         && a.Port == b.Port;
 
-    private static bool IsPhotoExtension(string fileName) =>
-        PhotoExtensions.Contains(Path.GetExtension(fileName));
+    private static TelegramAttachmentKind DetectKind(string fileName, int length)
+    {
+        var extension = Path.GetExtension(fileName);
+        if (PhotoExtensions.Contains(extension) && length <= MaxPhotoBytes) return TelegramAttachmentKind.Photo;
+        if (VideoExtensions.Contains(extension) && length <= MaxVideoBytes) return TelegramAttachmentKind.Video;
+        return TelegramAttachmentKind.Document;
+    }
 }
 
-public sealed record MinioFetchResult(bool Success, byte[]? Bytes, string FileName, bool IsPhoto, string? Error)
+/// <summary>Which Bot API method an attachment is sent with.</summary>
+public enum TelegramAttachmentKind
 {
-    public static MinioFetchResult Ok(byte[] bytes, string fileName, bool isPhoto) =>
-        new(true, bytes, fileName, isPhoto, null);
+    Document,
+    Photo,
+    Video,
+}
+
+public sealed record MinioFetchResult(
+    bool Success, byte[]? Bytes, string FileName, TelegramAttachmentKind Kind, string? Error)
+{
+    public static MinioFetchResult Ok(byte[] bytes, string fileName, TelegramAttachmentKind kind) =>
+        new(true, bytes, fileName, kind, null);
 
     public static MinioFetchResult Fail(string error) =>
-        new(false, null, string.Empty, false, error);
+        new(false, null, string.Empty, TelegramAttachmentKind.Document, error);
 }

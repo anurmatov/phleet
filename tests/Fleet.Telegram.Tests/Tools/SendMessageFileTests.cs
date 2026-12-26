@@ -305,6 +305,147 @@ public sealed class SendMessageFileTests
         Assert.Equal(ParseMode.None, requests[1].ParseMode);
     }
 
+    // ── Inline video (#908) ──────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("clip.mp4", null, typeof(SendVideoRequest))]
+    [InlineData("clip.MP4", "auto", typeof(SendVideoRequest))]
+    [InlineData("clip.mov", null, typeof(SendVideoRequest))]
+    [InlineData("clip.m4v", null, typeof(SendVideoRequest))]
+    [InlineData("clip.webm", null, typeof(SendVideoRequest))]
+    [InlineData("anim.gif", null, typeof(SendDocumentRequest))]
+    [InlineData("clip.mp4", "document", typeof(SendDocumentRequest))]
+    [InlineData("clip.mkv", "video", typeof(SendVideoRequest))]
+    public async Task FileType_SelectsTheBotApiMethod(string file, string? fileType, Type expectedRequest)
+    {
+        var requests = new List<object>();
+        var tool = CreateTool(RecordingBot(requests), SmallFile());
+
+        var doc = JsonDocument.Parse(await tool.SendAsync("123", file_url: $"share/agent1/{file}", file_type: fileType)).RootElement;
+
+        Assert.True(doc.GetProperty("ok").GetBoolean());
+        Assert.IsType(expectedRequest, Assert.Single(requests));
+    }
+
+    [Fact]
+    public async Task Video_IsStreamable_WithFormattedCaptionAndReply()
+    {
+        var requests = new List<object>();
+        var tool = CreateTool(RecordingBot(requests), SmallFile());
+
+        var doc = JsonDocument.Parse(await tool.SendAsync(
+            "123", "**Demo** ready", reply_to_message_id: 7, file_url: "share/agent1/clip.mp4", file_type: "video")).RootElement;
+
+        Assert.True(doc.GetProperty("ok").GetBoolean());
+        var video = Assert.IsType<SendVideoRequest>(Assert.Single(requests));
+        Assert.True(video.SupportsStreaming);
+        Assert.Equal("<b>Demo</b> ready", video.Caption);
+        Assert.Equal(ParseMode.Html, video.ParseMode);
+        Assert.Equal(7, video.ReplyParameters?.MessageId);
+        Assert.Equal("clip.mp4", Assert.IsType<InputFileStream>(video.Video).FileName);
+    }
+
+    [Fact]
+    public async Task VideoWithLongText_SendsVideoFirstThenTextFollowUp()
+    {
+        var requests = new List<object>();
+        var tool = CreateTool(RecordingBot(requests), SmallFile());
+
+        var doc = JsonDocument.Parse(await tool.SendAsync("123", new string('x', 1500), file_url: "share/agent1/clip.mp4")).RootElement;
+
+        Assert.True(doc.GetProperty("ok").GetBoolean());
+        Assert.Equal(2, requests.Count);
+        Assert.Null(Assert.IsType<SendVideoRequest>(requests[0]).Caption);
+        Assert.IsType<SendMessageRequest>(requests[1]);
+    }
+
+    [Theory]
+    [InlineData("Bad Request: can't parse entities", "format_fallback")]
+    [InlineData("Bad Request: message to be replied not found", "reply_fallback")]
+    public async Task VideoRefusedOnce_IsResentAsVideo(string apiError, string expectedFlag)
+    {
+        var requests = new List<object>();
+        var bot = new FakeBotClient(req =>
+        {
+            requests.Add(req);
+            if (requests.Count == 1) throw new ApiRequestException(apiError);
+            return new Message { Id = 78, Chat = new Chat { Id = 123 } };
+        });
+        var tool = CreateTool(bot, SmallFile());
+
+        var doc = JsonDocument.Parse(await tool.SendAsync(
+            "123", "**bold** caption", reply_to_message_id: 7, file_url: "share/agent1/clip.mp4")).RootElement;
+
+        Assert.True(doc.GetProperty("ok").GetBoolean());
+        Assert.True(doc.GetProperty(expectedFlag).GetBoolean());
+        Assert.Equal(2, requests.Count);
+        Assert.All(requests, r => Assert.IsType<SendVideoRequest>(r));
+    }
+
+    [Theory]
+    [InlineData("video")]
+    [InlineData(null)]
+    public async Task VideoOver50MiB_IsRejectedBeforeTelegram(string? fileType)
+    {
+        var requests = new List<object>();
+        var minio = CreateFetcher(_ =>
+        {
+            var content = new ByteArrayContent([1]);
+            content.Headers.ContentLength = MinioFileFetcher.MaxVideoBytes + 1L;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        });
+        var tool = CreateTool(RecordingBot(requests), minio);
+
+        var doc = JsonDocument.Parse(await tool.SendAsync("123", file_url: "share/agent1/big.mp4", file_type: fileType)).RootElement;
+
+        Assert.False(doc.GetProperty("ok").GetBoolean());
+        Assert.Contains("50 MiB", doc.GetProperty("error").GetString());
+        Assert.Empty(requests);
+    }
+
+    [Theory]
+    [InlineData(TelegramToolAccessVerdict.Denied, SendMessageTool.AccessDenied)]
+    [InlineData(TelegramToolAccessVerdict.Failed, SendMessageTool.AccessUnverified)]
+    public async Task VideoWithoutLiveAuthorization_ProducesNoOutboundRequests(
+        TelegramToolAccessVerdict verdict, string expectedError)
+    {
+        var requests = new List<object>();
+        var bot = RecordingBot(requests);
+        var tool = CreateTool(bot, SmallFile(), fallbackBot: bot, access: new ScriptedAccess(_ => verdict));
+
+        var doc = JsonDocument.Parse(await tool.SendAsync("123", "caption", file_url: "share/agent1/clip.mp4")).RootElement;
+
+        Assert.False(doc.GetProperty("ok").GetBoolean());
+        Assert.Equal(expectedError, doc.GetProperty("error").GetString());
+        Assert.Empty(requests);
+    }
+
+    [Fact]
+    public async Task FallbackBotVideo_IsStreamable()
+    {
+        var requests = new List<object>();
+        var sender = new TelegramSender(new ToolSendReceiptPublisher(null, NullLogger<ToolSendReceiptPublisher>.Instance));
+
+        await sender.SendVideoUnrecordedAsync(RecordingBot(requests), 123,
+            InputFile.FromStream(new MemoryStream([1, 2, 3]), "clip.mp4"), "caption", ParseMode.Html, CancellationToken.None);
+
+        var video = Assert.IsType<SendVideoRequest>(Assert.Single(requests));
+        Assert.True(video.SupportsStreaming);
+        Assert.Equal("caption", video.Caption);
+        Assert.Equal(ParseMode.Html, video.ParseMode);
+    }
+
+    private static FakeBotClient RecordingBot(List<object> requests) => new(req =>
+    {
+        requests.Add(req);
+        return new Message { Id = requests.Count, Chat = new Chat { Id = 123 } };
+    });
+
+    private static MinioFileFetcher SmallFile() => CreateFetcher(_ => new HttpResponseMessage(HttpStatusCode.OK)
+    {
+        Content = new ByteArrayContent([1, 2, 3]),
+    });
+
     // ── Live authorization & own-bot enforcement (#665) ──────────────────────
 
     [Fact]

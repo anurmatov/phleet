@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Inline video in Telegram `send_message`:** `file_type="video"`, or `auto` for `.mp4`/`.mov`/`.m4v`/`.webm`, sends attachments up to 50 MiB as a streaming video instead of a file card. Upgrade `fleet-telegram`; no migration.
+
 ## [0.5.0] - 2026-12-26
 
 - **Private Telegram chat hiding & cleaner `call_mcp_tool` previews in Activity:** Telegram turns now omit title, prompt, narration, notices, and reply text in Fleet Activity (matching first-party chat privacy while keeping redacted previews for non-private tool calls). Completed private chat turns (`chat` and `telegram`) emit a quiet `<agent> → <recipient>` line in the Activity Live Stream with timestamp and `Logs` link instead of a message bubble. Non-private `call_mcp_tool` calls now format as `<server>/<tool>: <redacted-args>` (or `<server>/<tool>` when empty) with all existing secret-scrubbing rules preserved. Upgrade orchestrator, agents, and dashboard; no migration.

@@ -114,6 +114,26 @@ public sealed class ToolSendReceiptTests
         Assert.Equal(ToolSendTextFormats.Rich, message.TextFormat);
     }
 
+    /// <summary>An inline video is recorded with its caption, as a photo or document is.</summary>
+    [Fact]
+    public async Task A_video_send_records_its_caption()
+    {
+        await using var rig = new Rig(
+            new FakeBotClient(req => Accepted((SendVideoRequest)req, 11, GroupChatId, ChatType.Supergroup)));
+
+        Assert.True(Ok(await rig.SendMessage(new StubMinio(), new AllowAccess())
+            .SendAsync(GroupChatId.ToString(), "**demo** clip", file_url: "share/agent1/clip.mp4")));
+
+        var (_, receipt) = await rig.Transport.NextAsync();
+        Assert.Equal("send_message", receipt.Tool);
+        var message = Assert.Single(receipt.Messages);
+        Assert.Equal(11, message.MessageId);
+        Assert.Equal("<b>demo</b> clip", message.Text);
+        Assert.Equal(ToolSendTextFormats.Html, message.TextFormat);
+
+        await rig.AssertNothingElsePublishedAsync();
+    }
+
     /// <summary>A refused send is not a message: only the fallback that was accepted is recorded.</summary>
     [Fact]
     public async Task A_refused_rich_send_is_not_recorded_and_its_html_fallback_is()
@@ -350,8 +370,8 @@ public sealed class ToolSendReceiptTests
     // ── one sender (the source scan) ─────────────────────────────────────────
 
     private static readonly Regex BotApiSend = new(
-        @"\b(SendMessage|SendRichMessage|SendPhoto|SendDocument|SendMediaGroup|CopyMessages?|ForwardMessages?)\s*\("
-        + @"|\bnew\s+(SendMessage|SendRichMessage|SendPhoto|SendDocument|SendMediaGroup|CopyMessages?|ForwardMessages?)Request\b",
+        @"\b(SendMessage|SendRichMessage|SendPhoto|SendVideo|SendDocument|SendMediaGroup|CopyMessages?|ForwardMessages?)\s*\("
+        + @"|\bnew\s+(SendMessage|SendRichMessage|SendPhoto|SendVideo|SendDocument|SendMediaGroup|CopyMessages?|ForwardMessages?)Request\b",
         RegexOptions.Compiled);
 
     /// <summary>
@@ -516,8 +536,12 @@ public sealed class ToolSendReceiptTests
 
         public ToolSendReceiptPublisher Publisher { get; }
 
-        public SendMessageTool SendMessage() =>
-            new(_factory, _accessor, _sender, NullLogger<SendMessageTool>.Instance);
+        public SendMessageTool SendMessage(HttpMessageHandler? minio = null, ITelegramToolAccess? access = null) =>
+            new(_factory, _accessor, _sender, NullLogger<SendMessageTool>.Instance,
+                minio is null ? null : new MinioFileFetcher(
+                    new HttpClient(minio), MinioFileFetcher.DefaultEndpoint, null,
+                    MinioFileFetcher.DefaultBucketName, NullLogger<MinioFileFetcher>.Instance),
+                access);
 
         public SendToCeoTool SendToCeo(long ceoChatId)
         {
@@ -538,6 +562,18 @@ public sealed class ToolSendReceiptTests
             if (_started) await Publisher.StopAsync(CancellationToken.None);
             Publisher.Dispose();
         }
+    }
+
+    private sealed class StubMinio : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage { Content = new ByteArrayContent([1, 2, 3]) });
+    }
+
+    private sealed class AllowAccess : ITelegramToolAccess
+    {
+        public Task<TelegramToolAccessVerdict> CheckAsync(string agent, long chatId, CancellationToken ct) =>
+            Task.FromResult(TelegramToolAccessVerdict.Allowed);
     }
 
     private sealed class RecordingTransport : IToolSendReceiptTransport

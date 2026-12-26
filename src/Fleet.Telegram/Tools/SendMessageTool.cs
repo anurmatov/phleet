@@ -28,14 +28,14 @@ public sealed class SendMessageTool(
     private const int MaxCaptionLength = 1024;
 
     [McpServerTool(Name = ToolName)]
-    [Description("Post a text message, photo, or document to a Telegram chat. Supports a permissive Markdown-like subset (**bold**, `inline code`, fenced code blocks, [label](url) links) — automatically escaped and rendered as Telegram HTML. To attach a photo or file privately, upload it to internal MinIO (e.g. `mc cp /path/to/file fleet/telegram-media/{agent}/{file}`) and pass `file_url` (e.g. `telegram-media/{agent}/{file}`). Returns {\"ok\":true,\"message_id\":N} on success, with optional flags: \"fallback\":true (notifier bot used), \"reply_fallback\":true (reply target not found, sent standalone), \"format_fallback\":true (formatting rejected by API, resent as plain text), \"rich_fallback\":true (sendRichMessage failed, fell back to LegacyHtml or PlainText).")]
+    [Description("Post a text message, photo, video, or document to a Telegram chat. Supports a permissive Markdown-like subset (**bold**, `inline code`, fenced code blocks, [label](url) links) — automatically escaped and rendered as Telegram HTML. To attach a photo, video, or file privately, upload it to internal MinIO (e.g. `mc cp /path/to/file fleet/telegram-media/{agent}/{file}`) and pass `file_url` (e.g. `telegram-media/{agent}/{file}`). Returns {\"ok\":true,\"message_id\":N} on success, with optional flags: \"fallback\":true (notifier bot used), \"reply_fallback\":true (reply target not found, sent standalone), \"format_fallback\":true (formatting rejected by API, resent as plain text), \"rich_fallback\":true (sendRichMessage failed, fell back to LegacyHtml or PlainText).")]
     public async Task<string> SendAsync(
         [Description("Telegram chat ID as integer or string (e.g. -1001234567890 or \"-1001234567890\" for a group, positive integer for a DM)")] string chat_id,
         [Description("Message text (or caption when file_url is given). Supports **bold**, `inline code`, fenced code blocks, and [label](url) links. List syntax (- item, 1. item) is not supported by Telegram and renders as literal text. Optional when file_url is provided.")] string? text = null,
         [Description("Parse mode override. Omit or empty for auto-detect (converts recognized Markdown subset to HTML). \"PLAIN\" disables all formatting. Legacy values HTML/MARKDOWN/MARKDOWNV2 are accepted but treated as auto-detect.")] string parse_mode = "",
         [Description("Optional message ID to reply to. When supplied, the message is sent as a threaded reply. If the target message is not found, the message is sent standalone with a reply_fallback flag in the response.")] int? reply_to_message_id = null,
-        [Description("Optional file or image in internal MinIO to send as a photo or document. Accepts a MinIO key (e.g. \"telegram-media/agent/file.png\" or \"fleet/telegram-media/agent/file.png\"), an internal MinIO URL (\"http://fleet-minio:9000/telegram-media/...\"), or the configured MinIO public share URL. Arbitrary external URLs are rejected.")] string? file_url = null,
-        [Description("Optional attachment type when file_url is given: \"photo\" (inline image, max 10 MiB), \"document\" (any file, max 50 MiB), or \"auto\" (default — photo for .png/.jpg/.jpeg/.webp up to 10 MiB, document otherwise).")] string? file_type = null,
+        [Description("Optional file, image, or video in internal MinIO to send as a photo, video, or document. Accepts a MinIO key (e.g. \"telegram-media/agent/file.png\" or \"fleet/telegram-media/agent/file.png\"), an internal MinIO URL (\"http://fleet-minio:9000/telegram-media/...\"), or the configured MinIO public share URL. Arbitrary external URLs are rejected.")] string? file_url = null,
+        [Description("Optional attachment type when file_url is given: \"photo\" (inline image, max 10 MiB), \"video\" (inline streaming player, max 50 MiB), \"document\" (any file, max 50 MiB), or \"auto\" (default — photo for .png/.jpg/.jpeg/.webp up to 10 MiB, video for .mp4/.mov/.m4v/.webm, document otherwise, including .gif).")] string? file_type = null,
         CancellationToken cancellationToken = default)
     {
         var agent_name = AgentCallerHttp.AgentNameOf(httpContextAccessor) ?? "";
@@ -124,7 +124,7 @@ public sealed class SendMessageTool(
             }
 
             var fileResult = await TrySendFileAsync(
-                scope, chatIdLong, fetched.Bytes!, fetched.FileName, fetched.IsPhoto,
+                scope, chatIdLong, fetched.Bytes!, fetched.FileName, fetched.Kind,
                 caption, captionParseMode, agent_name, reply_to_message_id, cancellationToken);
 
             if (!fileResult.ok && fileResult.parseEntitiesError && caption is not null && captionParseMode is not null)
@@ -134,7 +134,7 @@ public sealed class SendMessageTool(
                 if (plainCaption.Length <= MaxCaptionLength)
                 {
                     fileResult = await TrySendFileAsync(
-                        scope, chatIdLong, fetched.Bytes!, fetched.FileName, fetched.IsPhoto,
+                        scope, chatIdLong, fetched.Bytes!, fetched.FileName, fetched.Kind,
                         plainCaption, null, agent_name, reply_to_message_id, cancellationToken);
                     if (fileResult.ok)
                         return BuildSuccessResponse(fileResult.messageId, fileResult.fallback, fileResult.replyFallback, formatFallback: true);
@@ -283,7 +283,7 @@ public sealed class SendMessageTool(
         long chatId,
         byte[] bytes,
         string fileName,
-        bool isPhoto,
+        TelegramAttachmentKind kind,
         string? caption,
         ParseMode? parseMode,
         string agentName,
@@ -297,9 +297,12 @@ public sealed class SendMessageTool(
         Task<Message> SendOwn(ReplyParameters? rp)
         {
             var input = InputFile.FromStream(new MemoryStream(bytes, writable: false), fileName);
-            return isPhoto
-                ? sender.SendPhotoAsync(scope.Call, chatId, input, caption, parseMode, rp, ct)
-                : sender.SendDocumentAsync(scope.Call, chatId, input, caption, parseMode, rp, ct);
+            return kind switch
+            {
+                TelegramAttachmentKind.Photo => sender.SendPhotoAsync(scope.Call, chatId, input, caption, parseMode, rp, ct),
+                TelegramAttachmentKind.Video => sender.SendVideoAsync(scope.Call, chatId, input, caption, parseMode, rp, ct),
+                _ => sender.SendDocumentAsync(scope.Call, chatId, input, caption, parseMode, rp, ct),
+            };
         }
 
         if (await scope.RefusedAsync(ct) is { } refused)
@@ -347,9 +350,12 @@ public sealed class SendMessageTool(
                     try
                     {
                         var input = InputFile.FromStream(new MemoryStream(bytes, writable: false), fileName);
-                        var msg = isPhoto
-                            ? await sender.SendPhotoUnrecordedAsync(fallback, chatId, input, caption, parseMode, ct)
-                            : await sender.SendDocumentUnrecordedAsync(fallback, chatId, input, caption, parseMode, ct);
+                        var msg = await (kind switch
+                        {
+                            TelegramAttachmentKind.Photo => sender.SendPhotoUnrecordedAsync(fallback, chatId, input, caption, parseMode, ct),
+                            TelegramAttachmentKind.Video => sender.SendVideoUnrecordedAsync(fallback, chatId, input, caption, parseMode, ct),
+                            _ => sender.SendDocumentUnrecordedAsync(fallback, chatId, input, caption, parseMode, ct),
+                        });
                         return (true, msg.Id, string.Empty, true, false, false);
                     }
                     catch (Exception fbEx)

@@ -89,6 +89,18 @@ public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvi
         return sent;
     }
 
+    /// <summary><c>sendVideo</c> (streamable) from the call's own bot. The accepted message is recorded.</summary>
+    public async Task<Message> SendVideoAsync(
+        ToolSendCall call, long chatId, InputFile video, string? caption, ParseMode? parseMode,
+        ReplyParameters? replyParameters, CancellationToken ct)
+    {
+        var sent = await call.Client.SendVideo(chatId, video, caption: caption, parseMode: parseMode ?? default,
+            supportsStreaming: true, replyParameters: replyParameters, cancellationToken: ct);
+        call.Record(chatId, sent, caption,
+            parseMode == ParseMode.Html ? ToolSendTextFormats.Html : ToolSendTextFormats.Plain);
+        return sent;
+    }
+
     /// <summary><c>sendDocument</c> from the call's own bot. The accepted message is recorded.</summary>
     public async Task<Message> SendDocumentAsync(
         ToolSendCall call, long chatId, InputFile document, string? caption, ParseMode? parseMode,
@@ -106,6 +118,13 @@ public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvi
         ITelegramBotClient fallbackClient, long chatId, InputFile photo, string? caption, ParseMode? parseMode,
         CancellationToken ct) =>
         fallbackClient.SendPhoto(chatId, photo, caption: caption, parseMode: parseMode ?? default, cancellationToken: ct);
+
+    /// <summary><c>sendVideo</c> (streamable) from the notifier fallback bot. Never recorded.</summary>
+    public Task<Message> SendVideoUnrecordedAsync(
+        ITelegramBotClient fallbackClient, long chatId, InputFile video, string? caption, ParseMode? parseMode,
+        CancellationToken ct) =>
+        fallbackClient.SendVideo(chatId, video, caption: caption, parseMode: parseMode ?? default,
+            supportsStreaming: true, cancellationToken: ct);
 
     /// <summary><c>sendDocument</c> from the notifier fallback bot. Never recorded.</summary>
     public Task<Message> SendDocumentUnrecordedAsync(

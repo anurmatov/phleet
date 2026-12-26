@@ -179,6 +179,8 @@ export class ActivityFeed {
 
   /** What arrived while the feed was being read. Null when frames apply as they come. */
   private held: (() => void)[] | null = null
+  /** What arrived while an older page of the stream was being read. Null while none is. */
+  private meanwhile: (() => void)[] | null = null
   private closeSocket = () => {}
   private cancelRetry = () => {}
   /** Both only grow. What belongs to an earlier connection or an earlier read is ignored. */
@@ -242,12 +244,15 @@ export class ActivityFeed {
     this.emit()
     try {
       if (this.layout === 'stream') {
+        const meanwhile: (() => void)[] = this.meanwhile = []
         const page = await this.streamPage(older)
         // Read again meanwhile: the stream goes on from somewhere else.
         if (read !== this.reads || older !== this.older) return
         this.steps = withSteps(this.steps, page.entries)
         this.older = page.nextBefore
         this.oldest = page.entries.at(-1)?.at ?? this.oldest
+        // Once more, now with the page: it can be from before a turn ended or a late step was stored.
+        for (const change of meanwhile) change()
       } else {
         const page = await this.page(this.query.filter, floor)
         if (read !== this.reads) return
@@ -258,6 +263,7 @@ export class ActivityFeed {
     } catch (e) {
       if (read === this.reads) this.error = errorMessage(e)
     } finally {
+      this.meanwhile = null
       this.loadingMore = false
       this.emit()
     }
@@ -385,6 +391,7 @@ export class ActivityFeed {
   }
 
   private receive(change: () => void): void {
+    this.meanwhile?.push(change)
     if (this.held) { this.held.push(change); return }
     change()
     this.emit()

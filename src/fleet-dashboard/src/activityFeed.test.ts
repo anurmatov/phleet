@@ -365,6 +365,33 @@ test('a step from below what was read waits for its page', async () => {
   assert.equal(keys(feed)[0], '2-2')
 })
 
+test('a late step inside the page that is being read is listed, and new ones do not wait for that page', async () => {
+  const server = new Server()
+  server.cards = [running(1), running(2)]
+  server.steps[1] = Array.from({ length: 150 }, (_, i) => toolAt(i, i))
+  const feed = await follow(server, ALL, 'stream')
+
+  const reading = feed.loadMore() // answered from before both steps
+  server.tool(2, toolAt(1, 20, { kind: 'result' }))
+  server.tool(1, toolAt(150, 150))
+  assert.deepEqual([keys(feed)[0], keys(feed).at(-1)], ['1-50', '1-150'])
+  await reading
+  assert.deepEqual([keys(feed).length, keys(feed).indexOf('2-1'), feed.snapshot().more], [152, 21, false])
+})
+
+test('a turn that ends while an older page is read leaves none of its steps under Active', async () => {
+  const server = new Server()
+  server.cards = [running(1), running(2, { agent: 'agent2' })]
+  server.steps[1] = Array.from({ length: 80 }, (_, i) => toolAt(i, i))
+  server.steps[2] = Array.from({ length: 80 }, (_, i) => toolAt(i, i))
+  const feed = await follow(server, { filter: 'active', agent: '' }, 'stream')
+
+  const reading = feed.loadMore() // answered while both still ran
+  server.frame(server.change(1, { status: 'done' }))
+  await reading
+  assert.deepEqual([keys(feed).length, keys(feed).filter(key => key.startsWith('1-'))], [80, []])
+})
+
 test('a reconnect reads the stream as far down as it was, and nothing is missing or listed twice', async () => {
   const server = new Server()
   server.cards = [running(1), running(2)]

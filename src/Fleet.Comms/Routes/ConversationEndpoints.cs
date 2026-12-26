@@ -252,21 +252,28 @@ public static class ConversationEndpoints
         if (conversation is null || !caller.CanAccessAgent(conversation.AgentName))
             return (Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound), null);
 
-        var answer = await NorthEndpoints.CheckAsync(http, signIn, conversation.AgentName, ct, fresh: requiresReply);
+        return (await RefuseUnlessAgentChatAsync(http, signIn, conversation.AgentName, caller, ct, requiresReply), null);
+    }
+
+    internal static async Task<IResult?> RefuseUnlessAgentChatAsync(
+        HttpContext http, ISignInCheck signIn, string agent, AuthenticatedPrincipal caller,
+        CancellationToken ct, bool requiresReply = false)
+    {
+        var answer = await NorthEndpoints.CheckAsync(http, signIn, agent, ct, fresh: requiresReply);
 
         // The same credential, asked again with the agent: it may have been revoked in between.
         if (answer?.Caller is null
             || !string.Equals(answer.Caller.PrincipalId, caller.PrincipalId, StringComparison.Ordinal))
-            return (Unauthorized(), null);
+            return Unauthorized();
 
-        if (!answer.Caller.CanAccessAgent(conversation.AgentName))
-            return (Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound), null);
+        if (!answer.Caller.CanAccessAgent(agent))
+            return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
 
         if (answer.AgentChatEnabled != true)
-            return (Error(ProtocolErrorCode.AgentUnavailable, StatusCodes.Status409Conflict), null);
+            return Error(ProtocolErrorCode.AgentUnavailable, StatusCodes.Status409Conflict);
         return requiresReply && answer.AgentReplySupported != true
-            ? (Error(ProtocolErrorCode.ReplyUnavailable, StatusCodes.Status409Conflict), null)
-            : (null, null);
+            ? Error(ProtocolErrorCode.ReplyUnavailable, StatusCodes.Status409Conflict)
+            : null;
     }
 
     // ── catch-up ─────────────────────────────────────────────────────────────

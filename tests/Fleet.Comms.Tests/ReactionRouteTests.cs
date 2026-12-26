@@ -78,9 +78,25 @@ public sealed class ReactionRouteTests : IAsyncLifetime
         Assert.All(_store.ReactionRequests, r => Assert.Equal(
             (_store.ConversationId, Target, Emoji, new EventActor(EventActor.User, id, name)), (r.ConversationId, r.EventId, r.Emoji, r.Actor)));
 
-        // A reaction is not a message: nothing is asked of an agent.
+        // The verified role is passed separately; delivery is the store's atomic side effect.
+        Assert.All(_store.ReactionRequests, r => Assert.Equal(room ? "member" : "owner", r.HumanRole));
         Assert.Empty(_store.Accepted);
         Assert.Empty(_store.RoomMessages);
+    }
+
+    [Fact]
+    public async Task A_direct_reaction_cannot_queue_work_after_chat_is_disabled()
+    {
+        _host.SignIn.ChatAgents[_store.AgentName] = false;
+
+        var (status, body) = await SendAsync(Put(PathOf()), _owner);
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Equal("agent_unavailable", body.GetProperty("code").GetString());
+        Assert.Empty(_store.ReactionRequests); // no store call means no atomic outbox write
+
+        var (removed, _) = await SendAsync(Delete(PathOf()), _owner);
+        Assert.Equal(HttpStatusCode.OK, removed);
+        Assert.Equal(ReactionAction.Remove, Assert.Single(_store.ReactionRequests).Action);
     }
 
     [Theory]

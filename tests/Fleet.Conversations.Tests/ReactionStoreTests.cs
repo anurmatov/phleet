@@ -1,3 +1,4 @@
+using Fleet.Comms;
 using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -81,7 +82,7 @@ public sealed class ReactionStoreTests(MySqlFixture fixture) : IAsyncLifetime
         string conversation, string message, string? emoji = Thumb, EventActor? by = null, ReactionAction action = ReactionAction.Add) =>
         _store.SetReactionAsync(new SetReactionRequest
         {
-            ConversationId = conversation, EventId = message, Emoji = emoji, Action = action, Actor = by ?? Person(Ann),
+            ConversationId = conversation, EventId = message, Emoji = emoji, Action = action, Actor = by ?? Person(Ann), HumanRole = "member",
         });
 
     private static string Show(IEnumerable<MessageReaction>? reactions) =>
@@ -131,7 +132,7 @@ public sealed class ReactionStoreTests(MySqlFixture fixture) : IAsyncLifetime
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task A_reaction_starts_nothing_and_does_not_count_as_activity(bool room)
+    public async Task A_reaction_on_human_text_only_dispatches_in_direct_chat_and_is_not_activity(bool room)
     {
         var conversation = await OpenAsync(room);
         var message = await SayAsync(conversation, room);
@@ -142,7 +143,7 @@ public sealed class ReactionStoreTests(MySqlFixture fixture) : IAsyncLifetime
         await SetAsync(conversation, message);
         await SetAsync(conversation, message, action: ReactionAction.Remove);
 
-        Assert.Equal(commands, await CountAsync("command_outbox", conversation));
+        Assert.Equal(int.Parse(commands) + (room ? 0 : 1), int.Parse(await CountAsync("command_outbox", conversation)));
         Assert.Equal("1", await fixture.ScalarRowAsync(
             $"SELECT last_activity_at = '2026-01-01 00:00:00' FROM conversations WHERE id = '{conversation}'"));
         Assert.Equal("hello", (await _store.ListConversationsAsync("client", Ann, 200))
@@ -283,6 +284,116 @@ public sealed class ReactionStoreTests(MySqlFixture fixture) : IAsyncLifetime
 
         Assert.Equal(kept, await fixture.ScalarRowAsync(
             $"SELECT GROUP_CONCAT(target_event_id) FROM conversation_reactions WHERE conversation_id = '{conversation}'"));
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    public async Task Human_add_dispatches_once_to_the_target_agent_and_only_a_reply_counts_as_activity(
+        bool room, bool realReply, bool late)
+    {
+        AppendAgentMessageResult message;
+        if (room)
+        {
+            var id = await OpenAsync(room: true);
+            await _store.UpdateRoomAsync(new UpdateRoomRequest { RoomId = id, Agents = [Agent, "agent2"] });
+            message = (await _store.AppendRoomAgentMessageAsync(id, "agent2", "An earlier answer"))!;
+        }
+        else
+        {
+            message = await _store.AppendAgentMessageAsync(new AppendAgentMessageRequest(
+                new OpenConversationRequest
+                {
+                    ChannelId = "client", AgentName = Agent, PrincipalId = Ann,
+                    ExternalRef = Guid.NewGuid().ToString("n"),
+                }, "An earlier answer"));
+            _conversations.Add(message.ConversationId);
+        }
+
+        var conversation = message.ConversationId;
+        await fixture.ExecuteAsync($"UPDATE conversations SET last_activity_at = '2026-01-01 00:00:00' WHERE id = '{conversation}'");
+        await SetAsync(conversation, message.EventId);
+        await SetAsync(conversation, message.EventId); // no-op
+        await SetAsync(conversation, message.EventId, action: ReactionAction.Remove);
+        await SetAsync(conversation, message.EventId, by: EventActor.ForAgent(room ? "agent2" : Agent));
+
+        Assert.Equal("1", await CountAsync("command_outbox", conversation));
+        var delivery = await fixture.ScalarRowAsync($"""
+            SELECT message_id, COALESCE(o.target_agent, c.agent_name), o.kind, o.payload_json
+              FROM command_outbox o JOIN conversations c ON c.id = o.conversation_id
+             WHERE o.conversation_id = '{conversation}'
+            """);
+        var fields = delivery.Split('|', 4);
+        Assert.Equal(room ? "agent2" : Agent, fields[1]);
+        Assert.Equal(ConversationEventKind.SubmissionReaction, fields[2]);
+        using var envelope = System.Text.Json.JsonDocument.Parse(fields[3]);
+        Assert.Equal("member", envelope.RootElement.GetProperty("principalRole").GetString());
+        Assert.Equal(Ann, envelope.RootElement.GetProperty("principalId").GetString());
+        Assert.Equal(new InboundReactionPayload(message.EventId, Thumb, "An earlier answer"),
+            FleetProtocolJson.Deserialize<InboundReactionPayload>(envelope.RootElement.GetProperty("reaction").GetRawText()));
+        Assert.DoesNotContain((await PageAsync(conversation)).Events, e => e.Kind == ConversationEventKind.SubmissionText);
+
+        var claim = await _store.ClaimDeliveryAsync(new ClaimDeliveryRequest { MessageId = fields[0], Owner = fields[1] });
+        var epoch = Ulid.NewUlid();
+        await _store.RecordDispositionAsync(new RecordDispositionRequest
+        {
+            MessageId = fields[0], SubmissionId = claim.SubmissionId!, AttemptId = claim.AttemptId!,
+            Disposition = SubmissionDisposition.Ran, Epoch = epoch, Ordinal = 1, Owner = fields[1],
+        });
+        await _store.StartTurnAsync(new StartTurnRequest
+        {
+            AttemptId = claim.AttemptId!, TurnId = "turn-" + claim.AttemptId, Epoch = epoch, Ordinal = 2,
+        });
+        Task<string> Inactive() => fixture.ScalarRowAsync(
+            $"SELECT last_activity_at = '2026-01-01 00:00:00' FROM conversations WHERE id = '{conversation}'");
+        Assert.Equal("1", await Inactive());
+        if (late)
+        {
+            var reconciler = new Reconciler(fixture.ConnectionString, fixture.Options, NullLogger<Reconciler>.Instance);
+            await reconciler.RecordHealthyAsync();
+            await fixture.ExecuteAsync($"UPDATE execution_attempts SET lease_expires_at = DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 DAY) WHERE id = '{claim.AttemptId}'");
+            await reconciler.ScanOnceAsync();
+            Assert.Equal(ConversationEventKind.TurnOutcomeUnknown, (await PageAsync(conversation)).Events[^1].Kind);
+        }
+        var replies = new ReactionReplies();
+        await using var host = await SouthTestHost.StartAsync(_store, replies);
+        using var response = await host.PostAsAsync("/turns:commit", new CommitTerminalRequest
+        {
+            AttemptId = claim.AttemptId!, Epoch = epoch, Ordinal = 3,
+            TerminalEvent = new EventDescriptor
+            {
+                EventId = Ulid.NewUlid(), Kind = ConversationEventKind.TurnFinal,
+                PayloadJson = FleetProtocolJson.Serialize(new TurnFinalPayload
+                {
+                    Text = realReply ? "A real reply" : "", Completion = realReply ? TurnCompletion.Completed : TurnCompletion.Idle,
+                    IsPartial = false, Truncated = false, MergedSubmissionIds = [],
+                    ReactionOnly = realReply ? null : true,
+                }),
+            },
+        }, SouthTestHost.TokenFor(fields[1]));
+        Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(realReply ? 1 : 0, replies.Calls);
+        Assert.Equal(realReply ? "0" : "1", await Inactive());
+        if (late)
+            Assert.Equal(ConversationEventKind.TurnOutcomeUnknown, (await PageAsync(conversation)).Events[^1].Kind);
+        Assert.Equal(realReply ? "A real reply" : "An earlier answer",
+            (await _store.ListConversationsAsync("client", Ann, 200))
+            .Single(c => c.ConversationId == conversation).LastMessage!.Text);
+
+        if (!room) return;
+        await _store.UpdateRoomAsync(new UpdateRoomRequest { RoomId = conversation, Agents = [Agent] });
+        await SetAsync(conversation, message.EventId, "❓");
+        Assert.Equal("1", await CountAsync("command_outbox", conversation));
+    }
+
+    private sealed class ReactionReplies : IChatReplyNotifier
+    {
+        public int Calls { get; private set; }
+        public void Replied(string agent, string conversationId, ulong seq, string? principalId = null) => Calls++;
+        public void RoomMessage(string roomId, ulong seq, string title, string actorName, IReadOnlyList<string> recipients) => Calls++;
     }
 
     /// <summary>A turn that only reacted ends, and is not the last thing said.</summary>

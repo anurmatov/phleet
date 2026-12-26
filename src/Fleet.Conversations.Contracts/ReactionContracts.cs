@@ -4,8 +4,8 @@ namespace Fleet.Conversations.Contracts;
 
 /// <summary>
 /// Emoji reactions on the messages of a conversation (#878), direct or a room. A reaction reaches
-/// clients as a <c>reaction.updated</c> event and nobody else: no command, no turn, no notification,
-/// and the conversation does not count as active because of it.
+/// clients as a <c>reaction.updated</c> event. A new human add may also enqueue a command for the
+/// target agent. A reaction does not notify humans or count as activity by itself.
 /// </summary>
 public interface IReactionStore
 {
@@ -40,6 +40,9 @@ public sealed record SetReactionRequest
     /// room; an agent the one the conversation is with, or one in the room.
     /// </summary>
     public required EventActor Actor { get; init; }
+
+    /// <summary>The human's verified role from north authentication; absent on agent calls.</summary>
+    public string? HumanRole { get; init; }
 }
 
 public enum ReactionOutcome

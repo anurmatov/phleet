@@ -81,17 +81,22 @@ public sealed partial class MySqlConversationStore
         // I6: nothing may be appended for a submission that already has a terminal — except a single
         // turn.recovered_answer, which is how a genuine answer arriving after abandonment is
         // preserved without overwriting the terminal that won.
-        if (submissionId is not null && kind != ConversationEventKind.TurnRecoveredAnswer)
+        var isActivity = true;
+        if (submissionId is not null)
         {
             await using var terminalCheck = Command(
-                "SELECT state FROM submissions WHERE id = @id", connection, transaction);
+                "SELECT state, external_ref FROM submissions WHERE id = @id", connection, transaction);
             terminalCheck.Parameters.AddWithValue("@id", submissionId);
-
-            if (await terminalCheck.ExecuteScalarAsync(ct) is string state && state == "terminal")
+            await using var reader = await terminalCheck.ExecuteReaderAsync(ct);
+            if (await reader.ReadAsync(ct))
             {
-                _logger.LogInformation(
-                    "append after terminal dropped for kind {Kind}", kind);
-                return null;
+                if (reader.GetString(0) == "terminal" && kind != ConversationEventKind.TurnRecoveredAnswer)
+                {
+                    _logger.LogInformation("append after terminal dropped for kind {Kind}", kind);
+                    return null;
+                }
+                if (reader.GetString(1).StartsWith(ReactionRefPrefix, StringComparison.Ordinal))
+                    isActivity = HasReactionReply(kind, payloadJson);
             }
         }
 
@@ -99,7 +104,28 @@ public sealed partial class MySqlConversationStore
             connection, transaction, conversation,
             eventId, kind, payloadJson, submissionId, attemptId,
             retentionClass, isTerminal, ordinal,
-            actor: conversation.Room?.Agent is { } agent ? EventActor.ForAgent(agent) : null, ct);
+            actor: conversation.Room?.Agent is { } agent ? EventActor.ForAgent(agent) : null, ct, isActivity);
+    }
+
+    private static bool HasReactionReply(string kind, string? json)
+    {
+        if (json is null || kind is not (ConversationEventKind.TurnFinal or ConversationEventKind.TurnRecoveredAnswer))
+            return false;
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+            var payload = document.RootElement;
+            return payload.ValueKind == System.Text.Json.JsonValueKind.Object
+                && ((payload.TryGetProperty("text", out var text) && text.ValueKind == System.Text.Json.JsonValueKind.String
+                     && !string.IsNullOrWhiteSpace(text.GetString()))
+                    || (payload.TryGetProperty("attachments", out var files)
+                        && files.ValueKind == System.Text.Json.JsonValueKind.Array && files.GetArrayLength() > 0));
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -147,8 +173,8 @@ public sealed partial class MySqlConversationStore
     /// <paramref name="actor"/> is null in a direct conversation and never in a room (#877).
     /// </para>
     /// <para>
-    /// <paramref name="isActivity"/> is false only for a reaction (#878), which must not move the
-    /// conversation up a list sorted by when something was last said.
+    /// <paramref name="isActivity"/> is false for a reaction and its delivery events until a real reply.
+    /// They must not move the conversation up a list sorted by when something was last said.
     /// </para>
     /// </remarks>
     private static async Task<ulong> WriteEventAsync(
@@ -192,12 +218,12 @@ public sealed partial class MySqlConversationStore
                 : """
                   UPDATE conversations
                      SET next_seq = next_seq + 1, last_ordinal = @ordinal,
-                         last_activity_at = UTC_TIMESTAMP(6)
+                         last_activity_at = IF(@activity, UTC_TIMESTAMP(6), last_activity_at)
                    WHERE id = @id
                   """, connection, transaction))
         {
             if (ordinal is { } value) bump.Parameters.AddWithValue("@ordinal", value);
-            else bump.Parameters.AddWithValue("@activity", isActivity);
+            bump.Parameters.AddWithValue("@activity", isActivity);
             bump.Parameters.AddWithValue("@id", conversation.Id);
             await bump.ExecuteNonQueryAsync(ct);
         }

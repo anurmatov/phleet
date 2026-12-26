@@ -362,6 +362,7 @@ function apply(t: Transcript, event: WireEvent): void {
     }
 
     case 'turn.recovered_answer':
+      if (payload.reactionOnly === true && text(payload.text).trim() === '' && readAttachments(payload).length === 0) return
       t.entries.push({
         type: 'agent', ...from, key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text),
         // A message the agent sent first (#868) is recovered from nothing.

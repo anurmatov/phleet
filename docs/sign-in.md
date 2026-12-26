@@ -132,7 +132,7 @@ A change here, a revocation included, applies to the next message. Group message
 have `[from user=… name="…" role=…]` on each line instead. Everyone else keeps the header they had: people who are not
 linked, members not assigned to this agent, bots, channels and anonymous admins, and everyone while the list cannot be
 read. So that nobody can pass for someone else, `[from` and `[channel` in a name, a title or a group message are
-written with `(`. Reactions are not stamped.
+written with `(`. Telegram reactions are not stamped.
 
 ## Pictures of people and agents
 

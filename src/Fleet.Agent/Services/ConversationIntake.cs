@@ -285,7 +285,8 @@ public sealed partial class ConversationIntake
         bool transcribed = false,
         RoomMessage? room = null,
         string? attemptId = null,
-        string? eventId = null)
+        string? eventId = null,
+        InboundReactionPayload? reaction = null)
     {
         var reference = _registry.Lookup(runtimeKey);
         if (reference is null)
@@ -298,7 +299,23 @@ public sealed partial class ConversationIntake
         {
             Author = room?.Author,
             AttemptId = attemptId,
+            IsInboundReaction = reaction is not null,
         };
+
+        if (reaction is not null)
+        {
+            var emoji = ReactionEmoji.Normalize(reaction.Emoji);
+            var target = SanitizeAnchorField(reaction.TargetEventId);
+            if (emoji is null || target.Length == 0 || target != reaction.TargetEventId)
+            {
+                PublishRejection(identity, ProtocolErrorCode.UnsupportedKind, runtimeKey);
+                return null;
+            }
+
+            var excerpt = SanitizeAnchorField(reaction.Excerpt, 160);
+            text = $"[reaction] {emoji} on event_id={target}"
+                + (excerpt.Length > 0 ? $"\n> {excerpt}" : string.Empty);
+        }
 
         if (text is null || Encoding.UTF8.GetByteCount(text) > ProtocolLimits.MaxInboundTextBytes)
         {
@@ -377,7 +394,8 @@ public sealed partial class ConversationIntake
         // server-derived envelope, never a field the client chose. Steering stays scoped to (this
         // runtime key, userId 0), so a chat turn can steer only a turn this conversation owns or an
         // unowned one.
-        var primary = IsPrimaryHuman(room is null ? reference.PrincipalId : room.Author.PrincipalId);
+        var primary = reaction is null
+            && IsPrimaryHuman(room is null ? reference.PrincipalId : room.Author.PrincipalId);
 
         return await _taskManager.StartTask(
             runtimeKey, prompt, Display(said), isSessionTask: true,

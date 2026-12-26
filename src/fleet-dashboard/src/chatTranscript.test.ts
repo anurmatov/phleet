@@ -231,6 +231,14 @@ test('a cancel acknowledgement is recorded; with nothing running it says so and 
   assert.equal(isTurnRunning(running), true)
 })
 
+test('a late reaction-only terminal has no recovered bubble, but a real answer is shown', () => {
+  const t = fold(
+    ev(1, 'turn.recovered_answer', 'A', { text: '', reactionOnly: true }),
+    ev(2, 'turn.recovered_answer', 'B', { text: 'real reply', reactionOnly: true }),
+  )
+  assert.deepEqual(shapes(t), ['agent:real reply'])
+})
+
 test('a recovered answer is shown as the agent’s, labelled', () => {
   const t = fold(ev(1, 'turn.recovered_answer', '', { text: 'from before', truncated: false }))
   assert.deepEqual(t.entries, [{ type: 'agent', key: 'e1', seq: 1, at: null, text: 'from before', note: 'Recovered from an earlier turn.' }])

@@ -222,6 +222,12 @@ public sealed partial class MySqlConversationStore
         // it does not overwrite the terminal that won. A successful answer is never destroyed by a
         // store outage.
         var lateTerminal = attempt.State == "abandoned";
+        if (lateTerminal && request.IsSilentReaction())
+        {
+            var existing = await ReadTerminalSeqAsync(connection, transaction, attempt.SubmissionId, ct);
+            await transaction.CommitAsync(ct);
+            return new CommitTerminalResult { Seq = existing ?? 0, Replayed = true, RecoveredAnswer = false };
+        }
 
         var kind = lateTerminal
             ? ConversationEventKind.TurnRecoveredAnswer

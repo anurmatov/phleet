@@ -414,7 +414,8 @@ public sealed class ConversationSouthConsumer : BackgroundService
     /// is terminated on arrival (D11, D12).
     /// </summary>
     private static bool IsDispatchable(string? kind) =>
-        kind is ConversationEventKind.SubmissionCreate or ConversationEventKind.SubmissionSteer;
+        kind is ConversationEventKind.SubmissionCreate or ConversationEventKind.SubmissionSteer
+            or ConversationEventKind.SubmissionReaction;
 
     /// <summary>
     /// Claim, <c>/deliveries:complete{dropped}</c>, ack — for an unrecognised kind, or a submission
@@ -463,8 +464,11 @@ public sealed class ConversationSouthConsumer : BackgroundService
 
         try
         {
-            var open = Open(owned, envelope);
+            var isReaction = envelope.Kind == ConversationEventKind.SubmissionReaction;
             var room = envelope.Room is null ? null : RoomMessageOf(envelope);
+            var validReaction = !isReaction || (envelope is
+                { Reaction: not null, PrincipalId.Length: > 0, PrincipalRole: "owner" or "member" });
+            var open = validReaction ? Open(owned, envelope) : default;
 
             if (!open.Success || (envelope.Room is not null && room is null))
             {
@@ -507,7 +511,8 @@ public sealed class ConversationSouthConsumer : BackgroundService
                     transcribed: envelope.Payload?.Transcribed == true,
                     room: room,
                     attemptId: owned.AttemptId,
-                    eventId: envelope.EventId);
+                    eventId: envelope.EventId,
+                    reaction: isReaction ? envelope.Reaction : null);
 
                 // A notice, not a failure, and emitted through the intake — which already owns the
                 // event publisher and the identity plumbing. A second publish path here would be a
@@ -1180,6 +1185,7 @@ public sealed class ConversationSouthConsumer : BackgroundService
         /// </summary>
         [JsonPropertyName("eventId")] public string? EventId { get; init; }
         [JsonPropertyName("payload")] public CommandPayload? Payload { get; init; }
+        [JsonPropertyName("reaction")] public InboundReactionPayload? Reaction { get; init; }
 
         /// <summary>The room the conversation is (#877). Absent for a person's own conversation.</summary>
         [JsonPropertyName("room")] public CommandRoom? Room { get; init; }

@@ -705,8 +705,12 @@ DELETE /v1/conversations/c_4Jd8Ls2w/events/01J…/reactions?emoji=%F0%9F%91%8D
   change writes a `reaction.updated` event, which reaches every client on the stream it already has.
 - **One emoji**, at most 32 bytes of UTF-8. One person or agent puts at most 12 different ones on a
   message, and a message holds at most 32 different ones: `422 reaction_limit`.
-- **A reaction is not a message.** It starts no turn, sends no notification, and does not move the
-  conversation up the list. It does take a `seq`.
+- **A reaction is not a message.** It takes a `seq` but does not send an APNs notification or move the
+  conversation up the list. A new human add is also delivered to the agent in a direct conversation,
+  or only to the message's author if that agent is still in the room. Repeating an add, taking one
+  off, reacting to a human in a room, or using the agent's `set_reaction` tool never starts a turn.
+  If the receiving agent returns `IDLE`, the terminal is marked `reactionOnly: true`: clients close
+  the turn without an empty reply, and no push is sent. A real reply follows the normal path.
 - **A write from a browser** needs the header every browser write needs (`X-Fleet-Request`): without it
   the answer is `403`.
 

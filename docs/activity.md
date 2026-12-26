@@ -21,7 +21,7 @@ Each agent turn and each workflow run is one card, updated in place. What is run
 
 ## In a chat
 
-A turn has the same card in its own web chat thread, for the owner and for members. While the turn runs, the card shows the tools it starts and what the agent says between them. When it ends, the card closes to one line above the answer, such as `14 steps · 2:10`. Open it to read the steps, also after a reload. A search match or a reply that points into a closed card opens it. A turn that went straight to its answer has no line.
+A turn has the same card in its own web chat thread, for the owner and for members. While the turn runs, the card shows the tools it starts and what the agent says between them. When it ends, the card closes to one line above the answer, such as `14 steps · 2:10`. Open it to read the steps, also after a reload. A search match or a reply that points into a closed card opens it. A turn that went straight to its answer has no line. In a [room](comms-deployment.md#rooms) each agent's turn has its own card with the agent's name, so several can run at once. Each running card has its own Stop: the owner can stop any turn, a member only one that answers nobody else.
 
 This card reads the events of the open conversation and nothing else: a chat page never calls the routes below. The chat service keeps tool events for 24 hours and messages for 30 days, so an older card shows its messages and time without tools. `14+ steps` means that the turn did more than the page holds.
 

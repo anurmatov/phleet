@@ -4,11 +4,14 @@ import {
 } from 'react'
 import { apiFetch } from '../utils'
 import {
-  MAX_ATTACHMENTS, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, shouldSendOnKey, sizeNote, utf8Bytes,
-  wsBaseFor, type ChatAgent, type SearchMatch,
+  MAX_ATTACHMENTS, PROTOCOL, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, roomIdOf, shouldSendOnKey, sizeNote,
+  utf8Bytes, wsBaseFor, type ChatAgent, type SearchMatch,
 } from '../chatProtocol'
+import { mayStop, mentionAt, mentionMatches, roomParticipants, roomsOf, type RoomThread } from '../chatRooms'
 import { ChatConnection, pendingToShow, type ChatDeps, type ChatState, type OutgoingFile } from '../chatConnection'
-import { agoLabel, cardHolding, cardId, isTurnRunning, linesOf, type Quoted, type TurnCard } from '../chatTranscript'
+import {
+  agoLabel, cardHolding, cardId, isTurnRunning, linesOf, openTurns, runningTurns, waitingAgents, type Quoted, type TurnCard,
+} from '../chatTranscript'
 import { agentStanding, isUnread, sortChatAgents, threadPreview } from '../chatActivity'
 import {
   readScopedDictated, readScopedDraft, readScopedLastAgent,
@@ -20,8 +23,9 @@ import { chatActivity, useChatActivity } from '../hooks/useChatActivity'
 import { useTick } from '../hooks/useTick'
 import { WELCOME_GREETING_PROMPT } from '../setupWizard'
 import type { AgentState } from '../types'
-import ChatTranscript, { entryElementId } from './ChatTranscript'
+import ChatTranscript, { entryElementId, quotedName, type StopState } from './ChatTranscript'
 import Icon from './Icon'
+import { RoomModal, RoomsSection, roomPath, sendRoomChange } from './Rooms'
 
 /** Files picked and not sent yet, per principal+agent, kept while the page is open. */
 const draftFiles = new Map<string, OutgoingFile[]>()
@@ -31,9 +35,6 @@ const draftReplies = new Map<string, Quoted>()
 const threads = new Map<string, ChatState>()
 /** Bumped by clearChatMemory so an unmounting thread's dispose() never writes stale state back. */
 let chatMemoryGeneration = 0
-/** A turn is running and nothing of it has been seen yet. */
-const STARTING: TurnCard = { submissionId: '', startedAt: null, steps: [], tool: null, partial: true }
-
 /** Discard all in-memory chat drafts, reply targets, and thread state on sign-out or account switch. */
 export function clearChatMemory(): void {
   chatMemoryGeneration++
@@ -198,7 +199,8 @@ type AgentList =
 
 /**
  * Chat: pick an agent and talk to it. One thread per agent ("main"), the same one the phone app
- * opens, so a conversation continues across both.
+ * opens, so a conversation continues across both. Above the agents are the rooms the person is in
+ * (#877), which go by their `roomRef` wherever a thread goes by its agent's name.
  *
  * The list says how each agent is doing and which threads have moved on. On a phone the list and
  * the thread take turns on the screen.
@@ -222,6 +224,8 @@ export default function ChatView({
 }) {
   const [list, setList] = useState<AgentList>({ status: 'loading' })
   const [selected, setSelected] = useState<string>('')
+  /** The room dialog: for a new room, or for the one being changed as it was when it was opened. */
+  const [roomDialog, setRoomDialog] = useState<RoomThread | 'new' | null>(null)
   const activity = useChatActivity(principalId)
   // The "3m" beside a thread moves with the clock, not with anything this page receives.
   useTick(30_000)
@@ -237,10 +241,14 @@ export default function ChatView({
         setList({ status: 'error', message: `The agent list could not be read (HTTP ${answer.httpStatus}).` })
         return
       }
-      setList({ status: 'ok', available: answer.available, agents: answer.agents })
       const remembered = readScopedLastAgent(storage(), principalId)
-      const names = answer.agents.map(a => a.agentName)
-      setSelected(current => pickAgent(names, initialAgent, current, remembered))
+      const threads = chatActivity(principalId)
+      // Only the chat service knows the rooms: asked first where one may have to be shown.
+      if (answer.available && (answer.agents.length === 0 || roomIdOf(remembered) !== null)) await threads.refresh()
+      setList({ status: 'ok', available: answer.available, agents: answer.agents })
+      const names = [...answer.agents.map(a => a.agentName), ...roomsOf(threads.snapshot().threads).map(r => r.agent)]
+      // A linked room is opened whether or not it is listed: it says itself when it is closed.
+      setSelected(current => (roomIdOf(initialAgent) !== null ? initialAgent : pickAgent(names, initialAgent, current, remembered)))
     } catch {
       setList({ status: 'error', message: 'The orchestrator did not answer.' })
     }
@@ -253,6 +261,12 @@ export default function ChatView({
     () => (list.status === 'ok' ? sortChatAgents(list.agents, activity.threads) : []),
     [list, activity.threads],
   )
+  const rooms = useMemo(() => roomsOf(activity.threads), [activity.threads])
+  // Out of a room: it goes from the list at once, and the list is read again.
+  const leaveRoom = useCallback((ref: string) => {
+    chatActivity(principalId).dropRoom(ref)
+    void chatActivity(principalId).refresh()
+  }, [principalId])
 
   function choose(agentName: string) {
     setSelected(agentName)
@@ -278,7 +292,8 @@ export default function ChatView({
       </div>
     )
   }
-  if (list.agents.length === 0) {
+  const roomId = roomIdOf(selected)
+  if (list.agents.length === 0 && rooms.length === 0 && roomId === null) {
     return (
       <div className="chat-view-message">
         {isMember
@@ -288,13 +303,20 @@ export default function ChatView({
     )
   }
 
-  const agent = list.agents.find(a => a.agentName === selected) ?? null
+  const room = rooms.find(r => r.agent === selected)
+  // A room stands where an agent does: it is what the thread is with.
+  const agent = room
+    ? { agentName: room.agent, displayName: room.room.title, replySupported: true }
+    : list.agents.find(a => a.agentName === selected) ?? null
   const now = Date.now()
+  const withRooms = rooms.length > 0 || !isMember
 
   return (
-    <div className={`chat-view${agent ? ' chat-view--thread' : ''}`}>
+    <div className={`chat-view${agent || roomId ? ' chat-view--thread' : ''}`}>
       <nav className="chat-agents" aria-label="Agents to chat with">
-        <div className="chat-agents-title">Chat</div>
+        <RoomsSection rooms={rooms} selected={selected} seen={activity.seen} now={now} onChoose={choose}
+          onCreate={isMember ? undefined : () => setRoomDialog('new')} />
+        <div className="chat-agents-title">{withRooms ? 'Agents' : 'Chat'}</div>
         {sortedAgents.map(a => {
           const standing = agentStanding(fleetAgents[a.agentName])
           const thread = activity.threads[a.agentName]
@@ -323,24 +345,47 @@ export default function ChatView({
       </nav>
       {agent
         ? <ChatThread key={`${principalId}:${agent.agentName}`} principalId={principalId} isMember={isMember}
-            agent={agent} fleetAgent={fleetAgents[agent.agentName]}
+            agent={agent} room={room} fleetAgent={fleetAgents[agent.agentName]}
             autoWelcome={autoWelcomeAgent === agent.agentName}
             onAutoWelcomeSent={onAutoWelcomeSent}
-            onBack={() => choose('')} onOpenAgent={onOpenAgent} />
-        : <div className="chat-thread chat-thread--none chat-view-message">Pick an agent to chat with.</div>}
+            onBack={() => choose('')} onOpenAgent={onOpenAgent}
+            onEditRoom={() => { if (room) setRoomDialog(room) }} onRoomGone={leaveRoom} />
+        : roomId === null
+          ? <div className="chat-thread chat-thread--none chat-view-message">Pick an agent to chat with.</div>
+          : (
+            <div className="chat-thread chat-view-message">
+              {activity.listed
+                ? <p role="alert">You are no longer in this room, or it was closed.</p>
+                : <p>Loading…</p>}
+              <button type="button" className="btn" onClick={() => choose('')}>All chats</button>
+            </div>
+          )}
+      {!isMember && roomDialog !== null && (
+        <RoomModal thread={roomDialog === 'new' ? null : roomDialog} agents={list.agents} principalId={principalId}
+          onClose={() => setRoomDialog(null)}
+          onSaved={saved => { chatActivity(principalId).putRoom(saved); setRoomDialog(null); choose(saved.agent) }}
+          onRoomClosed={ref => { setRoomDialog(null); choose(''); leaveRoom(ref) }} />
+      )}
     </div>
   )
 }
 
-function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack, onOpenAgent }: {
+function ChatThread({
+  principalId, isMember, agent, room, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack, onOpenAgent, onEditRoom, onRoomGone,
+}: {
   principalId: string
   isMember: boolean
+  /** What the thread is with; in a room, the room. */
   agent: ChatAgent
+  room?: RoomThread
   fleetAgent: AgentState | undefined
   autoWelcome: boolean
   onAutoWelcomeSent?: () => void
   onBack: () => void
   onOpenAgent: (agentName: string) => void
+  onEditRoom: () => void
+  /** The person is no longer in this room, or it was closed. */
+  onRoomGone: (ref: string) => void
 }) {
   const scopeKey = threadKey(principalId, agent.agentName)
   const connection = useRef<ChatConnection | null>(null)
@@ -384,9 +429,11 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
   const dictation = useDictation(dictated, setComposerError)
   const [recordable] = useState(canRecord)
 
+  // Where the room stood when it was opened: the connection keeps its own place from there.
+  const [roomTarget] = useState(() => room && { conversationId: room.conversationId, nextSeq: room.nextSeq })
   useEffect(() => {
     const gen = chatMemoryGeneration
-    const chat = new ChatConnection(agent.agentName, browserDeps(), next => {
+    const chat = new ChatConnection(roomTarget ?? agent.agentName, browserDeps(), next => {
       if (gen !== chatMemoryGeneration) return
       threads.set(scopeKey, next)
       setState(next)
@@ -400,8 +447,12 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
       window.removeEventListener('online', online)
       chat.dispose()
       if (connection.current === chat) connection.current = null
+      // What was said in a room the person is out of is not kept.
+      if (roomTarget && chat.current.stopReason === 'forbidden') threads.delete(scopeKey)
     }
-  }, [agent.agentName, scopeKey])
+  }, [agent.agentName, roomTarget, scopeKey])
+  const roomGone = room !== undefined && state?.stopReason === 'forbidden'
+  useEffect(() => { if (roomGone) onRoomGone(agent.agentName) }, [roomGone, agent.agentName, onRoomGone])
 
   // First-run handoff: once a freshly created agent's empty thread goes live, kick off one greeting.
   useEffect(() => {
@@ -529,7 +580,7 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
     const current = connection.current?.current
     if (!current) return
     const card = cardHolding(current.jump?.transcript ?? current.transcript, key)
-    if (card) toggleCard(cardId(card, card === current.transcript.turn && !current.jump), true)
+    if (card) toggleCard(cardId(card, !current.jump && openTurns(current.transcript).includes(card)), true)
     focusTarget.current = { key, behavior }
     setFocusTick(t => t + 1)
   }, [toggleCard])
@@ -560,6 +611,27 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
     return () => observer.disconnect()
   }, [ready])
 
+  // ── naming an agent of the room (#877) ──
+  /** Where the caret is in the draft; -1 while the box is not being typed in. */
+  const [caret, setCaret] = useState(-1)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  /** The `@` whose list was closed with Escape. */
+  const [mentionClosed, setMentionClosed] = useState(-1)
+  const nextCaret = useRef(-1)
+  useLayoutEffect(() => {
+    if (nextCaret.current < 0) return
+    input.current?.setSelectionRange(nextCaret.current, nextCaret.current)
+    nextCaret.current = -1
+  }, [draft])
+  const [muting, setMuting] = useState(false)
+
+  const liveTranscript = state?.transcript
+  const jumpedTo = state?.jump?.transcript
+  const turns = useMemo(
+    () => (jumpedTo ? openTurns(jumpedTo) : liveTranscript ? runningTurns(liveTranscript) : []),
+    [jumpedTo, liveTranscript],
+  )
+
   // The text box grows with what is typed, up to the cap CSS sets.
   useLayoutEffect(() => {
     const el = input.current
@@ -583,7 +655,11 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
 
   const chat = connection.current
   const shownTranscript = state.jump?.transcript ?? state.transcript
-  const running = isTurnRunning(state.transcript)
+  // In a room each running turn has a Stop of its own.
+  const running = !room && isTurnRunning(state.transcript)
+  const mention = room ? mentionAt(draft, caret) : null
+  const mentions = room && mention && mention.at !== mentionClosed ? mentionMatches(mention.typed, room.room.agents) : []
+  const mentionPick = Math.min(mentionIndex, mentions.length - 1)
   const canSend = state.conversationId !== null && state.phase !== 'stopped'
   const note = sizeNote(utf8Bytes(draft), state.limits.inboundTextBytes)
   const tooLong = note?.tooLong === true
@@ -683,9 +759,41 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
     toLatest()
   }
 
+  function stopOf(turn: TurnCard): StopState {
+    if (!state || !room || !mayStop(state.transcript, turn, room.room, principalId, !isMember)) return null
+    return state.stoppingTurns.includes(turn.submissionId) ? 'sent' : 'offer'
+  }
+
+  async function toggleMute(thread: RoomThread) {
+    setMuting(true)
+    const muted = !thread.room.muted
+    const problem = await sendRoomChange('PUT', `${roomPath(thread.conversationId)}/mute`, { protocol: PROTOCOL, muted })
+    setMuting(false)
+    if (problem) { setComposerError(problem); return }
+    const now = chatActivity(principalId).snapshot().threads[thread.agent]
+    if (now?.room) chatActivity(principalId).putRoom({ ...now, room: { ...now.room, muted } })
+  }
+
+  /** Put the agent's name in place of the one being typed. */
+  function pickMention(name: string) {
+    if (!mention) return
+    const before = `${draft.slice(0, mention.at)}@${name} `
+    nextCaret.current = before.length
+    setDraft(before + draft.slice(caret).replace(/^[A-Za-z0-9_-]+/, '').replace(/^ /, ''))
+    setCaret(before.length)
+    setMentionIndex(0)
+    input.current?.focus()
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     // keyCode 229: Safari reports the Enter that ends an IME composition with isComposing false.
     const isComposing = event.nativeEvent.isComposing || event.keyCode === 229
+    if (mentions.length > 0 && mention && !isComposing && !event.shiftKey) {
+      const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0
+      if (step !== 0) { event.preventDefault(); setMentionIndex((mentionPick + step + mentions.length) % mentions.length); return }
+      if (event.key === 'Enter' || event.key === 'Tab') { event.preventDefault(); pickMention(mentions[mentionPick]); return }
+      if (event.key === 'Escape') { event.preventDefault(); setMentionClosed(mention.at); return }
+    }
     if (event.key === 'Escape' && replyTo) { event.preventDefault(); setReplyTo(null); return }
     if (!isTouch() && shouldSendOnKey({ key: event.key, shiftKey: event.shiftKey, isComposing })) submit(event)
   }
@@ -754,6 +862,7 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
         </button>
         <div className="chat-thread-who">
           <span className="chat-thread-title">{agent.displayName}</span>
+          {room && <span className="chat-thread-standing">{roomParticipants(room.room)}</span>}
           {standing && (
             <span className="chat-thread-standing">
               <span className={`dot dot-${standing.dot}`} aria-hidden="true" />{standing.text}
@@ -765,6 +874,17 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
           <button type="button" className="icon-btn" onClick={() => (searchOpen ? closeSearch() : openSearch())}
             aria-label="Search this chat" title="Search this chat (Ctrl+F)" aria-pressed={searchOpen}>
             <Icon name="search" />
+          </button>
+        )}
+        {room && (
+          <button type="button" className="icon-btn" disabled={muting} onClick={() => void toggleMute(room)} aria-pressed={room.room.muted}
+            aria-label="Mute this room" title={room.room.muted ? 'Muted. Turn notifications on' : 'Mute notifications'}>
+            <Icon name={room.room.muted ? 'muted' : 'alerts'} />
+          </button>
+        )}
+        {room && !isMember && (
+          <button type="button" className="icon-btn" onClick={onEditRoom} aria-label="Edit room" title="Edit room">
+            <Icon name="edit" />
           </button>
         )}
         {!isMember && fleetAgent && (
@@ -833,19 +953,25 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
               <Icon name="chat" size={28} />
               <p>No messages yet.</p>
               <p className="chat-empty-hint">
-                {standing?.down
+                {room ? 'Everyone in the room sees what you write. Type @ to ask an agent.'
+                  : standing?.down
                   ? `${agent.displayName} is offline. A message waits until it is started.`
                   : `This is the same thread the phone app opens with ${agent.displayName}.`}
               </p>
             </div>
           )}
           <ChatTranscript entries={shownTranscript.entries} status={shownTranscript.status}
-            turn={shownTranscript.turn ?? (running && !state.jump ? STARTING : null)} live={!state.jump}
+            turns={turns} live={!state.jump}
             cards={cards} onToggleCard={toggleCard} onGoTo={goTo}
-            pending={state.jump ? [] : pendingToShow(state.transcript, state.pending)}
+            principalId={principalId} stopOf={room ? stopOf : undefined}
+            onStop={turn => { if (turn.agent) void chat?.stopRoomTurn({ agent: turn.agent.id, submissionId: turn.submissionId }) }}
+            pending={state.jump ? [] : pendingToShow(state.transcript, state.pending, principalId)}
             onRetry={id => chat?.retry(id)} onDiscard={id => chat?.discard(id)} onRemoveReply={id => chat?.removeReply(id)}
             onReply={canSend && agent.replySupported === true ? startReply : undefined} agentLabel={agent.displayName}
             canListen={state.speech.tts} />
+          {!state.jump && waitingAgents(state.transcript).map(({ id, name }) => (
+            <div key={id} className="chat-system chat-system--info">{name} is busy with something else. A message waits for it.</div>
+          ))}
           {state.jump?.hasNewer && (
             <div className="chat-older">
               <button type="button" className="chat-link-btn" disabled={state.newer === 'loading'}
@@ -881,7 +1007,7 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
           <div className="chat-replying">
             <Icon name="reply" size={16} />
             <span className="chat-replying-text">
-              <span className="chat-replying-who">Replying to {replyTo.who === 'you' ? 'your message' : agent.displayName}</span>
+              <span className="chat-replying-who">Replying to {replyTo.who === 'you' && quotedName(replyTo, '', principalId) === 'You' ? 'your message' : quotedName(replyTo, agent.displayName, principalId)}</span>
               <span className="chat-replying-quote">{replyTo.text}</span>
             </span>
             <button type="button" className="icon-btn icon-btn-s" onClick={() => setReplyTo(null)} aria-label="Cancel reply" title="Cancel reply">
@@ -903,6 +1029,17 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
               </span>
             ))}
             {preparing > 0 && <span className="chat-draft-file chat-draft-file--preparing" role="status">Preparing…</span>}
+          </div>
+        )}
+        {mentions.length > 0 && (
+          <div className="chat-mentions" id="chat-mentions" role="listbox" aria-label="Agents in this room">
+            {mentions.map((name, index) => (
+              <div key={name} id={`chat-mention-${index}`} role="option" aria-selected={index === mentionPick} className="chat-mention"
+                // Pressed, not clicked: the text box keeps the caret.
+                onMouseDown={event => { event.preventDefault(); pickMention(name) }}>
+                @{name}
+              </div>
+            ))}
           </div>
         )}
         <div className="chat-composer-row">
@@ -943,7 +1080,19 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
               ))}
           <textarea ref={input} id="chat-input" className="chat-input" rows={1} value={draft}
             placeholder={canSend ? `Message ${agent.displayName}` : ''} aria-label={`Message ${agent.displayName}`}
-            disabled={!canSend} onChange={e => setDraft(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
+            disabled={!canSend} onKeyDown={onKeyDown} onPaste={onPaste}
+            onChange={e => {
+              const { value, selectionStart } = e.target
+              setDraft(value)
+              setCaret(selectionStart)
+              setMentionIndex(0)
+              setMentionClosed(at => (mentionAt(value, selectionStart)?.at === at ? at : -1))
+            }}
+            onSelect={e => setCaret(e.currentTarget.selectionStart)} onBlur={() => setCaret(-1)}
+            {...(room ? {
+              'aria-autocomplete': 'list' as const, 'aria-controls': mentions.length > 0 ? 'chat-mentions' : undefined,
+              'aria-activedescendant': mentions.length > 0 ? `chat-mention-${mentionPick}` : undefined,
+            } : {})} />
           {running && (
             <button type="button" className="btn chat-stop" onClick={() => void chat?.stopTurn()} disabled={state.stopping}>
               <Icon name="stop" size={16} />{state.stopping ? 'Stopping…' : 'Stop'}
@@ -961,7 +1110,7 @@ function ChatThread({ principalId, isMember, agent, fleetAgent, autoWelcome, onA
         </div>
       )}
       <div className="chat-composer-hint">
-        Enter to send, Shift+Enter for a new line.{!state.filesOff && ' Paste or drop files to attach them.'}
+        Enter to send, Shift+Enter for a new line.{room && ' @ asks an agent.'}{!state.filesOff && ' Paste or drop files to attach them.'}
       </div>
     </section>
   )

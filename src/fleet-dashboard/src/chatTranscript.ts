@@ -14,7 +14,7 @@
 //   forever.
 
 import { isImageAttachment, readAttachments } from './chatProtocol.ts'
-import type { AttachmentRef, Gap, WireEvent } from './chatProtocol'
+import type { Actor, AttachmentRef, Gap, WireEvent } from './chatProtocol'
 
 export type SubmissionStatus =
   /** The message is durable; the agent has not said what it did with it yet. */
@@ -37,8 +37,9 @@ export type SubmissionStatus =
 
 const TERMINAL: ReadonlySet<SubmissionStatus> = new Set(['queue-full', 'dropped', 'answered', 'failed', 'canceled', 'unknown'])
 
-export type Entry =
-  /** What the person sent. Shown as plain text, never as Markdown. */
+/** `from` is set in a room (#877), where a message is not simply the person's or the agent's. */
+export type Entry = { from?: Actor } & (
+  /** What a person sent. Shown as plain text, never as Markdown. */
   | {
       type: 'you'; key: string; seq: number; at: number | null; submissionId: string; text: string; attachments: AttachmentRef[]
       /** The `key` of the message this one answers, when it answers one. */
@@ -57,6 +58,7 @@ export type Entry =
   | { type: 'system'; key: string; at: number | null; tone: 'info' | 'warn' | 'error'; text: string }
   /** What a turn that ended at `at` did on the way: a card right above its answer. */
   | { type: 'turn'; key: string; at: number | null; turn: TurnCard }
+)
 
 /** A tool the agent started, or something it said before going on to one. */
 export type TurnStep = { type: 'tool'; seq: number; at: number | null; tool: string } | Extract<Entry, { type: 'agent' }>
@@ -64,6 +66,10 @@ export type TurnStep = { type: 'tool'; seq: number; at: number | null; tool: str
 /** What a turn did, folded from the events of its own conversation and nothing else (#876). */
 export interface TurnCard {
   submissionId: string
+  /** Where the events name the turn itself. */
+  turnId?: string
+  /** Whose turn it is, in a room. */
+  agent?: Actor
   /** When it started, in epoch milliseconds; null when that is above what this page holds. */
   startedAt: number | null
   steps: TurnStep[]
@@ -73,12 +79,14 @@ export interface TurnCard {
   partial: boolean
 }
 
-export interface Transcript {
-  /** The seq of the last event applied: the cursor. 0 before any. */
-  lastSeq: number
-  entries: Entry[]
+/** One agent's side of a conversation: it runs one turn at a time. */
+export interface Lane {
+  /** Whose it is, in a room. */
+  agent?: Actor
   /** By submission id, for every submission an event has named. */
   status: Record<string, SubmissionStatus>
+  /** The seq of the first event that named each submission. */
+  firstSeen: Record<string, number>
   /** The submission whose turn is running, when known. */
   host: string | null
   /** Submissions folded into a running turn, by the turn's submission id. */
@@ -89,6 +97,18 @@ export interface Transcript {
   turn: TurnCard | null
   /** The seq of the last cancel acknowledgement. */
   lastAckSeq: number
+}
+
+/**
+ * A direct conversation has one agent, and the transcript is its lane. In a room (#877) each agent
+ * has a lane of its own, so what one does never ends or labels what another is doing.
+ */
+export interface Transcript extends Lane {
+  /** The seq of the last event applied: the cursor. 0 before any. */
+  lastSeq: number
+  entries: Entry[]
+  /** In a room: the lane of each agent that has written in it, by the agent's name. */
+  agents: Record<string, Lane>
   /**
    * The events this transcript was folded from, oldest first (#832). An older page is folded in
    * front of them, all over again, so a turn that began on one page and ended on the next reads as
@@ -103,18 +123,51 @@ export interface Transcript {
   hasOlder: boolean
 }
 
-export function emptyTranscript(): Transcript {
+function emptyLane(agent?: Actor): Lane {
   return {
-    lastSeq: 0, entries: [], status: {}, host: null, attached: {}, attachedToUnknown: [], turn: null, lastAckSeq: 0,
-    events: [], gaps: [], firstSeq: 0, hasOlder: false,
+    ...(agent ? { agent } : {}),
+    status: {}, firstSeen: {}, host: null, attached: {}, attachedToUnknown: [], turn: null, lastAckSeq: 0,
   }
+}
+
+function copyLane(lane: Lane): Lane {
+  return {
+    ...lane,
+    status: { ...lane.status },
+    firstSeen: { ...lane.firstSeen },
+    attached: { ...lane.attached },
+    attachedToUnknown: [...lane.attachedToUnknown],
+    turn: lane.turn && { ...lane.turn, steps: [...lane.turn.steps] },
+  }
+}
+
+export function emptyTranscript(): Transcript {
+  return { ...emptyLane(), lastSeq: 0, entries: [], agents: {}, events: [], gaps: [], firstSeq: 0, hasOlder: false }
 }
 
 export const GAP_TEXT = 'Earlier messages are no longer available.'
 
-/** Whether a turn of this conversation is running: the Stop button and the working indicator. */
-export function isTurnRunning(transcript: Transcript): boolean {
-  return Object.values(transcript.status).some(s => s === 'working' || s === 'attached')
+/** Whether a turn of this lane is running: the Stop button and the working indicator. */
+export function isTurnRunning(lane: Lane): boolean {
+  return Object.values(lane.status).some(s => s === 'working' || s === 'attached')
+}
+
+/** The cards of the turns whose ending the transcript does not hold: one per agent at most. */
+export function openTurns(t: Pick<Transcript, 'turn' | 'agents'>): TurnCard[] {
+  return [t, ...Object.values(t.agents)].flatMap(lane => lane.turn ?? [])
+}
+
+/** What is running now, one turn per agent at most. One of which nothing was seen yet has no steps. */
+export function runningTurns(t: Transcript): TurnCard[] {
+  return [t, ...Object.values(t.agents)].flatMap(lane => lane.turn ?? (isTurnRunning(lane)
+    ? { submissionId: lane.host ?? '', startedAt: null, steps: [], tool: null, partial: true, ...(lane.agent ? { agent: lane.agent } : {}) }
+    : []))
+}
+
+/** The agents of a room that hold a message and are doing something else first. */
+export function waitingAgents(t: Transcript): Actor[] {
+  return Object.values(t.agents).flatMap(lane =>
+    (lane.agent && !isTurnRunning(lane) && Object.values(lane.status).includes('waiting') ? lane.agent : []))
 }
 
 /** The few words shown under a message of the person's, or null when its state needs none. */
@@ -144,11 +197,9 @@ export function applyEvents(transcript: Transcript, events: readonly WireEvent[]
 
   const next: Transcript = {
     ...transcript,
+    ...copyLane(transcript),
     entries: [...transcript.entries],
-    status: { ...transcript.status },
-    attached: { ...transcript.attached },
-    attachedToUnknown: [...transcript.attachedToUnknown],
-    turn: transcript.turn && { ...transcript.turn, steps: [...transcript.turn.steps] },
+    agents: Object.fromEntries(Object.entries(transcript.agents).map(([name, lane]) => [name, copyLane(lane)])),
     events: [...transcript.events],
   }
   for (const event of events) applyOne(next, event)
@@ -159,7 +210,7 @@ export function applyEvents(transcript: Transcript, events: readonly WireEvent[]
 function applyOne(t: Transcript, event: WireEvent): void {
   if (event.seq <= t.lastSeq) return
   // Only expired events leave a hole in the seqs, and a turn's progress expires first.
-  if (t.turn && event.seq > t.lastSeq + 1) t.turn.partial = true
+  if (event.seq > t.lastSeq + 1) for (const turn of openTurns(t)) turn.partial = true
   t.lastSeq = event.seq
   if (t.firstSeq === 0) t.firstSeq = event.seq
   t.events.push(event)
@@ -195,6 +246,9 @@ export function prependEvents(transcript: Transcript, older: readonly WireEvent[
   for (const gap of gaps) placeGap(t, gap)
   // What the page itself owns, not a property of the events: a cancel acknowledged is still that.
   t.lastAckSeq = Math.max(t.lastAckSeq, transcript.lastAckSeq)
+  for (const [name, lane] of Object.entries(transcript.agents)) {
+    if (t.agents[name]) t.agents[name].lastAckSeq = Math.max(t.agents[name].lastAckSeq, lane.lastAckSeq)
+  }
   t.hasOlder = hasOlder
   return t
 }
@@ -218,69 +272,79 @@ function agentFiles(payload: Record<string, unknown>): { attachments?: Attachmen
 function apply(t: Transcript, event: WireEvent): void {
   const submissionId = event.identity.submissionId
   const payload = event.payload
+  const from = event.actor ? { from: event.actor } : {}
+  const lane = event.actor?.kind === 'agent' ? (t.agents[event.actor.id] ??= emptyLane(event.actor)) : t
+  if (submissionId) lane.firstSeen[submissionId] ??= event.seq
 
   switch (event.kind) {
     case 'submission.text':
-      if (submissionId) known(t, submissionId)
+      if (submissionId) known(lane, submissionId)
       t.entries.push({
-        type: 'you', key: event.eventId, seq: event.seq, at: event.emittedAt, submissionId,
+        type: 'you', ...from, key: event.eventId, seq: event.seq, at: event.emittedAt, submissionId,
         text: text(payload.text), attachments: readAttachments(payload),
         ...(text(payload.replyToEventId) ? { replyTo: text(payload.replyToEventId) } : {}),
       })
       return
 
     case 'submission.accepted':
-      if (!submissionId || isClosed(t, submissionId)) return
-      known(t, submissionId)
+      if (!submissionId || isClosed(lane, submissionId)) return
+      known(lane, submissionId)
       switch (payload.disposition) {
-        case 'ran': t.status[submissionId] = 'working'; t.host = submissionId; return
+        case 'ran': lane.status[submissionId] = 'working'; lane.host = submissionId; return
         case 'injected':
-          t.status[submissionId] = 'attached'
-          if (t.host) t.attached[t.host] = [...(t.attached[t.host] ?? []), submissionId]
-          else t.attachedToUnknown.push(submissionId)
+          lane.status[submissionId] = 'attached'
+          if (lane.host) lane.attached[lane.host] = [...(lane.attached[lane.host] ?? []), submissionId]
+          else lane.attachedToUnknown.push(submissionId)
           return
-        case 'queued': t.status[submissionId] = 'waiting'; return
-        case 'queue_full': t.status[submissionId] = 'queue-full'; return
-        case 'dropped': t.status[submissionId] = 'dropped'; return
+        case 'queued': lane.status[submissionId] = 'waiting'; return
+        case 'queue_full':
+          lane.status[submissionId] = 'queue-full'
+          // In a room the message has no line for one agent's answer to it. A `dropped` says nothing
+          // there: every Stop is reported as one.
+          if (event.actor) {
+            t.entries.push({ type: 'system', ...from, key: event.eventId, at: event.emittedAt, tone: 'warn', text: statusLabel('queue-full')! })
+          }
+          return
+        case 'dropped': lane.status[submissionId] = 'dropped'; return
         // A disposition this page does not know changes nothing; the turn's terminal still closes it.
         default: return
       }
 
     case 'turn.started':
-      if (!submissionId || isClosed(t, submissionId)) return
-      known(t, submissionId)
-      t.status[submissionId] = 'working'
-      t.host = submissionId
+      if (!submissionId || isClosed(lane, submissionId)) return
+      known(lane, submissionId)
+      lane.status[submissionId] = 'working'
+      lane.host = submissionId
       // Started again for the same message is the same turn, resumed: its card goes on.
-      openCard(t, submissionId, { startedAt: event.emittedAt, partial: false })
+      openCard(t, lane, event, { startedAt: event.emittedAt, partial: false })
       return
 
     case 'turn.progress': {
-      adoptRunning(t, submissionId)
+      adoptRunning(lane, submissionId)
       const tool = payload.activity === 'tool' ? text(payload.toolName) || null : null
       if (tool) {
-        const card = openCard(t, submissionId, { startedAt: null, partial: true })
+        const card = openCard(t, lane, event, { startedAt: null, partial: true })
         card?.steps.push({ type: 'tool', seq: event.seq, at: event.emittedAt, tool })
         if (card) card.tool = tool
-      } else if (t.turn?.submissionId === submissionId) {
+      } else if (lane.turn?.submissionId === submissionId) {
         // Typing opens no card: it can still name the message before the one being answered.
-        t.turn.tool = null
+        lane.turn.tool = null
       }
       return
     }
 
     case 'turn.notice':
-      if (text(payload.text)) t.entries.push({ type: 'system', key: event.eventId, at: event.emittedAt, tone: 'info', text: text(payload.text) })
+      if (text(payload.text)) t.entries.push({ type: 'system', ...from, key: event.eventId, at: event.emittedAt, tone: 'info', text: text(payload.text) })
       return
 
     case 'turn.message': {
-      adoptRunning(t, submissionId)
+      adoptRunning(lane, submissionId)
       // What the model said before going on to a tool. The answer comes later, in turn.final.
       const said = text(payload.text)
       if (said.trim() !== '') {
-        const into = openCard(t, submissionId, { startedAt: null, partial: true })?.steps ?? t.entries
+        const into = openCard(t, lane, event, { startedAt: null, partial: true })?.steps ?? t.entries
         into.push({
-          type: 'agent', key: event.eventId, seq: event.seq, at: event.emittedAt, text: said,
+          type: 'agent', ...from, key: event.eventId, seq: event.seq, at: event.emittedAt, text: said,
           note: payload.truncated === true ? 'This message was shortened.' : null, interim: true,
         })
       }
@@ -289,7 +353,7 @@ function apply(t: Transcript, event: WireEvent): void {
 
     case 'turn.recovered_answer':
       t.entries.push({
-        type: 'agent', key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text),
+        type: 'agent', ...from, key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text),
         // A message the agent sent first (#868) is recovered from nothing.
         note: payload.proactive === true ? null
           : payload.truncated === true ? 'Recovered from an earlier turn, and shortened.' : 'Recovered from an earlier turn.',
@@ -298,47 +362,51 @@ function apply(t: Transcript, event: WireEvent): void {
       return
 
     case 'turn.final':
-      close(t, event, 'answered')
+      close(t, lane, event, 'answered')
       t.entries.push({
-        type: 'agent', key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text), note: replyNote(payload),
+        type: 'agent', ...from, key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text), note: replyNote(payload),
         ...agentFiles(payload),
       })
       return
 
     case 'turn.error':
-      close(t, event, 'failed')
+      close(t, lane, event, 'failed')
       t.entries.push({
-        type: 'system', key: event.eventId, at: event.emittedAt, tone: 'error', text: text(payload.message) || 'The turn failed.',
+        type: 'system', ...from, key: event.eventId, at: event.emittedAt, tone: 'error', text: text(payload.message) || 'The turn failed.',
       })
       return
 
     case 'turn.canceled':
-      close(t, event, 'canceled')
+      close(t, lane, event, 'canceled')
       t.entries.push({
-        type: 'system', key: event.eventId, at: event.emittedAt, tone: 'info',
+        type: 'system', ...from, key: event.eventId, at: event.emittedAt, tone: 'info',
         text: payload.reason === 'user' ? 'Stopped.' : payload.reason === 'operator' ? 'Stopped by the operator.' : 'Canceled.',
       })
       return
 
     case 'turn.outcome_unknown':
-      close(t, event, 'unknown')
+      close(t, lane, event, 'unknown')
       t.entries.push({
-        type: 'system', key: event.eventId, at: event.emittedAt, tone: 'warn',
+        type: 'system', ...from, key: event.eventId, at: event.emittedAt, tone: 'warn',
         text: 'The outcome could not be confirmed: the agent may have run this in full, in part, or not at all.',
       })
       return
 
     case 'control.ack':
-      t.lastAckSeq = event.seq
+      lane.lastAckSeq = event.seq
       // A cancel with nothing running is the whole story: no terminal follows it.
       if (payload.hadRunningTask === false) {
-        t.entries.push({ type: 'system', key: event.eventId, at: event.emittedAt, tone: 'info', text: 'Nothing was running to stop.' })
+        t.entries.push({
+          type: 'system', ...from, key: event.eventId, at: event.emittedAt, tone: 'info',
+          // In a room an agent also answers this for a turn that is not the asker's to stop.
+          text: event.actor ? 'Nothing was stopped.' : 'Nothing was running to stop.',
+        })
       }
       return
 
     case 'protocol.rejected':
       t.entries.push({
-        type: 'system', key: event.eventId, at: event.emittedAt, tone: 'error', text: text(payload.message) || 'The agent refused a message.',
+        type: 'system', ...from, key: event.eventId, at: event.emittedAt, tone: 'error', text: text(payload.message) || 'The agent refused a message.',
       })
       return
 
@@ -353,42 +421,48 @@ function apply(t: Transcript, event: WireEvent): void {
  * middle of one, after its `turn.started`. Its progress says it is still going; its terminal, when
  * it comes, closes it as any other. A submission the page already knows keeps the state it has.
  */
-function adoptRunning(t: Transcript, submissionId: string): void {
-  if (!submissionId || submissionId in t.status) return
-  t.status[submissionId] = 'working'
-  t.host = submissionId
+function adoptRunning(lane: Lane, submissionId: string): void {
+  if (!submissionId || submissionId in lane.status) return
+  lane.status[submissionId] = 'working'
+  lane.host = submissionId
 }
 
+/** What tells one turn of an agent from another. */
+const turnKey = ({ turnId, submissionId }: { turnId?: string; submissionId: string }) => turnId ?? submissionId
+
 /**
- * The running card of the turn `submissionId` hosts, opened as `fresh` says when there is none.
- * Null when that turn is over.
+ * The running card of the turn an event belongs to, opened as `fresh` says when there is none. Null
+ * when that turn is over.
  */
-function openCard(t: Transcript, submissionId: string, fresh: Pick<TurnCard, 'startedAt' | 'partial'>): TurnCard | null {
-  if (!submissionId || isClosed(t, submissionId)) return null
-  if (t.turn?.submissionId !== submissionId) {
-    // One turn runs at a time: the ending of the one before never came.
-    endCard(t, null)
-    t.turn = { submissionId, steps: [], tool: null, ...fresh }
+function openCard(t: Transcript, lane: Lane, event: WireEvent, fresh: Pick<TurnCard, 'startedAt' | 'partial'>): TurnCard | null {
+  const { submissionId, turnId } = event.identity
+  if (!submissionId || isClosed(lane, submissionId)) return null
+  if (!lane.turn || turnKey(lane.turn) !== turnKey(event.identity)) {
+    // An agent runs one turn at a time: the ending of the one before never came.
+    endCard(t, lane, null)
+    lane.turn = {
+      submissionId, ...(turnId ? { turnId } : {}), ...(lane.agent ? { agent: lane.agent } : {}), steps: [], tool: null, ...fresh,
+    }
   }
-  return t.turn
+  return lane.turn
 }
 
 /** The running card takes its place in the thread. One without steps leaves nothing. */
-function endCard(t: Transcript, at: number | null): void {
-  const turn = t.turn
-  t.turn = null
+function endCard(t: Transcript, lane: Lane, at: number | null): void {
+  const turn = lane.turn
+  lane.turn = null
   if (!turn || turn.steps.length === 0) return
   t.entries.push({
     type: 'turn', key: cardId(turn, false), at: at ?? turn.steps[turn.steps.length - 1].at, turn: { ...turn, tool: null },
   })
 }
 
-function known(t: Transcript, submissionId: string): void {
-  if (!(submissionId in t.status)) t.status[submissionId] = 'sent'
+function known(lane: Lane, submissionId: string): void {
+  if (!(submissionId in lane.status)) lane.status[submissionId] = 'sent'
 }
 
-function isClosed(t: Transcript, submissionId: string): boolean {
-  const status = t.status[submissionId]
+function isClosed(lane: Lane, submissionId: string): boolean {
+  const status = lane.status[submissionId]
   return status !== undefined && TERMINAL.has(status)
 }
 
@@ -398,22 +472,22 @@ function isClosed(t: Transcript, submissionId: string): boolean {
  * submission wins; a later one does not reopen or relabel it. Merged ids this page has never seen
  * are ignored rather than invented.
  */
-function close(t: Transcript, event: WireEvent, outcome: SubmissionStatus): void {
-  const host = event.identity.submissionId || t.host
+function close(t: Transcript, lane: Lane, event: WireEvent, outcome: SubmissionStatus): void {
+  const host = event.identity.submissionId || lane.host
   const closing = new Set<string>()
-  if (host) { known(t, host); closing.add(host) }
+  if (host) { known(lane, host); closing.add(host) }
 
   const merged = Array.isArray(event.payload.mergedSubmissionIds) ? event.payload.mergedSubmissionIds : []
-  for (const id of merged) if (typeof id === 'string' && id in t.status) closing.add(id)
-  for (const id of host ? t.attached[host] ?? [] : []) closing.add(id)
-  for (const id of t.attachedToUnknown) closing.add(id)
+  for (const id of merged) if (typeof id === 'string' && id in lane.status) closing.add(id)
+  for (const id of host ? lane.attached[host] ?? [] : []) closing.add(id)
+  for (const id of lane.attachedToUnknown) closing.add(id)
 
-  for (const id of closing) if (!isClosed(t, id)) t.status[id] = outcome
+  for (const id of closing) if (!isClosed(lane, id)) lane.status[id] = outcome
 
-  if (host) t.attached[host] = []
-  t.attachedToUnknown = []
-  if (t.host && closing.has(t.host)) t.host = null
-  if (t.turn && closing.has(t.turn.submissionId)) endCard(t, event.emittedAt)
+  if (host) lane.attached[host] = []
+  lane.attachedToUnknown = []
+  if (lane.host && closing.has(lane.host)) lane.host = null
+  if (lane.turn && closing.has(lane.turn.submissionId)) endCard(t, lane, event.emittedAt)
 }
 
 /** What qualifies an answer, if anything: shortened, partial, unfinished, or empty. */
@@ -430,18 +504,24 @@ export function replyNote(payload: Record<string, unknown>): string | null {
 
 /** A card's name on the page. The running card has its own, so a turn that ends starts out closed. */
 export function cardId(turn: TurnCard, live: boolean): string {
-  return `${live ? 'live' : 'turn'}:${turn.submissionId}`
+  return `${live ? 'live' : 'turn'}:${turnKey(turn)}${turn.agent ? `:${turn.agent.id}` : ''}`
 }
 
-/** Every message and line of a transcript, with what was said inside the cards. */
-export function linesOf({ entries, turn }: Pick<Transcript, 'entries' | 'turn'>): Exclude<Entry, { type: 'turn' }>[] {
-  const said = (card: TurnCard) => card.steps.filter(step => step.type === 'agent')
-  return [...entries.flatMap(entry => (entry.type === 'turn' ? said(entry.turn) : [entry])), ...(turn ? said(turn) : [])]
+const saidIn = (card: TurnCard) => card.steps.filter(step => step.type === 'agent')
+
+/** Every message and line of a stretch of thread, with what was said inside the cards. */
+export function linesIn(entries: readonly Entry[], turns: readonly TurnCard[]): Exclude<Entry, { type: 'turn' }>[] {
+  return [...entries.flatMap(entry => (entry.type === 'turn' ? saidIn(entry.turn) : [entry])), ...turns.flatMap(saidIn)]
+}
+
+/** The same for a transcript. */
+export function linesOf(t: Pick<Transcript, 'entries' | 'turn' | 'agents'>): Exclude<Entry, { type: 'turn' }>[] {
+  return linesIn(t.entries, openTurns(t))
 }
 
 /** The card a message is in, by the message's `key`; null when it is in none. */
-export function cardHolding({ entries, turn }: Pick<Transcript, 'entries' | 'turn'>, key: string): TurnCard | null {
-  const cards = [...entries.flatMap(entry => (entry.type === 'turn' ? [entry.turn] : [])), ...(turn ? [turn] : [])]
+export function cardHolding(t: Pick<Transcript, 'entries' | 'turn' | 'agents'>, key: string): TurnCard | null {
+  const cards = [...t.entries.flatMap(entry => (entry.type === 'turn' ? [entry.turn] : [])), ...openTurns(t)]
   return cards.find(card => card.steps.some(step => step.type === 'agent' && step.key === key)) ?? null
 }
 
@@ -520,6 +600,8 @@ export interface Quoted {
   key: string
   who: 'you' | 'agent'
   text: string
+  /** Who that was, in a room. */
+  from?: Actor
 }
 
 /**
@@ -534,7 +616,7 @@ export function quotedBy(entry: Entry, byKey: ReadonlyMap<string, Entry>): Quote
   const words = target.text.trim() !== '' ? target.text
     : target.type === 'you' ? attachmentWords(target.attachments)
     : ''
-  return { key: target.key, who: target.type, text: excerpt(words) }
+  return { key: target.key, who: target.type, text: excerpt(words), ...(target.from ? { from: target.from } : {}) }
 }
 
 /** A message that was only files, in words: `A picture`, `3 pictures`, `A file`, `2 files`. Empty for none. */

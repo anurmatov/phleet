@@ -94,6 +94,48 @@ test('agent replies are Markdown with safe links and no raw HTML; the person’s
   } finally { await server.close() }
 })
 
+test('a room says who wrote each message, and each running turn has its own card and Stop; a direct thread has none of it', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: ChatTranscript } = await server.ssrLoadModule('/src/components/ChatTranscript.tsx')
+    const mine = { kind: 'user' as const, id: 'u_1', name: 'Member One' }
+    const other = { kind: 'user' as const, id: 'owner', name: 'Owner' }
+    const agent = (id: string) => ({ kind: 'agent' as const, id, name: id })
+    const entries: Entry[] = [
+      { type: 'you', key: 'e1', seq: 1, at: null, attachments: [], submissionId: 'M1', text: 'from me', from: mine },
+      { type: 'you', key: 'e2', seq: 2, at: null, attachments: [], submissionId: 'M2', text: 'from **them**', from: other, replyTo: 'e1' },
+      { type: 'agent', key: 'e3', seq: 3, at: null, note: null, text: '**answer**', from: agent('agent1') },
+      { type: 'system', key: 'e4', at: null, tone: 'info', text: 'Stopped.', from: agent('agent2') },
+    ]
+    const turn = (id: string, tool: string | null) => ({ submissionId: `S-${id}`, agent: agent(id), startedAt: null, steps: [], tool, partial: false })
+    const render = (props: object) => renderToStaticMarkup(createElement(ChatTranscript, {
+      entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, principalId: 'u_1', ...props,
+    }))
+    const html = render({
+      live: true, turns: [turn('agent1', 'Read'), turn('agent2', null)],
+      stopOf: (t: { agent: { id: string } }) => (t.agent.id === 'agent1' ? 'offer' : null),
+    })
+    const senders = [...html.matchAll(/<div class="chat-sender">(.*?)<\/div>/g)].map(m => m[1])
+    assert.deepEqual(senders, ['Owner', 'agent1<span class="pill">agent</span>'])
+    assert.match(html, /chat-bubble--you"><span class="chat-sr-only">You: <\/span>from me</)
+    // Another person's words are plain text on the other side, and the reply says they answer mine.
+    assert.match(html, /chat-row--other".*?<span class="chat-quote-who">You<\/span>.*?chat-bubble--other">from \*\*them\*\*</)
+    assert.ok(html.includes('<strong>answer</strong>'))
+    assert.ok(html.includes('agent2: Stopped.'))
+    assert.ok(html.includes('agent1 is using Read…') && html.includes('agent2 is working…'))
+    assert.deepEqual([...html.matchAll(/aria-label="(Activity of [^"]*|Stop [^"]*)"/g)].map(m => m[1]), ['Activity of agent1', 'Stop agent1', 'Activity of agent2'])
+
+    const direct = renderToStaticMarkup(createElement(ChatTranscript, {
+      entries: entries.map(({ from: _from, ...entry }) => entry as Entry), status: {}, pending: [], onRetry: () => {}, onDiscard: () => {},
+      agentLabel: 'Agent 1', live: true, turns: [{ ...turn('agent1', 'Read'), agent: undefined }],
+    }))
+    assert.doesNotMatch(direct, /chat-sender|chat-row--other|chat-turn-stop|agent2: /)
+    assert.equal((direct.match(/chat-bubble--you/g) ?? []).length, 2)
+    assert.ok(direct.includes('Agent 1 is using Read…') && direct.includes('aria-label="Activity"'))
+  } finally { await server.close() }
+})
+
 test('with read-aloud on, Listen is offered on finished replies only', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
@@ -179,7 +221,7 @@ test('the connection line says where the thread stands and offers only actions t
     const base: ChatState = {
       phase: 'live', connectedOnce: true, stopReason: null, problem: null, conversationId: 'C1',
       transcript: emptyTranscript(), pending: [], limits: { inboundTextBytes: 32768, catchUpLimitMax: 1000 },
-      speech: { stt: false, tts: false }, stopping: false, notice: null, filesOff: false, older: 'idle', pendingTail: null, jump: null, newer: 'idle',
+      speech: { stt: false, tts: false }, stopping: false, stoppingTurns: [], notice: null, filesOff: false, older: 'idle', pendingTail: null, jump: null, newer: 'idle',
     }
     const line = (patch: Partial<ChatState>) =>
       renderToStaticMarkup(createElement(ConnectionLine, { state: { ...base, ...patch }, onReconnect: () => {} }))

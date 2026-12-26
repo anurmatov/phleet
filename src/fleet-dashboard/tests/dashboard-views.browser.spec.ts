@@ -2989,6 +2989,232 @@ test('chat: an agent’s row on the Agents page opens its thread; an agent witho
   await expect(page).toHaveURL(/#agents$/)
 })
 
+// ── rooms (#877) ────────────────────────────────────────────────────────────
+
+const roomRow = (page: Page, title: string): Locator =>
+  page.locator('.chat-room', { has: page.locator('.chat-agent-name', { hasText: new RegExp(`^${title}$`) }) })
+
+const release = () => ({ title: 'Release', agents: ['alpha', 'beta'], members: ['owner', 'u_m1'], muted: false })
+const memberOne = { id: 'u_m1', name: 'Member One' }
+
+/** The Chat page of a member who is in one room, with the owner and two agents. */
+async function openRoomAsMember(page: Page, prepare?: (chat: FakeChat) => void) {
+  const fleet = new FakeFleet()
+  const chat = new FakeChat()
+  chat.agents = []
+  chat.me = memberOne
+  chat.rooms.R1 = release()
+  prepare?.(chat)
+  await fleet.install(page)
+  await page.route('**/api/auth/session', route => route.fulfill({ json: {
+    authRequired: true, signedIn: true, kind: 'browser', userId: 'u_m1', displayName: 'Member One', role: 'member', allowedAgents: [], deviceId: 'd2',
+  } }))
+  await chat.install(page)
+  await page.goto('/#chat/room%3AR1')
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  return chat
+}
+
+test('rooms: two agents work at once on cards of their own, each stopped by itself (AC10)', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat', c => {
+    c.rooms.R1 = release()
+    c.pushRoom('R1', memberOne, 'submission.text', 'M1', { text: '@alpha @beta look at this' })
+  }, { alpha: 0 })
+  // News in the room, and who is in it.
+  await expect(roomRow(page, 'Release').locator('.chat-agent-new')).toBeVisible()
+  await expect(roomRow(page, 'Release').locator('.chat-agent-caption')).toHaveText('alpha, beta · 2 people')
+  await expect(navBadge(page, 'Chat')).toHaveText('1')
+  await roomRow(page, 'Release').click()
+  await expect(page).toHaveURL(/#chat\/room%3AR1$/)
+  await expect(page.locator('.chat-row--other .chat-sender')).toHaveText('Member One')
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  await expect(navBadge(page, 'Chat')).toHaveCount(0)
+
+  chat.pushRoom('R1', 'alpha', 'turn.started', 'S1')
+  chat.pushRoom('R1', 'beta', 'turn.started', 'S2')
+  chat.pushRoom('R1', 'alpha', 'turn.progress', 'S1', { activity: 'tool', toolName: 'Read' })
+  chat.pushRoom('R1', 'beta', 'turn.progress', 'S2', { activity: 'tool', toolName: 'Bash' })
+  chat.pushRoom('R1', 'alpha', 'turn.message', 'S1', { text: 'Reading it.' })
+  const live = page.locator('.chat-turn--live')
+  const card = (name: string) => page.getByRole('article', { name: `Activity of ${name}` })
+  await expect(live).toHaveCount(2)
+  await expect(card('alpha').locator('.act-step .act-step-text')).toHaveText(['Read', /^Reading it\./])
+  await expect(card('beta').locator('.act-step .act-step-text')).toHaveText(['Bash'])
+  await expect(card('beta').locator('.act-head')).toContainText('beta is using Bash…')
+  // Each opens and closes by itself.
+  await card('alpha').locator('.act-head').click()
+  await expect(card('alpha').locator('.act-step')).toHaveCount(0)
+  await expect(card('beta').locator('.act-step')).toHaveCount(1)
+
+  // The composer has no Stop of its own: each card has one, for exactly its turn.
+  await page.getByRole('button', { name: 'Stop beta' }).click()
+  await expect(page.getByRole('button', { name: 'Stopping beta' })).toBeDisabled()
+  await expect(page.getByRole('button', { name: 'Stop alpha' })).toBeEnabled()
+  expect(chat.writes('POST', /:cancel$/).map(c => c.body)).toEqual([
+    { protocol: 'fleet.conversation.v1', scope: 'current', agent: 'beta', targetSubmissionId: 'S2' },
+  ])
+  chat.pushRoom('R1', 'beta', 'turn.canceled', 'S2', { reason: 'user' })
+  await expect(live).toHaveCount(1)
+  await expect(page.locator('.chat-system')).toHaveText('beta: Stopped.')
+
+  // Ended turns close to a line that says whose they were, above their own answer.
+  chat.pushRoom('R1', 'alpha', 'turn.final', 'S1', { text: 'All fine.', completion: 'completed' })
+  await expect(live).toHaveCount(0)
+  await expect(card('alpha').locator('.act-head')).toHaveText(/^alpha2 steps/)
+  await expect(page.locator('.chat-row--agent .chat-sender')).toHaveText(/^alpha/)
+  await expect(card('beta').locator('.act-head')).toHaveText(/^beta1 step/)
+})
+
+test('rooms: a member has Stop on their own turn only, and nothing to create or change a room with', async ({ page }) => {
+  const chat = await openRoomAsMember(page, c => {
+    c.pushRoom('R1', c.me, 'submission.text', 'M1', { text: '@alpha mine' })
+    c.pushRoom('R1', 'alpha', 'turn.started', 'S1')
+    c.pushRoom('R1', { id: 'owner', name: 'Owner' }, 'submission.text', 'M2', { text: '@beta the owner’s' })
+    c.pushRoom('R1', 'beta', 'turn.started', 'S2')
+  })
+  await expect(page.locator('.chat-turn--live')).toHaveCount(2)
+  await expect(page.locator('.chat-bubble--you')).toHaveText('You: @alpha mine')
+  await expect(page.locator('.chat-bubble--other')).toHaveText('@beta the owner’s')
+  await expect(page.getByRole('button', { name: /^Stop/ })).toHaveCount(1)
+  await expect(page.getByRole('button', { name: 'Stop alpha' })).toBeVisible()
+  await expect(roomRow(page, 'Release')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'New room' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Edit room' })).toHaveCount(0)
+
+  // Muting is the member's own to do.
+  await page.getByRole('button', { name: 'Mute this room' }).click()
+  await expect(page.getByRole('button', { name: 'Mute this room' })).toHaveAttribute('aria-pressed', 'true')
+  expect(chat.writes('PUT', /\/v1\/rooms\/R1\/mute$/).map(c => c.body)).toEqual([{ protocol: 'fleet.conversation.v1', muted: true }])
+  await expect(roomRow(page, 'Release').locator('.chat-room-muted')).toBeVisible()
+  await page.getByRole('button', { name: 'Mute this room' }).click()
+  await expect(roomRow(page, 'Release').locator('.chat-room-muted')).toHaveCount(0)
+  expect(chat.rooms.R1.muted).toBe(false)
+})
+
+test('rooms: the owner creates, changes and closes one; a refusal keeps the dialog and what was picked', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat')
+  const user = (userId: string, displayName: string, role: string, revokedAt: string | null = null) =>
+    ({ userId, displayName, role, createdAt: '2026-11-01T00:00:00Z', revokedAt, allowedAgents: [], activeDeviceCount: 1 })
+  await page.route('**/api/auth/users', route => route.fulfill({ json: { users: [
+    user('owner', 'Owner', 'owner'), user('u_m1', 'Member One', 'member'), user('u_m2', 'Member Two', 'member'),
+    user('u_m3', 'Member Three', 'member', '2026-11-02T00:00:00Z'),
+  ] } }))
+
+  await page.getByRole('button', { name: 'New room' }).click()
+  const dialog = page.getByRole('dialog')
+  // Active members and agents with chat on, and the same warning as where members get their agents.
+  await expect(dialog.getByRole('group', { name: 'People' }).locator('label')).toHaveText(['Member One', 'Member Two'])
+  await expect(dialog.getByRole('group', { name: 'Agents' }).locator('label')).toHaveText(['Alpha(alpha)', 'Beta(beta)'])
+  await expect(dialog.getByRole('note')).toContainText('Assigned members share this agent’s conversation context, memory, and tool permissions.')
+  await expect(dialog.getByRole('button', { name: 'Create room' })).toBeDisabled()
+  await dialog.getByLabel('Title').fill('Release')
+  await dialog.getByLabel('Member One').check()
+  await dialog.getByLabel('Alpha').check()
+
+  chat.roomRefusal = { status: 409, code: 'member_unavailable' }
+  await dialog.getByRole('button', { name: 'Create room' }).click()
+  await expect(dialog.getByRole('alert')).toContainText('no longer has access')
+  await expect(dialog.getByLabel('Member One')).toBeChecked()
+  await dialog.getByRole('button', { name: 'Create room' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(chat.writes('POST', /^\/v1\/rooms$/).at(-1)!.body).toEqual(
+    { protocol: 'fleet.conversation.v1', title: 'Release', memberIds: ['owner', 'u_m1'], agentNames: ['alpha'] })
+  // The new room is opened.
+  await expect(page.locator('.chat-thread-title')).toHaveText('Release')
+  await expect(page.locator('.chat-thread-standing')).toHaveText('alpha · 2 people')
+  await expect(roomRow(page, 'Release')).toHaveAttribute('aria-current', 'true')
+
+  // Someone in the room whose access is gone since stays listed until taken out.
+  chat.rooms.R1.members.push('u_m3')
+  await page.reload()
+  await page.getByRole('button', { name: 'Edit room' }).click()
+  await expect(dialog.getByLabel('Member Three')).toBeChecked()
+  await dialog.getByLabel('Title').fill('Launch')
+  await dialog.getByLabel('Beta').check()
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(chat.writes('PATCH', /^\/v1\/rooms\/R1$/).map(c => c.body)).toEqual(
+    [{ protocol: 'fleet.conversation.v1', title: 'Launch', agentNames: ['alpha', 'beta'] }])
+  await expect(page.locator('.chat-thread-title')).toHaveText('Launch')
+
+  // Closing asks first, and leaves the list without a room and without a complaint.
+  await page.getByRole('button', { name: 'Edit room' }).click()
+  await dialog.getByRole('button', { name: 'Close room…' }).click()
+  await dialog.getByRole('button', { name: 'Keep it' }).click()
+  await dialog.getByRole('button', { name: 'Close room…' }).click()
+  expect(chat.writes('DELETE', /./)).toHaveLength(0)
+  await dialog.getByRole('button', { name: 'Close for good' }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(roomRow(page, 'Launch')).toHaveCount(0)
+  await expect(page.getByText('Pick an agent to chat with.')).toBeVisible()
+  expect(chat.writes('DELETE', /./).map(c => c.path)).toEqual(['/v1/rooms/R1'])
+})
+
+test('rooms: @ offers the room’s agents by keyboard and pointer; Escape leaves the text alone', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/room%3AR1', c => {
+    c.agents = [...c.agents, { agentName: 'gamma', displayName: 'Gamma', replySupported: true }]
+    c.rooms.R1 = { ...release(), agents: ['alpha', 'beta', 'alphabet'] }
+  })
+  const input = page.getByLabel('Message Release')
+  const options = page.getByRole('listbox', { name: 'Agents in this room' }).getByRole('option')
+  await input.pressSequentially('hey @')
+  // Only who is in the room: gamma is not.
+  await expect(options).toHaveText(['@alpha', '@beta', '@alphabet'])
+  await input.press('ArrowDown')
+  await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true')
+  await input.press('Enter')
+  await expect(input).toHaveValue('hey @beta ')
+  await expect(options).toHaveCount(0)
+  await input.pressSequentially('and @AL')
+  await expect(options).toHaveText(['@alpha', '@alphabet'])
+  await options.nth(1).click()
+  await expect(input).toHaveValue('hey @beta and @alphabet ')
+  await input.pressSequentially('or @be')
+  await input.press('Escape')
+  await expect(options).toHaveCount(0)
+  await input.pressSequentially('t')
+  await expect(options).toHaveCount(0)
+  await expect(input).toHaveValue('hey @beta and @alphabet or @bet')
+  expect(chat.writes('POST', /submissions$/)).toHaveLength(0)
+
+  // A name typed in full needs no choosing: Enter sends, and the message is the person's own.
+  await input.fill('')
+  await input.pressSequentially('@beta')
+  await input.press('Enter')
+  expect(chat.writes('POST', /submissions$/).map(c => (c.body as { text: string }).text)).toEqual(['@beta'])
+  await expect(page.locator('.chat-bubble--you')).toHaveText('You: @beta')
+
+  // An agent's own chat has no such list.
+  await chatAgent(page, 'Gamma').click()
+  await page.getByLabel('Message Gamma').pressSequentially('@')
+  await expect(options).toHaveCount(0)
+})
+
+test('rooms: taken out of one (4403), the page says so, forgets it and never asks for it again', async ({ page }) => {
+  const chat = await openRoomAsMember(page, c => c.pushRoom('R1', { id: 'owner', name: 'Owner' }, 'submission.text', 'M1', { text: 'between us' }))
+  await expect(page.locator('.chat-bubble--other')).toHaveText('between us')
+  let streams = 0
+  page.on('websocket', () => { streams++ })
+  const lists = chat.calls.filter(c => c.path === '/v1/conversations').length
+  await chat.dropRoom('R1')
+  await expect(page.getByRole('alert')).toHaveText('You are no longer in this room, or it was closed.')
+  await expect(page.getByText('between us')).toHaveCount(0)
+  await expect(roomRow(page, 'Release')).toHaveCount(0)
+  await expect.poll(() => chat.calls.filter(c => c.path === '/v1/conversations').length).toBe(lists + 1)
+
+  const asked = chat.calls.filter(c => c.path.includes('/R1')).length
+  // Longer than the first two reconnects would wait.
+  await page.waitForTimeout(3000)
+  expect(chat.calls.filter(c => c.path.includes('/R1'))).toHaveLength(asked)
+  expect(streams).toBe(0)
+  await page.getByRole('button', { name: 'All chats' }).click()
+  await expect(page.getByText('No agents are assigned to your account yet.')).toBeVisible()
+  // The link to it says the same.
+  await page.goto('/#chat/room%3AR1')
+  await page.reload()
+  await expect(page.getByRole('alert')).toHaveText('You are no longer in this room, or it was closed.')
+})
+
 test.describe('chat on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 

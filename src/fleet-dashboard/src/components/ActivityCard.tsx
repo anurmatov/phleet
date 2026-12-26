@@ -26,12 +26,14 @@ interface ActivityCardProps {
 }
 
 /** A line that opens to what is behind it: a card of the fleet's activity, or a turn's in a chat. */
-export function CardFrame({ label, open, onToggle, head, children }: {
+export function CardFrame({ label, open, onToggle, head, action, children }: {
   label: string
   open: boolean
   /** Absent while there is nothing to open. */
   onToggle?: () => void
   head: ReactNode
+  /** A button beside the line. */
+  action?: ReactNode
   children: ReactNode
 }) {
   return (
@@ -40,6 +42,7 @@ export function CardFrame({ label, open, onToggle, head, children }: {
         <Icon name={open ? 'chevronDown' : 'chevronRight'} size={16} />
         {head}
       </button>
+      {action}
       {open && <div className="act-body">{children}</div>}
     </article>
   )

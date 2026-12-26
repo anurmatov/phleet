@@ -217,9 +217,12 @@ token opens `/mcp` on this listener and nothing else, and the `south` token does
 #### Rooms
 
 A room is one conversation with several people and several agents (#877). The owner makes, changes and
-closes rooms through [`/v1/rooms`](first-party-api.md#rooms-877). There is no dashboard screen for them
-yet. A message goes to the agents it names with `@name`, or to the room's only agent; each agent sees
-who wrote it and the last messages before it.
+closes rooms on the dashboard's Chat page, or through [`/v1/rooms`](first-party-api.md#rooms-877). A
+member sees the rooms they are in on the same page. A message goes to the agents it names with `@name`,
+or to the room's only agent; each agent sees who wrote it and the last messages before it.
+
+Everyone in a room can use all of its agents, also those not assigned to them on the Users page. Put
+only agents in a room whose tools and memory are safe for everyone in it.
 
 **Before the first room**, in this order:
 

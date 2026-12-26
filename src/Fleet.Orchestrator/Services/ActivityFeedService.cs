@@ -490,7 +490,7 @@ public sealed class ActivityFeedService(
     /// <summary>
     /// Runs <paramref name="change"/> and saves it in one transaction, one write at a time. It lists the
     /// cards it changed, with true for a new one or a changed status; each gets a new revision and,
-    /// once it is saved, a frame.
+    /// once it is saved, a frame. So does each new step that the stream lists.
     /// </summary>
     private async Task WriteAsync(Func<OrchestratorDbContext, Dictionary<ActivityItem, bool>, Task> change, CancellationToken ct)
     {
@@ -504,8 +504,12 @@ public sealed class ActivityFeedService(
             if (changes.Count == 0) return;
 
             foreach (var card in changes.Keys) card.Rev++;
+            var steps = db.ChangeTracker.Entries<ActivityStep>().Where(e => e.State == EntityState.Added)
+                .Select(e => e.Entity).Where(s => ActivityStreamEntry.Kinds.Contains(s.Kind)).ToList();
             await db.SaveChangesAsync(ct);
             foreach (var (card, atOnce) in changes.OrderBy(c => c.Key.Id)) Announce(ActivityCard.Of(card), atOnce);
+            foreach (var step in steps.OrderBy(s => s.At).ThenBy(s => s.ItemId).ThenBy(s => s.Seq))
+                Broadcast(new { type = "step", step = ActivityStreamEntry.Of(step.Item!, step) });
         }
         finally
         {
@@ -598,9 +602,15 @@ public sealed class ActivityFeedService(
     {
         _heldFrames.Remove(card.Id);
         _frameSentAt[card.Id] = time.GetTimestamp();
+        Broadcast(new { type = "item", item = card });
+    }
+
+    /// <summary>To every open page. One that has fallen too far behind is let go.</summary>
+    private void Broadcast(object message)
+    {
         if (_subscribers.IsEmpty) return;
 
-        var frame = JsonSerializer.SerializeToUtf8Bytes(new { type = "item", item = card }, Web);
+        var frame = JsonSerializer.SerializeToUtf8Bytes(message, Web);
         foreach (var (channel, _) in _subscribers)
         {
             if (channel.Writer.TryWrite(frame)) continue;
@@ -622,4 +632,21 @@ public sealed record ActivityCard(
 
     /// <summary>The database keeps UTC and forgets that it did.</summary>
     internal static DateTimeOffset Utc(DateTime at) => new(DateTime.SpecifyKind(at, DateTimeKind.Utc));
+}
+
+/// <summary>
+/// One step as the stream lists it, with what a client needs to know of its card: a tool call, a
+/// result or a phase. A request and what an agent said on the way are read with the card only.
+/// </summary>
+public sealed record ActivityStreamEntry(
+    long ItemId, int Seq, string Kind, string Text, bool Truncated, DateTimeOffset At,
+    string? Agent, string ItemKind, string Origin, string Status, string? Title,
+    string? Namespace, string? WorkflowId, string? RunId)
+{
+    /// <summary>A list: EF Core 9 cannot translate <c>Contains</c> of an array, which C# 14 reads as a span.</summary>
+    internal static readonly List<string> Kinds = ["tool", "result", "phase"];
+
+    public static ActivityStreamEntry Of(ActivityItem i, ActivityStep s) => new(
+        s.ItemId, s.Seq, s.Kind, s.Text, s.Truncated, ActivityCard.Utc(s.At),
+        i.Agent, i.Kind, i.Origin, i.Status, i.Title, i.Namespace, i.WorkflowId, i.RunId);
 }

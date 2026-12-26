@@ -109,14 +109,24 @@ internal sealed class ActivityRig : IAsyncDisposable
         return Feed.RecordRunsAsync(CancellationToken.None);
     }
 
-    public static List<ActivityCard> Frames(Channel<byte[]> subscription)
+    /// <summary>The cards an open page was sent so far. Read once: it takes the frames of steps with them.</summary>
+    public static List<ActivityCard> Frames(Channel<byte[]> subscription) =>
+        [.. AllFrames(subscription).OfType<ActivityCard>()];
+
+    /// <summary>Every frame so far, in order: an <see cref="ActivityCard"/> or an <see cref="ActivityStreamEntry"/>.</summary>
+    public static List<object> AllFrames(Channel<byte[]> subscription)
     {
-        var frames = new List<ActivityCard>();
+        var web = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var frames = new List<object>();
         while (subscription.Reader.TryRead(out var frame))
         {
             using var json = JsonDocument.Parse(frame);
-            Assert.Equal("item", json.RootElement.GetProperty("type").GetString());
-            frames.Add(json.RootElement.GetProperty("item").Deserialize<ActivityCard>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!);
+            frames.Add(json.RootElement.GetProperty("type").GetString() switch
+            {
+                "item" => json.RootElement.GetProperty("item").Deserialize<ActivityCard>(web)!,
+                "step" => json.RootElement.GetProperty("step").Deserialize<ActivityStreamEntry>(web)!,
+                var other => throw new InvalidOperationException($"a frame of type {other}"),
+            });
         }
         return frames;
     }

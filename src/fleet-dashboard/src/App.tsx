@@ -627,7 +627,7 @@ function OwnerApp({ session }: { session: ActiveSession }) {
 
         {activeView === 'activity' && (
           <ActivityView
-            agentNames={sorted.map(a => a.agentName)}
+            agents={sorted}
             runs={[...workflows, ...wfLists.filteredCompletedWorkflows]}
             workflowActions={wfActions}
             onViewLogs={log.toggle}

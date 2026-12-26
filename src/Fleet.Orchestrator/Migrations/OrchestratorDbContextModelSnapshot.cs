@@ -159,6 +159,9 @@ namespace Fleet.Orchestrator.Migrations
 
                     b.HasKey("ItemId", "Seq");
 
+                    b.HasIndex("At", "ItemId", "Seq")
+                        .HasDatabaseName("IX_activity_steps_at_item_seq");
+
                     b.ToTable("activity_steps", (string)null);
                 });
 

@@ -536,6 +536,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Property(x => x.Text).HasColumnName("text").HasColumnType("text");
             e.Property(x => x.Truncated).HasColumnName("truncated");
             e.Property(x => x.At).HasColumnName("at");
+            e.HasIndex(x => new { x.At, x.ItemId, x.Seq }).HasDatabaseName("IX_activity_steps_at_item_seq");
             e.HasOne(x => x.Item).WithMany(x => x.Steps).HasForeignKey(x => x.ItemId).OnDelete(DeleteBehavior.Cascade);
         });
 

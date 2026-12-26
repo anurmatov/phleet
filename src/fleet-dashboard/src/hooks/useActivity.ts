@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
-import { ActivityFeed, type ActivityDeps, type ActivityFilter, type ActivityState } from '../activityFeed'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { ActivityFeed, type ActivityDeps, type ActivityFilter, type ActivityLayout, type ActivityState } from '../activityFeed'
 import { apiGet } from '../utils'
 
 const browser: ActivityDeps = {
@@ -27,15 +27,19 @@ export interface Activity {
   state: ActivityState
   toggle: (id: number) => void
   loadMore: () => Promise<void>
+  trim: () => void
 }
 
 /** The activity feed under one filter, read and followed for as long as the calling page is shown. */
-export function useActivity(filter: ActivityFilter, agent: string): Activity {
-  const feed = useMemo(() => new ActivityFeed({ filter, agent }, browser), [filter, agent])
+export function useActivity(filter: ActivityFilter, agent: string, layout: ActivityLayout): Activity {
+  const feed = useMemo(() => new ActivityFeed({ filter, agent }, browser, layout), [filter, agent, layout])
   useEffect(() => {
     feed.open()
     return () => feed.close()
   }, [feed])
   const state = useSyncExternalStore(feed.subscribe, feed.snapshot)
-  return { state, toggle: feed.toggle, loadMore: feed.loadMore }
+  // Who is at work does not depend on the filter, so it stays while the feed is read under another one.
+  const [working, setWorking] = useState(state.working)
+  if (!state.loading && working !== state.working) setWorking(state.working)
+  return { state: { ...state, working }, toggle: feed.toggle, loadMore: feed.loadMore, trim: feed.trim }
 }

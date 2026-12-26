@@ -22,6 +22,7 @@ Delete /api/setup/providers/{provider}/profiles/{profile}
 Delete /api/setup/telegram/pairing/{id}
 Delete /api/widgets/{id}
 Get /api/activity
+Get /api/activity/stream
 Get /api/activity/{id:long}/steps
 Get /api/agent-templates
 Get /api/agent-templates/{name}

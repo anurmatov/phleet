@@ -1,5 +1,5 @@
 import type { Page, Route, WebSocketRoute } from '@playwright/test'
-import type { ActivityItem, ActivityStep } from '../../src/types'
+import type { ActivityItem, ActivityStep, ActivityStreamEntry } from '../../src/types'
 
 // A stand-in for the orchestrator, held in the test process. Only HTTP and WebSocket IO is
 // substituted: App, every view and every handler are the production modules. Writes change the
@@ -154,6 +154,17 @@ export class FakeFleet {
     if (frame) this.activitySocket!.send(JSON.stringify({ type: 'item', item: next }))
   }
 
+  /** Stores a step of a card, and sends its frame unless nobody is to hear of it. */
+  pushStep(id: number, step: ActivityStep, frame = true) {
+    this.activitySteps[id] = [...(this.activitySteps[id] ?? []), step]
+    if (frame) this.activitySocket!.send(JSON.stringify({ type: 'step', step: this.streamed(this.activity.find(c => c.id === id)!, step) }))
+  }
+
+  private streamed(card: ActivityItem, step: ActivityStep): ActivityStreamEntry {
+    const { agent, origin, status, title, namespace, workflowId, runId } = card
+    return { itemId: card.id, itemKind: card.kind, ...step, kind: step.kind as ActivityStreamEntry['kind'], agent, origin, status, title, namespace, workflowId, runId }
+  }
+
   async install(page: Page) {
     await page.route('**/*', route => {
       const host = new URL(route.request().url()).hostname
@@ -191,16 +202,22 @@ export class FakeFleet {
   }
 
   private readActivity(path: string, query: URLSearchParams): unknown {
-    if (path === '/api/activity') {
+    if (path === '/api/activity' || path === '/api/activity/stream') {
       const filter = query.get('filter')!
       const cards = this.activity
         .filter(c => filter === 'active' ? c.endedAt === null : filter === 'errors' ? c.status === 'failed' || c.status === 'unknown'
           : filter === 'relays' ? c.origin === 'relay' : filter === 'workflows' ? c.origin === 'workflow' : true)
         .filter(c => query.has('agent') ? c.agent === query.get('agent') : c.status !== 'idle')
-        .filter(c => c.id < Number(query.get('before') ?? Infinity))
-        .sort((a, b) => b.id - a.id)
-      const items = cards.slice(0, Number(query.get('limit')))
-      return { items, nextBefore: cards.length > items.length ? items[items.length - 1].id : null }
+      const limit = Number(query.get('limit'))
+      if (path === '/api/activity/stream') {
+        const from = Number(query.get('before') ?? 0)
+        const steps = cards.flatMap(c => (this.activitySteps[c.id] ?? []).filter(s => ['tool', 'result', 'phase'].includes(s.kind)).map(s => this.streamed(c, s)))
+          .sort((a, b) => b.at.localeCompare(a.at) || b.itemId - a.itemId || b.seq - a.seq)
+        return { entries: steps.slice(from, from + limit), nextBefore: steps.length > from + limit ? String(from + limit) : null }
+      }
+      const older = cards.filter(c => c.id < Number(query.get('before') ?? Infinity)).sort((a, b) => b.id - a.id)
+      const items = older.slice(0, limit)
+      return { items, nextBefore: older.length > items.length ? items[items.length - 1].id : null }
     }
     const item = this.activity.find(c => path === `/api/activity/${c.id}/steps`)
     return item && {

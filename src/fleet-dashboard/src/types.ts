@@ -88,6 +88,21 @@ export interface ActivityStep {
   at: string
 }
 
+/**
+ * One step of `GET /api/activity/stream` and of a `/ws/activity` frame (the orchestrator's
+ * `ActivityStreamEntry`), with what it needs of its card. Unique by `itemId` and `seq`.
+ */
+export interface ActivityStreamEntry extends Pick<ActivityItem, 'agent' | 'origin' | 'status' | 'title' | 'namespace' | 'workflowId' | 'runId'> {
+  itemId: number
+  seq: number
+  kind: 'tool' | 'result' | 'phase'
+  text: string
+  truncated: boolean
+  /** Always in UTC as `…+00:00`, to the microsecond: two of them compare as text. */
+  at: string
+  itemKind: ActivityItem['kind']
+}
+
 export interface TaskRecord {
   agentName: string
   taskText: string

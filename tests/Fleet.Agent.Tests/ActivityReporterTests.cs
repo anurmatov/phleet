@@ -178,6 +178,10 @@ public sealed class ActivityReporterTests
     [InlineData("curl -u alice:curlpass99 https://api.example.com", "curlpass99")]
     [InlineData("curl -ualice:curlpass99 https://api.example.com", "curlpass99")]
     [InlineData("curl \"-ualice:curlpass99\" https://api.example.com", "curlpass99")]
+    [InlineData("curl -u demo:\"DEMO_VALUE\" https://api.example.com", "DEMO_VALUE")]
+    [InlineData("curl --user demo:'DEMO VALUE' https://api.example.com", "DEMO VALUE")]
+    [InlineData("curl --user=demo:\"DEMO_VALUE\" https://api.example.com", "DEMO_VALUE")]
+    [InlineData("curl -u demo:\\\"DEMO_VALUE\\\" https://api.example.com", "DEMO_VALUE")]
     [InlineData("curl --user alice:curlpass99 https://api.example.com", "curlpass99")]
     [InlineData("curl --user=alice:curlpass99 https://api.example.com", "curlpass99")]
     [InlineData("curl -u token_in_user99: https://api.example.com", "token_in_user99")]
@@ -221,8 +225,17 @@ public sealed class ActivityReporterTests
         Assert.Equal("run_command: mkdir -p /workspace/out && git log -p src/App.cs && git push -u origin main", mkdirPreview);
 
         var (exactPreview, _) = ActivityToolPreview.Format("run_command",
-            "PASSWORD=part,comma_tail_99 curl -u alice:curlpass99 https://TOKEN_USER_99:x-oauth-basic@example.invalid/r");
-        Assert.Equal("run_command: PASSWORD=[REDACTED] curl -u [REDACTED] https://[REDACTED]@example.invalid/r", exactPreview);
+            "PASSWORD=part,comma_tail_99 curl -u demo:\"DEMO_VALUE\" --user demo:'DEMO VALUE' https://TOKEN_USER_99:x-oauth-basic@example.invalid/r");
+        Assert.Equal("run_command: PASSWORD=[REDACTED] curl -u [REDACTED] --user [REDACTED] https://[REDACTED]@example.invalid/r", exactPreview);
+
+        var (jsonCmdPreview, _) = ActivityToolPreview.Format("Bash",
+            JsonSerializer.Serialize(new { command = "curl -u demo:\"DEMO_VALUE\" --user demo:'DEMO VALUE' https://api.example.com" }));
+        Assert.Equal("Bash: curl -u [REDACTED] --user [REDACTED] https://api.example.com", jsonCmdPreview);
+
+        var truncatedJson = """{"command":"curl -u demo:\"DEMO_VALUE\" https://api.example.com""";
+        var (truncatedPreview, _) = ActivityToolPreview.Format("Bash", truncatedJson);
+        Assert.DoesNotContain("DEMO_VALUE", truncatedPreview, StringComparison.Ordinal);
+        Assert.Contains("curl -u [REDACTED] https://api.example.com", truncatedPreview, StringComparison.Ordinal);
     }
 
     [Fact]

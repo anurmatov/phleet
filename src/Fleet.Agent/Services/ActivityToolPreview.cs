@@ -50,9 +50,10 @@ internal static class ActivityToolPreview
         @"(--[A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|key)\s+)(?!\[REDACTED\])(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s;&|""']+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
-    // Basic auth credentials via `-u user:pass`, `-uuser:pass`, `"-uuser:pass"`, `--user user:pass`, or `--user=user:pass`.
+    // Basic auth credentials via `-u` / `--user` across adjacent quoted (raw or JSON-escaped)
+    // and unquoted shell segments (e.g. `-u demo:"secret"`, `--user demo:'my secret'`).
     private static readonly Regex UserCredFlagRegex = new(
-        @"(?<=^|\s)(?:([""'])(-u|--user=)(?!\[REDACTED\])(?:\\.|(?!\1)[^:])*:(?:\\.|(?!\1).)*(?:\1|$)|(-u\s+|-u|--user(?:\s+|=))(?!\[REDACTED\])(?:""(?:\\.|[^""\\:])*:(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\:])*:(?:\\.|[^'\\])*(?:'|$)|[^\s;&|""':]*:[^\s;&|""']*))",
+        """(?<=^|\s)(?:(["'])(-u|--user=)((?:\\.|(?!\1).)+)(?:\1|$)|(-u\s+|-u|--user(?:\s+|=))((?:\\"(?:\\\\\\"|\\(?!")|[^"\\])*(?:\\"|$)|"(?![,}\]]|$)(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\\(?!")|[^\s;&|"'\\])+))""",
         RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     // Attached short password flag such as `mysql -u root -psecret` or `mysql "-psecret"` (never space-separated `-p /dir`).
@@ -112,9 +113,16 @@ internal static class ActivityToolPreview
             scrubbed = AuthSchemeRegex.Replace(scrubbed, "$1 [REDACTED]");
             scrubbed = KeyValueSecretRegex.Replace(scrubbed, "$1[REDACTED]");
             scrubbed = LongFlagSecretRegex.Replace(scrubbed, "$1[REDACTED]");
-            scrubbed = UserCredFlagRegex.Replace(scrubbed, m => m.Groups[1].Success
-                ? $"{m.Groups[1].Value}{m.Groups[2].Value}[REDACTED]{m.Groups[1].Value}"
-                : $"{m.Groups[3].Value}[REDACTED]");
+            scrubbed = UserCredFlagRegex.Replace(scrubbed, m =>
+            {
+                if (m.Groups[1].Success)
+                    return m.Groups[3].Value.Contains(':')
+                        ? $"{m.Groups[1].Value}{m.Groups[2].Value}[REDACTED]{m.Groups[1].Value}"
+                        : m.Value;
+                return m.Groups[5].Value.Contains(':')
+                    ? $"{m.Groups[4].Value}[REDACTED]"
+                    : m.Value;
+            });
             scrubbed = ShortPasswordFlagRegex.Replace(scrubbed, m => m.Groups[1].Success
                 ? $"{m.Groups[1].Value}-p[REDACTED]{m.Groups[1].Value}"
                 : "-p[REDACTED]");

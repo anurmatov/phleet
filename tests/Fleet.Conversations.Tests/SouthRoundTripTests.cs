@@ -694,7 +694,11 @@ public sealed class SouthRoundTripTests(
         await SayAsync("ann", $"@{_agentName} again");
         await EventsAsync(e => Count(e, ConversationEventKind.TurnStarted) == 2);
         await SayAsync("owner", $"@{_agentName} and this");
-        await EventsAsync(e => Count(e, ConversationEventKind.SubmissionAccepted) == 3);
+        // By its disposition: a cancel is accepted too, so counting those would not wait for this one.
+        static bool Joined(JsonElement e) =>
+            e.GetProperty("kind").GetString() == ConversationEventKind.SubmissionAccepted
+            && e.GetProperty("payload").GetProperty("disposition").GetString() == "injected";
+        Assert.Contains(await EventsAsync(e => e.Any(Joined)), Joined);
         await CancelAsync("ann");
         // It never leaves the service (#887): the one cancel sent is the one that stopped her own turn.
         Assert.Equal("1", await mysql.ScalarRowAsync(

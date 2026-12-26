@@ -130,16 +130,16 @@ public sealed class ProgramRegistrationGraphTests : IDisposable
     }
 
     /// <summary>
-    /// #899. PromptBuilder takes AgentAvatar as an optional parameter, so the daemon host must register it.
+    /// #899. TaskManager takes AgentAvatar as an optional parameter, so the daemon host must register it.
     /// </summary>
     [Fact]
-    public async Task TheHost_GivesThePromptBuilderItsAgentAvatar()
+    public async Task TheHost_GivesTheTaskManagerItsAgentAvatar()
     {
         await using var host = await StartAsync(botToken: "", startHost: false);
 
-        var field = typeof(PromptBuilder).GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
-            .Single(f => f.FieldType == typeof(AgentAvatar));
-        var held = field.GetValue(host.Services.GetRequiredService<PromptBuilder>());
+        var depsField = typeof(TaskManager).GetField("_turnDependencies", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var deps = depsField.GetValue(host.Services.GetRequiredService<TaskManager>())!;
+        var held = deps.GetType().GetProperty("Avatar")!.GetValue(deps);
         Assert.NotNull(held);
         Assert.Same(host.Services.GetService<AgentAvatar>(), held);
     }

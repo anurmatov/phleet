@@ -210,7 +210,8 @@ public sealed class TaskManager
         QueueLaneCounter? queueCounter = null,
         TimeProvider? timeProvider = null,
         SkillsHolder? skills = null,
-        ActivityReporter? activity = null)
+        ActivityReporter? activity = null,
+        AgentAvatar? avatar = null)
     {
         _activity = activity;
         _queueCounter = queueCounter ?? new();
@@ -235,7 +236,7 @@ public sealed class TaskManager
             _sink, _logger, host);
         _commands = new TaskCommands(_chatTasks, _userTasks, _agentConfig, _executor, _sessions, _sink, _logger, host);
         _turnDependencies = new TurnRunDependencies(_agentConfig, _executor, _sessions, _logger, _injectionCounter,
-            _sink, _primaryDedup, _intake, host, _telegramAttachmentDir, timeProvider ?? TimeProvider.System, skills, activity);
+            _sink, _primaryDedup, _intake, host, _telegramAttachmentDir, timeProvider ?? TimeProvider.System, skills, activity, avatar);
     }
 
     /// <summary>

@@ -53,6 +53,9 @@ public sealed class PromptAssembler
     internal static string WithSkillsNotice(string task, string? notice) =>
         notice is null ? task : $"{notice}\n{task}";
 
+    internal static string WithAvatarNotice(string task, string? notice) =>
+        notice is null ? task : $"{notice}\n{task}";
+
     private readonly IAgentExecutor _executor;
 
     public PromptAssembler(IAgentExecutor executor)

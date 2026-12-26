@@ -7,7 +7,7 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
-- **Agents see their own avatar file:** The orchestrator syncs each agent's own avatar (`avatar.png`, `avatar.jpg`, or `avatar.webp`) into its read-only `/app/skills/` mount on avatar upload/delete, agent provisioning, and orchestrator startup, removing stale extensions on format switch or delete and never exposing user or other agents' avatars. When present, `Fleet.Agent` adds a single-line path hint (`Your avatar image is at /app/skills/avatar.<ext>.`) on prompt assembly and omits it when absent. Upgrade the orchestrator and agent image; no migration.
+- **Agents see their own avatar file:** The orchestrator syncs each agent's own avatar (`avatar.png`, `avatar.jpg`, or `avatar.webp`) into its read-only `/app/skills/` mount on avatar upload/delete, agent provisioning, and orchestrator startup, removing stale extensions on format switch or delete and never exposing user or other agents' avatars. When present or changed, `Fleet.Agent` adds a single-line path hint (`Your avatar image is at /app/skills/avatar.<ext>.`) on the next turn (and a short removal notice if deleted) without restarting the agent, omitting it when absent or unchanged. Upgrade the orchestrator and agent image; no migration.
 
 - **Link previews in web chat:** DMs and rooms show compact preview cards for the first link outside code. Comms fetches and caches public page metadata behind the authenticated `GET /v1/link-preview` endpoint, with an X/Twitter fallback. Upgrade Comms and the dashboard; no migration.
 

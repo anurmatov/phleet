@@ -159,8 +159,14 @@ internal sealed class FakeConversationStore : IConversationStore
         return Task.FromResult(true);
     }
 
-    public Task<bool> IsRoomMemberAsync(string roomId, string principalId, CancellationToken ct = default) =>
-        Task.FromResult(IsRoom(roomId) && IsFor(principalId));
+    /// <summary>What a membership read waits for, whatever its token says. Null answers at once.</summary>
+    public Task? MembershipRead { get; set; }
+
+    public async Task<bool> IsRoomMemberAsync(string roomId, string principalId, CancellationToken ct = default)
+    {
+        if (MembershipRead is { } read) await read;
+        return IsRoom(roomId) && IsFor(principalId);
+    }
 
     public Task<RoomAudience?> FindRoomAudienceAsync(string roomId, CancellationToken ct = default) =>
         Task.FromResult(IsRoom(roomId) ? new RoomAudience(Room!.Title, Room.Members) : null);

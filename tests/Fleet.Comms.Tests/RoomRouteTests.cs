@@ -300,6 +300,32 @@ public sealed class RoomRouteTests : IAsyncLifetime
         Assert.Equal([StreamEndpoint.Close.Unauthorized, StreamEndpoint.Close.Forbidden], closed);
     }
 
+    /// <summary>
+    /// The whole recheck has one deadline: a membership read that does not answer ends the stream
+    /// within the same thirty seconds, however busy the room is.
+    /// </summary>
+    [Fact]
+    public async Task A_membership_read_that_does_not_answer_cannot_keep_a_busy_stream_open()
+    {
+        InRoom(Ann);
+        _store.ContinuousTraffic = true;
+        using var ann = await ConnectAsync(_ann);
+        await ReceiveAsync(ann);
+
+        InRoom();
+        _store.MembershipRead = new TaskCompletionSource().Task;
+
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var frames = 0;
+        WebSocketReceiveResult received;
+        while ((received = await ann.ReceiveAsync(new byte[16 * 1024], limit.Token)).MessageType != WebSocketMessageType.Close)
+            frames++;
+
+        Assert.True(frames > 1, "the room was not busy");
+        Assert.Equal(StreamEndpoint.Close.Unauthorized, (int)received.CloseStatus!);
+        await ann.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "ack", limit.Token);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     private Task<WebSocket> ConnectAsync(string bearer)

@@ -56,6 +56,12 @@ public static class StreamEndpoint
     public static readonly TimeSpan PongTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// How long one recheck may take, sign-in and room membership together. With
+    /// <see cref="PingInterval"/> it stays inside the 30-second bound.
+    /// </summary>
+    private static readonly TimeSpan RecheckTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
     /// One active stream per conversation per person per client instance. A second upgrade supersedes
     /// the first, which is closed <c>4409</c> rather than left to accumulate.
     /// </summary>
@@ -246,8 +252,10 @@ public static class StreamEndpoint
                 while (!lifetime.IsCancellationRequested)
                 {
                     await Task.Delay(PingInterval, lifetime.Token);
-                    var answer = await signIn.CheckAsync(credential, agent: agentName, fresh: true, lifetime.Token)
-                        .WaitAsync(TimeSpan.FromSeconds(5), lifetime.Token);
+                    using var checkCts = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                    checkCts.CancelAfter(RecheckTimeout);
+                    var answer = await signIn.CheckAsync(credential, agent: agentName, fresh: true, checkCts.Token)
+                        .WaitAsync(checkCts.Token);
                     if (answer.Outcome == SignInOutcome.Signed
                         && answer.Caller is not null
                         && answer.Caller.SameIdentityAs(caller)
@@ -255,7 +263,8 @@ public static class StreamEndpoint
                     {
                         // Signed in, and still in the room (#877)? Whoever was removed through
                         // another instance is found here.
-                        if (!isRoom || await store.IsRoomMemberAsync(conversationId, caller.PrincipalId, lifetime.Token))
+                        if (!isRoom || await store.IsRoomMemberAsync(conversationId, caller.PrincipalId, checkCts.Token)
+                                .WaitAsync(checkCts.Token))
                             continue;
                         await live.CloseAsync(Close.Forbidden);
                         return;

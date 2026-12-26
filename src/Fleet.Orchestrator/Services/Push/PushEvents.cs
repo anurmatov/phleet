@@ -256,6 +256,8 @@ public static class PushMessages
         Key: string.Join('\u001f', "chat", conversationId, seq.ToString(System.Globalization.CultureInfo.InvariantCulture)),
         PrincipalId: principalId);
 
+    public const string RoomKind = "room";
+
     /// <summary>
     /// Someone wrote in a room (#877). Which room and who, never what was said.
     /// </summary>
@@ -265,7 +267,7 @@ public static class PushMessages
     /// </remarks>
     public static PushMessage RoomMessage(
         string conversationId, string roomTitle, string actorName, ulong seq, string principalId) => new(
-        Kind: "room",
+        Kind: RoomKind,
         Title: roomTitle,
         Body: $"{PushRelayContract.TruncateSingleLine(actorName, PushRelayContract.MaxActorNameLength)} sent a message",
         Target: new Dictionary<string, string> { ["conversationId"] = conversationId },

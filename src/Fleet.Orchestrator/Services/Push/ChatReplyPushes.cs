@@ -16,6 +16,12 @@ public sealed class ChatReplyPushes(TimeProvider time)
     /// <summary>How long a reply notification is retried to a device that did not accept it.</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// How long a room message (#877) may wait for a pass to take it. Who may be told was checked
+    /// just before it was queued, and passes can fail for as long as Temporal is unreachable.
+    /// </summary>
+    public static readonly TimeSpan RoomWait = TimeSpan.FromSeconds(30);
+
     /// <summary>Replies waiting for the next pass. More is a flood, not a conversation.</summary>
     public const int MaxQueued = 100;
 
@@ -44,10 +50,10 @@ public sealed class ChatReplyPushes(TimeProvider time)
     {
         lock (_gate)
         {
-            var taken = _queued.ToList();
+            var now = time.GetUtcNow();
+            var taken = _queued.Where(m => m.Kind != PushMessages.RoomKind || now - _current[m.Key] < RoomWait).ToList();
             _queued.Clear();
 
-            var now = time.GetUtcNow();
             foreach (var stale in _current.Where(c => now - c.Value >= Lifetime).Select(c => c.Key).ToList())
                 _current.Remove(stale);
 

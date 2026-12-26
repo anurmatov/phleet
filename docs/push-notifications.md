@@ -161,6 +161,8 @@ only, and `phleet.kind` is `room`.
   to ten sends in all: about five minutes at the default interval. A device that accepted is not
   sent it again, and a gate decided in the meantime is not announced late. What is owed is held in
   memory, so a restart owes nothing. If the failure query is unavailable, that pass is skipped.
+- **A room message is sent once.** It is not tried again, and it is dropped if it waited more than 30
+  seconds for a pass: someone removed from the room, or who muted it, must not be told late.
 - **The key signs for your whole Apple team.** It lives only in `.env` and the orchestrator's
   environment. No endpoint returns it and it is never logged. Do not give it to an agent as an Env
   Ref.

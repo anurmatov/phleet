@@ -298,7 +298,66 @@ public sealed class ChatReplyPushTests : IAsyncLifetime
         Assert.Equal(2, apns.Kinds.Count);
     }
 
+    /// <summary>
+    /// Who may be told of a room message is checked before it is queued. Someone removed from the
+    /// room or who muted it after that must not be told on a later pass, whether the first send
+    /// failed or the pass never got to it. A reply is sent again, as before.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_room_message_that_did_not_go_out_is_not_sent_on_a_later_pass(bool passBreaks)
+    {
+        await using (var scope = _app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.PushDevices.Add(new PushDevice { DeviceId = "device-0001", Token = new string('a', 64) });
+            await db.SaveChangesAsync();
+        }
+
+        var apns = new RecordingApns { Down = true, Breaks = passBreaks };
+        var delivery = new PushDelivery(_app.Services.GetRequiredService<IServiceScopeFactory>(), apns, NullLogger.Instance);
+        var detector = new PushEventDetector(TimeSpan.FromMinutes(5), new OperatorStops());
+        Task PassAsync() => PushNotifierService.PassAsync(
+            detector, delivery, [], [], [], DateTimeOffset.UtcNow, CancellationToken.None, Replies);
+
+        Replies.Enqueue(PushMessages.ChatReply("builder", "Builder", ConversationId, 3));
+        Replies.Enqueue(PushMessages.RoomMessage(ConversationId, "Release", "Ann", 4, "owner"));
+        if (passBreaks) await Assert.ThrowsAsync<InvalidOperationException>(PassAsync);
+        else await PassAsync();
+        Assert.Equal(passBreaks ? ["chat"] : ["chat", "room"], apns.Kinds);
+
+        apns.Kinds.Clear();
+        apns.Down = false;
+        await PassAsync();
+        await PassAsync();
+
+        Assert.Equal(["chat"], apns.Kinds);
+        Assert.Equal(0, delivery.Owed);
+    }
+
     // ── the queue ────────────────────────────────────────────────────────────
+
+    /// <summary>A pass that cannot run leaves the queue as it is, for as long as that lasts.</summary>
+    [Fact]
+    public void A_room_message_that_waited_too_long_is_dropped_and_a_reply_is_not()
+    {
+        var time = new ManualTime();
+        var replies = new ChatReplyPushes(time);
+        void Enqueue()
+        {
+            replies.Enqueue(PushMessages.ChatReply("builder", "Builder", ConversationId, 3));
+            replies.Enqueue(PushMessages.RoomMessage(ConversationId, "Release", "Ann", 4, "owner"));
+        }
+
+        Enqueue();
+        time.Now += TimeSpan.FromSeconds(29);
+        Assert.Equal(["chat", "room"], replies.Take().Select(m => m.Kind));
+
+        Enqueue();
+        time.Now += TimeSpan.FromSeconds(30);
+        Assert.Equal(["chat"], replies.Take().Select(m => m.Kind));
+    }
 
     [Fact]
     public async Task A_queued_reply_wakes_the_notifier_before_its_interval()
@@ -342,10 +401,17 @@ public sealed class ChatReplyPushTests : IAsyncLifetime
     {
         public List<string> Kinds { get; } = [];
 
+        /// <summary>Nothing is accepted.</summary>
+        public bool Down { get; set; }
+
+        /// <summary>While down, a send throws instead of answering.</summary>
+        public bool Breaks { get; init; }
+
         public Task<ApnsResult> SendAsync(string deviceToken, PushMessage message, CancellationToken ct)
         {
             Kinds.Add(message.Kind);
-            return Task.FromResult(new ApnsResult(ApnsOutcome.Accepted));
+            if (Down && Breaks) throw new InvalidOperationException("synthetic");
+            return Task.FromResult(Down ? new ApnsResult(ApnsOutcome.Failed, "ServiceUnavailable") : new ApnsResult(ApnsOutcome.Accepted));
         }
     }
 

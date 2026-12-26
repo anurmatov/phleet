@@ -114,6 +114,21 @@ public sealed class ProgramRegistrationGraphTests : IDisposable
         Assert.Contains(host.Services.GetServices<IHostedService>(), s => s is AgentTransport);
     }
 
+    /// <summary>
+    /// #891. The router and the prompt builder take the user directory as an optional parameter, so a
+    /// host without the registration would start, and name nobody, without a word.
+    /// </summary>
+    [Fact]
+    public async Task TheHost_GivesTheRouterItsUserDirectory()
+    {
+        await using var host = await StartAsync(botToken: "", startHost: false);
+
+        var held = typeof(MessageRouter).GetField("_users", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(host.Services.GetRequiredService<MessageRouter>());
+        Assert.NotNull(held);
+        Assert.Same(host.Services.GetService<UserDirectory>(), held);
+    }
+
     // ── T10 / T13b: relay completion, once, from one instance ─────────────────────────────
 
     /// <summary>

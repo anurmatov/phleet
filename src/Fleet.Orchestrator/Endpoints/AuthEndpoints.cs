@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Services;
 using Fleet.Shared;
@@ -43,8 +44,12 @@ public static class AuthEndpoints
     public sealed record RegisterDeviceBody(string? EnrollmentCode, string? DeviceName);
     public sealed record TokenBody(string? DeviceId, string? DeviceSecret);
     public sealed record CheckBody(string? Authorization, string? Cookie, string? Agent);
-    public sealed record CreateUserBody(string? DisplayName, string[]? Agents = null, string[]? AllowedAgents = null);
-    public sealed record UpdateUserBody(string? DisplayName, string[]? Agents = null, string[]? AllowedAgents = null);
+    public sealed record CreateUserBody(string? DisplayName, string[]? Agents = null, string[]? AllowedAgents = null,
+        JsonElement Notes = default, JsonElement TelegramUserId = default);
+
+    /// <summary>A field that is left out is not changed; <c>null</c> removes the notes or the Telegram id.</summary>
+    public sealed record UpdateUserBody(string? DisplayName, string[]? Agents = null, string[]? AllowedAgents = null,
+        JsonElement Notes = default, JsonElement TelegramUserId = default);
 
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder app)
     {
@@ -286,6 +291,8 @@ public static class AuthEndpoints
                     createdAt = u.CreatedAt,
                     revokedAt = u.RevokedAt,
                     allowedAgents = allowed,
+                    notes = u.Notes,
+                    telegramUserId = u.TelegramUserId,
                     activeDeviceCount = devices.Count(d => d.IsActive),
                     avatarVersion = avatars.GetValueOrDefault(u.UserId),
                 });
@@ -307,11 +314,22 @@ public static class AuthEndpoints
             var requestedAgents = body?.Agents ?? body?.AllowedAgents;
             var (agents, agentError) = await ValidateAllowedAgentsAsync(requestedAgents, scopes, ct);
             if (agentError is not null) return agentError;
+            var (notes, telegramUserId, profileError) = ReadProfile(body!.Notes, body.TelegramUserId);
+            if (profileError is not null) return profileError;
 
-            var created = await auth.CreateMemberAsync(displayName, agents!, ct);
+            UserRecord? created;
+            try
+            {
+                created = await auth.CreateMemberAsync(displayName, agents!, ct, notes, telegramUserId > 0 ? telegramUserId : null);
+            }
+            catch (TelegramUserLinkedException)
+            {
+                return TelegramUserLinked();
+            }
             if (created is null)
                 return Results.BadRequest(new { error = "display_name_required" });
 
+            await UserDirectoryFiles.SyncAllAsync(scopes);
             return Results.Json(new
             {
                 userId = created.UserId,
@@ -320,26 +338,33 @@ public static class AuthEndpoints
                 createdAt = created.CreatedAt,
                 revokedAt = created.RevokedAt,
                 allowedAgents = agents,
+                notes = created.Notes,
+                telegramUserId = created.TelegramUserId,
                 activeDeviceCount = 0,
             }, statusCode: StatusCodes.Status201Created);
         });
 
-        app.MapPut("/api/auth/users/{userId}", async (string userId, HttpContext http, [FromBody] UpdateUserBody? body,
+        var updateUser = async (string userId, HttpContext http, [FromBody] UpdateUserBody? body,
             [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth,
             [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
         {
             if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
-            if (string.Equals(userId, UserRecord.OwnerId, StringComparison.Ordinal))
-                return Results.BadRequest(new { error = "cannot_modify_owner" });
 
             if (body is null)
                 return Results.BadRequest(new { error = "body_required" });
 
+            // The owner has every agent. Theirs are not a list anyone can edit.
+            var requestedAgents = body.Agents ?? body.AllowedAgents;
+            if (requestedAgents is not null && string.Equals(userId, UserRecord.OwnerId, StringComparison.Ordinal))
+                return Results.BadRequest(new { error = "cannot_modify_owner" });
+
             if (body.DisplayName is not null && AuthService.CleanDisplayName(body.DisplayName).Length == 0)
                 return Results.BadRequest(new { error = "display_name_required" });
 
+            var (notes, telegramUserId, profileError) = ReadProfile(body.Notes, body.TelegramUserId);
+            if (profileError is not null) return profileError;
+
             IReadOnlyList<string>? validatedAgents = null;
-            var requestedAgents = body.Agents ?? body.AllowedAgents;
             if (requestedAgents is not null)
             {
                 var (agents, agentError) = await ValidateAllowedAgentsAsync(requestedAgents, scopes, ct);
@@ -353,11 +378,22 @@ public static class AuthEndpoints
             if (!existing.IsActive)
                 return Results.Conflict(new { error = "user_revoked" });
 
-            var updated = await auth.UpdateMemberAsync(userId, body.DisplayName, validatedAgents, ct);
+            UserRecord? updated;
+            try
+            {
+                updated = await auth.UpdateUserAsync(userId, body.DisplayName, validatedAgents, ct, notes, telegramUserId);
+            }
+            catch (TelegramUserLinkedException)
+            {
+                return TelegramUserLinked();
+            }
             if (updated is null)
                 return Results.NotFound(new { error = "user_not_found" });
 
-            var allowed = await auth.ListUserAgentsAsync(userId, ct);
+            await UserDirectoryFiles.SyncAllAsync(scopes);
+            var allowed = string.Equals(updated.Role, UserRole.Member, StringComparison.Ordinal)
+                ? await auth.ListUserAgentsAsync(userId, ct)
+                : null;
             var devices = await auth.ListDevicesAsync(userId, ct);
             return Results.Ok(new
             {
@@ -367,13 +403,18 @@ public static class AuthEndpoints
                 createdAt = updated.CreatedAt,
                 revokedAt = updated.RevokedAt,
                 allowedAgents = allowed,
+                notes = updated.Notes,
+                telegramUserId = updated.TelegramUserId,
                 activeDeviceCount = devices.Count(d => d.IsActive),
             });
-        });
+        };
+        app.MapPatch("/api/auth/users/{userId}", updateUser);
+        // The same edit under its first name, for a dashboard or a script from before #891.
+        app.MapPut("/api/auth/users/{userId}", updateUser);
 
         app.MapPost("/api/auth/users/{userId}/revoke", async (string userId, HttpContext http,
             [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth,
-            [FromServices] BrowserSignInCodeStore codes, CancellationToken ct) =>
+            [FromServices] BrowserSignInCodeStore codes, [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
         {
             if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
             if (string.Equals(userId, UserRecord.OwnerId, StringComparison.Ordinal))
@@ -385,6 +426,7 @@ public static class AuthEndpoints
             if (!revoked)
                 return Results.NotFound(new { error = "user_not_found" });
 
+            await UserDirectoryFiles.SyncAllAsync(scopes);
             return Results.NoContent();
         });
 
@@ -641,6 +683,32 @@ public static class AuthEndpoints
             ? null
             : Forbidden();
     }
+
+    /// <summary>
+    /// The notes and Telegram id of a create or an edit, checked. A field that was left out comes back
+    /// null. One that is to be removed comes back as <c>""</c> or 0.
+    /// </summary>
+    private static (string? Notes, long? TelegramUserId, IResult? Error) ReadProfile(JsonElement notes, JsonElement telegramUserId)
+    {
+        string? cleaned = null;
+        if (notes.ValueKind != JsonValueKind.Undefined)
+        {
+            if (notes.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                return (null, null, Results.BadRequest(new { error = "invalid_notes" }));
+            cleaned = AuthService.CleanNotes(notes.GetString());
+            if (cleaned.Length > AuthService.MaxNotesLength)
+                return (null, null, Results.BadRequest(new { error = "notes_too_long", max = AuthService.MaxNotesLength }));
+        }
+
+        if (telegramUserId.ValueKind == JsonValueKind.Undefined) return (cleaned, null, null);
+        if (telegramUserId.ValueKind == JsonValueKind.Null) return (cleaned, 0, null);
+        return telegramUserId.ValueKind == JsonValueKind.Number && telegramUserId.TryGetInt64(out var id) && id > 0
+            ? (cleaned, id, null)
+            : (null, null, Results.BadRequest(new { error = "invalid_telegram_user_id" }));
+    }
+
+    private static IResult TelegramUserLinked() =>
+        Results.Json(new { error = "telegram_user_already_linked" }, statusCode: StatusCodes.Status409Conflict);
 
     private static async Task<(IReadOnlyList<string>? Agents, IResult? Error)> ValidateAllowedAgentsAsync(
         string[]? requested, IServiceScopeFactory scopes, CancellationToken ct)

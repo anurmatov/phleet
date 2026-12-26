@@ -610,6 +610,9 @@ public class AuthUser
     public string DisplayName { get; set; } = "";
     public string Role { get; set; } = Auth.UserRole.Owner;
     public long? TelegramUserId { get; set; }
+
+    /// <summary>What the owner wrote about this person for the agents (#891). Never shown to a member.</summary>
+    public string? Notes { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? RevokedAt { get; set; }
 }

@@ -95,6 +95,7 @@ public sealed class EfAuthStore(IServiceScopeFactory scopes) : IAuthStore
             row.DisplayName = record.DisplayName;
             row.Role = record.Role;
             row.TelegramUserId = record.TelegramUserId;
+            row.Notes = record.Notes;
             row.CreatedAt = record.CreatedAt.UtcDateTime;
             row.RevokedAt = record.RevokedAt?.UtcDateTime;
             await db.SaveChangesAsync(ct);
@@ -327,6 +328,7 @@ public sealed class EfAuthStore(IServiceScopeFactory scopes) : IAuthStore
             DisplayName = row.DisplayName,
             Role = string.IsNullOrEmpty(row.Role) ? UserRole.Owner : row.Role,
             TelegramUserId = row.TelegramUserId,
+            Notes = row.Notes,
             CreatedAt = Utc(row.CreatedAt),
             RevokedAt = Utc(row.RevokedAt),
         };

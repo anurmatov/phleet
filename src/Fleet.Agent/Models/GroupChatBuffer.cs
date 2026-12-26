@@ -42,19 +42,26 @@ public sealed class GroupChatBuffer
     /// DMs (chatId &gt; 0): <c>[channel: dm chat_id=N user=@X]</c> / <c>name="X"</c> / bare id.
     /// A non-Telegram conversation returns <see cref="ChannelAnchorOverride"/> verbatim.
     /// </summary>
-    public string? RenderHeader()
+    /// <param name="speaker">
+    /// Who wrote the message the header is for, when the fleet knows them (#891): <c>user=… name="…"
+    /// role=…</c>. In a DM it takes the place of <see cref="ChatLabel"/>. Never kept on the buffer,
+    /// which everyone in a group shares.
+    /// </param>
+    public string? RenderHeader(string? speaker = null)
     {
         if (ChannelAnchorOverride is { Length: > 0 }) return ChannelAnchorOverride;
         if (ChatId == 0) return null;
         if (ChatId < 0)
         {
+            var from = speaker is null ? "" : $" {speaker}";
             return ChatTitle is { Length: > 0 }
-                ? $"[channel: group chat_id={ChatId} title=\"{ChatTitle.Replace("\"", "\\\"")}\"]"
-                : $"[channel: group chat_id={ChatId}]";
+                ? $"[channel: group chat_id={ChatId} title=\"{ChatTitle.Replace("\"", "\\\"")}\"{from}]"
+                : $"[channel: group chat_id={ChatId}{from}]";
         }
         // DM
-        return ChatLabel is { Length: > 0 }
-            ? $"[channel: dm chat_id={ChatId} {ChatLabel}]"
+        var label = speaker ?? ChatLabel;
+        return label is { Length: > 0 }
+            ? $"[channel: dm chat_id={ChatId} {label}]"
             : $"[channel: dm chat_id={ChatId}]";
     }
 

@@ -801,6 +801,10 @@ namespace Fleet.Orchestrator.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("varchar(128)");
 
+                    b.Property<string>("Notes")
+                        .HasMaxLength(300)
+                        .HasColumnType("varchar(300)");
+
                     b.Property<DateTime?>("RevokedAt")
                         .HasColumnType("datetime(6)");
 
@@ -815,6 +819,9 @@ namespace Fleet.Orchestrator.Migrations
                         .HasColumnType("bigint");
 
                     b.HasKey("UserId");
+
+                    b.HasIndex("TelegramUserId")
+                        .IsUnique();
 
                     b.ToTable("auth_users", (string)null);
                 });

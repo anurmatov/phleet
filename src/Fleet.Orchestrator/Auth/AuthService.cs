@@ -99,6 +99,9 @@ public sealed class AuthService(
     /// <summary>Longest a user display name is stored.</summary>
     public const int MaxDisplayNameLength = 128;
 
+    /// <summary>Longest a note about a user may be. A longer one is refused, not cut.</summary>
+    public const int MaxNotesLength = 300;
+
     /// <summary>How stale <see cref="DeviceRecord.LastSeenAt"/> may be before a check rewrites it.</summary>
     public static readonly TimeSpan LastSeenResolution = TimeSpan.FromMinutes(5);
 
@@ -108,12 +111,12 @@ public sealed class AuthService(
     // ── users ────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Make sure the one user exists, and that its Telegram id matches the deployment's.
+    /// Make sure the one user exists, and that it has a Telegram id when the deployment names one.
     ///
     /// <para><paramref name="telegramUserId"/> is the deployment's primary human
-    /// (<c>FLEET_PRIMARY_HUMAN_USER_ID</c>). When it is set it replaces the stored value, because
-    /// that setting is what provisioning already treats as the owner on Telegram and the two must
-    /// not disagree. When it is not set the stored value is left alone.</para>
+    /// (<c>FLEET_PRIMARY_HUMAN_USER_ID</c>). It fills in a blank and never replaces a stored value:
+    /// the owner can edit theirs (#891), and a restart must not undo that. It is also left out when
+    /// another user already has it.</para>
     /// </summary>
     public Task EnsureOwnerAsync(long? telegramUserId, CancellationToken ct = default) =>
         store.InTransactionAsync<object?>(async (tx, token) =>
@@ -130,10 +133,16 @@ public sealed class AuthService(
                 }, token);
                 logger.LogInformation("Sign-in: the owner user was created");
             }
-            else if (telegramUserId is not null && owner.TelegramUserId != telegramUserId)
+            else if (telegramUserId is not null && owner.TelegramUserId is null
+                     && !await IsLinkedToAnotherAsync(tx, telegramUserId, UserRecord.OwnerId, token))
             {
                 await tx.SaveUserAsync(owner with { TelegramUserId = telegramUserId }, token);
-                logger.LogInformation("Sign-in: the owner's Telegram id was updated from the deployment setting");
+                logger.LogInformation("Sign-in: the owner's Telegram id was filled in from the deployment setting");
+            }
+            else if (telegramUserId is not null && owner.TelegramUserId != telegramUserId)
+            {
+                logger.LogWarning(
+                    "Sign-in: the owner's Telegram id on the Users page is not the deployment's FLEET_PRIMARY_HUMAN_USER_ID; the Users page is kept");
             }
 
             return null;
@@ -152,8 +161,10 @@ public sealed class AuthService(
         store.InTransactionAsync((tx, token) => tx.HasActiveNonOwnerUsersAsync(token), ct);
 
     /// <summary>Create an active member user and bind their initial agent allowlist in one transaction.</summary>
+    /// <exception cref="TelegramUserLinkedException">Another user has <paramref name="telegramUserId"/>.</exception>
     public Task<UserRecord?> CreateMemberAsync(
-        string? displayName, IReadOnlyCollection<string> allowedAgents, CancellationToken ct = default)
+        string? displayName, IReadOnlyCollection<string> allowedAgents, CancellationToken ct = default,
+        string? notes = null, long? telegramUserId = null)
     {
         var cleanName = CleanDisplayName(displayName);
         if (cleanName.Length == 0)
@@ -162,12 +173,17 @@ public sealed class AuthService(
         var userId = "u_" + Credentials.NewRecordId();
         return store.InTransactionAsync<UserRecord?>(async (tx, token) =>
         {
+            if (await IsLinkedToAnotherAsync(tx, telegramUserId, userId, token))
+                throw new TelegramUserLinkedException();
+
             var now = clock.GetUtcNow();
             var user = new UserRecord
             {
                 UserId = userId,
                 DisplayName = cleanName,
                 Role = UserRole.Member,
+                Notes = string.IsNullOrEmpty(notes) ? null : notes,
+                TelegramUserId = telegramUserId,
                 CreatedAt = now,
             };
             await tx.SaveUserAsync(user, token);
@@ -177,13 +193,17 @@ public sealed class AuthService(
         }, ct);
     }
 
-    /// <summary>Update an active member's display name and/or allowed agent set. Never modifies the owner.</summary>
-    public Task<UserRecord?> UpdateMemberAsync(
-        string userId, string? displayName, IReadOnlyCollection<string>? allowedAgents, CancellationToken ct = default)
+    /// <summary>
+    /// Update an active user, the owner included. A null leaves that field as it is; an empty
+    /// <paramref name="notes"/> and a <paramref name="telegramUserId"/> of 0 remove theirs. The role
+    /// is never changed, and the owner has every agent, so <paramref name="allowedAgents"/> is for a
+    /// member only.
+    /// </summary>
+    /// <exception cref="TelegramUserLinkedException">Another user has <paramref name="telegramUserId"/>.</exception>
+    public Task<UserRecord?> UpdateUserAsync(
+        string userId, string? displayName, IReadOnlyCollection<string>? allowedAgents, CancellationToken ct = default,
+        string? notes = null, long? telegramUserId = null)
     {
-        if (string.Equals(userId, UserRecord.OwnerId, StringComparison.Ordinal))
-            return Task.FromResult<UserRecord?>(null);
-
         string? cleanName = null;
         if (displayName is not null)
         {
@@ -195,27 +215,30 @@ public sealed class AuthService(
         return store.InTransactionAsync<UserRecord?>(async (tx, token) =>
         {
             var user = await tx.FindUserAsync(userId, token);
-            if (user is null || !user.IsActive || !string.Equals(user.Role, UserRole.Member, StringComparison.Ordinal))
+            if (user is null || !user.IsActive)
                 return null;
+            if (telegramUserId > 0 && await IsLinkedToAnotherAsync(tx, telegramUserId, userId, token))
+                throw new TelegramUserLinkedException();
 
-            var now = clock.GetUtcNow();
-            if (cleanName is not null && !string.Equals(cleanName, user.DisplayName, StringComparison.Ordinal))
+            user = user with
             {
-                user = user with { DisplayName = cleanName };
-                await tx.SaveUserAsync(user, token);
-            }
+                DisplayName = cleanName ?? user.DisplayName,
+                Notes = notes is null ? user.Notes : notes.Length == 0 ? null : notes,
+                TelegramUserId = telegramUserId is null ? user.TelegramUserId : telegramUserId == 0 ? null : telegramUserId,
+            };
+            await tx.SaveUserAsync(user, token);
 
-            if (allowedAgents is not null)
-                await tx.SetUserAgentsAsync(userId, allowedAgents, now, token);
+            if (allowedAgents is not null && string.Equals(user.Role, UserRole.Member, StringComparison.Ordinal))
+                await tx.SetUserAgentsAsync(userId, allowedAgents, clock.GetUtcNow(), token);
 
-            logger.LogInformation("Member user updated");
+            logger.LogInformation("User updated");
             return user;
         }, ct);
     }
 
     /// <summary>
     /// Revoke a member user, all of their devices, tokens, push registrations, and unconsumed enrollments
-    /// in one transaction. Refuses to revoke the owner.
+    /// in one transaction, and free their Telegram id for someone else. Refuses to revoke the owner.
     /// </summary>
     public Task<bool> RevokeUserAsync(string userId, CancellationToken ct = default)
     {
@@ -230,7 +253,7 @@ public sealed class AuthService(
 
             var now = clock.GetUtcNow();
             if (user.IsActive)
-                await tx.SaveUserAsync(user with { RevokedAt = now }, token);
+                await tx.SaveUserAsync(user with { RevokedAt = now, TelegramUserId = null }, token);
 
             foreach (var device in await tx.ListDevicesAsync(userId, token))
             {
@@ -725,6 +748,16 @@ public sealed class AuthService(
     internal static string CleanName(string? name) => CleanText(name, MaxDeviceNameLength);
 
     internal static string CleanDisplayName(string? name) => CleanText(name, MaxDisplayNameLength);
+
+    /// <summary>A note as it is stored: one line, with each run of spaces, line breaks and control characters one space.</summary>
+    internal static string CleanNotes(string? notes) =>
+        string.Join(' ', new string((notes ?? "").Select(c => char.IsControl(c) ? ' ' : c).ToArray())
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    private static async Task<bool> IsLinkedToAnotherAsync(
+        IAuthStoreTransaction tx, long? telegramUserId, string userId, CancellationToken ct) =>
+        telegramUserId is not null && (await tx.ListUsersAsync(ct)).Any(u =>
+            u.TelegramUserId == telegramUserId && !string.Equals(u.UserId, userId, StringComparison.Ordinal));
 
     private static string CleanText(string? name, int maxLength)
     {

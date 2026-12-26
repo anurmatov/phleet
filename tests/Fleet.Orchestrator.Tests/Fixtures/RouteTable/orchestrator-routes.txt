@@ -85,6 +85,7 @@ Get /internal/agent-mcp-grants
 Get /internal/agent-project-access
 Get /ws/containers/{id}/logs
 Mcp /mcp
+Patch /api/auth/users/{userId}
 Patch /api/widgets/{id}
 Post /api/agents
 Post /api/agents/reprovision-running

@@ -304,6 +304,7 @@ public sealed class ContainerProvisioningService(
         await _writer.WriteInstructionFilesAsync(agent, baseDir, files);
         await _writer.WriteProjectContextFilesAsync(agent, baseDir, files.ProjectContexts);
         await SkillFiles.SyncAsync(db, agent, baseDir, ct);
+        await UserDirectoryFiles.SyncAsync(db, agent, baseDir, ct);
 
         var primaryNetwork = spec.Networks[0];
 

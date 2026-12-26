@@ -441,9 +441,9 @@ public sealed class GroupBehavior
 
     public string BuildGroupTask(long chatId, string sender, string taskText,
         long? replyToTelegramMessageId = null, long telegramMessageId = 0,
-        string? chatTitle = null, bool isVoiceTranscription = false) =>
+        string? chatTitle = null, bool isVoiceTranscription = false, string? speaker = null) =>
         _prompts.ForGroupMessage(GroupBufferFor(chatId, chatTitle), sender, taskText, replyToTelegramMessageId,
-            telegramMessageId, isVoiceTranscription);
+            telegramMessageId, isVoiceTranscription, speaker);
 
     /// <summary>
     /// <see cref="BuildGroupTask"/> as a provider process with no memory of the conversation needs
@@ -452,22 +452,22 @@ public sealed class GroupBehavior
     /// </summary>
     public string BuildGroupColdStartTask(long chatId, string sender, string taskText,
         long? replyToTelegramMessageId = null, long telegramMessageId = 0,
-        string? chatTitle = null, bool isVoiceTranscription = false) =>
+        string? chatTitle = null, bool isVoiceTranscription = false, string? speaker = null) =>
         _prompts.ForGroupMessageColdStart(GroupBufferFor(chatId, chatTitle), sender, taskText, replyToTelegramMessageId,
-            telegramMessageId, isVoiceTranscription);
+            telegramMessageId, isVoiceTranscription, speaker);
 
     public string BuildDmTask(long chatId, string taskText, long? replyToTelegramMessageId = null,
         long telegramMessageId = 0, string? chatUsername = null, string? chatFirstName = null,
-        bool isVoiceTranscription = false) =>
+        bool isVoiceTranscription = false, string? speaker = null) =>
         _prompts.ForDm(DmBufferFor(chatId, chatUsername, chatFirstName), taskText, replyToTelegramMessageId,
-            telegramMessageId, isVoiceTranscription);
+            telegramMessageId, isVoiceTranscription, speaker);
 
     /// <summary><see cref="BuildDmTask"/> for a cold provider process. See <see cref="BuildGroupColdStartTask"/>.</summary>
     public string BuildDmColdStartTask(long chatId, string taskText, long? replyToTelegramMessageId = null,
         long telegramMessageId = 0, string? chatUsername = null, string? chatFirstName = null,
-        bool isVoiceTranscription = false) =>
+        bool isVoiceTranscription = false, string? speaker = null) =>
         _prompts.ForDmColdStart(DmBufferFor(chatId, chatUsername, chatFirstName), taskText, replyToTelegramMessageId,
-            telegramMessageId, isVoiceTranscription);
+            telegramMessageId, isVoiceTranscription, speaker);
 
     private GroupChatBuffer GroupBufferFor(long chatId, string? chatTitle)
     {

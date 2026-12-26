@@ -678,6 +678,38 @@ public partial class CodexExecutorTests
         Assert.Null((await CollectAsync(executor.StreamTurnForTests("turn-2"))).Last().McpImages);
     }
 
+    /// <summary>Only the chat service's <c>set_reaction</c>, and only one that was made, is a reaction (#878).</summary>
+    [Theory]
+    [InlineData("fleet-comms", "e1", true)]
+    [InlineData("fleet-comms", null, false)]
+    [InlineData("fleet-telegram", "e1", false)]
+    public async Task ATurnReportsAReactionThatWasMade(string server, string? eventId, bool reacted)
+    {
+        var executor = CreateExecutor();
+        var channel = Channel.CreateUnbounded<JsonObject>();
+        executor.SetNotificationChannelForTests(channel);
+        executor.SetThreadStateForTests("thread-1", "turn-1");
+        channel.Writer.TryWrite(new JsonObject
+        {
+            ["method"] = "item/completed",
+            ["params"] = new JsonObject
+            {
+                ["turnId"] = "turn-1",
+                ["item"] = new JsonObject
+                {
+                    ["type"] = "mcpToolCall", ["id"] = "react", ["server"] = server, ["tool"] = "set_reaction",
+                    ["status"] = "completed", ["arguments"] = new JsonObject { ["event_id"] = "e1" },
+                    ["result"] = JsonNode.Parse(ReactionTurnTests.AnswerOf(eventId)),
+                },
+            },
+        });
+        channel.Writer.TryWrite(ItemCompleted("turn-1", "agentMessage", "IDLE"));
+        channel.Writer.TryWrite(TurnCompletedNoItems("turn-1"));
+        channel.Writer.TryComplete();
+
+        Assert.Equal(reacted, (await CollectAsync(executor.StreamTurnForTests("turn-1"))).Last().Reacted);
+    }
+
     // Mid-turn text before a tool item of ANY mapped kind leaves as that item's narration. Before
     // the other kinds were mapped, text written ahead of a file edit waited for the next shell or
     // MCP call and was attributed to it, or was never sent at all.

@@ -60,6 +60,7 @@ public class ProtocolContractTests
         { ConversationEventKind.TurnError, new TurnErrorPayload { Code = ProtocolErrorCode.ExecutorError, Message = ProtocolErrors.ExecutorError } },
         { ConversationEventKind.TurnCanceled, new TurnCanceledPayload { Reason = TurnCancelReason.User, MergedSubmissionIds = [] } },
         { ConversationEventKind.TurnOutcomeUnknown, new TurnOutcomeUnknownPayload { Reason = OutcomeUnknownReason.TurnReaped } },
+        { ConversationEventKind.ReactionUpdated, new ReactionUpdatedPayload { TargetEventId = "e_0", Emoji = "👍", Action = ReactionAction.Add, Actor = new EventActor(EventActor.User, "p_1", "Ann") } },
         { ConversationEventKind.ControlAck, new ControlAckPayload { Target = ControlTarget.Cancel, Accepted = true, HadRunningTask = false } },
     };
 
@@ -110,6 +111,78 @@ public class ProtocolContractTests
         Assert.Equal("""{"text":"hi","proactive":true}""",
             FleetProtocolJson.Serialize(new TurnRecoveredAnswerPayload { Text = "hi", Proactive = true }));
     }
+
+    /// <summary>
+    /// A turn that only reacted (#878) says so; any other answer is written exactly as before.
+    /// </summary>
+    [Fact]
+    public void ReactionOnly_IsWrittenOnlyWhenTrue()
+    {
+        static string Final(bool? reactionOnly) => FleetProtocolJson.Serialize(new TurnFinalPayload
+        {
+            Text = "", Completion = TurnCompletion.Idle, IsPartial = false, Truncated = false, MergedSubmissionIds = [],
+            ReactionOnly = reactionOnly,
+        });
+
+        const string Before = """{"text":"","completion":"idle","isPartial":false,"truncated":false,"mergedSubmissionIds":[]""";
+        Assert.Equal(Before + "}", Final(null));
+        Assert.Equal(Before + ""","reactionOnly":true}""", Final(true));
+    }
+
+    [Fact]
+    public void ReactionUpdated_PinsTheWireShape() => Assert.Equal(
+        """{"targetEventId":"e_1","emoji":"❤","action":"remove","actor":{"kind":"agent","id":"agent1","name":"agent1"}}""",
+        System.Text.RegularExpressions.Regex.Unescape(FleetProtocolJson.Serialize(new ReactionUpdatedPayload
+        {
+            TargetEventId = "e_1", Emoji = "❤", Action = ReactionAction.Remove, Actor = EventActor.ForAgent("agent1"),
+        })));
+
+    [Theory]
+    [InlineData("👍")]
+    [InlineData(" 👍 ")]
+    [InlineData("👍🏽")]
+    [InlineData("❤")]
+    [InlineData("❤️")]
+    [InlineData("✅")]
+    [InlineData("1️⃣")]
+    [InlineData("#⃣")]
+    [InlineData("🇰🇬")]
+    [InlineData("©️")]
+    [InlineData("👁️‍🗨️")]
+    [InlineData("🏴󠁧󠁢󠁥󠁮󠁧󠁿")]
+    [InlineData("👨‍👩‍👧‍👦")]
+    [InlineData("🫡")]
+    public void ReactionEmoji_TakesOneEmoji(string emoji) =>
+        Assert.Equal(emoji.Trim(), ReactionEmoji.Normalize(emoji));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("a")]
+    [InlineData("ok")]
+    [InlineData("1")]
+    [InlineData("!")]
+    [InlineData("é")]
+    [InlineData("я")]
+    [InlineData("\u0007")]
+    [InlineData("\u200D")]
+    [InlineData("\uFE0F")]
+    [InlineData("\u20E3")]
+    [InlineData("A\u20E3")]
+    [InlineData("1\uFE0F")]
+    [InlineData("\u2300")]
+    [InlineData("\u25CB")]
+    [InlineData("🇰")]
+    [InlineData("🏽")]
+    [InlineData("🜀")]
+    [InlineData("🄰")]
+    [InlineData("👍👍")]
+    [InlineData("👍 ok")]
+    [InlineData("a👍")]
+    [InlineData("👍\n🎉")]
+    [InlineData("👩🏽‍❤️‍💋‍👨🏽")] // one emoji, and 35 bytes
+    public void ReactionEmoji_TakesNothingElse(string? text) => Assert.Null(ReactionEmoji.Normalize(text));
 
     /// <summary>The snake_case-lower enum policy is what makes multi-word values wire-correct.</summary>
     [Theory]
@@ -348,7 +421,9 @@ public class ProtocolContractTests
             // payload fields enumerated in D5
             "code", "message", "disposition", "queuePosition", "activity", "toolName", "text",
             "truncated", "proactive", "completion", "isPartial", "mergedSubmissionIds", "reason", "target",
-            "accepted", "hadRunningTask",
+            "accepted", "hadRunningTask", "reactionOnly", "targetEventId", "emoji", "action",
+            // who (#877)
+            "actor", "id", "name",
         };
 
         var evt = ConversationEvent.Create(kind, SampleIdentity, "e_1", 1, DateTimeOffset.UnixEpoch, (object?)payload);

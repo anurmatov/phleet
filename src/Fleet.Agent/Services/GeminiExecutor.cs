@@ -325,6 +325,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             var promptIndex = 0;
             var resolvedIds = new HashSet<long>();
             var mcpImages = new TurnMcpImages(_logger);
+            var reactions = new TurnReactions();
             List<JsonObject>? supersededUsage = null;
             // Answer text a finished prompt left, kept for the final result rather than becoming the
             // narration of the next prompt's first tool call.
@@ -344,7 +345,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                     _lastActivity = DateTimeOffset.UtcNow;
                     if (frame.Update is { } update)
                     {
-                        if (ProcessUpdate(update, sessionId!, segmentText, reportedTools, mcpImages, ref contextWindow) is { } progress)
+                        if (ProcessUpdate(update, sessionId!, segmentText, reportedTools, mcpImages, reactions, ref contextWindow) is { } progress)
                             yield return progress;
                         continue;
                     }
@@ -412,7 +413,7 @@ public sealed class GeminiExecutor : IAgentExecutor
             {
                 _lastActivity = DateTimeOffset.UtcNow;
                 if (trailing.Update is { } update &&
-                    ProcessUpdate(update, sessionId!, segmentText, reportedTools, mcpImages, ref contextWindow) is { } progress)
+                    ProcessUpdate(update, sessionId!, segmentText, reportedTools, mcpImages, reactions, ref contextWindow) is { } progress)
                     yield return progress;
             }
 
@@ -546,6 +547,7 @@ public sealed class GeminiExecutor : IAgentExecutor
                 SessionId = sessionId,
                 Stats = stats,
                 McpImages = isErrorResult ? null : mcpImages.Images,
+                Reacted = reactions.Reacted,
             };
         }
         finally
@@ -1412,6 +1414,7 @@ public sealed class GeminiExecutor : IAgentExecutor
         StringBuilder segmentText,
         HashSet<string> reportedTools,
         TurnMcpImages mcpImages,
+        TurnReactions reactions,
         ref long? contextWindow)
     {
         var updateSessionId = updateParams["sessionId"]?.GetValue<string>();
@@ -1445,6 +1448,11 @@ public sealed class GeminiExecutor : IAgentExecutor
                     mcpImages.Capture(rawOutput["content"] as JsonArray);
 
                 var toolCallId = update["toolCallId"]?.GetValue<string>();
+                if (IsReactionCall(update))
+                    reactions.Started(toolCallId);
+                if (update["status"]?.GetValue<string>() == "completed")
+                    reactions.Finished(toolCallId, update["rawOutput"] ?? update["content"]);
+
                 if (!string.IsNullOrEmpty(toolCallId) && !reportedTools.Add(toolCallId))
                     return null;
 
@@ -1488,6 +1496,19 @@ public sealed class GeminiExecutor : IAgentExecutor
             default:
                 return null;
         }
+    }
+
+    /// <summary>
+    /// Whether a call is the chat service's <c>set_reaction</c> (#878): under its own name, through
+    /// <c>call_mcp_tool</c>, or named only by its title.
+    /// </summary>
+    private static bool IsReactionCall(JsonObject update)
+    {
+        static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+        var input = (update["args"] ?? update["rawInput"]) as JsonObject;
+        return Text(update["name"]) == TurnReactions.Tool
+            || (Text(input?["ServerName"]) == SignIn.SendServer && Text(input?["ToolName"]) == SignIn.SetReactionTool)
+            || Text(update["title"]) == $"{SignIn.SendServer}/{SignIn.SetReactionTool}";
     }
 
     private static string FormatToolArgs(JsonObject update)

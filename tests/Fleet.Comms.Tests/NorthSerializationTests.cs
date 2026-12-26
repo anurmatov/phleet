@@ -231,6 +231,12 @@ public class NorthSerializationTests
 
                 // Appended for rooms (#877).
                 ProtocolErrorCode.MemberUnavailable,
+
+                // Appended for reactions (#878).
+                ProtocolErrorCode.ConversationClosed,
+                ProtocolErrorCode.ReactionTargetNotFound,
+                ProtocolErrorCode.InvalidEmoji,
+                ProtocolErrorCode.ReactionLimit,
             ],
             Enum.GetValues<ProtocolErrorCode>());
     }

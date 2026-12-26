@@ -471,6 +471,21 @@ public sealed class GarbageCollector(
                     continue;
                 }
 
+                // The reactions on them (#878), with the names of the people who reacted, go in this
+                // transaction too. By the message being gone rather than by the horizon again: the
+                // clock moves between two statements, and a reaction must not outlive its message.
+                await using (var react = new MySqlCommand(
+                    """
+                    DELETE r
+                      FROM conversation_reactions r
+                      LEFT JOIN conversation_events e ON e.event_id = r.target_event_id
+                     WHERE r.conversation_id = @id AND e.event_id IS NULL
+                    """, connection, transaction))
+                {
+                    react.Parameters.AddWithValue("@id", conversationId);
+                    await react.ExecuteNonQueryAsync(ct);
+                }
+
                 await using (var advance = new MySqlCommand(
                     """
                     UPDATE conversations c

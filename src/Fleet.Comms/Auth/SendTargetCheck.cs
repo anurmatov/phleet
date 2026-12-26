@@ -22,7 +22,10 @@ public sealed record SendTarget(string? PrincipalId, string? Refusal)
 /// </summary>
 public interface ISendTargetCheck
 {
-    /// <param name="userId">Only <see cref="SignIn.SendToUserTool"/> names someone.</param>
+    /// <param name="userId">
+    /// Named by <see cref="SignIn.SendToUserTool"/>, and by <see cref="SignIn.SetReactionTool"/> in a
+    /// direct conversation. Null for the rest, and in a room.
+    /// </param>
     Task<SendTarget> CheckAsync(string agent, string tool, string? userId, CancellationToken ct);
 }
 

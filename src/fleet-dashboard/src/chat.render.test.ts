@@ -94,6 +94,40 @@ test('agent replies are Markdown with safe links and no raw HTML; the person’s
   } finally { await server.close() }
 })
 
+test('reactions: chips say who reacted and which are the reader’s; without a way to react they are only read', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: ChatTranscript } = await server.ssrLoadModule('/src/components/ChatTranscript.tsx')
+    const { NO_REACTIONS, applySnapshot } = await server.ssrLoadModule('/src/chatReactions.ts')
+    const entries: Entry[] = [
+      { type: 'you', key: 'e1', seq: 1, at: null, attachments: [], submissionId: 'S1', text: 'ship it?' },
+      { type: 'turn', key: 'turn:T', at: null, turn: { submissionId: 'T', steps: [{ type: 'agent', key: 'e2', seq: 2, at: null, text: 'looking', note: null, interim: true }], tool: null, startedAt: null, partial: false } },
+      { type: 'agent', key: 'e3', seq: 3, at: null, text: 'shipped', note: null },
+    ]
+    const me = { kind: 'user', id: 'owner', name: 'Owner' }
+    const alpha = { kind: 'agent', id: 'alpha', name: 'Alpha' }
+    let reactions = applySnapshot(NO_REACTIONS, 'e1', [{ emoji: '👍', actors: [alpha, me] }, { emoji: '👀', actors: [alpha] }], 4)
+    reactions = applySnapshot(reactions, 'e2', [{ emoji: '🎉', actors: [me] }], 4)
+    const render = (props: object) => renderToStaticMarkup(createElement(ChatTranscript, {
+      entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, principalId: 'owner', reactions,
+      cards: new Map([['turn:T', true]]), ...props,
+    }))
+    const chip = (html: string) => [...html.matchAll(/<button[^>]*class="chat-reaction"[^>]*>/g)].map(m => m[0])
+
+    const html = render({ onReact: () => {} })
+    assert.equal(chip(html).length, 3, html)
+    assert.match(chip(html)[0], /aria-pressed="true" title="You, Alpha" aria-label="👍 You, Alpha"/)
+    assert.match(chip(html)[1], /aria-pressed="false" title="Alpha" aria-label="👀 Alpha"/)
+    assert.match(chip(html)[2], /aria-pressed="true" title="You"/)
+    assert.equal((html.match(/aria-label="React"/g) ?? []).length, 3, 'each message has the picker, one said mid-turn too')
+
+    const read = render({})
+    assert.ok(chip(read).every(c => c.includes('disabled')), read)
+    assert.doesNotMatch(read, /aria-label="React"/)
+  } finally { await server.close() }
+})
+
 test('a room says who wrote each message, and each running turn has its own card and Stop; a direct thread has none of it', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
@@ -220,7 +254,7 @@ test('the connection line says where the thread stands and offers only actions t
     const { emptyTranscript } = await server.ssrLoadModule('/src/chatTranscript.ts')
     const base: ChatState = {
       phase: 'live', connectedOnce: true, stopReason: null, problem: null, conversationId: 'C1',
-      transcript: emptyTranscript(), pending: [], limits: { inboundTextBytes: 32768, catchUpLimitMax: 1000 },
+      transcript: emptyTranscript(), reactions: new Map(), canReact: false, pending: [], limits: { inboundTextBytes: 32768, catchUpLimitMax: 1000 },
       speech: { stt: false, tts: false }, stopping: false, stoppingTurns: [], notice: null, filesOff: false, older: 'idle', pendingTail: null, jump: null, newer: 'idle',
     }
     const line = (patch: Partial<ChatState>) =>

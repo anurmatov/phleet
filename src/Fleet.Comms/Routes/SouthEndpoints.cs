@@ -153,6 +153,8 @@ public static class SouthEndpoints
 
         group.MapPost("/turns:commit", async Task<IResult> (HttpContext http, CommitTerminalRequest request, CancellationToken ct) =>
         {
+            if (IsReserved(request.TerminalEvent)) return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
+
             if (await RefuseForeignAsync(http, store, ct,
                     [(AgentTargetKind.Attempt, request.AttemptId), .. Submissions(request.MergedSubmissionIds)]) is { } refusal)
                 return refusal;
@@ -161,9 +163,10 @@ public static class SouthEndpoints
 
             // An answer, committed for the first time, that nobody is watching: tell the phone
             // (#530 step 9). A replay was already announced; an error, a cancel or an unknown
-            // outcome is not a reply.
+            // outcome is not a reply, and neither is a turn that only reacted (#878).
             if (replies is not null && !result.Replayed
                 && request.TerminalEvent.Kind == ConversationEventKind.TurnFinal
+                && !IsReactionOnly(request)
                 && await store.FindConversationIdAsync(AgentTargetKind.Attempt, request.AttemptId, ct) is { } conversationId)
             {
                 var agent = (string)http.Items[AgentItem]!;
@@ -179,7 +182,9 @@ public static class SouthEndpoints
         });
 
         group.MapPost("/events:append", async Task<IResult> (HttpContext http, AppendBatchRequest request, CancellationToken ct) =>
-            await RefuseForeignAsync(http, store, ct,
+            (request.Events ?? []).Any(e => IsReserved(e.Event))
+            ? Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest)
+            : await RefuseForeignAsync(http, store, ct,
                 [
                     (AgentTargetKind.Conversation, request.ConversationId),
                     .. (request.Events ?? []).Select(e => (AgentTargetKind.Submission, e.SubmissionId)),
@@ -257,6 +262,13 @@ public static class SouthEndpoints
                     UploadReplyFileAsync(http, store, attachments, conversationId, fileName, loggers, ct));
         }
     }
+
+    /// <summary>
+    /// A kind this service alone writes. A <c>reaction.updated</c> (#878) names who reacted and clients
+    /// believe it, so one from an agent could speak for anyone. An agent reacts with
+    /// <c>set_reaction</c>, which checks its grant and writes the reaction and the event together.
+    /// </summary>
+    private static bool IsReserved(EventDescriptor e) => e.Kind == ConversationEventKind.ReactionUpdated;
 
     /// <summary>
     /// Verify, type and store one reply file for the calling agent's own conversation (#847).
@@ -444,6 +456,26 @@ public static class SouthEndpoints
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether the turn answered with a reaction and nothing else (#878). Text or a file beside the
+    /// flag makes it an ordinary answer, which is announced.
+    /// </summary>
+    private static bool IsReactionOnly(CommitTerminalRequest request)
+    {
+        if (request.AttachmentIds is { Count: > 0 } || request.TerminalEvent.PayloadJson is not { } json) return false;
+
+        // The turn is already stored: a payload of some other shape is an ordinary answer, not an error.
+        try
+        {
+            return FleetProtocolJson.Deserialize<TurnFinalPayload>(json) is { ReactionOnly: true } final
+                && string.IsNullOrWhiteSpace(final.Text);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
     }
 
     private static IResult Error(ProtocolErrorCode code, int status) =>

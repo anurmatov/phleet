@@ -69,6 +69,8 @@ This is the complete list. Anything not here is not reachable with a client cred
 | `POST` | `/v1/conversations` |
 | `GET` | `/v1/conversations/{id}/events` |
 | `GET` | `/v1/conversations/{id}/search` |
+| `PUT` | `/v1/conversations/{id}/events/{eventId}/reactions` |
+| `DELETE` | `/v1/conversations/{id}/events/{eventId}/reactions` |
 | `POST` | `/v1/conversations/{id}/submissions` |
 | `POST` | `/v1/conversations/{id}:cancel` |
 | `POST` | `/v1/conversations/{id}/cursor` |
@@ -206,6 +208,8 @@ All routes are under `/v1/`. Every request and response body carries
 | `POST` | `/v1/conversations` | Open or resume with an `agent`, by `externalRef` |
 | `GET` | `/v1/conversations/{id}/events` | Catch-up |
 | `GET` | `/v1/conversations/{id}/search` | Search the conversation's messages, newest first (#833) |
+| `PUT` | `/v1/conversations/{id}/events/{eventId}/reactions` | Put an emoji on a message ([Reactions](#reactions-878)) |
+| `DELETE` | `/v1/conversations/{id}/events/{eventId}/reactions` | Take one's own off: `?emoji=` |
 | `POST` | `/v1/conversations/{id}/submissions` | Create **or** steer |
 | `POST` | `/v1/conversations/{id}:cancel` | `scope: "current" \| "all"` |
 | `POST` | `/v1/conversations/{id}/cursor` | `conversation.ack { deliveredSeq, readSeq? }` |
@@ -339,9 +343,14 @@ Authorization: Bearer <token>
   "gap": { "fromSeq": 12, "toSeq": 19, "retainedFloorSeq": 20 },
   "events": [ { "protocol": "fleet.conversation.v1", "eventId": "…", "seq": 20, "kind": "turn.started", "…": "…" } ],
   "nextAfterSeq": 40,
-  "hasMore": false
+  "hasMore": false,
+  "reactions": {},
+  "reactionsAsOfSeq": 40
 }
 ```
+
+`reactions` and `reactionsAsOfSeq` are on every page, whichever way it is read: see
+[Reactions](#reactions-878).
 
 `gap` is present only when history has expired beneath the cursor, and it comes **first**. It is the
 `conversation.replay_gap` payload, which carries `seq: null` and is never stored (#276 D-16) — so in
@@ -671,6 +680,46 @@ POST /v1/rooms
 - **Notifications** go to everyone in the room except the author, whoever muted it, and whoever has it
   open now.
 
+#### Reactions (#878)
+
+Whoever may read a conversation may put emoji on its messages: a person's `submission.text`, an agent's
+`turn.final`, `turn.message` or `turn.recovered_answer`. Direct conversations and rooms work the same.
+
+```http
+PUT /v1/conversations/c_4Jd8Ls2w/events/01J…/reactions
+{ "protocol": "fleet.conversation.v1", "emoji": "👍" }
+
+DELETE /v1/conversations/c_4Jd8Ls2w/events/01J…/reactions?emoji=%F0%9F%91%8D
+```
+
+```json
+200
+{ "protocol": "fleet.conversation.v1", "eventId": "01J…",
+  "reactions": [ { "emoji": "👍", "actors": [ { "kind": "user", "id": "u_1", "name": "Member One" } ] } ],
+  "reactionsAsOfSeq": 57 }
+```
+
+- **Both may be repeated.** They say how the message should be and answer with how it is. Only a real
+  change writes a `reaction.updated` event, which reaches every client on the stream it already has.
+- **One emoji**, at most 32 bytes of UTF-8. One person or agent puts at most 12 different ones on a
+  message, and a message holds at most 32 different ones: `422 reaction_limit`.
+- **A reaction is not a message.** It starts no turn, sends no notification, and does not move the
+  conversation up the list. It does take a `seq`.
+- **A write from a browser** needs the header every browser write needs (`X-Fleet-Request`): without it
+  the answer is `403`.
+
+**Reading them.** Every page of `GET …/events` has `reactions`, by `eventId`, and `reactionsAsOfSeq`, both
+from the read that found the events. `reactions` names only messages that have any, but the page speaks for
+every message on it: one it does not name has none at that `seq`. So a client keeps, for each message, the
+`seq` it was last told about, and for each reaction the `seq` of its last change, and then:
+
+1. a page replaces what is held for its messages, unless what is held is from a later page;
+2. a change newer than the page outlives it, a removal too;
+3. a `reaction.updated` at or below the `seq` a message was last told about changes nothing.
+
+Then a slow page cannot undo what the stream already said, and the last reaction taken off while a client
+was offline does not come back.
+
 ### 5.2 Error codes and HTTP status (D5a)
 
 Two classes, and conflating them is a real mistake: some codes are HTTP responses, others only ever
@@ -693,6 +742,10 @@ appear inside a terminal event payload and have no status at all.
 | `reply_unavailable` (#581) | **409** | reply submission when the current runtime cannot prove quotation support; remove the quotation before retrying |
 | `agent_unavailable` (#530) | **409** | open, submit, cancel and attachment reservation, when the conversation's agent does not accept chat; creating or changing a room with such an agent |
 | `member_unavailable` (#877) | **409** | creating or changing a room with a person who does not exist or is revoked |
+| `conversation_closed` (#878) | **409** | reacting in a room that was closed, to someone who was in it |
+| `reaction_target_not_found` (#878) | **404** | reacting to anything that is not a message of this conversation |
+| `invalid_emoji` (#878) | **400** | a reaction that is not exactly one emoji |
+| `reaction_limit` (#878) | **422** | a message with as many different reactions as it may have |
 | `idempotency_conflict` † | **409** | submissions |
 | `device_limit` ‡ | **409** | no longer produced here: device registration moved to the orchestrator (#530), which answers `409 device_limit` itself |
 | `payload_too_large` | **413** | submissions above the inbound text bound (32 KiB) |

@@ -67,6 +67,11 @@ public static class SignIn
     public const string SendToRoomTool = "send_to_room";
 
     /// <summary>
+    /// Puts an emoji on a message or takes it off (#878). Granted like the tools above, by name.
+    /// </summary>
+    public const string SetReactionTool = "set_reaction";
+
+    /// <summary>
     /// Where the chat service asks whether people and agents may be put in a room (#877). It
     /// presents its <see cref="CheckTokenPurpose"/> token.
     /// </summary>

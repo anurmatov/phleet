@@ -17,7 +17,7 @@ namespace Fleet.Conversations.Contracts;
 /// passed.
 /// </para>
 /// </remarks>
-public interface IConversationStore : IRoomStore
+public interface IConversationStore : IRoomStore, IReactionStore
 {
     /// <summary>
     /// <b>awaited</b> — upsert a conversation and bind its principal.

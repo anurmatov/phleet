@@ -227,6 +227,39 @@ internal sealed class FakeConversationStore : IConversationStore
                 ? ReplyTargets.GetValueOrDefault(eventId)
                 : null);
 
+    // ── reactions (#878) ─────────────────────────────────────────────────────────
+
+    public List<SetReactionRequest> ReactionRequests { get; } = [];
+
+    /// <summary>What the next change answers. By default the one emoji asked for, or none.</summary>
+    public SetReactionResult? NextReaction { get; set; }
+
+    /// <summary>What a page says of its messages' reactions.</summary>
+    public Dictionary<string, IReadOnlyList<MessageReaction>> Reactions { get; } = new(StringComparer.Ordinal);
+
+    public Task<SetReactionResult> SetReactionAsync(SetReactionRequest request, CancellationToken ct = default)
+    {
+        if (Unavailable) throw new InvalidOperationException("the conversation database is unreachable");
+        ReactionRequests.Add(request);
+        var isIn = request.Actor.Kind == EventActor.Agent
+            ? Room?.Agents.Contains(request.Actor.Id, StringComparer.Ordinal) ?? request.Actor.Id == AgentName
+            : IsFor(request.Actor.Id);
+        if (!string.Equals(request.ConversationId, ConversationId, StringComparison.Ordinal) || !isIn)
+            return Task.FromResult(SetReactionResult.Refused(ReactionOutcome.ConversationNotFound));
+        return Task.FromResult(NextReaction ?? new SetReactionResult(
+            ReactionOutcome.Done,
+            request.Action == ReactionAction.Add ? [new MessageReaction(request.Emoji!, [request.Actor])] : [],
+            NextSeq));
+    }
+
+    public Task<string?> FindDirectPrincipalAsync(
+        string conversationId, string agentName, CancellationToken ct = default)
+    {
+        if (Unavailable) throw new InvalidOperationException("the conversation database is unreachable");
+        return Task.FromResult(
+            Room is null && conversationId == ConversationId && agentName == AgentName ? OwnerPrincipalId : null);
+    }
+
     public Task<ReadConversationResult> ReadAsync(
         ReadConversationRequest request, CancellationToken ct = default)
     {
@@ -249,6 +282,7 @@ internal sealed class FakeConversationStore : IConversationStore
             return Task.FromResult(new ReadConversationResult
             {
                 Events = page,
+                Reactions = Reactions,
                 NextAfterSeq = before - 1,
                 HasMore = below.Count > page.Count,
                 NextSeq = NextSeq,
@@ -271,6 +305,7 @@ internal sealed class FakeConversationStore : IConversationStore
             return Task.FromResult(new ReadConversationResult
             {
                 Events = window,
+                Reactions = Reactions,
                 NextAfterSeq = window.Count > 0 ? window[^1].Seq : around - 1,
                 HasMore = from.Count > newer.Count,
                 HasOlder = below.Count > older.Count,
@@ -287,6 +322,7 @@ internal sealed class FakeConversationStore : IConversationStore
         {
             Gap = Gap,
             Events = Events,
+            Reactions = Reactions,
             NextAfterSeq = Events.Count > 0 ? Events[^1].Seq : request.AfterSeq,
             HasMore = false,
             NextSeq = NextSeq,

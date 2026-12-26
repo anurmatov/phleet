@@ -113,9 +113,10 @@ public sealed record AcceptRoomMessageRequest
 }
 
 /// <param name="SubmissionId">The id the service made for this agent's copy of the message.</param>
+/// <param name="EventId">The message itself: what the agent names to react to it (#878).</param>
 /// <param name="Recent">The messages before this one, oldest first, bounded.</param>
 public sealed record RoomDispatch(
-    string AgentName, string SubmissionId, string RoomTitle, ReplyTarget? ReplyTo,
+    string AgentName, string SubmissionId, string EventId, string RoomTitle, ReplyTarget? ReplyTo,
     IReadOnlyList<RoomRecentMessage> Recent);
 
 /// <summary>An earlier room message, as an agent is given it.</summary>

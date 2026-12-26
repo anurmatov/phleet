@@ -107,11 +107,12 @@ originally. Inbound attachments ride `submission.text`; outbound ones ride `turn
 | `turn.notice` | `text`, `truncated?` |
 | `turn.recovered_answer` | `text`, `truncated?`, `proactive?` — agent text that belongs to no running turn: an answer kept from an earlier turn, or with `proactive: true` a message the agent sent first (#868), which names no submission, ends no turn and is not labelled "recovered" |
 | `turn.message` | `text`, `truncated?` — a whole assistant message written mid-turn, before a tool call (#286) |
-| `turn.final` | `text`, `completion` ∈ `completed`\|`incomplete`\|`idle`\|`failed`, `isPartial`, `truncated`, `mergedSubmissionIds[]`, `attachments[]?` |
+| `turn.final` | `text`, `completion` ∈ `completed`\|`incomplete`\|`idle`\|`failed`, `isPartial`, `truncated`, `mergedSubmissionIds[]`, `attachments[]?`, `reactionOnly?` |
 | `turn.error` | `code`, `message` |
 | `turn.canceled` | `reason` ∈ `user`\|`operator`\|`bridge`\|`unknown`, `mergedSubmissionIds[]` |
 | `turn.outcome_unknown` | `reason` ∈ `turn_reaped`\|`terminal_event_oversize` |
 | `control.ack` | `target` ∈ `cancel`, `accepted`, `hadRunningTask` |
+| `reaction.updated` | `targetEventId`, `emoji`, `action` ∈ `add`\|`remove`, `actor` — one reaction on a message changed (#878). It is written by the chat service and belongs to no turn |
 
 `turn.final`, `turn.error`, `turn.canceled` and `turn.outcome_unknown` are **terminal**.
 
@@ -151,6 +152,12 @@ debounced group batches never do. The web chat shows it with the turn's tools in
 **Idle turns still terminate.** An `IDLE`-only result or a no-output check-in publishes
 `turn.final { completion: "idle", text: "" }`. The literal string `IDLE` is an internal contract
 marker and never appears in `text`.
+
+**A turn can answer with a reaction alone (#878).** When a turn that put an emoji on a message with
+`set_reaction` ends `IDLE`, with no text and no attachments, its `turn.final` also has
+`reactionOnly: true`. It ends the turn like any other, sends no notification, and a client shows no
+answer for it. The field is absent in every other case; a client that does not know it shows an empty
+answer as before.
 
 ### Client → runtime
 
@@ -203,6 +210,13 @@ accepted input is not replayed to manufacture another reply.
 Attributed late recovery or a stronger per-message reply guarantee needs a separately approved
 ownership contract; this guard does not isolate shared model context or change non-client recovery.
 
+### Which message a command is (#878)
+
+A submission command carries `eventId`: the transcript entry (`submission.text`) it was made from. The
+agent sees it on a line of its own ahead of the text, `[message event_id=…]`, and names it to
+`set_reaction`. In a room that line comes before `[from …]`. A command from an older chat service has none,
+and the line is left out.
+
 ### A room command (#877)
 
 A command for an agent in a room names its author in the envelope (`principalId`,
@@ -215,7 +229,7 @@ agent addressed for the first time knows what it is joining.
 - **Who wrote a message travels with the message.** The author is on the submission's identity, and
   the line `[from user=… name="…" role=…]` is on its own text, so both survive the queue, a merge with
   someone else's message and an injection into a running turn. A room command without a verified
-  author is refused, and `[from` or `[channel` typed by a person is written `(from`, `(channel`.
+  author is refused, and `[from`, `[channel` or `[message event_id` typed by a person is written with `(`.
 - **Priority and steering** follow the author of each message, not the room.
 - **A cancel names an attempt.** A member's cancel stops the running turn only while it is still that
   attempt, still answers that submission, and answers nobody else. The owner may stop any turn, by
@@ -563,6 +577,9 @@ Five properties are worth knowing before changing anything here:
   same `identity.turnId`, so the consumer starts the turn from it. A `turn.started` arriving
   afterwards is then suppressed, because a second `/turns:start` on a non-`pending` attempt takes the
   store's lost-attempt branch and abandons the turn's merged children.
+- **`reaction.updated` is the service's own (#878).** `/events:append` and `/turns:commit` refuse one with
+  `400 unsupported_kind` and write nothing of the request: it names who reacted. An agent reacts with
+  `set_reaction`.
 - **Terminal kinds go to `/turns:commit`, never `/events:append`.** Appending one would write the
   event without closing the attempt, and the reconciler would later abandon an attempt that had
   already answered.

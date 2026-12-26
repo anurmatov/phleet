@@ -300,6 +300,8 @@ public sealed partial class MySqlConversationStore : IConversationStore
                         SELECT x.seq
                         FROM conversation_events x
                         WHERE x.conversation_id = c.id AND x.kind IN (@k0, @k1, @k2, @k3)
+                          -- A turn answered with a reaction alone said nothing (#878).
+                          AND JSON_EXTRACT(x.payload_json, '$.reactionOnly') IS NULL
                         ORDER BY x.seq DESC
                         LIMIT 1)
             WHERE {where} AND c.channel_id = @channel
@@ -596,7 +598,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
             // is locked, which is what actually serializes next_seq.
             var appended = await WriteEventAsync(
                 connection, transaction, conversation,
-                eventId: Ulid.NewUlid(),
+                eventId: request.TranscriptEventId ?? Ulid.NewUlid(),
                 kind: ConversationEventKind.SubmissionText,
                 // `descriptors` is null for a text-only submission, and WhenWritingNull then omits
                 // the key entirely — so the stored payload is byte-identical to the pre-#308 one and
@@ -862,6 +864,10 @@ public sealed partial class MySqlConversationStore : IConversationStore
             await ReadEventRowsAsync(command, events, ct);
         }
 
+        // Not for the stream, which delivers events and no snapshot.
+        var reactions = authorized
+            ? null
+            : await ReadReactionsAsync(connection, transaction, conversation.Id, events.Take(request.Limit), ct);
         await transaction.CommitAsync(ct);
 
         var hasMore = events.Count > request.Limit;
@@ -877,6 +883,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
             // whatever is appended between this read and the next one.
             NextAfterSeq = events.Count > 0 ? events[^1].Seq : request.AfterSeq,
             HasMore = hasMore,
+            Reactions = reactions,
 
             // Both read from the conversation row inside THIS transaction, so they cannot disagree
             // with the page they arrived with.
@@ -930,6 +937,8 @@ public sealed partial class MySqlConversationStore : IConversationStore
             await ReadEventRowsAsync(command, events, ct);
         }
 
+        var reactions = await ReadReactionsAsync(
+            connection, transaction, conversation.Id, events.Take(request.Limit), ct);
         await transaction.CommitAsync(ct);
 
         var hasMore = events.Count > request.Limit;
@@ -944,6 +953,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
             Events = events,
             NextAfterSeq = beforeSeq - 1,
             HasMore = hasMore,
+            Reactions = reactions,
             NextSeq = conversation.NextSeq,
             RetainedFloorSeq = conversation.RetainedFloorSeq,
         };
@@ -1001,6 +1011,8 @@ public sealed partial class MySqlConversationStore : IConversationStore
             await ReadEventRowsAsync(command, newer, ct);
         }
 
+        var reactions = await ReadReactionsAsync(
+            connection, transaction, conversation.Id, older.Take(olderShare).Concat(newer.Take(newerShare)), ct);
         await transaction.CommitAsync(ct);
 
         var hasOlder = older.Count > olderShare;
@@ -1017,6 +1029,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
             HasMore = hasNewer,
             HasOlder = hasOlder,
             HasNewer = hasNewer,
+            Reactions = reactions,
             NextSeq = conversation.NextSeq,
             RetainedFloorSeq = conversation.RetainedFloorSeq,
         };

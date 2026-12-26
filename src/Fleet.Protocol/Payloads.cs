@@ -166,6 +166,13 @@ public sealed record TurnFinalPayload
     public IReadOnlyList<AttachmentDescriptor>? Attachments { get; init; }
 
     /// <summary>
+    /// The agent answered with an emoji reaction and nothing else (#878): <see cref="Text"/> is
+    /// empty, there are no files, and a client closes the turn without showing a message. Only
+    /// <c>true</c> is ever written; anything else is null and omitted.
+    /// </summary>
+    public bool? ReactionOnly { get; init; }
+
+    /// <summary>
     /// The reply's accepted attachments, in marker order, carried in-process to the south consumer.
     /// Never serialized: this is runtime data, not part of the client protocol.
     /// </summary>
@@ -225,6 +232,27 @@ public sealed record ControlAckPayload
     public required ControlTarget Target { get; init; }
     public required bool Accepted { get; init; }
     public required bool HadRunningTask { get; init; }
+}
+
+/// <summary>
+/// One reaction put on a message or taken off it (#878). Reactions are applied in <c>seq</c> order
+/// per message, actor and emoji.
+/// </summary>
+public sealed record ReactionUpdatedPayload
+{
+    /// <summary>The <c>eventId</c> of the message, in the same conversation.</summary>
+    public required string TargetEventId { get; init; }
+
+    public required string Emoji { get; init; }
+    public required ReactionAction Action { get; init; }
+    public required EventActor Actor { get; init; }
+}
+
+/// <summary>What happened to a reaction.</summary>
+public enum ReactionAction
+{
+    Add,
+    Remove,
 }
 
 // --- Client → runtime ---

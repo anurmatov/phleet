@@ -190,7 +190,7 @@ public sealed class RoomRouteTests : IAsyncLifetime
         var sent = Assert.Single(_store.RoomMessages);
         Assert.Equal((new EventActor("user", Ann, "Ann"), "s-1", "k-1"), (sent.Author, sent.ExternalSubmissionId, sent.IdempotencyKey));
 
-        using var command = JsonDocument.Parse(sent.CommandPayloadJson(new RoomDispatch("agent1", "child-1", "Release",
+        using var command = JsonDocument.Parse(sent.CommandPayloadJson(new RoomDispatch("agent1", "child-1", "01JEVENT000000000000000009", "Release",
             new ReplyTarget { Kind = ConversationEventKind.TurnFinal, Text = "earlier", Actor = EventActor.ForAgent("agent2") },
             [new RoomRecentMessage("agent", "agent2", "noted")])));
         var envelope = command.RootElement;
@@ -198,6 +198,7 @@ public sealed class RoomRouteTests : IAsyncLifetime
             envelope.GetProperty("principalDisplayName").GetString(), envelope.GetProperty("principalRole").GetString(),
             envelope.GetProperty("submissionId").GetString()));
         Assert.False(envelope.TryGetProperty("idempotencyKey", out _));
+        Assert.Equal("01JEVENT000000000000000009", envelope.GetProperty("eventId").GetString());
         Assert.Equal("Release", envelope.GetProperty("room").GetProperty("title").GetString());
         Assert.Equal("noted", Assert.Single(envelope.GetProperty("recentMessages").EnumerateArray()).GetProperty("text").GetString());
         Assert.Equal("agent2", envelope.GetProperty("payload").GetProperty("replyTo").GetProperty("name").GetString());

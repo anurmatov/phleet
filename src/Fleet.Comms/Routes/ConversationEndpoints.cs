@@ -107,6 +107,7 @@ public static class ConversationEndpoints
         }
 
         app.MapRoomApi();
+        app.MapReactionApi();
         return app;
     }
 
@@ -331,6 +332,8 @@ public static class ConversationEndpoints
                 HasMore = result.HasMore,
                 HasOlder = aroundSeq is null ? null : result.HasOlder,
                 HasNewer = aroundSeq is null ? null : result.HasNewer,
+                Reactions = result.Reactions ?? new Dictionary<string, IReadOnlyList<MessageReaction>>(),
+                ReactionsAsOfSeq = result.NextSeq - 1,
             }, StatusCodes.Status200OK);
         });
     }
@@ -548,6 +551,9 @@ public static class ConversationEndpoints
             // message's transcript entry and command are the ones they always were.
             bool? transcribed = body.Transcribed == true ? true : null;
 
+            // Made here so the command can name the message to the agent (#878).
+            var eventId = Ulid.NewUlid();
+
             var result = await store.AcceptSubmissionAsync(new AcceptSubmissionRequest
             {
                 ConversationId = id,
@@ -561,13 +567,14 @@ public static class ConversationEndpoints
                 CommandKind = kind,
                 CommandPayloadJson = CommandPayload(
                     kind, caller, id, body.SubmissionId!, body.IdempotencyKey, body.Text,
-                    body.ReplyToEventId, attachmentIds, replyTarget, transcribed),
+                    body.ReplyToEventId, attachmentIds, replyTarget, transcribed, eventId),
                 AttachmentIds = attachmentIds.Count > 0 ? attachmentIds : null,
 
                 // #305. Every refusal above returns before this point, so a submission that is not
                 // durable has no transcript entry — an over-cap 413, an idempotency 409 and a
                 // malformed 400 all leave the conversation exactly as they found it.
                 TranscriptText = body.Text,
+                TranscriptEventId = eventId,
                 ReplyToEventId = body.ReplyToEventId,
                 Transcribed = transcribed,
             }, ct);
@@ -624,7 +631,7 @@ public static class ConversationEndpoints
             CommandKind = kind,
             CommandPayloadJson = dispatch => CommandPayload(
                 kind, caller, id, dispatch.SubmissionId, idempotencyKey: null, body.Text!,
-                body.ReplyToEventId, attachmentIds, dispatch.ReplyTo, transcribed, dispatch),
+                body.ReplyToEventId, attachmentIds, dispatch.ReplyTo, transcribed, dispatch.EventId, dispatch),
         }, ct);
 
         if (result.Outcome == AcceptOutcome.Accepted)
@@ -637,7 +644,7 @@ public static class ConversationEndpoints
     }
 
     /// <summary>What others in a room are shown for a person: their name, or their id when they have none.</summary>
-    private static string NameOf(AuthenticatedPrincipal caller)
+    internal static string NameOf(AuthenticatedPrincipal caller)
     {
         const int Max = 128; // conversation_events.actor_name
         var name = string.IsNullOrWhiteSpace(caller.DisplayName) ? caller.PrincipalId : caller.DisplayName.Trim();
@@ -957,7 +964,7 @@ public static class ConversationEndpoints
     private static string CommandPayload(
         string kind, AuthenticatedPrincipal caller, string conversationId, string submissionId,
         string? idempotencyKey, string text, string? replyToEventId,
-        IReadOnlyList<string> attachmentIds, ReplyTarget? replyTarget = null, bool? transcribed = null,
+        IReadOnlyList<string> attachmentIds, ReplyTarget? replyTarget, bool? transcribed, string eventId,
         RoomDispatch? room = null) =>
         JsonSerializer.Serialize(new
         {
@@ -969,6 +976,10 @@ public static class ConversationEndpoints
             conversationId,
             submissionId,
             idempotencyKey,
+
+            // The message's own event, which the agent names to react to it (#878). An agent built
+            // before this ignores it.
+            eventId,
 
             // ATTACHMENT IDS ONLY — never bytes and never a path (#308 D7, protocol Constraints 4
             // and 5). The agent fetches the bytes over the SOUTH listener it already talks to, with

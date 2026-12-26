@@ -195,6 +195,25 @@ public class ClaudeExecutorInjectedTurnTests
         Assert.Null(results[1].McpImages);
     }
 
+    /// <summary>Only the chat service's <c>set_reaction</c>, and only one that was made, is a reaction (#878).</summary>
+    [Theory]
+    [InlineData("mcp__fleet-comms__set_reaction", "e1", true)]
+    [InlineData("mcp__fleet-comms__set_reaction", null, false)]
+    [InlineData("mcp__fleet-telegram__set_reaction", "e1", false)]
+    public async Task ATurnReportsAReactionThatWasMade_AndTheNextTurnDoesNot(string tool, string? eventId, bool reacted)
+    {
+        await using var fixture = Fixture.Start();
+
+        var turn = await fixture.RunTurnAsync("first message", "IDLE", steps:
+        [
+            $$$"""{"type":"assistant","message":{"content":[{"type":"tool_use","name":"{{{tool}}}","id":"t1","input":{"event_id":"e1"}}]}}""",
+            $$$"""{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":{{{ReactionTurnTests.ContentOf(eventId)}}}}]}}""",
+        ]);
+        Assert.Equal(reacted, turn.Any(p => p.Reacted));
+
+        Assert.DoesNotContain(await fixture.RunTurnAsync("next message", "IDLE"), p => p.Reacted);
+    }
+
     private static ClaudeExecutor BuildExecutor(ClaudeExecutorLogRecorder? logs = null)
     {
         var options = Options.Create(new AgentOptions { Name = "test", Role = "test", WorkDir = "/tmp", Provider = "claude" });
@@ -949,7 +968,8 @@ public class ClaudeExecutorInjectedTurnTests
         public CancellationToken Timeout => _timeout.Token;
 
         /// <summary>One ExecuteAsync turn: send, then the scripted init, answer text and result.</summary>
-        public async Task<List<AgentProgress>> RunTurnAsync(string message, string answer, Task? beforeSend = null)
+        public async Task<List<AgentProgress>> RunTurnAsync(
+            string message, string answer, Task? beforeSend = null, params string[] steps)
         {
             var turn = Task.Run(async () =>
             {
@@ -963,6 +983,7 @@ public class ClaudeExecutorInjectedTurnTests
             // A fixed delay can inject the answer before a busy worker starts, losing it to the drain.
             Assert.NotNull(await _process.StandardOutput.ReadLineAsync(_timeout.Token));
             Write(Init());
+            foreach (var step in steps) Write(System.Text.Json.JsonSerializer.Deserialize<ClaudeStreamEvent>(step)!);
             Write(Text(answer));
             Write(new ClaudeStreamEvent { Type = "result", Result = answer });
             return await turn;

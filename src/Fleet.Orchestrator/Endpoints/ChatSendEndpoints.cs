@@ -17,7 +17,10 @@ namespace Fleet.Orchestrator.Endpoints;
 /// </remarks>
 public static class ChatSendEndpoints
 {
-    /// <param name="UserId">Whom <c>send_to_user</c> names. Not read for the other tools.</param>
+    /// <param name="UserId">
+    /// Whom <c>send_to_user</c> names, or whose direct conversation <c>set_reaction</c> is in; that
+    /// one leaves it out in a room. Not read for the other tools.
+    /// </param>
     public sealed record SendTargetBody(string? Agent, string? Tool, string? UserId);
 
     public sealed record RoomParticipantsBody(IReadOnlyList<string>? MemberIds, IReadOnlyList<string>? AgentNames);
@@ -34,7 +37,8 @@ public static class ChatSendEndpoints
                 return Results.Json(new { error = "check_token_invalid" }, statusCode: StatusCodes.Status403Forbidden);
 
             if (body?.Agent is not { } name
-                || body.Tool is not (SignIn.SendToOwnerTool or SignIn.SendToUserTool or SignIn.SendToRoomTool))
+                || body.Tool is not (SignIn.SendToOwnerTool or SignIn.SendToUserTool or SignIn.SendToRoomTool
+                    or SignIn.SetReactionTool))
                 return Results.BadRequest(new { error = "body_invalid" });
 
             await using var scope = scopes.CreateAsyncScope();
@@ -55,7 +59,8 @@ public static class ChatSendEndpoints
                 return Refuse(SignIn.SendChatUnavailable);
 
             // A room belongs to the owner, and the chat service knows which agents are in it.
-            if (body.Tool == SignIn.SendToRoomTool) return Results.Ok(new { principalId = UserRecord.OwnerId });
+            if (body.Tool == SignIn.SendToRoomTool || body is { Tool: SignIn.SetReactionTool, UserId: null })
+                return Results.Ok(new { principalId = UserRecord.OwnerId });
 
             // Only the tool decides that the owner is meant. A send_to_user that names nobody
             // reaches nobody.

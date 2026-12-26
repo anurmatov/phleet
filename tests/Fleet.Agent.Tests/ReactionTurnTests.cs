@@ -1,0 +1,81 @@
+using Fleet.Agent.Models;
+using Fleet.Agent.Services;
+using Fleet.Agent.Tests.Harness;
+using Fleet.Protocol;
+
+namespace Fleet.Agent.Tests;
+
+/// <summary>
+/// A turn that answers with an emoji reaction and nothing else (#878) says so when it ends; every
+/// other ending is what it was.
+/// </summary>
+public sealed class ReactionTurnTests
+{
+    private readonly CancellationTokenSource _deadline = new(TimeSpan.FromSeconds(20));
+
+    /// <summary>What <c>set_reaction</c> answers, as an MCP result: the message, or with none a refusal.</summary>
+    internal static string AnswerOf(string? eventId) => $$"""{"content":{{ContentOf(eventId)}}}""";
+
+    internal static string ContentOf(string? eventId) => eventId is null
+        ? """[{"type":"text","text":"{\"error\":\"not_granted\"}"}]"""
+        : $$"""[{"type":"text","text":"{\"conversation_id\":\"c1\",\"event_id\":\"{{eventId}}\"}"}]""";
+
+    private static readonly AgentProgress Reacted = new() { EventType = "user", Summary = "tool result", Reacted = true };
+
+    private static AgentProgress Result(string? text, bool isError = false) =>
+        new() { EventType = "result", Summary = "result", FinalResult = text, IsErrorResult = isError };
+
+    private static async Task SayAsync(ConversationHarness harness, bool room, string id)
+    {
+        var open = room
+            ? harness.Intake.OpenRoom("loopback", "r_1", "Release")
+            : harness.Intake.OpenAuthorized("loopback", "c_1", "owner", "Owner", "owner");
+        await harness.Intake.SubmitAsync(open.RuntimeKey, "hello", submissionId: id,
+            room: room ? new ConversationIntake.RoomMessage(new SubmissionAuthor("u_ann", "Ann", "member"), []) : null);
+    }
+
+    private static List<TurnFinalPayload> Finals(IEnumerable<ConversationEvent> events) =>
+        events.Where(e => e.Kind == ConversationEventKind.TurnFinal).Select(e => e.PayloadAs<TurnFinalPayload>()!).ToList();
+
+    [Theory]
+    [InlineData(false, true, "IDLE", false, TurnCompletion.Idle, true)]
+    [InlineData(true, true, "IDLE", false, TurnCompletion.Idle, true)]
+    [InlineData(false, false, "IDLE", false, TurnCompletion.Idle, null)]
+    [InlineData(false, true, "IDLE", true, TurnCompletion.Idle, null)]
+    [InlineData(false, true, "an answer", false, TurnCompletion.Completed, null)]
+    [InlineData(false, true, "half an answer", true, TurnCompletion.Incomplete, null)]
+    public async Task OnlyAReactionAndNothingElse_EndsReactionOnly(
+        bool room, bool reacted, string result, bool isError, TurnCompletion completion, bool? reactionOnly)
+    {
+        var harness = ConversationHarness.Build(
+            new ScriptedExecutor(reacted ? [Reacted, Result(result, isError)] : [Result(result, isError)]), channelId: "loopback");
+
+        await SayAsync(harness, room, "s1");
+        var final = Assert.Single(Finals(await harness.PumpUntilTerminalAsync(_deadline.Token)));
+
+        Assert.Equal((completion, reactionOnly), (final.Completion, final.ReactionOnly));
+        Assert.Equal(result == "IDLE" ? "" : result, final.Text);
+        Assert.Contains("s1", final.MergedSubmissionIds);
+        Assert.Equal(reactionOnly == true, FleetProtocolJson.Serialize(final).Contains("reactionOnly", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A message that waited gets a turn of its own. The turn before it still ends as a reaction, so
+    /// its message is closed, and the reaction is not the next turn's.
+    /// </summary>
+    [Fact]
+    public async Task ATurnThatReacted_IsClosedBeforeTheMessageThatWaited_AndTheNextStartsAfresh()
+    {
+        var executor = new ScriptedExecutor([Reacted, Result("IDLE")], [Result("IDLE")]) { BlockFirstTurnUntilReleased = true };
+        var harness = ConversationHarness.Build(executor, channelId: "loopback");
+
+        await SayAsync(harness, room: false, "s1");
+        await executor.FirstTurnStarted.WaitAsync(_deadline.Token);
+        await SayAsync(harness, room: false, "s2");
+        executor.Release();
+        var finals = Finals(await harness.PumpUntilTerminalAsync(_deadline.Token, expectedTerminals: 2));
+
+        Assert.Equal([true, null], finals.Select(f => f.ReactionOnly));
+        Assert.Equal(["s1", "s2"], finals.Select(f => Assert.Single(f.MergedSubmissionIds)));
+    }
+}

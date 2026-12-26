@@ -38,6 +38,8 @@ export class FakeChat {
   aroundGate: Promise<void> | null = null
   /** While set, a further page of search matches (#833) waits for it. */
   searchGate: Promise<void> | null = null
+  /** Answers the next change of a reaction (#878) with this refusal instead. */
+  reactionRefusal: { status: number; code: string } | null = null
   /** File downloads that never answer, so a player is looked at before it can fail to play (#847). */
   heldFiles = new Set<string>()
   /** File downloads the chat service no longer has: `410`. */
@@ -59,6 +61,36 @@ export class FakeChat {
   pushRoom(id: string, by: string | { id: string; name: string }, kind: string, submissionId: string, payload: Record<string, unknown> = {}) {
     const actor = typeof by === 'string' ? { kind: 'agent', id: by, name: by } : { kind: 'user', ...by }
     return this.append(id, kind, submissionId, payload, new Date().toISOString(), actor)
+  }
+
+  /** Someone puts an emoji on the message with this event id, or takes it off (#878). No event when nothing changes. */
+  react(id: string, eventId: string, emoji: string, action: 'add' | 'remove', actor: { kind: 'user' | 'agent'; id: string; name: string }) {
+    const has = (this.reactionsOf(id)[eventId] ?? []).some(r => r.emoji === emoji && r.actors.some(a => a.kind === actor.kind && a.id === actor.id))
+    if (has !== (action === 'add')) this.append(id, 'reaction.updated', '', { targetEventId: eventId, emoji, action, actor }, new Date().toISOString())
+  }
+
+  /** What is on the messages of a conversation now, by event id: only those with something on them. */
+  private reactionsOf(id: string) {
+    const on: Record<string, Array<{ emoji: string; actors: Array<{ kind: string; id: string; name: string }> }>> = {}
+    for (const event of this.events[id] ?? []) {
+      if (event.kind !== 'reaction.updated') continue
+      const { targetEventId, emoji, action, actor } = event.payload as { targetEventId: string; emoji: string; action: string; actor: { kind: string; id: string; name: string } }
+      const list = (on[targetEventId] ??= [])
+      const chip = list.find(r => r.emoji === emoji) ?? { emoji, actors: [] }
+      if (!list.includes(chip)) list.push(chip)
+      chip.actors = chip.actors.filter(a => a.kind !== actor.kind || a.id !== actor.id)
+      if (action === 'add') chip.actors.push(actor)
+      on[targetEventId] = list.filter(r => r.actors.length > 0)
+      if (on[targetEventId].length === 0) delete on[targetEventId]
+    }
+    return on
+  }
+
+  /** The connection drops, as it does when the network goes: the page reconnects by itself. */
+  async disconnect(id: string) {
+    const socket = this.sockets[id]
+    delete this.sockets[id]
+    await socket?.close({ code: 1001 })
   }
 
   /** Closes a room, or takes the person at the page out of it. */
@@ -159,6 +191,7 @@ export class FakeChat {
       if (method === 'GET' && m) {
         if (!m[1].startsWith('c-') && !this.rooms[m[1]]) return json(404, { code: 'conversation_not_found' })
         const list = this.events[m[1]] ?? []
+        const page = (value: Record<string, unknown>) => json(200, { ...value, reactions: this.reactionsOf(m![1]), reactionsAsOfSeq: list.length })
         // A window around one seq (#833): half the limit below it, the rest from it.
         if (url.searchParams.has('aroundSeq')) {
           if (this.aroundGate) await this.aroundGate
@@ -169,7 +202,7 @@ export class FakeChat {
           const older = below.slice(below.length - Math.min(below.length, Math.floor(limit / 2)))
           const newer = from.slice(0, limit - Math.floor(limit / 2))
           const window = [...older, ...newer]
-          return json(200, {
+          return page({
             events: window, nextAfterSeq: window.length ? window[window.length - 1].seq as number : around - 1,
             hasMore: from.length > newer.length, hasOlder: below.length > older.length, hasNewer: from.length > newer.length,
           })
@@ -178,13 +211,22 @@ export class FakeChat {
         if (url.searchParams.has('beforeSeq')) {
           const before = Number(url.searchParams.get('beforeSeq'))
           const below = list.filter(e => (e.seq as number) < before)
-          const page = below.slice(-Number(url.searchParams.get('limit') ?? 200))
-          return json(200, { events: page, nextAfterSeq: before - 1, hasMore: below.length > page.length })
+          const events = below.slice(-Number(url.searchParams.get('limit') ?? 200))
+          return page({ events, nextAfterSeq: before - 1, hasMore: below.length > events.length })
         }
         const after = Number(url.searchParams.get('afterSeq'))
         const rest = list.filter(e => (e.seq as number) > after)
-        const page = rest.slice(0, Number(url.searchParams.get('limit') ?? rest.length))
-        return json(200, { events: page, nextAfterSeq: 0, hasMore: rest.length > page.length })
+        const events = rest.slice(0, Number(url.searchParams.get('limit') ?? rest.length))
+        return page({ events, nextAfterSeq: 0, hasMore: rest.length > events.length })
+      }
+      m = path.match(/^\/v1\/conversations\/([^/]+)\/events\/([^/]+)\/reactions$/)
+      if ((method === 'PUT' || method === 'DELETE') && m) {
+        const refusal = this.reactionRefusal
+        this.reactionRefusal = null
+        if (refusal) return json(refusal.status, { code: refusal.code })
+        const emoji = method === 'PUT' ? (body as { emoji: string }).emoji : url.searchParams.get('emoji')!
+        this.react(m[1], m[2], emoji, method === 'PUT' ? 'add' : 'remove', { kind: 'user', ...this.me })
+        return json(200, { eventId: m[2], reactions: this.reactionsOf(m[1])[m[2]] ?? [], reactionsAsOfSeq: this.events[m[1]].length })
       }
       // Search (#833), as the chat service matches: the message kinds, case-insensitive, newest first.
       m = path.match(/^\/v1\/conversations\/([^/]+)\/search$/)

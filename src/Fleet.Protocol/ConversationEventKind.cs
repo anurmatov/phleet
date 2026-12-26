@@ -95,6 +95,12 @@ public static class ConversationEventKind
     /// <summary>Acknowledgement of a control request. v1: cancel only.</summary>
     public const string ControlAck = "control.ack";
 
+    /// <summary>
+    /// Someone put an emoji reaction on a message, or took one off (#878). Appended only when the
+    /// message's reactions really changed. It starts no turn and notifies nobody.
+    /// </summary>
+    public const string ReactionUpdated = "reaction.updated";
+
     // --- Client → runtime ---
 
     /// <summary>Open (or re-resolve) a conversation and bind its principal.</summary>
@@ -166,6 +172,7 @@ public static class ConversationEventKind
         TurnCanceled,
         TurnOutcomeUnknown,
         ControlAck,
+        ReactionUpdated,
         ConversationReplayGap,
     };
 

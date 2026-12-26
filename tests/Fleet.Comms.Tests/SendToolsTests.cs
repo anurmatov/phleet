@@ -182,6 +182,100 @@ public sealed class SendToolsTests : IAsyncLifetime
     private Task<(string Text, bool IsError)> ToRoomAsync(string agent, string? room) =>
         CallAsync(SignIn.SendToRoomTool, new { room_id = room, text = Text }, SendToken(agent));
 
+    // ── a reaction (#878) ────────────────────────────────────────────────────
+
+    private const string Target = "01JEVENT000000000000000007";
+    private const string Emoji = "\U0001F44D";
+
+    /// <summary>
+    /// In a direct chat it takes the tool, the chat being the agent's own, and the person still being
+    /// one it may reach. Nobody is told, whatever comes of it.
+    /// </summary>
+    [Fact]
+    public async Task A_reaction_in_a_direct_chat_takes_the_tool_and_a_person_who_may_still_be_reached()
+    {
+        await SaveAsync(db =>
+        {
+            db.Agents.Add(NewAgent("agent4", SignIn.SetReactionTool));
+            db.Agents.Add(NewAgent("agent5", SignIn.SetReactionTool));
+        });
+        await AddMemberAsync(agent: "agent4");
+        (_store.AgentName, _store.OwnerPrincipalId) = ("agent4", Member);
+
+        var answer = await ReactAsync("agent4", _store.ConversationId);
+        Assert.False(answer.IsError, answer.Text);
+        Assert.Equal($$"""{"conversation_id":"{{_store.ConversationId}}","event_id":"{{Target}}"}""", answer.Text);
+        Assert.False((await ReactAsync("agent4", _store.ConversationId, remove: true)).IsError);
+        Assert.Equal([ReactionAction.Add, ReactionAction.Remove], _store.ReactionRequests.Select(r => r.Action));
+        Assert.All(_store.ReactionRequests, r => Assert.Equal(
+            (_store.ConversationId, Target, Emoji, EventActor.ForAgent("agent4")), (r.ConversationId, r.EventId, r.Emoji, r.Actor)));
+
+        // The other tools' grants are not this one's.
+        Assert.Equal("""{"error":"not_granted"}""", (await ReactAsync("agent1", _store.ConversationId)).Text);
+        Assert.Equal(2, _store.ReactionRequests.Count);
+
+        // Another agent's chat, one that does not exist, no chat at all, and an id that is not one.
+        foreach (var (agent, conversation, message) in new[]
+                 {
+                     ("agent5", _store.ConversationId, Target), ("agent4", "no-such-chat", Target), ("agent4", null, Target),
+                     ("agent4", _store.ConversationId, "../x"), ("agent4", _store.ConversationId, null),
+                 })
+            Assert.Equal("""{"error":"not_found"}""", (await ReactAsync(agent, conversation, message)).Text);
+
+        await SaveAsync(db => db.AuthUserAgents.RemoveRange(db.AuthUserAgents));
+        var before = _store.ReactionRequests.Count;
+        Assert.Equal(NotReachable, (await ReactAsync("agent4", _store.ConversationId)).Text);
+        Assert.Equal(before, _store.ReactionRequests.Count);
+
+        AssertNothingSent();
+        Assert.Empty(_replies.Rooms);
+    }
+
+    [Fact]
+    public async Task A_reaction_in_a_room_takes_the_tool_and_a_place_in_the_room()
+    {
+        await SaveAsync(db =>
+        {
+            db.Agents.Add(NewAgent("agent4", SignIn.SetReactionTool));
+            db.Agents.Add(NewAgent("agent5", SignIn.SetReactionTool));
+        });
+        _store.Room = new RoomInfo("Release", ["agent4", "agent1"], [UserRecord.OwnerId, Member], Muted: false);
+
+        var answer = await ReactAsync("agent4", _store.ConversationId);
+        Assert.False(answer.IsError, answer.Text);
+        Assert.Equal(EventActor.ForAgent("agent4"), Assert.Single(_store.ReactionRequests).Actor);
+
+        Assert.Equal("""{"error":"not_granted"}""", (await ReactAsync("agent1", _store.ConversationId)).Text);
+        Assert.Equal("""{"error":"not_found"}""", (await ReactAsync("agent5", _store.ConversationId)).Text);
+
+        AssertNothingSent();
+        Assert.Empty(_replies.Rooms);
+    }
+
+    [Theory]
+    [InlineData(ReactionOutcome.InvalidEmoji, "invalid_emoji")]
+    [InlineData(ReactionOutcome.LimitReached, "reaction_limit")]
+    [InlineData(ReactionOutcome.TargetNotFound, "not_found")]
+    [InlineData(ReactionOutcome.ConversationClosed, "conversation_closed")]
+    [InlineData(null, "unavailable")]
+    public async Task A_reaction_that_is_refused_says_why(ReactionOutcome? outcome, string expected)
+    {
+        await SaveAsync(db => db.Agents.Add(NewAgent("agent4", SignIn.SetReactionTool)));
+        _store.Room = new RoomInfo("Release", ["agent4"], [UserRecord.OwnerId], Muted: false);
+        if (outcome is { } refused) _store.NextReaction = SetReactionResult.Refused(refused);
+        else _store.Unavailable = true;
+
+        var answer = await ReactAsync("agent4", _store.ConversationId);
+
+        Assert.True(answer.IsError);
+        Assert.Equal($$"""{"error":"{{expected}}"}""", answer.Text);
+    }
+
+    private Task<(string Text, bool IsError)> ReactAsync(
+        string agent, string? conversation, string? message = Target, bool remove = false) =>
+        CallAsync(SignIn.SetReactionTool,
+            new { conversation_id = conversation, event_id = message, emoji = Emoji, remove }, SendToken(agent));
+
     // ── a message that is not ────────────────────────────────────────────────
 
     /// <summary>
@@ -336,17 +430,18 @@ public sealed class SendToolsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Exactly_the_three_tools_are_listed()
+    public async Task Exactly_the_four_tools_are_listed()
     {
         var result = await ResultAsync(await PostAsync(SendTools.Path, SendToken("agent1"), Rpc("tools/list", new { })));
         var tools = result.GetProperty("tools").EnumerateArray()
             .ToDictionary(t => t.GetProperty("name").GetString()!,
                 t => t.GetProperty("inputSchema").GetProperty("properties").EnumerateObject().Select(p => p.Name).ToArray());
 
-        Assert.Equal([SignIn.SendToOwnerTool, SignIn.SendToRoomTool, SignIn.SendToUserTool], tools.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal([SignIn.SendToOwnerTool, SignIn.SendToRoomTool, SignIn.SendToUserTool, SignIn.SetReactionTool], tools.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(["text"], tools[SignIn.SendToOwnerTool]);
         Assert.Equal(["user_id", "text"], tools[SignIn.SendToUserTool]);
         Assert.Equal(["room_id", "text"], tools[SignIn.SendToRoomTool]);
+        Assert.Equal(["conversation_id", "event_id", "emoji", "remove"], tools[SignIn.SetReactionTool]);
     }
 
     // ── the orchestrator's side of the question ──────────────────────────────

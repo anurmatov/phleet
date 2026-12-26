@@ -577,6 +577,90 @@ public sealed class SouthSurfaceTests(MySqlFixture fixture)
         Assert.Empty(replies.Calls);
     }
 
+    /// <summary>A turn that only reacted (#878) is quiet. The flag beside an answer changes nothing.</summary>
+    [Theory]
+    [InlineData("", true, 0)]
+    [InlineData("", null, 1)]
+    [InlineData("done", true, 1)]
+    public async Task A_turn_that_only_reacted_notifies_nothing(string text, bool? reactionOnly, int notices)
+    {
+        var replies = new RecordingReplies();
+        await using var host = await SouthTestHost.StartAsync(_store, replies);
+        var (conversationId, attemptId, epoch) = await RunningTurnAsync(host);
+
+        var request = Terminal(attemptId, epoch, ConversationEventKind.TurnFinal) with
+        {
+            TerminalEvent = new EventDescriptor
+            {
+                Kind = ConversationEventKind.TurnFinal, EventId = Ulid.NewUlid(),
+                PayloadJson = FleetProtocolJson.Serialize(new TurnFinalPayload
+                {
+                    Text = text, Completion = TurnCompletion.Idle, IsPartial = false, Truncated = false,
+                    MergedSubmissionIds = [], ReactionOnly = reactionOnly,
+                }),
+            },
+        };
+
+        Assert.Equal(HttpStatusCode.OK, (await host.PostAsync("/turns:commit", request)).StatusCode);
+        Assert.Equal(notices, replies.Calls.Count);
+
+        // OutboxPublisherTests reads one batch of the schema both classes use, and wants its own rows in it.
+        await fixture.ExecuteAsync($"UPDATE event_outbox SET state = 'published' WHERE conversation_id = '{conversationId}'");
+    }
+
+    /// <summary>
+    /// Only the service writes a <c>reaction.updated</c> (#878): an agent that could would react without
+    /// the grant, and in anyone's name. Nothing sent with one is written either.
+    /// </summary>
+    [Theory]
+    [InlineData("/events:append")]
+    [InlineData("/turns:commit")]
+    public async Task An_agent_cannot_write_a_reaction_event(string path)
+    {
+        var replies = new RecordingReplies();
+        await using var host = await SouthTestHost.StartAsync(_store, replies);
+        var (conversationId, attemptId, epoch) = await RunningTurnAsync(host);
+        Task<string?> LogAsync() => fixture.ScalarRowAsync(
+            $"SELECT CONCAT(COUNT(*), '|', MAX(seq)) FROM conversation_events WHERE conversation_id = '{conversationId}'");
+        var before = await LogAsync();
+
+        var forged = new EventDescriptor
+        {
+            Kind = ConversationEventKind.ReactionUpdated, EventId = Ulid.NewUlid(),
+            PayloadJson = FleetProtocolJson.Serialize(new ReactionUpdatedPayload
+            {
+                TargetEventId = Ulid.NewUlid(), Emoji = "👍", Action = ReactionAction.Add,
+                Actor = new EventActor(EventActor.User, "p_owner", "Owner"),
+            }),
+        };
+        StagedEvent Staged(EventDescriptor e, ulong ordinal) => new()
+        {
+            Event = e, Ordinal = ordinal, AttemptId = attemptId, RetentionClass = EventRetentionClass.Durable,
+        };
+        object request = path == "/turns:commit"
+            ? Terminal(attemptId, epoch, forged.Kind) with { TerminalEvent = forged }
+            : new AppendBatchRequest
+            {
+                ConversationId = conversationId, Epoch = epoch,
+                Events =
+                [
+                    Staged(new EventDescriptor
+                    {
+                        Kind = ConversationEventKind.TurnMessage, EventId = Ulid.NewUlid(), PayloadJson = """{"text":"hi"}""",
+                    }, 11),
+                    Staged(forged, 12),
+                ],
+            };
+
+        await AssertFixedErrorAsync(
+            await host.PostAsync(path, request), HttpStatusCode.BadRequest, ProtocolErrorCode.UnsupportedKind);
+
+        Assert.Equal(before, await LogAsync());
+        Assert.Empty(replies.Calls);
+        // The turn is still running, for the ending it really has.
+        Assert.Equal("running", await fixture.ScalarRowAsync($"SELECT state FROM execution_attempts WHERE id = '{attemptId}'"));
+    }
+
     // ── one agent's token acts on that agent's conversations only (#530 MUST NOT 5) ──
 
     [Fact]

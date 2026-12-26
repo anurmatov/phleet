@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Text.Json;
 using Fleet.Comms.Auth;
+using Fleet.Conversations;
 using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
 using Fleet.Shared;
@@ -12,7 +13,8 @@ namespace Fleet.Comms.Routes;
 
 /// <summary>
 /// The tools an agent messages people first with, <c>send_to_owner</c> and <c>send_to_user</c>
-/// (#868) and <c>send_to_room</c> (#877), as a stateless MCP endpoint on the SOUTH listener.
+/// (#868) and <c>send_to_room</c> (#877), and the one it reacts to a message with,
+/// <c>set_reaction</c> (#878), as a stateless MCP endpoint on the SOUTH listener.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -149,6 +151,64 @@ public sealed class SendTools(
         await RoomNotices.NotifyAsync(
             replies, store, loggers, sent.ConversationId, sent.Seq, EventActor.ForAgent(agent), proactive: true, cancellationToken);
         return Sent(sent);
+    }
+
+    [McpServerTool(Name = SignIn.SetReactionTool, ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description(
+        "Put one emoji on a message in a chat or a room you are in, or take yours off again. When the emoji says all there "
+        + "is to say, answer with the single word IDLE after it: no message is shown and nobody gets a notification. "
+        + "Returns {conversation_id, event_id}, or an error: not_granted, chat_unavailable, user_not_reachable, not_found "
+        + "(no such message, or not in a conversation of yours), conversation_closed, invalid_emoji, reaction_limit or "
+        + "unavailable.")]
+    public async Task<CallToolResult> SetReactionAsync(
+        [Description("Where the message is, exactly as shown after conversation= or room= in the message's header.")]
+        string conversation_id,
+        [Description("The message, exactly as shown after event_id= in its header.")]
+        string event_id,
+        [Description("Exactly one emoji, the character itself: 👍")]
+        string emoji,
+        [Description("True to take your reaction off instead of putting it on.")]
+        bool remove = false,
+        CancellationToken cancellationToken = default)
+    {
+        var agent = (string)http.HttpContext!.Items[SouthEndpoints.AgentItem]!;
+
+        SetReactionResult result;
+        try
+        {
+            // Whose chat this is says whom the orchestrator must still let the agent reach. A room,
+            // and anything that is not this agent's, names nobody: whether the agent is in it is the
+            // store's to say, in the transaction that writes the reaction.
+            var person = await store.FindDirectPrincipalAsync(conversation_id ?? "", agent, cancellationToken);
+            var target = await targets.CheckAsync(agent, SignIn.SetReactionTool, person, cancellationToken);
+            if (target.PrincipalId is null) return Refuse(target.Refusal ?? "unavailable");
+
+            if (!AttachmentStore.IsSafeId(event_id)) return Refuse("not_found");
+
+            result = await store.SetReactionAsync(new SetReactionRequest
+            {
+                ConversationId = conversation_id ?? "",
+                EventId = event_id,
+                Emoji = emoji,
+                Action = remove ? ReactionAction.Remove : ReactionAction.Add,
+                Actor = EventActor.ForAgent(agent),
+            }, cancellationToken);
+        }
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("agent reaction could not be stored: {Error}", e.GetType().Name);
+            return Refuse("unavailable");
+        }
+
+        // Never announced: a reaction is not a message.
+        return result.Outcome switch
+        {
+            ReactionOutcome.Done => Result(new { conversation_id, event_id }),
+            ReactionOutcome.ConversationClosed => Refuse("conversation_closed"),
+            ReactionOutcome.InvalidEmoji => Refuse("invalid_emoji"),
+            ReactionOutcome.LimitReached => Refuse("reaction_limit"),
+            _ => Refuse("not_found"),
+        };
     }
 
     private static CallToolResult Sent(AppendAgentMessageResult sent) =>

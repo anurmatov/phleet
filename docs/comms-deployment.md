@@ -187,11 +187,14 @@ notification above, also while a client has the thread open.
 | `send_to_user(user_id, text)` | the owner, or a member who may chat with this agent. `user_id` is the id shown as `user=` in that person's messages, never a display name |
 | `send_to_room(room_id, text)` | everyone in a [room](#rooms) this agent is in. `room_id` is the id shown as `room=` in the room's messages. It starts no other agent |
 
+A fourth tool, `set_reaction`, puts an emoji on a message instead of writing one: see
+[Reactions](#reactions).
+
 They work with chat alone: no journal, no Telegram. To give them to an agent:
 
 1. Add the MCP endpoint `fleet-comms` with URL `http://fleet-comms:8082/mcp` and transport `http`.
 2. Grant `mcp__fleet-comms__send_to_owner`, `mcp__fleet-comms__send_to_user`,
-   `mcp__fleet-comms__send_to_room`, or any of them. No template does.
+   `mcp__fleet-comms__send_to_room`, `mcp__fleet-comms__set_reaction`, or any of them. No template does.
 3. Reprovision. This puts the agent's own `cj1.send.<agent name>` token in that endpoint's entry. It
    is refused when the endpoint is not at the origin of `Chat:SouthUrl` (`chat_send_origin_untrusted`)
    or chat does not apply to the agent (`chat_send_unavailable`).
@@ -235,6 +238,30 @@ only agents in a room whose tools and memory are safe for everyone in it.
 Existing conversations are not changed, and until a room exists nothing behaves differently. Going back
 to an older Comms needs the database from before the migration: an older binary refuses a schema that is
 ahead of it.
+
+#### Reactions
+
+People put emoji on messages in web chat, in their own threads and in rooms, as soon as Comms and the
+dashboard are upgraded (#878). There is nothing to configure. A reaction starts no turn and sends no
+notification.
+
+An agent does it with `set_reaction(conversation_id, event_id, emoji, remove?)`, off by default. Both ids
+are in the header of the message it was sent. It can react in its own threads with people it may write to,
+and in the open rooms it is in. An agent that reacts and then answers `IDLE` ends its turn without a
+message, an empty answer or a notification. A useful line for its instructions: "When a thumbs-up is all
+there is to say, use `set_reaction` and answer IDLE." The answer is `{conversation_id, event_id}`, or one
+of the errors above (`not_granted`, `chat_unavailable`, `user_not_reachable`, `unavailable`), or:
+
+| Error | Meaning |
+|---|---|
+| `not_found` | no such message, or it is not in a conversation of this agent |
+| `conversation_closed` | the room is closed |
+| `invalid_emoji` | not exactly one emoji |
+| `reaction_limit` | this agent has 12 different emoji on the message, or the message has 32 |
+
+**To upgrade:** the orchestrator, then `conversations migrate` (migration `0010_reactions`) and Comms, then
+the dashboard. Agents need the new image only to use `set_reaction`. Going back to an older Comms needs the
+database from before the migration, as for [rooms](#rooms).
 
 #### Dictation and read-aloud (opt-in)
 

@@ -31,11 +31,11 @@ internal static class ActivityToolPreview
         RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
     private static readonly Regex UrlCredentialsRegex = new(
-        @"(?<![A-Za-z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)",
+        @"(?<![A-Za-z0-9+.-])([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@?#]+)(@)",
         RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     private static readonly Regex AuthorizationHeaderRegex = new(
-        @"(\bAuthorization\s*:\s*)(?:(Bearer|Basic|Token)\s+)?(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;&|""'}\]]+)",
+        @"(\bAuthorization\s*:\s*)(?:(Bearer|Basic|Token)\s+)?(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s;&|""'}\]]+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
     private static readonly Regex AuthSchemeRegex = new(
@@ -43,16 +43,21 @@ internal static class ActivityToolPreview
         RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
     private static readonly Regex KeyValueSecretRegex = new(
-        @"(\b(?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|credential|cookie)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]*[_-])?key)(?:\\?[""'])?\s*[:=]\s*)(?!\[REDACTED\])(?:\\?""(?:\\.|[^""\\])*(?:\\?""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;&|""'}\]]+)",
+        @"(\b(?:[A-Za-z0-9_.-]*(?:password|passwd|pwd|token|secret|credential|cookie|api[_-]?key)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]*[_-])?key)(?:\\?[""'])?\s*[:=]\s*)(?!\[REDACTED\])(?:\\?""(?:\\.|[^""\\])*(?:\\?""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s;&|""'}\]]+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
     private static readonly Regex LongFlagSecretRegex = new(
-        @"(--[A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|key)\s+)(?!\[REDACTED\])(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;&|""']+)",
+        @"(--[A-Za-z0-9_-]*(?:password|passwd|pwd|token|secret|api[_-]?key|key)\s+)(?!\[REDACTED\])(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s;&|""']+)",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
 
-    // Attached short password flag such as `mysql -u root -psecret` (never space-separated `-p /dir`).
+    // Basic auth credentials via `-u user:pass`, `-uuser:pass`, `"-uuser:pass"`, `--user user:pass`, or `--user=user:pass`.
+    private static readonly Regex UserCredFlagRegex = new(
+        @"(?<=^|\s)(?:([""'])(-u|--user=)(?!\[REDACTED\])(?:\\.|(?!\1)[^:])*:(?:\\.|(?!\1).)*(?:\1|$)|(-u\s+|-u|--user(?:\s+|=))(?!\[REDACTED\])(?:""(?:\\.|[^""\\:])*:(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\:])*:(?:\\.|[^'\\])*(?:'|$)|[^\s;&|""':]*:[^\s;&|""']*))",
+        RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+
+    // Attached short password flag such as `mysql -u root -psecret` or `mysql "-psecret"` (never space-separated `-p /dir`).
     private static readonly Regex ShortPasswordFlagRegex = new(
-        @"(?<=^|\s)(-p)(?!\[REDACTED\])(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|(?![\s-])[^\s,;&|""']+)",
+        @"(?<=^|\s)(?:([""'])(-p)(?!\[REDACTED\])(?![\s-]|\1)(?:\\.|(?!\1).)+(?:\1|$)|(-p)(?!\[REDACTED\])(?:""(?:\\.|[^""\\])*(?:""|$)|'(?:\\.|[^'\\])*(?:'|$)|(?![\s-])[^\s;&|""']+))",
         RegexOptions.Compiled, TimeSpan.FromSeconds(1));
 
     /// <summary>
@@ -107,7 +112,12 @@ internal static class ActivityToolPreview
             scrubbed = AuthSchemeRegex.Replace(scrubbed, "$1 [REDACTED]");
             scrubbed = KeyValueSecretRegex.Replace(scrubbed, "$1[REDACTED]");
             scrubbed = LongFlagSecretRegex.Replace(scrubbed, "$1[REDACTED]");
-            scrubbed = ShortPasswordFlagRegex.Replace(scrubbed, "$1[REDACTED]");
+            scrubbed = UserCredFlagRegex.Replace(scrubbed, m => m.Groups[1].Success
+                ? $"{m.Groups[1].Value}{m.Groups[2].Value}[REDACTED]{m.Groups[1].Value}"
+                : $"{m.Groups[3].Value}[REDACTED]");
+            scrubbed = ShortPasswordFlagRegex.Replace(scrubbed, m => m.Groups[1].Success
+                ? $"{m.Groups[1].Value}-p[REDACTED]{m.Groups[1].Value}"
+                : "-p[REDACTED]");
             return scrubbed;
         }
         catch (RegexMatchTimeoutException)

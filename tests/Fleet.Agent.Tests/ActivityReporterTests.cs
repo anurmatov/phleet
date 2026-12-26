@@ -170,35 +170,59 @@ public sealed class ActivityReporterTests
     [InlineData("SECRET='top_secret_val' ./run.sh", "top_secret_val")]
     [InlineData("KEY=raw_key_xyz ./run.sh", "raw_key_xyz")]
     [InlineData("API_KEY=sk_live_42 ./run.sh", "sk_live_42")]
+    [InlineData("APIKEY=sk_compact_42 ./run.sh", "sk_compact_42")]
+    [InlineData("apiKey=sk_camel_42 ./run.sh", "sk_camel_42")]
+    [InlineData("PASSWORD=part,comma_tail_99 ./deploy.sh", "comma_tail_99")]
     [InlineData("curl -H \"Authorization: Bearer eyJ.secret.jwt\" https://api.example.com", "eyJ.secret.jwt")]
     [InlineData("curl -H \"Authorization: Basic dXNlcjpzZWNyZXQ=\" https://api.example.com", "dXNlcjpzZWNyZXQ=")]
+    [InlineData("curl -u alice:curlpass99 https://api.example.com", "curlpass99")]
+    [InlineData("curl -ualice:curlpass99 https://api.example.com", "curlpass99")]
+    [InlineData("curl \"-ualice:curlpass99\" https://api.example.com", "curlpass99")]
+    [InlineData("curl --user alice:curlpass99 https://api.example.com", "curlpass99")]
+    [InlineData("curl --user=alice:curlpass99 https://api.example.com", "curlpass99")]
+    [InlineData("curl -u token_in_user99: https://api.example.com", "token_in_user99")]
     [InlineData("mysql -u root -pmysqlsecret99 mydb", "mysqlsecret99")]
     [InlineData("mysql -u root -p'quoted secret 99' mydb", "quoted secret 99")]
+    [InlineData("mysql -u root \"-pquotedflag99\" mydb", "quotedflag99")]
+    [InlineData("mysql -u root '-psinglequotedflag99' mydb", "singlequotedflag99")]
     [InlineData("git clone https://alice:gitpass99@example.com/org/repo.git", "gitpass99")]
+    [InlineData("git clone https://TOKEN_USER_99:x-oauth-basic@example.invalid/org/repo.git", "TOKEN_USER_99")]
+    [InlineData("git clone https://TOKEN_ONLY_99@example.invalid/org/repo.git", "TOKEN_ONLY_99")]
     [InlineData("cat <<EOF\n-----BEGIN RSA PRIVATE KEY-----\nMIIE_PRIVATE_BODY_99\n-----END RSA PRIVATE KEY-----\nEOF", "MIIE_PRIVATE_BODY_99")]
     public void ToolPreviewScrubber_RedactsCommandSecrets(string command, string secret)
     {
-        var (text, _) = ActivityToolPreview.Format("Bash", JsonSerializer.Serialize(new { command }));
+        var (jsonText, _) = ActivityToolPreview.Format("Bash", JsonSerializer.Serialize(new { command }));
+        var (rawText, _) = ActivityToolPreview.Format("run_command", command);
 
-        Assert.StartsWith("Bash: ", text, StringComparison.Ordinal);
-        Assert.DoesNotContain(secret, text, StringComparison.Ordinal);
-        Assert.Contains("[REDACTED", text, StringComparison.Ordinal);
+        foreach (var text in new[] { jsonText, rawText })
+        {
+            Assert.DoesNotContain(secret, text, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED", text, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
     public void ToolPreviewScrubber_RedactsJsonSecretFields_AndPreservesSafeFlags()
     {
-        var jsonArgs = """{"api_key":"sk_secret_1","password":"pw_secret_2","nested":{"token":"tok_secret_3","url":"https://u:urlpass_4@example.com/a"},"note":"ok"}""";
+        var jsonArgs = """{"api_key":"sk_secret_1","APIKEY":"sk_secret_5","apiKey":"sk_secret_6","password":"part,pw_secret_2","nested":{"token":"tok_secret_3","url":"https://user_tok_4:urlpass_4@example.com/a"},"note":"ok"}""";
         var (jsonPreview, _) = ActivityToolPreview.Format("mcp__svc__call", jsonArgs);
 
         Assert.DoesNotContain("sk_secret_1", jsonPreview, StringComparison.Ordinal);
+        Assert.DoesNotContain("sk_secret_5", jsonPreview, StringComparison.Ordinal);
+        Assert.DoesNotContain("sk_secret_6", jsonPreview, StringComparison.Ordinal);
         Assert.DoesNotContain("pw_secret_2", jsonPreview, StringComparison.Ordinal);
         Assert.DoesNotContain("tok_secret_3", jsonPreview, StringComparison.Ordinal);
+        Assert.DoesNotContain("user_tok_4", jsonPreview, StringComparison.Ordinal);
         Assert.DoesNotContain("urlpass_4", jsonPreview, StringComparison.Ordinal);
+        Assert.Contains("https://[REDACTED]@example.com/a", jsonPreview, StringComparison.Ordinal);
         Assert.Contains("\"note\":\"ok\"", jsonPreview, StringComparison.Ordinal);
 
-        var (mkdirPreview, _) = ActivityToolPreview.Format("run_command", "mkdir -p /workspace/out && git log -p src/App.cs");
-        Assert.Equal("run_command: mkdir -p /workspace/out && git log -p src/App.cs", mkdirPreview);
+        var (mkdirPreview, _) = ActivityToolPreview.Format("run_command", "mkdir -p /workspace/out && git log -p src/App.cs && git push -u origin main");
+        Assert.Equal("run_command: mkdir -p /workspace/out && git log -p src/App.cs && git push -u origin main", mkdirPreview);
+
+        var (exactPreview, _) = ActivityToolPreview.Format("run_command",
+            "PASSWORD=part,comma_tail_99 curl -u alice:curlpass99 https://TOKEN_USER_99:x-oauth-basic@example.invalid/r");
+        Assert.Equal("run_command: PASSWORD=[REDACTED] curl -u [REDACTED] https://[REDACTED]@example.invalid/r", exactPreview);
     }
 
     [Fact]

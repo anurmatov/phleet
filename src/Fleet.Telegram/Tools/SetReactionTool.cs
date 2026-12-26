@@ -32,6 +32,12 @@ public sealed class SetReactionTool(BotClientFactory factory, IHttpContextAccess
     /// <summary>Returns true when <paramref name="emoji"/> is a standard (non-premium) Telegram reaction emoji.</summary>
     internal static bool IsAllowedEmoji(string emoji) => AllowedEmoji.Contains(emoji);
 
+    /// <summary>
+    /// Trims <paramref name="emoji"/> and drops the presentation selector U+FE0F: callers often send it,
+    /// and the Bot API spells its reactions without it.
+    /// </summary>
+    private static string NormalizeEmoji(string emoji) => emoji.Trim().Replace("\uFE0F", string.Empty);
+
     [McpServerTool(Name = "set_reaction")]
     [Description("Set an emoji reaction on a Telegram message. Validates the emoji against the standard allowlist before calling the API. Returns {\"ok\":true} on success or {\"ok\":false,\"error\":\"...\"} on failure.")]
     public async Task<string> SetReactionAsync(
@@ -47,10 +53,11 @@ public sealed class SetReactionTool(BotClientFactory factory, IHttpContextAccess
             return JsonSerializer.Serialize(new { ok = false, error = $"Invalid chat_id '{chat_id}' — must be a numeric value" });
 
         // Validate emoji before any API call
-        if (string.IsNullOrEmpty(emoji))
+        if (string.IsNullOrWhiteSpace(emoji))
             return JsonSerializer.Serialize(new { ok = false, error = "emoji is required" });
 
-        if (!IsAllowedEmoji(emoji))
+        var normalizedEmoji = NormalizeEmoji(emoji);
+        if (!IsAllowedEmoji(normalizedEmoji))
             return JsonSerializer.Serialize(new
             {
                 ok = false,
@@ -70,7 +77,7 @@ public sealed class SetReactionTool(BotClientFactory factory, IHttpContextAccess
             await client.SetMessageReaction(
                 chatIdLong,
                 message_id,
-                [new ReactionTypeEmoji { Emoji = emoji }],
+                [new ReactionTypeEmoji { Emoji = normalizedEmoji }],
                 cancellationToken: cancellationToken);
 
             return JsonSerializer.Serialize(new { ok = true });

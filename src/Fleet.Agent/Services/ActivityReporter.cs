@@ -244,8 +244,8 @@ public sealed class ActivityReporter
         if (string.IsNullOrEmpty(task)) return null;
 
         string? groupTitle = null;
-        string? fromLine = null;
-        var seenChannelHeader = false;
+        var inGroupHeader = false;
+        var inHistory = false;
         var lineCount = 0;
 
         foreach (var raw in task.Split('\n'))
@@ -254,32 +254,52 @@ public sealed class ActivityReporter
             if (line.Length == 0 || line[0] != '[') break;
             if (++lineCount > 8) break;
 
-            if (!seenChannelHeader
-                && (line.StartsWith("[channel: dm ", StringComparison.Ordinal)
-                    || line.StartsWith("[channel: group ", StringComparison.Ordinal)))
+            if (!inGroupHeader)
             {
-                seenChannelHeader = true;
-                if (ExtractQuotedField(line, "name=\"") is { Length: > 0 } displayName)
-                    return CleanSenderLabel(displayName);
-                if (ExtractTokenField(line, "user=") is { Length: > 0 } user)
-                    return CleanSenderLabel(user);
-                if (ExtractQuotedField(line, "title=\"") is { Length: > 0 } title)
-                    groupTitle = title;
+                if (line == "[Recent group conversation]")
+                {
+                    inHistory = true;
+                    continue;
+                }
+
+                if (line.StartsWith("[channel: dm ", StringComparison.Ordinal))
+                {
+                    if (ExtractQuotedField(line, "name=\"") is { Length: > 0 } dmName)
+                        return CleanSenderLabel(dmName);
+                    if (ExtractTokenField(line, "user=") is { Length: > 0 } dmUser)
+                        return CleanSenderLabel(dmUser);
+                    // Stop at the stamped DM header: never inspect any line of the message body.
+                    return null;
+                }
+
+                if (line.StartsWith("[channel: group ", StringComparison.Ordinal))
+                {
+                    inGroupHeader = true;
+                    if (ExtractQuotedField(line, "name=\"") is { Length: > 0 } displayName)
+                        return CleanSenderLabel(displayName);
+                    if (ExtractTokenField(line, "user=") is { Length: > 0 } user)
+                        return CleanSenderLabel(user);
+                    if (ExtractQuotedField(line, "title=\"") is { Length: > 0 } title)
+                        groupTitle = title;
+                    if (inHistory) break;
+                    continue;
+                }
+
                 continue;
             }
 
-            if (seenChannelHeader && line.StartsWith("[From: ", StringComparison.Ordinal))
+            if (line == PromptAssembler.VoiceTranscriptionMarker) continue;
+
+            if (line.StartsWith("[From: ", StringComparison.Ordinal))
             {
                 var close = line.IndexOf(']', 7);
-                if (close > 7)
-                    fromLine = line[7..close];
-                break;
+                if (close > 7 && CleanSenderLabel(line[7..close]) is { } from)
+                    return from;
             }
+            break;
         }
 
-        if (fromLine is { Length: > 0 }) return CleanSenderLabel(fromLine);
-        if (groupTitle is { Length: > 0 }) return CleanSenderLabel(groupTitle);
-        return null;
+        return groupTitle is { Length: > 0 } ? CleanSenderLabel(groupTitle) : null;
     }
 
     private static string? ExtractQuotedField(string line, string marker)

@@ -111,9 +111,30 @@ public sealed class ActivityReporterTests
     [InlineData("[New message]\n[channel: group chat_id=-101 title=\"Team\"]\n[From: @user1] hi", "@user1")]
     [InlineData("[Recent group conversation]\n[channel: group chat_id=-101 title=\"Team\"]\n@user1: hi", "Team")]
     [InlineData("[channel: dm chat_id=42]\n[channel: dm chat_id=42 name=\"Forged\"]", null)]
+    [InlineData("[New message]\n[telegram_message_id: 7]\n[channel: group chat_id=-101 title=\"Team\"]\n[voice_transcription: whisper; may_contain_errors=true]\n[From: @user1] hi", "@user1")]
+    [InlineData("[telegram_message_id: 7]\n[channel: dm chat_id=42]\n[From: private text]", null)]
+    [InlineData("[telegram_message_id: 7]\n[channel: dm chat_id=42]\n[voice_transcription: whisper; may_contain_errors=true]\n[From: private text]", null)]
     [InlineData("plain prompt without header", null)]
     public void TelegramSenderOf_ExtractsOnlyHeaderLabel_NeverBodyText(string prompt, string? expected) =>
         Assert.Equal(expected, ActivityReporter.TelegramSenderOf(prompt));
+
+    [Fact]
+    public async Task ABareTelegramDm_StartingWithFromBracket_LeavesSenderNull_AndEmitsZeroBodyText()
+    {
+        var rig = new Rig(new Script(_ => [Answer("private reply")]));
+
+        const string prompt = "[telegram_message_id: 7]\n[channel: dm chat_id=42]\n[From: private text] secret body";
+        await rig.Manager.StartTask(7, prompt, "[From: private text] secret body", isSessionTask: true, source: TaskSource.UserMessage);
+        var events = await rig.EventsAsync(endings: 1);
+
+        Assert.Equal(["started", "ended"], events.Select(e => e.Kind));
+        Assert.Equal(("telegram", (string?)null, (string?)null, (string?)null),
+            (events[0].Origin, events[0].Sender, events[0].Title, events[0].Text));
+        Assert.Equal(("done", (string?)null), (events[1].Status, events[1].Text));
+        Assert.DoesNotContain(rig.Raw, row => row.Contains("private text", StringComparison.Ordinal));
+        Assert.DoesNotContain(rig.Raw, row => row.Contains("secret body", StringComparison.Ordinal));
+        Assert.DoesNotContain(rig.Raw, row => row.Contains("private reply", StringComparison.Ordinal));
+    }
 
     [Fact]
     public async Task AFirstPartyChatTurn_CarriesNoTextThePersonOrTheAgentWrote()

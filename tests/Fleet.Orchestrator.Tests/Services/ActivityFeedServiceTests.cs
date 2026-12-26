@@ -467,6 +467,52 @@ public sealed class ActivityFeedServiceTests : IAsyncLifetime
         Assert.True(stuck.Reader.Completion.IsCompleted);
     }
 
+    // ── private chat turns (#904) ────────────────────────────────────────────
+
+    [Theory]
+    [InlineData(AgentActivityOrigin.Chat, "user1", "agent1 → user1")]
+    [InlineData(AgentActivityOrigin.Chat, null, "agent1 → chat")]
+    [InlineData(AgentActivityOrigin.Telegram, "Sample Owner", "agent1 → Sample Owner")]
+    [InlineData(AgentActivityOrigin.Telegram, null, "agent1 → chat")]
+    public async Task PrivateChatTurns_StripMessageText_AndEmitCompactSummaryStepOnDoneOrFailed(
+        string origin, string? sender, string expectedSummary)
+    {
+        var page = _rig.Feed.Subscribe();
+        // Even if an older agent sends Title / request / message / reply text, none is stored.
+        await _rig.ApplyAsync(
+            _rig.Event("p1", 0, "started", "secret prompt", origin: origin) with { Sender = sender, Title = "secret title" },
+            _rig.Event("p1", 1, "message", "secret narration", origin: origin) with { Sender = sender },
+            _rig.Event("p1", 2, "notice", "secret notice", origin: origin) with { Sender = sender },
+            _rig.Event("p1", 3, "tool", "Read", origin: origin) with { Sender = sender },
+            _rig.Event("p1", 4, "ended", "secret reply", "done", origin: origin) with { Sender = sender });
+
+        var card = _rig.Card("turn:p1");
+        Assert.Null(card.Title);
+        Assert.Equal(sender, card.Sender);
+        Assert.Equal([(3, "tool", "Read"), (4, "result", expectedSummary)],
+            card.Steps.OrderBy(s => s.Seq).Select(s => (s.Seq, s.Kind, s.Text)));
+
+        var frames = ActivityRig.AllFrames(page).OfType<ActivityStreamEntry>().ToList();
+        Assert.Equal(2, frames.Count);
+        Assert.Equal(("tool", "Read"), (frames[0].Kind, frames[0].Text));
+        Assert.Equal(("result", expectedSummary, origin, "done"), (frames[1].Kind, frames[1].Text, frames[1].Origin, frames[1].Status));
+
+        // Failed private turn emits summary with failed status and no error/message text; idle/canceled emit no result step.
+        await _rig.ApplyAsync(
+            _rig.Event("p2", 0, "started", origin: origin) with { Sender = sender },
+            _rig.Event("p2", 1, "ended", "secret failure", "failed", origin: origin) with { Sender = sender },
+            _rig.Event("p3", 0, "started", origin: origin) with { Sender = sender },
+            _rig.Event("p3", 1, "ended", null, "idle", origin: origin) with { Sender = sender },
+            _rig.Event("p4", 0, "started", origin: origin) with { Sender = sender },
+            _rig.Event("p4", 1, "ended", null, "canceled", origin: origin) with { Sender = sender });
+
+        var failed = _rig.Card("turn:p2");
+        var failedStep = Assert.Single(failed.Steps);
+        Assert.Equal(("result", expectedSummary, "failed"), (failedStep.Kind, failedStep.Text, failed.Status));
+        Assert.Empty(_rig.Card("turn:p3").Steps);
+        Assert.Empty(_rig.Card("turn:p4").Steps);
+    }
+
     // ── helpers ──────────────────────────────────────────────────────────────
 
     /// <summary>Through the broker's door, which also notes when each agent was last heard, then stored.</summary>

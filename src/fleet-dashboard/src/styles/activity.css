@@ -65,6 +65,17 @@
 .act-stream time { color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 .act-stream-links { display: flex; gap: 12px; font-size: var(--fs-xs); }
 .act-stream-phase { margin: 12px 0; color: var(--text-2); font-size: var(--fs-xs); overflow-wrap: anywhere; text-align: center; }
+.act-stream-private {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 8px;
+  margin: 10px 0;
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.act-stream-private-label { font-weight: 500; }
 .act-tool {
   display: flex;
   align-items: flex-end;

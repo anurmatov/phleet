@@ -94,3 +94,97 @@ test('ActivityStream only applies 3-line clamping class to expandable tool rows'
     await server.close()
   }
 })
+
+test('ActivityStream renders completed private chat and telegram turns as quiet lines without message bubbles (#904)', async () => {
+  const server = await createServer({
+    root,
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    appType: 'custom',
+  })
+  try {
+    const { default: ActivityStream } = await server.ssrLoadModule('/src/components/ActivityStream.tsx')
+    const { default: ActivityCard } = await server.ssrLoadModule('/src/components/ActivityCard.tsx')
+    const resultEntry = (
+      itemId: number,
+      origin: ActivityStreamEntry['origin'],
+      text: string,
+      status: ActivityStreamEntry['status'] = 'done',
+    ): ActivityStreamEntry => ({
+      itemId,
+      seq: 2,
+      kind: 'result',
+      text,
+      truncated: false,
+      at: '2026-01-02T03:04:05Z',
+      agent: 'agent1',
+      itemKind: 'turn',
+      origin,
+      status,
+      title: origin === 'workflow' ? 'Review PR' : null,
+      namespace: null,
+      workflowId: null,
+      runId: null,
+    })
+
+    const state: ActivityState = {
+      pinned: [],
+      feed: [],
+      steps: [
+        resultEntry(1, 'chat', 'agent1 → user1', 'done'),
+        resultEntry(2, 'telegram', 'agent1 → Sample Owner', 'done'),
+        resultEntry(3, 'telegram', 'agent1 → chat', 'failed'),
+        resultEntry(4, 'workflow', 'Workflow completed cleanly.', 'done'),
+      ],
+      working: [],
+      more: false,
+      loadingMore: false,
+      details: new Map(),
+      loading: false,
+      live: true,
+      error: null,
+    }
+
+    const html = renderToStaticMarkup(createElement(ActivityStream, {
+      state,
+      avatarOf: () => null,
+      onLoadOlder: () => {},
+      onAtEnd: () => {},
+      onOpenRun: () => {},
+      onViewLogs: () => {},
+    }))
+
+    // Three quiet private chat lines with Logs buttons and failed pill only on the failed one.
+    const privateLines = html.match(/<p data-step(?:="[^"]*")? class="act-stream-private">[\s\S]*?<\/p>/g) ?? []
+    assert.equal(privateLines.length, 3)
+    assert.ok(privateLines[0].includes('agent1 → user1'))
+    assert.ok(privateLines[0].includes('Logs'))
+    assert.ok(!privateLines[0].includes('pill'))
+    assert.ok(privateLines[1].includes('agent1 → Sample Owner'))
+    assert.ok(privateLines[2].includes('agent1 → chat'))
+    assert.ok(privateLines[2].includes('failed'))
+
+    // Only the non-private workflow result renders inside a chat bubble.
+    const bubbles = html.match(/chat-bubble--agent/g) ?? []
+    assert.equal(bubbles.length, 1)
+    assert.ok(html.includes('Workflow completed cleanly.'))
+
+    // ActivityCard shows agent → recipient on private chat/telegram cards.
+    const cardHtml = renderToStaticMarkup(createElement(ActivityCard, {
+      card: {
+        id: 10, kind: 'turn', origin: 'telegram', agent: 'agent1', sender: 'Sample Owner',
+        title: null, status: 'done', lastStep: null, stepCount: 1, rev: 1,
+        namespace: null, workflowId: null, runId: null,
+        startedAt: '2026-01-02T03:04:05Z', updatedAt: '2026-01-02T03:04:06Z', endedAt: '2026-01-02T03:04:06Z',
+      },
+      details: new Map(),
+      onToggle: () => {},
+      onOpenRun: () => {},
+      onViewLogs: () => {},
+    }))
+    assert.ok(cardHtml.includes('agent1 → Sample Owner'))
+    assert.ok(cardHtml.includes('Telegram message'))
+  } finally {
+    await server.close()
+  }
+})

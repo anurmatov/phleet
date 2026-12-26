@@ -277,9 +277,11 @@ public sealed class ActivityFeedService(
                 // An agent runs one turn at a time: whatever it had open is over, and how is not known.
                 foreach (var left in open.Where(c => c.Agent == e.Agent && c.EndedAt is null))
                     End(changes, left, ActivityStatus.Unknown, time.GetUtcNow());
+                var privateChat = IsPrivateChat(e.Origin);
                 card = new ActivityItem
                 {
-                    ItemKey = key, Kind = TurnKind, Origin = e.Origin, Agent = e.Agent, Sender = e.Sender, Title = e.Title,
+                    ItemKey = key, Kind = TurnKind, Origin = e.Origin, Agent = e.Agent, Sender = e.Sender,
+                    Title = privateChat ? null : e.Title,
                     Status = ActivityStatus.Running, StartedAt = e.At.UtcDateTime, UpdatedAt = e.At.UtcDateTime,
                     Namespace = e.Namespace, WorkflowId = e.WorkflowId, RunId = e.RunId,
                 };
@@ -291,14 +293,26 @@ public sealed class ActivityFeedService(
 
             if (card.Status is not (ActivityStatus.Running or ActivityStatus.Unknown)) continue;
 
+            var isPrivateChat = IsPrivateChat(card.Origin);
             var kind = e.Kind switch
             {
                 AgentActivityKind.Started => "request",
                 AgentActivityKind.Ended => "result",
                 _ => e.Kind,
             };
-            if (e.Text is { Length: > 0 } text && (e.Seq <= MaxStoredSteps || e.Kind == AgentActivityKind.Ended) && stored.Add((key, e.Seq)))
+            if (isPrivateChat)
+            {
+                if (e.Kind == AgentActivityKind.Tool && e.Text is { Length: > 0 } toolText && e.Seq <= MaxStoredSteps && stored.Add((key, e.Seq)))
+                    card.Steps.Add(new ActivityStep { Seq = e.Seq, Kind = kind, Text = toolText, Truncated = e.Truncated == true, At = e.At.UtcDateTime });
+                else if (e.Kind == AgentActivityKind.Ended
+                    && e.Status is ActivityStatus.Done or ActivityStatus.Failed
+                    && stored.Add((key, e.Seq)))
+                    card.Steps.Add(new ActivityStep { Seq = e.Seq, Kind = "result", Text = PrivateChatSummary(card.Agent, card.Sender), Truncated = false, At = e.At.UtcDateTime });
+            }
+            else if (e.Text is { Length: > 0 } text && (e.Seq <= MaxStoredSteps || e.Kind == AgentActivityKind.Ended) && stored.Add((key, e.Seq)))
+            {
                 card.Steps.Add(new ActivityStep { Seq = e.Seq, Kind = kind, Text = text, Truncated = e.Truncated == true, At = e.At.UtcDateTime });
+            }
 
             // The seq counts the steps, those that were dropped on the way included.
             card.StepCount = Math.Max(card.StepCount, e.Kind == AgentActivityKind.Ended ? e.Seq - 1 : e.Seq);
@@ -342,6 +356,12 @@ public sealed class ActivityFeedService(
     }, ct);
 
     private static string TurnKey(AgentActivityEvent e) => $"turn:{e.CardId}";
+
+    private static bool IsPrivateChat(string? origin) =>
+        origin is AgentActivityOrigin.Chat or AgentActivityOrigin.Telegram;
+
+    internal static string PrivateChatSummary(string? agent, string? sender) =>
+        $"{(string.IsNullOrWhiteSpace(agent) ? "agent" : agent)} → {(string.IsNullOrWhiteSpace(sender) ? "chat" : sender)}";
 
     // ── workflow runs ────────────────────────────────────────────────────────────────────────────
 

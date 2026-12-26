@@ -70,25 +70,104 @@ internal static class ActivityToolPreview
         if (IsPrivateSendCall(toolName, toolArgs) || string.IsNullOrWhiteSpace(toolArgs))
             return (toolName, false);
 
+        if (toolName.Equals("call_mcp_tool", StringComparison.OrdinalIgnoreCase)
+            && TryFormatMcpWrapper(toolArgs, attachmentDir, out var mcpResult))
+            return mcpResult;
+
         var rawPreview = ExtractPreview(toolArgs);
         if (string.IsNullOrWhiteSpace(rawPreview) || rawPreview == "{}")
             return (toolName, false);
 
-        var sanitized = ProtocolSanitizer.Sanitize(rawPreview, attachmentDir)
+        var sanitized = SanitizeInline(rawPreview, attachmentDir);
+        if (string.IsNullOrEmpty(sanitized) || sanitized == "{}")
+            return (toolName, false);
+
+        return Bound($"{toolName}: {sanitized}");
+    }
+
+    private static bool TryFormatMcpWrapper(string toolArgs, string? attachmentDir, out (string Text, bool Truncated) result)
+    {
+        result = default;
+        var trimmed = toolArgs.Trim();
+        if (trimmed.Length == 0 || trimmed[0] != '{' || trimmed.Length > MaxJsonParseChars)
+            return false;
+
+        JsonObject? obj;
+        try
+        {
+            obj = JsonNode.Parse(trimmed) as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+
+        if (obj is null || TryGetStringIgnoreCase(obj, "ToolName") is not { } innerTool)
+            return false;
+
+        var server = TryGetStringIgnoreCase(obj, "ServerName");
+        var rawPrefix = server is not null ? $"{server}/{innerTool}" : innerTool;
+        var prefix = SanitizeInline(ScrubSecrets(rawPrefix), attachmentDir);
+        if (string.IsNullOrEmpty(prefix))
+            return false;
+
+        string? rawPreview = null;
+        if (TryGetPropertyIgnoreCase(obj, "Arguments", out var argsNode) && argsNode is not null)
+        {
+            rawPreview = argsNode switch
+            {
+                JsonObject argsObj => ExtractObjectPreview(argsObj),
+                JsonValue argsVal when argsVal.TryGetValue<string>(out var argsStr) => ExtractPreview(argsStr),
+                _ => RedactJsonNode(argsNode, 0)?.ToJsonString(CompactJson),
+            };
+        }
+
+        var sanitized = string.IsNullOrWhiteSpace(rawPreview) || rawPreview == "{}"
+            ? ""
+            : SanitizeInline(rawPreview, attachmentDir);
+
+        result = string.IsNullOrEmpty(sanitized) || sanitized == "{}"
+            ? Bound(prefix)
+            : Bound($"{prefix}: {sanitized}");
+        return true;
+    }
+
+    private static string SanitizeInline(string text, string? attachmentDir) =>
+        ProtocolSanitizer.Sanitize(text, attachmentDir)
             .ReplaceLineEndings(" ")
             .Replace('\t', ' ')
             .Trim();
 
-        if (string.IsNullOrEmpty(sanitized) || sanitized == "{}")
-            return (toolName, false);
-
-        var combined = $"{toolName}: {sanitized}";
+    private static (string Text, bool Truncated) Bound(string combined)
+    {
         if (combined.Length <= MaxPreviewChars)
             return (combined, false);
 
         var cut = TextTruncation.SafeCutIndex(combined, MaxPreviewChars);
         return (combined[..cut], true);
     }
+
+    private static bool TryGetPropertyIgnoreCase(JsonObject obj, string name, out JsonNode? value)
+    {
+        foreach (var (key, node) in obj)
+        {
+            if (key.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = node;
+                return true;
+            }
+        }
+        value = null;
+        return false;
+    }
+
+    private static string? TryGetStringIgnoreCase(JsonObject obj, string name) =>
+        TryGetPropertyIgnoreCase(obj, name, out var node)
+        && node is JsonValue val
+        && val.TryGetValue<string>(out var s)
+        && !string.IsNullOrWhiteSpace(s)
+            ? s.Trim()
+            : null;
 
     internal static string ScrubSecrets(string text)
     {

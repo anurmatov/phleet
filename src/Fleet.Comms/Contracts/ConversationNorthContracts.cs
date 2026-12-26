@@ -79,6 +79,25 @@ public sealed record ConversationListItem
 
     /// <summary>Whether the caller has muted it.</summary>
     public bool? Muted { get; init; }
+
+    /// <summary><see cref="Members"/>, then <see cref="Agents"/>, with the picture of each (#878).</summary>
+    public IReadOnlyList<RoomParticipant>? Participants { get; init; }
+}
+
+/// <summary>Someone in a room.</summary>
+public sealed record RoomParticipant
+{
+    /// <summary><c>user</c> or <c>agent</c>.</summary>
+    public required string Kind { get; init; }
+
+    /// <summary>A principal id, or an agent's name.</summary>
+    public required string Id { get; init; }
+
+    /// <summary>
+    /// The version of their picture, for <c>?v=</c> on
+    /// <c>GET /v1/conversations/{id}/avatars/{kind}/{actorId}</c>. Omitted when they have none.
+    /// </summary>
+    public string? AvatarVersion { get; init; }
 }
 
 /// <summary>One line of a thread, in a list of threads.</summary>

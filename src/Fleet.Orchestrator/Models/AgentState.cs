@@ -44,6 +44,9 @@ public sealed class AgentState
     /// </summary>
     public string? StartedPlanSha256 { get; set; }
 
+    /// <summary>The version of the agent's picture (#878), or null when it has none. Not from a heartbeat.</summary>
+    public string? AvatarVersion { get; set; }
+
     /// <summary>True when this entry was synthesized from DB config and has never sent a heartbeat.</summary>
     public bool IsDbOnly { get; set; }
 

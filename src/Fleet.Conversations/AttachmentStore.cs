@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Fleet.Shared;
 using Microsoft.Extensions.Logging;
 
 namespace Fleet.Conversations;

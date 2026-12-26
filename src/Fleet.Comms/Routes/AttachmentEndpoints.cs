@@ -5,6 +5,7 @@ using Fleet.Comms.Contracts;
 using Fleet.Conversations;
 using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
+using Fleet.Shared;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;

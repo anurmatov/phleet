@@ -39,7 +39,7 @@ public static class RoomEndpoints
 
     private static async Task<IResult> CreateAsync(
         HttpContext http, ISignInCheck signIn, IRoomParticipantCheck participants, IConversationStore store,
-        CancellationToken ct)
+        AvatarClient avatars, CancellationToken ct)
     {
         var (owner, refusal) = await OwnerAsync(http, signIn, ct);
         if (owner is null) return refusal!;
@@ -60,13 +60,13 @@ public static class RoomEndpoints
                 ChannelId = ConversationEndpoints.ClientChannelId,
                 Title = room.Title, Members = members, Agents = agents,
             }, ct);
-            return await AnswerAsync(store, id, owner, StatusCodes.Status201Created, ct);
+            return await AnswerAsync(store, avatars, id, owner, StatusCodes.Status201Created, ct);
         });
     }
 
     private static async Task<IResult> UpdateAsync(
         HttpContext http, string id, ISignInCheck signIn, IRoomParticipantCheck participants, IConversationStore store,
-        CancellationToken ct)
+        AvatarClient avatars, CancellationToken ct)
     {
         var (owner, refusal) = await OwnerAsync(http, signIn, ct);
         if (owner is null) return refusal!;
@@ -93,7 +93,7 @@ public static class RoomEndpoints
             if (gone is null) return NotFound();
 
             foreach (var principalId in gone) await StreamEndpoint.ClosePrincipalStreamsAsync(id, principalId);
-            return await AnswerAsync(store, id, owner, StatusCodes.Status200OK, ct);
+            return await AnswerAsync(store, avatars, id, owner, StatusCodes.Status200OK, ct);
         });
     }
 
@@ -190,10 +190,12 @@ public static class RoomEndpoints
     }
 
     private static async Task<IResult> AnswerAsync(
-        IConversationStore store, string id, AuthenticatedPrincipal owner, int status, CancellationToken ct) =>
+        IConversationStore store, AvatarClient avatars, string id, AuthenticatedPrincipal owner, int status,
+        CancellationToken ct) =>
         await store.FindConversationAsync(id, owner.PrincipalId, ct) is { } room
             ? Results.Json(
-                new RoomResponse { Room = ConversationEndpoints.ToListItem(room) }, FleetProtocolJson.Options, statusCode: status)
+                new RoomResponse { Room = ConversationEndpoints.ToListItem(room, await avatars.VersionsAsync(ct)) },
+                FleetProtocolJson.Options, statusCode: status)
             : NotFound();
 
     private static IResult NotFound() =>

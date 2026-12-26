@@ -71,6 +71,7 @@ This is the complete list. Anything not here is not reachable with a client cred
 | `GET` | `/v1/conversations/{id}/search` |
 | `PUT` | `/v1/conversations/{id}/events/{eventId}/reactions` |
 | `DELETE` | `/v1/conversations/{id}/events/{eventId}/reactions` |
+| `GET` | `/v1/conversations/{id}/avatars/{kind}/{actorId}` |
 | `POST` | `/v1/conversations/{id}/submissions` |
 | `POST` | `/v1/conversations/{id}:cancel` |
 | `POST` | `/v1/conversations/{id}/cursor` |
@@ -210,6 +211,7 @@ All routes are under `/v1/`. Every request and response body carries
 | `GET` | `/v1/conversations/{id}/search` | Search the conversation's messages, newest first (#833) |
 | `PUT` | `/v1/conversations/{id}/events/{eventId}/reactions` | Put an emoji on a message ([Reactions](#reactions-878)) |
 | `DELETE` | `/v1/conversations/{id}/events/{eventId}/reactions` | Take one's own off: `?emoji=` |
+| `GET` | `/v1/conversations/{id}/avatars/{kind}/{actorId}` | The picture of someone in a room ([Pictures](#pictures-878)) |
 | `POST` | `/v1/conversations/{id}/submissions` | Create **or** steer |
 | `POST` | `/v1/conversations/{id}:cancel` | `scope: "current" \| "all"` |
 | `POST` | `/v1/conversations/{id}/cursor` | `conversation.ack { deliveredSeq, readSeq? }` |
@@ -719,6 +721,26 @@ every message on it: one it does not name has none at that `seq`. So a client ke
 
 Then a slow page cannot undo what the stream already said, and the last reaction taken off while a client
 was offline does not come back.
+
+#### Pictures (#878)
+
+In the list, and in the answer to creating or changing a room, a room also has `participants`: its people,
+then its agents. `avatarVersion` is there only for whoever has a picture.
+
+```json
+"participants": [ { "kind": "user", "id": "owner", "avatarVersion": "3f7a1c09be42" },
+                  { "kind": "user", "id": "u_1" },
+                  { "kind": "agent", "id": "agent1" } ]
+```
+
+`GET /v1/conversations/{id}/avatars/{kind}/{actorId}?v={avatarVersion}` answers with the picture, for `kind`
+`user` or `agent`. **Both must be in that room now**, whoever asks and whoever is asked about. Anything else
+is the same `404` as a picture nobody set: another room's people, a direct conversation, a closed room. It has
+an `ETag` and may be kept for five minutes. `503` means the orchestrator did not answer.
+
+An orchestrator without pictures, or one that does not answer, leaves every `avatarVersion` out; the list
+is answered all the same. In a direct conversation the picture is the orchestrator's to serve:
+see [Pictures of people and agents](sign-in.md#pictures-of-people-and-agents).
 
 ### 5.2 Error codes and HTTP status (D5a)
 

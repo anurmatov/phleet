@@ -3,9 +3,10 @@ import {
   type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent,
 } from 'react'
 import { apiFetch } from '../utils'
+import { avatarSrc, roomAvatarSrc } from '../avatar'
 import {
-  MAX_ATTACHMENTS, PROTOCOL, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, roomIdOf, shouldSendOnKey, sizeNote,
-  utf8Bytes, wsBaseFor, type ChatAgent, type SearchMatch,
+  MAX_ATTACHMENTS, PROTOCOL, avatarKey, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, roomIdOf, shouldSendOnKey, sizeNote,
+  utf8Bytes, wsBaseFor, type Actor, type ChatAgent, type SearchMatch,
 } from '../chatProtocol'
 import { mayStop, mentionAt, mentionMatches, roomParticipants, roomsOf, type RoomThread } from '../chatRooms'
 import { ChatConnection, pendingToShow, type ChatDeps, type ChatState, type OutgoingFile } from '../chatConnection'
@@ -23,6 +24,7 @@ import { chatActivity, useChatActivity } from '../hooks/useChatActivity'
 import { useTick } from '../hooks/useTick'
 import { WELCOME_GREETING_PROMPT } from '../setupWizard'
 import type { AgentState } from '../types'
+import Avatar from './Avatar'
 import ChatTranscript, { entryElementId, quotedName, type StopState } from './ChatTranscript'
 import Icon from './Icon'
 import { RoomModal, RoomsSection, roomPath, sendRoomChange } from './Rooms'
@@ -340,7 +342,10 @@ export default function ChatView({
               className={`chat-agent${a.agentName === selected ? ' active' : ''}${unread ? ' chat-agent--unread' : ''}`}
               onClick={() => choose(a.agentName)} aria-current={a.agentName === selected ? 'true' : undefined}
               title={standing?.text}>
-              <span className={`dot dot-${standing?.dot ?? 'grey'}`} aria-hidden="true" />
+              <span className="avatar-standing">
+                <Avatar kind="agent" id={a.agentName} name={a.displayName} src={avatarSrc({ kind: 'agent', id: a.agentName }, a.avatarVersion)} />
+                <span className={`dot dot-${standing?.dot ?? 'grey'}`} aria-hidden="true" />
+              </span>
               {standing && <span className="chat-sr-only">{standing.text}. </span>}
               <span className="chat-agent-text">
                 <span className="chat-agent-name">{a.displayName}</span>
@@ -555,6 +560,11 @@ function ChatThread({
 
   // The turn cards the reader opened or closed, by card id.
   const [cards, setCards] = useState<ReadonlyMap<string, boolean>>(() => new Map())
+  /** The agent of a thread of its own, as the writer of what it says there. */
+  const self = useMemo<Actor>(() => ({ kind: 'agent', id: agent.agentName, name: agent.displayName }), [agent.agentName, agent.displayName])
+  const avatarOf = (who: Actor) => (room
+    ? roomAvatarSrc(room.conversationId, who, room.room.avatars?.[avatarKey(who)])
+    : avatarSrc(who, agent.avatarVersion))
   const toggleCard = useCallback((id: string, open: boolean) => setCards(held => new Map(held).set(id, open)), [])
   // One that opens moves the bottom away without a scroll: what is read in it must stay in view.
   const measuredCards = useRef(cards)
@@ -868,6 +878,7 @@ function ChatThread({
         <button type="button" className="icon-btn chat-back" onClick={onBack} aria-label="All chats" title="All chats">
           <Icon name="chevronLeft" />
         </button>
+        {!room && <Avatar kind="agent" id={agent.agentName} name={agent.displayName} src={avatarOf(self)} size={36} />}
         <div className="chat-thread-who">
           <span className="chat-thread-title">{agent.displayName}</span>
           {room && <span className="chat-thread-standing">{roomParticipants(room.room)}</span>}
@@ -971,6 +982,7 @@ function ChatThread({
           <ChatTranscript entries={shownTranscript.entries} status={shownTranscript.status}
             turns={turns} live={!state.jump}
             cards={cards} onToggleCard={toggleCard} onGoTo={goTo}
+            agent={room ? undefined : self} avatarOf={avatarOf}
             principalId={principalId} stopOf={room ? stopOf : undefined}
             onStop={turn => { if (turn.agent) void chat?.stopRoomTurn({ agent: turn.agent.id, submissionId: turn.submissionId }) }}
             pending={state.jump ? [] : pendingToShow(state.transcript, state.pending, principalId)}

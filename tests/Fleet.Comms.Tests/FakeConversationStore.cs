@@ -168,6 +168,13 @@ internal sealed class FakeConversationStore : IConversationStore
         return IsRoom(roomId) && IsFor(principalId);
     }
 
+    public Task<bool> ShareRoomAsync(
+        string roomId, string principalId, string actorKind, string actorId, CancellationToken ct = default)
+    {
+        var there = actorKind switch { EventActor.User => Room?.Members, EventActor.Agent => Room?.Agents, _ => null };
+        return Task.FromResult(IsRoom(roomId) && IsFor(principalId) && there?.Contains(actorId, StringComparer.Ordinal) == true);
+    }
+
     public Task<RoomAudience?> FindRoomAudienceAsync(string roomId, CancellationToken ct = default) =>
         Task.FromResult(IsRoom(roomId) ? new RoomAudience(Room!.Title, Room.Members) : null);
 

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -364,6 +365,82 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
         Assert.True(seqs[1] > seqs[0]);
     }
 
+    /// <summary>
+    /// Whose picture a room shows (#878), by the real membership tables. The service behind the route
+    /// has one for everybody, so every <c>404</c> here is the room's own answer.
+    /// </summary>
+    [Fact]
+    public async Task A_room_shows_the_pictures_of_those_in_it_now_and_nobody_elses()
+    {
+        var store = fixture.CreateStore();
+        Task<string> RoomAsync(string[] members, params string[] agents) => store.CreateRoomAsync(
+            new CreateRoomRequest { ChannelId = "client", Title = "Release", Members = members, Agents = agents });
+        var room = await RoomAsync([OwnerPrincipal, "p_ann"], "agent1");
+        var other = await RoomAsync(["p_ann", "p_bob"], "agent2");
+
+        await using var host = await NorthHost.StartAsync(store);
+        var token = await host.EnrolledTokenAsync();
+        async Task AssertAsync(HttpStatusCode expected, string id, params string[] actors)
+        {
+            foreach (var actor in actors)
+                Assert.Equal((actor, expected),
+                    (actor, (await host.GetAsync($"/v1/conversations/{id}/avatars/{actor}", token)).StatusCode));
+        }
+
+        await AssertAsync(HttpStatusCode.OK, room, $"user/{OwnerPrincipal}", "user/p_ann", "agent/agent1");
+        await AssertAsync(HttpStatusCode.NotFound, room, "user/p_bob", "agent/agent2", "user/P_ANN", "user/agent1", "agent/p_ann",
+            "user/p_ann%20", "user/p_%C3%A4nn", "room/p_ann");
+        await AssertAsync(HttpStatusCode.NotFound, "%C3%A4", "user/p_ann");
+        await AssertAsync(HttpStatusCode.NotFound, other, "user/p_ann", "user/p_bob", "agent/agent2");
+
+        await store.UpdateRoomAsync(new UpdateRoomRequest { RoomId = room, Members = [OwnerPrincipal], Agents = [] });
+        await AssertAsync(HttpStatusCode.NotFound, room, "user/p_ann", "agent/agent1");
+        await AssertAsync(HttpStatusCode.OK, room, $"user/{OwnerPrincipal}");
+
+        await store.CloseRoomAsync(room);
+        await AssertAsync(HttpStatusCode.NotFound, room, $"user/{OwnerPrincipal}");
+    }
+
+    /// <summary>
+    /// The owner and agent1 are out in the same change that brings Bob and agent2 in, over and over,
+    /// while the owner asks for those two. They are never in the room together, so no moment allows it:
+    /// only an answer put together from before a change and after it would.
+    /// </summary>
+    [Fact]
+    public async Task Whoever_left_is_not_shown_who_took_their_place_while_the_room_changes()
+    {
+        var store = fixture.CreateStore();
+        var room = await store.CreateRoomAsync(new CreateRoomRequest
+        {
+            ChannelId = "client", Title = "Release", Members = [OwnerPrincipal, "p_ann"], Agents = ["agent1"],
+        });
+        var fetched = new ConcurrentQueue<string>();
+        await using var host = await NorthHost.StartAsync(store, EveryoneHasAPicture.Client(fetched));
+        var token = await host.EnrolledTokenAsync();
+
+        using var stop = new CancellationTokenSource();
+        var changes = 0;
+        var changing = Task.Run(async () =>
+        {
+            for (; !stop.IsCancellationRequested; changes++)
+                await store.UpdateRoomAsync(changes % 2 == 0
+                    ? new UpdateRoomRequest { RoomId = room, Members = ["p_ann", "p_bob"], Agents = ["agent2"] }
+                    : new UpdateRoomRequest { RoomId = room, Members = [OwnerPrincipal, "p_ann"], Agents = ["agent1"] });
+        });
+
+        var answers = new List<HttpStatusCode>();
+        // As many as fit under the route's limit for a minute.
+        for (var i = 0; i < 140; i++)
+            foreach (var actor in new[] { "user/p_bob", "agent/agent2" })
+                answers.Add((await host.GetAsync($"/v1/conversations/{room}/avatars/{actor}", token)).StatusCode);
+        await stop.CancelAsync();
+        await changing;
+
+        Assert.True(changes > 10, $"the room changed only {changes} times");
+        Assert.All(answers, status => Assert.Equal(HttpStatusCode.NotFound, status));
+        Assert.Empty(fetched);
+    }
+
     private sealed record AcceptedSubmission(string SubmissionId, ulong AcceptedSeq);
 
     private sealed record CatchUpPage(IReadOnlyList<ConversationEvent> Events);
@@ -390,7 +467,7 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
 
         public HttpClient Client { get; }
 
-        public static async Task<NorthHost> StartAsync(IConversationStore store)
+        public static async Task<NorthHost> StartAsync(IConversationStore store, AvatarClient? pictures = null)
         {
             var builder = WebApplication.CreateBuilder();
             builder.WebHost.UseSetting(WebHostDefaults.ServerUrlsKey, string.Empty);
@@ -408,6 +485,7 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
             // Sign-in is the orchestrator's (#530). These tests are about the conversation store
             // behind the routes, so the question "who is this caller?" gets a fixed answer.
             builder.Services.AddSingleton<ISignInCheck>(new OneDeviceSignIn());
+            builder.Services.AddSingleton(pictures ?? EveryoneHasAPicture.Client());
 
             var app = CommsApp.BuildNorthApp(builder);
             await app.StartAsync();
@@ -469,5 +547,26 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
                     new AuthenticatedPrincipal(OwnerPrincipal, "d_1", "t_1", IsBrowser: false),
                     agent is null ? null : true)
                 : SignInAnswer.Refused);
+    }
+}
+
+/// <summary>An orchestrator that has a picture for whomever it is asked about.</summary>
+/// <param name="fetched">Is told which picture was asked for, when somebody wants to know.</param>
+internal sealed class EveryoneHasAPicture(ConcurrentQueue<string>? fetched = null) : HttpMessageHandler
+{
+    public static AvatarClient Client(ConcurrentQueue<string>? fetched = null) => new(
+        new HttpClient(new EveryoneHasAPicture(fetched)), "http://localhost", new byte[32],
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<AvatarClient>.Instance);
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        if (request.RequestUri!.AbsolutePath == Fleet.Shared.Avatars.InternalPath)
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { users = new { }, agents = new { } }) });
+
+        fetched?.Enqueue(request.RequestUri.AbsolutePath);
+        var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1]) };
+        response.Content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        response.Headers.ETag = new EntityTagHeaderValue($"\"{new string('a', 64)}\"");
+        return Task.FromResult(response);
     }
 }

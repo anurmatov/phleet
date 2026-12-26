@@ -824,6 +824,24 @@ public sealed class WriteParityTests : IAsyncLifetime
         }
     }
 
+    /// <summary>Pictures are kept by name (#878): the next agent of this name must not start with this one's.</summary>
+    [Fact]
+    public async Task DeletingAnAgentTakesItsPictureAndNobodyElses()
+    {
+        await SeedAgentAsync("agent-a", _ => { });
+        await DbAsync(db =>
+        {
+            foreach (var (kind, id) in new[] { ("agent", "agent-a"), ("agent", "agent-b"), ("user", "agent-a") })
+                db.Avatars.Add(new Avatar { OwnerKind = kind, OwnerId = id, ContentType = "image/png", Sha256 = "", Data = [1] });
+            return db.SaveChangesAsync();
+        });
+
+        Assert.Equal(HttpStatusCode.OK, (await _client.DeleteAsync("/api/agents/agent-a")).StatusCode);
+
+        Assert.Equal(["agent/agent-b", "user/agent-a"],
+            await DbAsync(db => db.Avatars.Select(a => a.OwnerKind + "/" + a.OwnerId).Order().ToListAsync()));
+    }
+
     [Fact]
     public async Task CredentialRestartNeverTouchesAnAgentOrArbitraryContainer()
     {

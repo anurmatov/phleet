@@ -8,6 +8,8 @@ import type {
   CancelState,
   WorkflowSummary,
 } from '../types'
+import { avatarPath, avatarSrc, type AvatarOwner } from '../avatar'
+import Avatar, { AvatarControls } from './Avatar'
 import Icon from './Icon'
 import SessionChoice from './SessionChoice'
 import { statusDot, heartbeatAge, formatDuration, formatTime, formatUptime, temporalUiUrl } from '../utils'
@@ -135,6 +137,7 @@ export default function AgentCard({
 
   const busy = '…'
   const statusLabel = agent.effectiveStatus === 'dead' ? 'offline' : agent.effectiveStatus
+  const self: AvatarOwner = { kind: 'agent', id: agent.agentName }
 
   return (
     <div ref={cardRef} className={`agent-row status-${agent.effectiveStatus}${expanded ? ' expanded' : ''}${isEditingConfig ? ' config-editing' : ''}`}>
@@ -150,7 +153,10 @@ export default function AgentCard({
           onClick={onExpand}
           onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onExpand() } }}
         >
-          <span className="agent-row-dot" title={`${statusLabel} · ${heartbeatAge(agent.lastSeen)}`}>{statusDot(agent.effectiveStatus)}</span>
+          <span className="agent-row-dot avatar-standing" title={`${statusLabel} · ${heartbeatAge(agent.lastSeen)}`}>
+            <Avatar {...self} name={agent.agentName} src={avatarSrc(self, agent.avatarVersion)} />
+            {statusDot(agent.effectiveStatus)}
+          </span>
           <span className="agent-row-id">
             <span className="agent-row-name">{agent.agentName}</span>
             {agent.model && <span className="agent-model agent-row-model">{agent.model}</span>}
@@ -363,6 +369,12 @@ export default function AgentCard({
               </span>
             </div>
           )}
+
+          {/* The new picture comes back with the agent itself, over the socket. */}
+          <div className="row-detail-item">
+            <span className="row-detail-label">picture</span>
+            <AvatarControls path={avatarPath(self)} name={agent.agentName} version={agent.avatarVersion} />
+          </div>
 
           <div className="row-detail-item">
             <span className="row-detail-label">journal</span>

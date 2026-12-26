@@ -108,6 +108,7 @@ public static class ConversationEndpoints
 
         app.MapRoomApi();
         app.MapReactionApi();
+        app.MapAvatarProxy();
         return app;
     }
 
@@ -176,7 +177,7 @@ public static class ConversationEndpoints
     public const int ListLimit = 200;
 
     private static async Task<IResult> ListAsync(
-        HttpContext http, ISignInCheck signIn, IConversationStore store, CancellationToken ct)
+        HttpContext http, ISignInCheck signIn, IConversationStore store, AvatarClient avatars, CancellationToken ct)
     {
         var caller = await NorthEndpoints.AuthenticateAsync(http, signIn, ct);
         if (caller is null) return Unauthorized();
@@ -186,15 +187,16 @@ public static class ConversationEndpoints
             // The caller's own, by the principal on the credential. A conversation from before
             // conversations named their agent is not listed: nothing can route it.
             var rows = await store.ListConversationsAsync(ClientChannelId, caller.PrincipalId, ListLimit, ct);
+            var versions = rows.Any(row => row.Room is not null) ? await avatars.VersionsAsync(ct) : AvatarVersions.None;
 
             return Json(new ConversationListResponse
             {
-                Conversations = rows.Where(row => CanUse(caller, row)).Select(ToListItem).ToList(),
+                Conversations = rows.Where(row => CanUse(caller, row)).Select(row => ToListItem(row, versions)).ToList(),
             }, StatusCodes.Status200OK);
         });
     }
 
-    internal static ConversationListItem ToListItem(ConversationSummary row) => new()
+    internal static ConversationListItem ToListItem(ConversationSummary row, AvatarVersions versions) => new()
     {
         ConversationId = row.ConversationId,
         Agent = row.AgentName,
@@ -215,6 +217,7 @@ public static class ConversationEndpoints
         Agents = row.Room?.Agents,
         Members = row.Room?.Members,
         Muted = row.Room?.Muted,
+        Participants = AvatarProxyEndpoints.Participants(row.Room, versions),
     };
 
     /// <summary>

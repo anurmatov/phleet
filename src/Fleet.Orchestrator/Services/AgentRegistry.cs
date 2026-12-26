@@ -180,6 +180,21 @@ public sealed class AgentRegistry
             state.ContainerStartedAt = startedAt;
     }
 
+    /// <summary>Which picture each agent has (#878), as the database says. An agent not in it has none.</summary>
+    public void SetAvatarVersions(IReadOnlyDictionary<string, string> versions)
+    {
+        foreach (var state in _agents.Values)
+            state.AvatarVersion = versions.GetValueOrDefault(state.AgentName);
+    }
+
+    /// <summary>An agent's picture was just set, or removed: null. Open pages are told.</summary>
+    public void SetAvatarVersion(string agentName, string? version)
+    {
+        if (!_agents.TryGetValue(agentName, out var state)) return;
+        state.AvatarVersion = version;
+        BroadcastIfChanged(state, force: true);
+    }
+
     public IReadOnlyCollection<AgentState> GetAll() =>
         _agents.Values.OrderBy(a => a.AgentName).ToList();
 

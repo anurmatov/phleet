@@ -6,6 +6,9 @@ Delete /api/agents/{name}/project-access/{project}
 Delete /api/agents/{name}/telegram-groups/{groupId}
 Delete /api/agents/{name}/telegram-users/{userId}
 Delete /api/auth/browser-session
+Delete /api/avatars/agents/{name}
+Delete /api/avatars/me
+Delete /api/avatars/users/{userId}
 Delete /api/credential-files/{fileId:int}/mount/{mountId:int}
 Delete /api/credential-files/{id:int}
 Delete /api/memory/{id}
@@ -32,6 +35,8 @@ Get /api/auth/devices
 Get /api/auth/session
 Get /api/auth/users
 Get /api/auth/users/{userId}/devices
+Get /api/avatars/agents/{name}
+Get /api/avatars/users/{userId}
 Get /api/chat/agents
 Get /api/comms/journal/status
 Get /api/config/all
@@ -147,6 +152,9 @@ Post /api/workflows/{ns}/terminate/{**id}
 Put /api/agents/{name}/config
 Put /api/agents/{name}/project-access
 Put /api/auth/users/{userId}
+Put /api/avatars/agents/{name}
+Put /api/avatars/me
+Put /api/avatars/users/{userId}
 Put /api/config/values
 Put /api/memory/{id}
 Put /api/output-styles/{name}

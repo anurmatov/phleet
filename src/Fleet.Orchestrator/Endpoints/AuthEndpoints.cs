@@ -51,7 +51,7 @@ public static class AuthEndpoints
         // ── who am I ─────────────────────────────────────────────────────────
 
         app.MapGet("/api/auth/session", async (HttpContext http, [FromServices] CallerAuthenticator authenticator,
-            [FromServices] AuthService auth, CancellationToken ct) =>
+            [FromServices] AuthService auth, [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
         {
             var caller = CallerIdentity.Of(http);
             if (caller.Kind == CallerKind.None)
@@ -86,6 +86,9 @@ public static class AuthEndpoints
                 role,
                 allowedAgents,
                 deviceId = caller.DeviceId,
+                avatarVersion = caller.PrincipalId is null
+                    ? null
+                    : (await UserAvatarVersionsAsync(scopes, ct)).GetValueOrDefault(caller.PrincipalId),
             });
         });
 
@@ -261,11 +264,13 @@ public static class AuthEndpoints
         // ── users (owner-only, authenticated mode only) ──────────────────────
 
         app.MapGet("/api/auth/users", async (HttpContext http,
-            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth, CancellationToken ct) =>
+            [FromServices] CallerAuthenticator authenticator, [FromServices] AuthService auth,
+            [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
         {
             if (RequireOwnerInAuthMode(http, authenticator) is { } denied) return denied;
 
             var users = await auth.ListUsersAsync(ct);
+            var avatars = await UserAvatarVersionsAsync(scopes, ct);
             var items = new List<object>(users.Count);
             foreach (var u in users)
             {
@@ -282,6 +287,7 @@ public static class AuthEndpoints
                     revokedAt = u.RevokedAt,
                     allowedAgents = allowed,
                     activeDeviceCount = devices.Count(d => d.IsActive),
+                    avatarVersion = avatars.GetValueOrDefault(u.UserId),
                 });
             }
 
@@ -581,6 +587,7 @@ public static class AuthEndpoints
                 .Select(a => new { a.Name, a.DisplayName, a.ContainerName })
                 .ToListAsync(ct);
 
+            var avatars = await AvatarEndpoints.VersionsAsync(db, Avatars.Agent, ct);
             var agents = new List<object>();
             foreach (var row in rows.Where(a => ChatAgents.IsUsableName(a.Name)
                 && (allowedSet is null || allowedSet.Contains(a.Name))))
@@ -589,6 +596,7 @@ public static class AuthEndpoints
                     agentName = row.Name,
                     displayName = string.IsNullOrWhiteSpace(row.DisplayName) ? row.Name : row.DisplayName,
                     replySupported = await ChatAgents.SupportsReplyAsync(registry.Get(row.Name), row.ContainerName, docker, ct),
+                    avatarVersion = avatars.GetValueOrDefault(row.Name),
                 });
             return Results.Ok(new
             {
@@ -614,6 +622,14 @@ public static class AuthEndpoints
             CallerKind.None when !authenticator.IsRequired => UserRecord.OwnerId,
             _ => null,
         };
+    }
+
+    /// <summary>Which picture each user has (#878). Empty without a database, which is where they are.</summary>
+    private static async Task<IReadOnlyDictionary<string, string>> UserAvatarVersionsAsync(
+        IServiceScopeFactory scopes, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        return await AvatarEndpoints.VersionsAsync(scope.ServiceProvider.GetService<Data.OrchestratorDbContext>(), Avatars.User, ct);
     }
 
     private static IResult? RequireOwnerInAuthMode(HttpContext http, CallerAuthenticator authenticator)

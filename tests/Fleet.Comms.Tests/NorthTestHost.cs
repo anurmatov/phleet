@@ -110,6 +110,8 @@ internal sealed class NorthTestHost : IAsyncDisposable
 
         builder.Services.AddSingleton<ISignInCheck>(issuer ?? signIn);
         builder.Services.AddSingleton<TimeProvider>(time);
+        // An orchestrator that has no pictures. A test about them registers its own in `services`.
+        builder.Services.TryAddSingleton(NoAvatars());
 
         var app = CommsApp.BuildNorthApp(builder);
 
@@ -125,6 +127,17 @@ internal sealed class NorthTestHost : IAsyncDisposable
             throw new InvalidOperationException("The fake sign-in check was not the resolved ISignInCheck.");
 
         return new NorthTestHost(app, signIn, time, app.GetTestClient());
+    }
+
+    /// <summary>The client over an orchestrator that knows no such route (#878).</summary>
+    public static AvatarClient NoAvatars() => new(
+        new HttpClient(new NotFoundHandler()), "http://localhost", new byte[32],
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<AvatarClient>.Instance);
+
+    private sealed class NotFoundHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
     }
 
     public Task<HttpResponseMessage> SessionAsync(string? bearer, string? forwardedFor = null)

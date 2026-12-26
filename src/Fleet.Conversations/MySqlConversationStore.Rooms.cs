@@ -143,6 +143,37 @@ public sealed partial class MySqlConversationStore
     }
 
     /// <inheritdoc/>
+    /// <remarks>One statement, so one snapshot: a change of the room is seen whole or not at all.</remarks>
+    public async Task<bool> ShareRoomAsync(
+        string roomId, string principalId, string actorKind, string actorId, CancellationToken ct = default)
+    {
+        var (table, column) = actorKind switch
+        {
+            EventActor.User => ("conversation_members", "principal_id"),
+            EventActor.Agent => ("conversation_agents", "agent_name"),
+            _ => (null, null),
+        };
+        // Both columns are ASCII, and MySQL refuses to compare them with anything else.
+        if (table is null || !Ascii.IsValid(roomId) || !Ascii.IsValid(actorId)) return false;
+
+        await using var connection = await OpenAsync(ct);
+        await using var command = Command(
+            $"""
+            SELECT them.{column}
+              FROM conversations c
+              JOIN conversation_members me ON me.conversation_id = c.id AND me.principal_id = @principal
+              JOIN {table} them ON them.conversation_id = c.id AND them.{column} = @actor
+             WHERE c.id = @id AND c.kind = 'room' AND c.state = 'open'
+            """, connection);
+        command.Parameters.AddWithValue("@id", roomId);
+        command.Parameters.AddWithValue("@principal", principalId);
+        command.Parameters.AddWithValue("@actor", actorId);
+
+        // Compared again here: the database takes a name with spaces after it for the same name.
+        return string.Equals(await command.ExecuteScalarAsync(ct) as string, actorId, StringComparison.Ordinal);
+    }
+
+    /// <inheritdoc/>
     public async Task<RoomAudience?> FindRoomAudienceAsync(string roomId, CancellationToken ct = default)
     {
         await using var connection = await OpenAsync(ct);

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Fleet.Protocol;
+using Fleet.Shared;
 
 namespace Fleet.Conversations.Tests;
 

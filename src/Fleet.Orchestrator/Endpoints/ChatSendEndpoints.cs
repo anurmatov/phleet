@@ -34,7 +34,7 @@ public static class ChatSendEndpoints
             [FromServices] JournalTokenService tokens, [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
         {
             if (!IsChatService(http, tokens))
-                return Results.Json(new { error = "check_token_invalid" }, statusCode: StatusCodes.Status403Forbidden);
+                return TokenRefused();
 
             if (body?.Agent is not { } name
                 || body.Tool is not (SignIn.SendToOwnerTool or SignIn.SendToUserTool or SignIn.SendToRoomTool
@@ -75,7 +75,7 @@ public static class ChatSendEndpoints
             [FromServices] JournalTokenService tokens, [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
         {
             if (!IsChatService(http, tokens))
-                return Results.Json(new { error = "check_token_invalid" }, statusCode: StatusCodes.Status403Forbidden);
+                return TokenRefused();
 
             if (body is not { MemberIds: { Count: <= MaxParticipants } memberIds, AgentNames: { Count: <= MaxParticipants } agentNames }
                 || memberIds.Concat(agentNames).Any(string.IsNullOrEmpty))
@@ -105,10 +105,13 @@ public static class ChatSendEndpoints
     }
 
     /// <summary>Whether the request carries the chat service's own token.</summary>
-    private static bool IsChatService(HttpContext http, JournalTokenService tokens) =>
+    internal static bool IsChatService(HttpContext http, JournalTokenService tokens) =>
         tokens.TryVerify(
             CallerAuthenticator.BearerOf(http.Request.Headers.Authorization.FirstOrDefault()), SignIn.CheckTokenPurpose, out var subject)
         && string.Equals(subject, SignIn.CheckTokenSubject, StringComparison.Ordinal);
+
+    internal static IResult TokenRefused() =>
+        Results.Json(new { error = "check_token_invalid" }, statusCode: StatusCodes.Status403Forbidden);
 
     private static IResult Refuse(string refusal) => Results.Ok(new { refusal });
 }

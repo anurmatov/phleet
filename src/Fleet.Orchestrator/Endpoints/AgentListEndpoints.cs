@@ -1,5 +1,6 @@
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Services;
+using Fleet.Shared;
 using Microsoft.EntityFrameworkCore;
 
 namespace Fleet.Orchestrator.Endpoints;
@@ -24,6 +25,7 @@ public static class AgentListEndpoints
                     var dbAgents = await db.Agents.AsNoTracking().ToListAsync();
                     foreach (var a in dbAgents)
                         registry.PreloadFromDbConfig(a); // no-op if agent already in registry
+                    registry.SetAvatarVersions(await AvatarEndpoints.VersionsAsync(db, Avatars.Agent, CancellationToken.None));
                 }
             }
             catch { /* DB unavailable — return what we have */ }

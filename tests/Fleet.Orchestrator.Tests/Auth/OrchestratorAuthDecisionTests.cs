@@ -116,4 +116,31 @@ public class OrchestratorAuthDecisionTests
         Assert.False(OrchestratorAuth.RequiresBearerToken("POST", AuthEndpoints.CheckPath));
         Assert.True(OrchestratorAuth.RequiresBearerToken("POST", AuthEndpoints.CheckPath + "/more"));
     }
+
+    /// <summary>Of the avatar routes (#878), a member reaches exactly these.</summary>
+    [Theory]
+    [InlineData("PUT", "/api/avatars/me", true)]
+    [InlineData("DELETE", "/api/avatars/me", true)]
+    [InlineData("GET", "/api/avatars/users/u1", true)]
+    [InlineData("GET", "/api/avatars/agents/agent1", true)]
+    [InlineData("GET", "/api/avatars/me", false)]
+    [InlineData("POST", "/api/avatars/me", false)]
+    [InlineData("PUT", "/api/avatars/me/", false)]
+    [InlineData("PUT", "/api/avatars/users/u1", false)]
+    [InlineData("DELETE", "/api/avatars/users/u1", false)]
+    [InlineData("PUT", "/api/avatars/agents/agent1", false)]
+    [InlineData("DELETE", "/api/avatars/agents/agent1", false)]
+    [InlineData("GET", "/api/avatars/users/", false)]
+    [InlineData("GET", "/api/avatars/users/u1/more", false)]
+    [InlineData("GET", "/api/avatars/agents", false)]
+    [InlineData("GET", "/api/avatars", false)]
+    [InlineData("GET", "/internal/avatars", false)]
+    [InlineData("GET", "/internal/avatars/user/u1", false)]
+    public void AMemberReachesExactlyTheirAvatarRoutes(string method, string path, bool allowed)
+    {
+        Assert.Equal(allowed, OrchestratorAuth.IsMemberAllowedRoute(method, path));
+        foreach (var edge in new[] { true, false })
+            Assert.Equal(allowed ? AccessDecision.Allow : AccessDecision.Forbidden, OrchestratorAuth.Decide(
+                authRequired: true, method, path, edge, CallerKind.Browser, hasRequestHeader: true, UserRole.Member));
+    }
 }

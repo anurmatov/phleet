@@ -323,6 +323,9 @@ app.MapOperatorTokenEndpoints();
 // Sign-in: browsers, enrolled apps, devices, and the chat service's identity check.
 app.MapAuthEndpoints();
 
+// The pictures of people and agents (#878).
+app.MapAvatarEndpoints();
+
 // REST: the /api/project-contexts surface — list, detail, create, new version, rollback and
 // toggle-active. Mapped from Endpoints/ so the endpoint tests exercise the same handlers a live
 // orchestrator serves rather than a copy of them.

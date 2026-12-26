@@ -7,18 +7,18 @@ import {
 
 test('a signed-in answer is read with its fields', () => {
   assert.deepEqual(
-    readSession(200, { authRequired: true, signedIn: true, kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1' }),
-    { status: 'signed-in', kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1', authRequired: true })
+    readSession(200, { authRequired: true, signedIn: true, kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1', avatarVersion: '0123456789ab' }),
+    { status: 'signed-in', kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1', authRequired: true, avatarVersion: '0123456789ab' })
 
   // Rolling upgrade: missing role is accepted as owner ONLY for userId === "owner".
   assert.deepEqual(
     readSession(200, { authRequired: true, signedIn: true, kind: 'browser', userId: 'owner', displayName: 'Owner', deviceId: 'd1' }),
-    { status: 'signed-in', kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1', authRequired: true })
+    { status: 'signed-in', kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1', authRequired: true, avatarVersion: null })
 
   // Member session reads role and allowedAgents array.
   assert.deepEqual(
     readSession(200, { authRequired: true, signedIn: true, kind: 'browser', userId: 'u_m1', displayName: 'Member One', role: 'member', allowedAgents: ['agent1'], deviceId: 'd2' }),
-    { status: 'signed-in', kind: 'browser', userId: 'u_m1', displayName: 'Member One', role: 'member', allowedAgents: ['agent1'], deviceId: 'd2', authRequired: true })
+    { status: 'signed-in', kind: 'browser', userId: 'u_m1', displayName: 'Member One', role: 'member', allowedAgents: ['agent1'], deviceId: 'd2', authRequired: true, avatarVersion: null })
 })
 
 test('a 401 is signed out, whatever the body says', () => {
@@ -62,13 +62,14 @@ test('buildWebInviteUrl and readUsers handle invite links and user summaries', (
   const rows = readUsers({
     users: [
       { userId: 'owner', displayName: 'Owner', role: 'owner', createdAt: '2026-01-01T00:00:00Z', revokedAt: null, allowedAgents: null, activeDeviceCount: 2 },
-      { userId: 'u_m1', displayName: 'Member One', role: 'member', createdAt: '2026-01-02T00:00:00Z', revokedAt: null, allowedAgents: ['agent1'], activeDeviceCount: 1 },
+      { userId: 'u_m1', displayName: 'Member One', role: 'member', createdAt: '2026-01-02T00:00:00Z', revokedAt: null, allowedAgents: ['agent1'], activeDeviceCount: 1, avatarVersion: '0123456789ab' },
       { userId: 'bad', role: 'unknown' },
     ],
   })
   assert.equal(rows.length, 2)
   assert.equal(rows[0].allowedAgents, null)
   assert.deepEqual(rows[1].allowedAgents, ['agent1'])
+  assert.deepEqual(rows.map(row => row.avatarVersion), [null, '0123456789ab'])
 })
 
 test('every sign-in refusal has its own words', () => {

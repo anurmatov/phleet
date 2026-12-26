@@ -80,13 +80,36 @@ Apple cannot be recalled.
 | `GET /api/auth/devices` | cookie or service bearer | every browser and app, revoked ones included |
 | `POST /api/auth/devices/{deviceId}/revoke` | cookie or service bearer for any device; an app for itself only | `204` |
 | `GET /api/chat/agents` | any | `{available, agents: [{agentName, displayName}]}` |
+| `PUT` / `DELETE /api/avatars/me` | any person | sets or removes one's own [picture](#pictures-of-people-and-agents) |
+| `GET /api/avatars/users/{userId}`, `GET /api/avatars/agents/{name}` | any, also from the internal network | the picture; a member gets `404` for anyone but themselves and their agents |
+| `PUT` / `DELETE` on the same two | owner or service bearer | sets or removes it; `403` for a member, `404` for no such user or agent |
 | `POST /internal/auth/check` | the chat service's own token | who a forwarded credential names, and whether an agent accepts chat |
 | `POST /internal/chat/send-target` | the same token | whom an agent may send a message to first, if anyone ([messages an agent sends first](comms-deployment.md#messages-an-agent-sends-first)) |
 | `POST /internal/chat/room-participants` | the same token | whether every person named is active and every agent named accepts chat, before they are put in a [room](first-party-api.md#rooms-877) |
+| `GET /internal/avatars`, `GET /internal/avatars/{kind}/{id}` | the same token | who has a picture and its version; one picture. The chat service asks for the people and agents of a room |
 
 The routes that take no credential admit 30 requests per minute per client address. Every failure on
 them is the same `401`. No route returns or logs a secret after the response that issues it, and
 secrets are stored only as hashes (Argon2id for device secrets, one key derivation per lookup).
+
+## Pictures of people and agents
+
+The owner sets a picture for anyone on the **Users** page and for an agent in its opened row on the
+**Agents** page. A member sets their own with the button in the header. Whoever has none is shown as
+initials on a color.
+
+- **What is taken:** the bytes of one PNG, JPEG or WebP as the request body, at most 512 KiB
+  (`413 avatar_too_large`) and 4 megapixels. The type and size are read from the file itself, not from
+  `Content-Type`. Anything else, GIF and SVG included, is `422 avatar_unsupported`. The dashboard draws a
+  picked file again at 256 × 256 at most, so the original, with the place and time in it, is never sent.
+- **`avatarVersion`:** `PUT` answers `{avatarVersion}`, 12 characters that change with the picture. It is
+  also on `GET /api/auth/session`, `GET /api/auth/users`, `GET /api/agents` and `GET /api/chat/agents`,
+  `null` for no picture. Put it in the address as `?v=`. An answer may be kept for five minutes, then it is
+  asked for again with `If-None-Match`.
+- **Who sees it:** the owner sees all. A member sees their own and those of the agents they are allowed;
+  the people and agents of a room they see through [the chat service](first-party-api.md#pictures-878).
+
+Pictures are in the orchestrator's database (`avatars`), so its backup holds them.
 
 ## Connecting a phone
 

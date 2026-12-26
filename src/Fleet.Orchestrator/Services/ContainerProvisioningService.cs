@@ -305,6 +305,16 @@ public sealed class ContainerProvisioningService(
         await _writer.WriteProjectContextFilesAsync(agent, baseDir, files.ProjectContexts);
         await SkillFiles.SyncAsync(db, agent, baseDir, ct);
         await UserDirectoryFiles.SyncAsync(db, agent, baseDir, ct);
+        try
+        {
+            await AgentAvatarFiles.SyncAsync(db, agent, baseDir, ct);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            logger.LogError(ex,
+                "The avatar file of '{Agent}' could not be synced during provisioning; continuing without updating it",
+                agentName);
+        }
 
         var primaryNetwork = spec.Networks[0];
 

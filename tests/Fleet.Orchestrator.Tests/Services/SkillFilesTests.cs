@@ -81,6 +81,54 @@ public sealed class SkillFilesTests
         }
     }
 
+    [Fact]
+    public async Task SkillSync_PreservesAvatarFilesAndUsersJson()
+    {
+        using var root = new TempDirectory();
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        await using var db = new OrchestratorDbContext(new DbContextOptionsBuilder<OrchestratorDbContext>()
+            .UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+
+        var agent = new Agent
+        {
+            Name = "agent-a", DisplayName = "Agent A", Role = "test", Model = "test",
+            ContainerName = "agent-a",
+        };
+        var skill = new Skill
+        {
+            Name = "test-skill",
+            Versions = [new() { VersionNumber = 1, Description = "Trigger", Content = "Body" }],
+        };
+        db.AgentSkills.Add(new() { Agent = agent, Skill = skill });
+        await db.SaveChangesAsync();
+
+        var directory = Directory.CreateDirectory(Path.Combine(root.Path, "agent-skills", agent.ContainerName)).FullName;
+        var preserved = new Dictionary<string, byte[]>
+        {
+            ["users.json"] = "[]"u8.ToArray(),
+            ["avatar.png"] = [0x89, 0x50, 0x4E, 0x47],
+            ["avatar.jpg"] = [0xFF, 0xD8, 0xFF, 0xE0],
+            ["avatar.webp"] = "RIFFWEBP"u8.ToArray(),
+        };
+        foreach (var (name, bytes) in preserved)
+            await File.WriteAllBytesAsync(Path.Combine(directory, name), bytes);
+
+        await SkillFiles.SyncAsync(db, agent, root.Path, default);
+        Assert.True(await SkillFiles.MatchesAsync(directory, await SkillFiles.AssignedAsync(db, agent.Id)));
+        foreach (var (name, bytes) in preserved)
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(directory, name)));
+
+        // Unassigning all skills cleans up the skill directory while keeping avatar.* and users.json.
+        db.AgentSkills.Remove(await db.AgentSkills.SingleAsync());
+        await db.SaveChangesAsync();
+        await SkillFiles.SyncAsync(db, agent, root.Path, default);
+        Assert.True(await SkillFiles.MatchesAsync(directory, []));
+        foreach (var (name, bytes) in preserved)
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(directory, name)));
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public string Path { get; } = Directory.CreateTempSubdirectory().FullName;

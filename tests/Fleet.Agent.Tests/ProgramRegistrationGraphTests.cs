@@ -129,6 +129,21 @@ public sealed class ProgramRegistrationGraphTests : IDisposable
         Assert.Same(host.Services.GetService<UserDirectory>(), held);
     }
 
+    /// <summary>
+    /// #899. TaskManager takes AgentAvatar as an optional parameter, so the daemon host must register it.
+    /// </summary>
+    [Fact]
+    public async Task TheHost_GivesTheTaskManagerItsAgentAvatar()
+    {
+        await using var host = await StartAsync(botToken: "", startHost: false);
+
+        var depsField = typeof(TaskManager).GetField("_turnDependencies", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var deps = depsField.GetValue(host.Services.GetRequiredService<TaskManager>())!;
+        var held = deps.GetType().GetProperty("Avatar")!.GetValue(deps);
+        Assert.NotNull(held);
+        Assert.Same(host.Services.GetService<AgentAvatar>(), held);
+    }
+
     // ── T10 / T13b: relay completion, once, from one instance ─────────────────────────────
 
     /// <summary>

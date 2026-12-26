@@ -238,6 +238,7 @@ try
     }
 
     await UserDirectoryFiles.SyncAllAsync(app.Services.GetRequiredService<IServiceScopeFactory>());
+    await AgentAvatarFiles.SyncAllAsync(app.Services.GetRequiredService<IServiceScopeFactory>());
 }
 catch (Exception ex)
 {

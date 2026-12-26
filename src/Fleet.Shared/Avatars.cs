@@ -30,6 +30,18 @@ public static class Avatars
     /// <summary>The types a picture is stored and served as.</summary>
     public static bool IsServed(string? contentType) => contentType is "image/png" or "image/jpeg" or "image/webp";
 
+    /// <summary>The mounted file names an agent's own picture can take in its read-only skills directory (#899).</summary>
+    public static readonly IReadOnlyList<string> FileNames = ["avatar.png", "avatar.jpg", "avatar.webp"];
+
+    /// <summary>The mounted file name for a served avatar content type, or null.</summary>
+    public static string? FileNameFor(string? contentType) => contentType switch
+    {
+        "image/png" => "avatar.png",
+        "image/jpeg" => "avatar.jpg",
+        "image/webp" => "avatar.webp",
+        _ => null,
+    };
+
     /// <summary>
     /// The type of <paramref name="bytes"/>, or null when they may not be a picture here: anything but
     /// a PNG, a JPEG or a WebP, and one whose header does not say how large it is or says too large.

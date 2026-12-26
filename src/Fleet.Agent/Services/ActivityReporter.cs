@@ -107,7 +107,8 @@ public sealed class ActivityReporter
             Sender: origin switch
             {
                 AgentActivityOrigin.Relay => relaySender,
-                AgentActivityOrigin.Chat => identity.PrincipalId is { Length: > 0 } user ? user : null,
+                // In a room the principal is the room, and its author is who asked.
+                AgentActivityOrigin.Chat => (identity.Author?.PrincipalId ?? identity.PrincipalId) is { Length: > 0 } user ? user : null,
                 _ => null,
             },
             Title: origin == AgentActivityOrigin.Chat ? null : TitleOf(request ?? displayText),

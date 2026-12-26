@@ -158,7 +158,8 @@ public sealed class OutboxPublisher(
     {
         var isCommand = table == CommandTable;
 
-        // A command is routed to its conversation's agent (#530 D9), read in the claim itself.
+        // A command is routed to its conversation's agent (#530 D9), read in the claim itself; in a
+        // room (#877), which has several, to the one the command names.
         //
         // `FOR UPDATE OF o`: only the outbox rows are locked. Locking the conversation row as well
         // would hold it across the broker round-trip and make the client's next submission to that
@@ -168,10 +169,12 @@ public sealed class OutboxPublisher(
         // claimed: there is no queue for it. Migration 0007 retired the commands it had pending.
         var sql = isCommand
             ? """
-              SELECT o.id, o.conversation_id, o.message_id, o.kind, o.payload_json, o.attempts, c.agent_name
+              SELECT o.id, o.conversation_id, o.message_id, o.kind, o.payload_json, o.attempts,
+                     COALESCE(o.target_agent, c.agent_name)
                 FROM command_outbox o
                 JOIN conversations c ON c.id = o.conversation_id
-               WHERE o.state = 'pending' AND o.next_attempt_at <= UTC_TIMESTAMP(6) AND c.agent_name <> ''
+               WHERE o.state = 'pending' AND o.next_attempt_at <= UTC_TIMESTAMP(6)
+                 AND COALESCE(o.target_agent, c.agent_name) <> ''
                ORDER BY o.id LIMIT @batch
                  FOR UPDATE OF o SKIP LOCKED
               """

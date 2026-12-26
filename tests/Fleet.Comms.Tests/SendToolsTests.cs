@@ -6,6 +6,7 @@ using System.Text.Json;
 using Fleet.Comms.Auth;
 using Fleet.Comms.Configuration;
 using Fleet.Comms.Routes;
+using Fleet.Conversations.Contracts;
 using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Endpoints;
@@ -138,6 +139,48 @@ public sealed class SendToolsTests : IAsyncLifetime
         Assert.Equal(NotReachable, (await ToUserAsync(Member)).Text);
         Assert.Single(_store.AgentMessages);
     }
+
+    // ── a message to a room (#877) ───────────────────────────────────────────
+
+    /// <summary>
+    /// It takes both: the tool, which the orchestrator grants, and being in the room. The message is
+    /// the agent's under its token's name, and everyone in the room is told, whoever has it open.
+    /// </summary>
+    [Fact]
+    public async Task A_message_to_a_room_takes_the_tool_and_a_place_in_the_room()
+    {
+        await SaveAsync(db =>
+        {
+            db.Agents.Add(NewAgent("agent4", SignIn.SendToRoomTool));
+            db.Agents.Add(NewAgent("agent5", SignIn.SendToRoomTool));
+        });
+        _store.Room = new RoomInfo("Release", ["agent4", "agent1"], [UserRecord.OwnerId, Member], Muted: false);
+
+        var answer = await ToRoomAsync("agent4", _store.ConversationId);
+        Assert.False(answer.IsError, answer.Text);
+        Assert.Equal((_store.ConversationId, "agent4", Text), Assert.Single(_store.RoomAgentMessages));
+        var told = Assert.Single(_replies.Rooms);
+        Assert.Equal((_store.ConversationId, _store.NextSeq, "Release", "agent4"), (told.RoomId, told.Seq, told.Title, told.ActorName));
+        Assert.Equal([UserRecord.OwnerId, Member], told.Recipients);
+
+        // In the room without the tool, with the tool but not in the room, and no such room.
+        Assert.Equal("""{"error":"not_granted"}""", (await ToRoomAsync("agent1", _store.ConversationId)).Text);
+        foreach (var (agent, room) in new[] { ("agent5", _store.ConversationId), ("agent4", "no-such-room"), ("agent4", null) })
+            Assert.Equal("""{"error":"room_not_reachable"}""", (await ToRoomAsync(agent, room)).Text);
+
+        await SaveAsync(db => db.Agents.Single(a => a.Name == "agent4").ChatEnabled = false);
+        Assert.Equal("""{"error":"chat_unavailable"}""", (await ToRoomAsync("agent4", _store.ConversationId)).Text);
+        await SaveAsync(db => db.Agents.Single(a => a.Name == "agent4").ChatEnabled = true);
+        _link.Override = () => throw new HttpRequestException("synthetic outage");
+        Assert.Equal("""{"error":"unavailable"}""", (await ToRoomAsync("agent4", _store.ConversationId)).Text);
+
+        Assert.Single(_store.RoomAgentMessages);
+        Assert.Single(_replies.Rooms);
+        AssertNothingSent();
+    }
+
+    private Task<(string Text, bool IsError)> ToRoomAsync(string agent, string? room) =>
+        CallAsync(SignIn.SendToRoomTool, new { room_id = room, text = Text }, SendToken(agent));
 
     // ── a message that is not ────────────────────────────────────────────────
 
@@ -293,16 +336,17 @@ public sealed class SendToolsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Exactly_the_two_tools_are_listed()
+    public async Task Exactly_the_three_tools_are_listed()
     {
         var result = await ResultAsync(await PostAsync(SendTools.Path, SendToken("agent1"), Rpc("tools/list", new { })));
         var tools = result.GetProperty("tools").EnumerateArray()
             .ToDictionary(t => t.GetProperty("name").GetString()!,
                 t => t.GetProperty("inputSchema").GetProperty("properties").EnumerateObject().Select(p => p.Name).ToArray());
 
-        Assert.Equal([SignIn.SendToOwnerTool, SignIn.SendToUserTool], tools.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal([SignIn.SendToOwnerTool, SignIn.SendToRoomTool, SignIn.SendToUserTool], tools.Keys.Order(StringComparer.Ordinal));
         Assert.Equal(["text"], tools[SignIn.SendToOwnerTool]);
         Assert.Equal(["user_id", "text"], tools[SignIn.SendToUserTool]);
+        Assert.Equal(["room_id", "text"], tools[SignIn.SendToRoomTool]);
     }
 
     // ── the orchestrator's side of the question ──────────────────────────────
@@ -331,6 +375,62 @@ public sealed class SendToolsTests : IAsyncLifetime
 
         Assert.False(OrchestratorAuth.RequiresBearerToken("POST", SignIn.SendTargetPath));
         Assert.True(OrchestratorAuth.RequiresBearerToken("POST", SignIn.SendTargetPath + "/more"));
+    }
+
+    /// <summary>
+    /// Whether people and agents may be put in a room (#877), through the chat service's own client:
+    /// everyone named exists, is not revoked, and every agent accepts chat.
+    /// </summary>
+    [Fact]
+    public async Task Only_active_people_and_chat_enabled_agents_may_be_put_in_a_room()
+    {
+        await AddMemberAsync();
+        await AddMemberAsync("member-revoked", revoked: true);
+        await SaveAsync(db =>
+        {
+            db.AuthUsers.Add(new AuthUser { UserId = UserRecord.OwnerId, DisplayName = "Owner", Role = UserRole.Owner });
+            var quiet = NewAgent("agent-quiet");
+            quiet.ChatEnabled = false;
+            db.Agents.Add(quiet);
+        });
+        using var check = new OrchestratorRoomParticipantCheck(
+            new HttpClient(_link), "http://localhost", JournalTokens.ParseKeys(JournalTestHost.KeyA)[0],
+            new LoggerFactory([_logs]).CreateLogger<OrchestratorRoomParticipantCheck>());
+        Task<RoomParticipants> AskAsync(string[] members, params string[] agents) =>
+            check.CheckAsync(members, agents, CancellationToken.None);
+
+        // agent3 has no send tool and the member may not chat with it: neither matters in a room.
+        Assert.Equal(RoomParticipants.Allowed, await AskAsync([UserRecord.OwnerId, Member], "agent1", "agent3"));
+        Assert.Equal(RoomParticipants.Allowed, await AskAsync([]));
+        foreach (var person in new[] { "member-revoked", "nobody", "MEMBER-1" })
+            Assert.Equal(RoomParticipants.MemberUnavailable, await AskAsync([Member, person], "agent1"));
+        foreach (var agent in new[] { "agent-quiet", "no-such-agent", "AGENT1" })
+            Assert.Equal(RoomParticipants.AgentUnavailable, await AskAsync([Member], "agent1", agent));
+
+        foreach (var (status, body) in new[]
+                 {
+                     (HttpStatusCode.OK, "{}"), (HttpStatusCode.OK, """{"members":true}"""),
+                     (HttpStatusCode.Forbidden, """{"members":true,"agents":true}"""), (HttpStatusCode.OK, "not json"),
+                 })
+        {
+            _link.Override = () => new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            Assert.Equal(RoomParticipants.Unanswered, await AskAsync([Member]));
+        }
+
+        using var client = _orchestrator.GetTestClient();
+        async Task<HttpStatusCode> PostAsync(string token, string body)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, SignIn.RoomParticipantsPath)
+            { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return (await client.SendAsync(request)).StatusCode;
+        }
+
+        var own = Token(SignIn.CheckTokenPurpose, SignIn.CheckTokenSubject);
+        Assert.Equal(HttpStatusCode.Forbidden, await PostAsync(SendToken("agent1"), """{"memberIds":[],"agentNames":[]}"""));
+        foreach (var body in new[] { "{}", """{"memberIds":["a"]}""", """{"memberIds":[""],"agentNames":[]}""", """{"memberIds":[null],"agentNames":[]}""" })
+            Assert.Equal(HttpStatusCode.BadRequest, await PostAsync(own, body));
+        Assert.False(OrchestratorAuth.RequiresBearerToken("POST", SignIn.RoomParticipantsPath));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────
@@ -411,6 +511,11 @@ public sealed class SendToolsTests : IAsyncLifetime
 
         public void Replied(string agent, string conversationId, ulong seq, string? principalId = null) =>
             Sent.Add((agent, conversationId, seq, principalId));
+
+        public List<(string RoomId, ulong Seq, string Title, string ActorName, IReadOnlyList<string> Recipients)> Rooms { get; } = [];
+
+        public void RoomMessage(string roomId, ulong seq, string title, string actorName, IReadOnlyList<string> recipients) =>
+            Rooms.Add((roomId, seq, title, actorName, recipients));
     }
 
     /// <summary>The network between the two services: the real endpoint, or whatever a test puts in its way.</summary>

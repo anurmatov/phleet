@@ -591,7 +591,8 @@ public sealed class TaskManager
         long ChatId, string Task, string DisplayText, bool IsSessionTask, TaskSource Source,
         string? RelaySender, string? CorrelationId, string? TaskId,
         IReadOnlyList<MessageImage>? Images, IReadOnlyList<MessageDocument>? Documents, long UserId,
-        ConversationIdentity Identity, IReadOnlyList<string>? MergedSubmissionIds, IReadOnlyList<long> PrimaryMessageIds, string? ColdStartTask = null);
+        ConversationIdentity Identity, IReadOnlyList<string>? MergedSubmissionIds, IReadOnlyList<long> PrimaryMessageIds, string? ColdStartTask = null,
+        IReadOnlyList<string>? Authors = null);
 
     /// <summary>A turn that is in the running set. Its task may not have been started yet.</summary>
     private sealed record RegisteredTurn(ChatTaskState State, RunningTask Running, CancellationTokenSource Cts, ConversationIdentity Identity);
@@ -610,6 +611,7 @@ public sealed class TaskManager
             // TurnId is minted ONCE, here at registration, and lives on the RunningTask. Every event
             // this turn emits derives from this identity via `with` rather than rebuilding it.
             var turnIdentity = start.Identity.WithTurn(Guid.NewGuid().ToString("N"));
+            running.ReplaceAuthors(start.Authors ?? [RunningTask.AuthorOf(start.Identity)]);
             running.Identity = turnIdentity;
             foreach (var key in start.PrimaryMessageIds)
             {
@@ -768,6 +770,10 @@ public sealed class TaskManager
 
     public Task HandleCancel(long chatId, string arg, long userId = 0,
         TurnCancelReason reason = TurnCancelReason.User) => _commands.HandleCancel(chatId, arg, userId, reason);
+
+    /// <summary>Stops a chat's turn only if it is still the one <paramref name="cancel"/> names (#877).</summary>
+    /// <returns>Whether a turn was stopped.</returns>
+    internal Task<bool> CancelBoundAsync(long chatId, BoundCancel cancel) => _commands.CancelBoundAsync(chatId, cancel);
 
     /// <summary>Holds a message for the end of the running turn. See <see cref="MidTurnDelivery"/>.</summary>
     internal Task<TaskDispatchOutcome> EnqueueForTurnEndAsync(long chatId, RunningTask running, MidTurnMessage message, bool notifyUser) =>
@@ -1187,7 +1193,8 @@ public sealed class TaskManager
                             payload.Identity ?? SynthesizeIdentity(queued.ChatId, payload.Source),
                             payload.MergedSubmissionIds,
                             queued.Parts.SelectMany(QueueIntake.KeysOfPart).Distinct().ToArray(),
-                            ColdStartTask: coldStartTask);
+                            ColdStartTask: coldStartTask,
+                            Authors: payload.Authors);
                         registered = RegisterTurnLocked(start);
                     }
                     catch (Exception ex)

@@ -210,13 +210,17 @@ All routes are under `/v1/`. Every request and response body carries
 | `POST` | `/v1/conversations/{id}:cancel` | `scope: "current" \| "all"` |
 | `POST` | `/v1/conversations/{id}/cursor` | `conversation.ack { deliveredSeq, readSeq? }` |
 | `GET` | `/v1/conversations/{id}/stream` | WebSocket upgrade |
+| `POST` | `/v1/rooms` | Create a room — owner only ([Rooms](#rooms-877)) |
+| `PATCH` | `/v1/rooms/{id}` | Change its title, people or agents — owner only |
+| `DELETE` | `/v1/rooms/{id}` | Close it for good — owner only |
+| `PUT` | `/v1/rooms/{id}/mute` | The caller's own notifications for it |
 | `POST` | `/v1/conversations/{id}/attachments` | Reserve an attachment slot (#308) |
 | `PUT` | `/v1/attachments/{attachmentId}/content` | Upload bytes — **upload capability, single-use** |
 | `GET` | `/v1/attachments/{attachmentId}/content` | Download bytes — **the client's credential** |
 | `POST` | `/v1/speech/transcribe` | Dictation: multipart `audio` (≤ 8 MiB) → `{ "text" }` (#827) |
 | `POST` | `/v1/speech/synthesize` | Read aloud: `{ "text" }` (≤ 2000 chars) → `audio/mpeg` (#827) |
 
-The last three are mapped only when an attachment root is configured. Without one they are absent
+The attachment routes are mapped only when an attachment root is configured. Without one they are absent
 from the router entirely, and a non-empty `attachments` array on a submission is refused with
 `unsupported_attachments` exactly as it was before #308.
 
@@ -629,6 +633,44 @@ Authorization: Bearer <token>
 }
 ```
 
+#### Rooms (#877)
+
+A room is one conversation with several people and several agents. Its `conversationId` works on every
+conversation route: history, search, submissions, cancel, cursor, stream and attachments. Being in the
+room is what grants access, for reading and writing; a member needs no permission for its agents. To
+anyone else, and once it is closed, a room is `404 conversation_not_found`.
+
+```json
+POST /v1/rooms
+{ "protocol": "fleet.conversation.v1", "title": "Release", "memberIds": ["u_1"], "agentNames": ["agent1", "agent2"] }
+
+201
+{ "protocol": "fleet.conversation.v1",
+  "room": { "conversationId": "01J…", "agent": "", "kind": "room", "title": "Release",
+            "agents": ["agent1", "agent2"], "members": ["owner", "u_1"], "muted": false, … } }
+```
+
+- **Owner only.** Creating, changing and closing answer `401` without a credential and `403` to a
+  member. The owner is always in the room. A list in a `PATCH` replaces the whole list; a field left
+  out stays as it is. At most 20 people, 10 agents and 120 characters of title.
+- **Everyone named is checked** with the orchestrator first: `409 member_unavailable` or
+  `409 agent_unavailable`, and `503` when it does not answer. Nothing is written in any of the three.
+- **In the list** a room has the fields above. A direct conversation has none of them.
+- **Who a message is for.** The agents it names with `@name`, outside code; else the agent whose
+  message it answers; else the only agent in the room; else nobody, and it is just said. An agent's
+  own words start no other agent.
+- **`submissionId` and `idempotencyKey` belong to the person who sent them.** A resend is recognised
+  before anything is routed, so it starts nothing even if the room's agents have changed since. Two
+  people may use the same ids.
+- **Every event has an `actor`**, and so does a search match.
+- **Cancel** also takes `agent` and `targetSubmissionId`. A member stops only their own turns, and no
+  turn that also answers someone else; the owner stops any.
+- **Leaving.** Whoever is removed loses an open stream at once with `4403`, or within 30 seconds when
+  it is open on another instance of the service. What was queued for an agent that is removed, or in a
+  room that is closed, is ended and never delivered.
+- **Notifications** go to everyone in the room except the author, whoever muted it, and whoever has it
+  open now.
+
 ### 5.2 Error codes and HTTP status (D5a)
 
 Two classes, and conflating them is a real mistake: some codes are HTTP responses, others only ever
@@ -649,7 +691,8 @@ appear inside a terminal event payload and have no status at all.
 | `invalid_cursor` † | **400** | catch-up, cursor write |
 | `conversation_not_found` | **404** | every conversation-scoped route |
 | `reply_unavailable` (#581) | **409** | reply submission when the current runtime cannot prove quotation support; remove the quotation before retrying |
-| `agent_unavailable` (#530) | **409** | open, submit, cancel and attachment reservation, when the conversation's agent does not accept chat |
+| `agent_unavailable` (#530) | **409** | open, submit, cancel and attachment reservation, when the conversation's agent does not accept chat; creating or changing a room with such an agent |
+| `member_unavailable` (#877) | **409** | creating or changing a room with a person who does not exist or is revoked |
 | `idempotency_conflict` † | **409** | submissions |
 | `device_limit` ‡ | **409** | no longer produced here: device registration moved to the orchestrator (#530), which answers `409 device_limit` itself |
 | `payload_too_large` | **413** | submissions above the inbound text bound (32 KiB) |
@@ -881,7 +924,7 @@ redefined, because a deployed client keys its reconnect behaviour on the number.
 | Code | Meaning | Client action |
 |---|---|---|
 | `4401` | Unauthenticated or token revoked | Re-auth, then reconnect |
-| `4403` | Not the bound principal | Stop; do not retry |
+| `4403` | Not the bound principal, or no longer in this room (#877) | Stop; do not retry |
 | `4408` | Liveness timeout | Reconnect with backoff |
 | `4409` | Superseded by a newer connection | Do not reconnect this instance |
 | `4413` | Outbound buffer overflow — client too slow | Reconnect **and catch up from the cursor** |

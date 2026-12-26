@@ -186,6 +186,7 @@ internal sealed class MidTurnDelivery(
                 // sees submission.accepted{injected} and then nothing, forever.
                 if (message.Identity is { } injectedIdentity)
                     running.AddMergedSubmissionId(injectedIdentity.SubmissionId);
+                running.AddAuthor(message.Identity);
                 _injectionCounter.Increment(_agentConfig.Provider, InjectionOutcomeCounter.Injected);
                 _logger.LogInformation("Injected mid-turn message into running task #{TaskId} for chat {ChatId}", running.Id, chatId);
                 return TaskDispatchOutcome.Injected;

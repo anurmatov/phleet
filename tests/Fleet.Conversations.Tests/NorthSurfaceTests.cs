@@ -197,6 +197,11 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
 
         public void Replied(string agent, string conversationId, ulong seq, string? principalId = null) =>
             Told.Add((agent, conversationId, principalId));
+
+        public List<(string RoomId, ulong Seq, string Title, string ActorName, IReadOnlyList<string> Recipients)> Rooms { get; } = [];
+
+        public void RoomMessage(string roomId, ulong seq, string title, string actorName, IReadOnlyList<string> recipients) =>
+            Rooms.Add((roomId, seq, title, actorName, recipients));
     }
 
     /// <summary>

@@ -14,6 +14,12 @@ namespace Fleet.Protocol;
 /// </summary>
 public sealed record ConversationIdentity
 {
+    /// <summary>
+    /// The principal of a room's conversation (#877): the room itself, never a person. Who is in it
+    /// is listed apart, and who wrote a submission is its <see cref="Author"/>.
+    /// </summary>
+    public const string RoomPrincipalId = "room";
+
     /// <summary>Opaque, stable per human. Never a numeric platform id (D9).</summary>
     public required string PrincipalId { get; init; }
 
@@ -42,6 +48,21 @@ public sealed record ConversationIdentity
     public string? PolicyScope { get; init; }
 
     /// <summary>
+    /// Who wrote this submission in a room (#877), where <see cref="PrincipalId"/> is the room's own
+    /// and the same for everyone. Null in a direct conversation. Verified by the service; in-process
+    /// only, never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public SubmissionAuthor? Author { get; init; }
+
+    /// <summary>
+    /// The store's id for the execution this submission is running as, when the service gave one.
+    /// In-process only, never serialized.
+    /// </summary>
+    [JsonIgnore]
+    public string? AttemptId { get; init; }
+
+    /// <summary>
     /// Derive a turn-bearing identity. Every other field is copied, never recomputed.
     /// </summary>
     public ConversationIdentity WithTurn(string turnId) => this with { TurnId = turnId };
@@ -66,6 +87,10 @@ public sealed record ConversationIdentity
         Attempt = 1,
     };
 }
+
+/// <summary>One submission's verified speaker in a room (#877).</summary>
+/// <param name="Role"><c>owner</c> or <c>member</c>.</param>
+public sealed record SubmissionAuthor(string PrincipalId, string DisplayName, string Role);
 
 /// <summary>
 /// How a client asserts which principal it is (D9). This is a BINDING, not authentication:

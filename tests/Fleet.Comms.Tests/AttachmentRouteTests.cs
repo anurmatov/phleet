@@ -860,6 +860,7 @@ public sealed class AttachmentRouteTests : IAsyncDisposable
             .Concat(Fleet.Comms.Routes.ConversationEndpoints.Routes)
             .Concat(Fleet.Comms.Routes.ConversationEndpoints.AttachmentRoutes)
             .Concat(Fleet.Comms.Routes.AttachmentEndpoints.Routes)
+            .Concat(Fleet.Comms.Routes.RoomEndpoints.Routes)
             .OrderBy(x => x, StringComparer.Ordinal)
             .ToList();
 

@@ -488,6 +488,7 @@ internal sealed class TurnRun(
                     var continuationSubmission = _identity.SubmissionId;
                     completingTask.ReplaceMergedSubmissionIds((payload.MergedSubmissionIds ?? [])
                         .Where(mergedId => !string.Equals(mergedId, continuationSubmission, StringComparison.Ordinal)));
+                    completingTask.ReplaceAuthors(payload.Authors ?? [RunningTask.AuthorOf(_identity)]);
                     // A continuation turn has not published its terminal event yet, so the
                     // reaper must be armed again for it.
                     completingTask.TerminalPublished = false;

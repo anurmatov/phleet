@@ -257,6 +257,22 @@ public static class PushMessages
         PrincipalId: principalId);
 
     /// <summary>
+    /// Someone wrote in a room (#877). Which room and who, never what was said.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="PushMessage.Target"/> names the conversation only: the kind travels beside it as
+    /// <c>phleet.kind</c>, and the push relay refuses any other key.
+    /// </remarks>
+    public static PushMessage RoomMessage(
+        string conversationId, string roomTitle, string actorName, ulong seq, string principalId) => new(
+        Kind: "room",
+        Title: roomTitle,
+        Body: $"{PushRelayContract.TruncateSingleLine(actorName, PushRelayContract.MaxActorNameLength)} sent a message",
+        Target: new Dictionary<string, string> { ["conversationId"] = conversationId },
+        Key: string.Join('\u001f', "room", conversationId, seq.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        PrincipalId: principalId);
+
+    /// <summary>
     /// The count on the app's icon and nothing else: no words, no sound. A number of waiting runs
     /// says nothing about any of them.
     /// </summary>

@@ -97,9 +97,8 @@ public sealed partial class MySqlConversationStore
         var conversation = await LockConversationAsync(connection, transaction, conversationId, ct)
             ?? throw new ConversationNotFoundException();
 
-        if (principalId is not null
-            && !string.Equals(conversation.PrincipalId, principalId, StringComparison.Ordinal))
-            throw new ConversationNotFoundException();
+        if (principalId is not null)
+            await RequireParticipantAsync(connection, transaction, conversation, principalId, ct);
 
         var conversationLive = await SumLiveBytesAsync(
             connection, transaction, conversationId, ct);
@@ -238,7 +237,8 @@ public sealed partial class MySqlConversationStore
     /// <remarks>
     /// The principal check is a JOIN predicate rather than a second round trip, so there is no window
     /// in which the row is read and then authorized. A foreign id and a nonexistent one both return
-    /// null, which is what makes the two indistinguishable at the route.
+    /// null, which is what makes the two indistinguishable at the route. In a room (#877) the
+    /// predicate is being in it, while it is open.
     /// </remarks>
     public async Task<AttachmentMetadata?> GetAttachmentForPrincipalAsync(
         string attachmentId, string principalId, CancellationToken ct = default)
@@ -248,7 +248,12 @@ public sealed partial class MySqlConversationStore
             AttachmentSelectWithAgent
             + """
                JOIN conversations c ON c.id = a.conversation_id
-              WHERE a.id = @id AND c.principal_id = @principal
+              WHERE a.id = @id
+                AND IF(c.kind = 'room',
+                       c.state = 'open' AND EXISTS(
+                         SELECT 1 FROM conversation_members m
+                          WHERE m.conversation_id = c.id AND m.principal_id = @principal),
+                       c.principal_id = @principal)
               """, connection);
 
         command.Parameters.AddWithValue("@id", attachmentId);
@@ -469,7 +474,7 @@ public sealed partial class MySqlConversationStore
         """
         SELECT a.id, a.conversation_id, a.state, a.kind, a.content_type,
                a.declared_byte_size, a.byte_size, a.file_name, a.sha256, a.upload_token_sha256,
-               a.created_at, a.sealed_at, c.agent_name
+               a.created_at, a.sealed_at, c.agent_name, c.kind = 'room'
           FROM conversation_attachments a
         """;
 
@@ -482,6 +487,7 @@ public sealed partial class MySqlConversationStore
             AttachmentId = reader.GetString(0),
             ConversationId = reader.GetString(1),
             AgentName = hasAgentName && !reader.IsDBNull(12) ? reader.GetString(12) : null,
+            InRoom = hasAgentName && reader.GetBoolean(13),
             State = state,
             Kind = ParseKind(reader.GetString(3)),
             ContentType = reader.GetString(4),

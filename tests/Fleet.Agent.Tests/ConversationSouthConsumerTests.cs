@@ -591,6 +591,70 @@ public sealed class ConversationSouthConsumerTests
         Directory.Delete(harness.WorkDir, recursive: true);
     }
 
+    // ── a room (#877) ────────────────────────────────────────────────────────
+
+    private static BasicDeliverEventArgs RoomDelivery(string kind, string author, string payload, string extra = "") => new(
+        consumerTag: "ct", deliveryTag: 1, redelivered: false,
+        exchange: "fleet.conversations", routingKey: "example-agent",
+        properties: new BasicProperties { MessageId = MessageId },
+        body: Encoding.UTF8.GetBytes(
+            $$"""
+              {"kind":"{{kind}}",{{author}}"channelId":"client","conversationId":"{{ConversationId}}","submissionId":"{{SubmissionId}}",
+               "room":{"title":"Release"},{{extra}}"payload":{{payload}}}
+              """));
+
+    /// <summary>Everything a room command says of who, and what came before, reaches the model.</summary>
+    [Fact]
+    public async Task ARoomCommand_ReachesTheModelWithItsAuthorAndWhatCameBefore()
+    {
+        var harness = BuildIntake();
+        var (consumer, _, _, _) = Build(new RecordingSouth(), harness.Intake);
+        consumer.AckHook = _ => Task.CompletedTask;
+
+        await consumer.HandleDeliveryAsync(RoomDelivery("submission.create",
+            """ "principalId":"u_ann","principalDisplayName":"Ann","principalRole":"member", """,
+            """{"text":"and now?","transcribed":true,"replyTo":{"from":"agent","text":"done","name":"agent2"}}""",
+            """ "recentMessages":[{"actorKind":"user","actorName":"Bob","text":"ship it"},{"actorKind":"agent","actorName":"agent2","text":"done"}], """),
+            CancellationToken.None);
+
+        string? prompt = null;
+        await WaitForAsync(() => (prompt = harness.Executor.ReceivedCalls()
+            .Where(c => c.GetMethodInfo().Name == nameof(IAgentExecutor.ExecuteAsync))
+            .Select(c => (string)c.GetArguments()[0]!).FirstOrDefault()) is not null);
+
+        Assert.Contains($"[channel: client room={ConversationId} title=\"Release\"]", prompt);
+        Assert.EndsWith(
+            "> Bob: ship it\n> agent2 (agent): done\n\n[from user=u_ann name=\"Ann\" role=member]\n"
+            + PromptAssembler.VoiceTranscriptionMarker
+            + "\n[The user is replying to an earlier message from agent2 in this chat:]\n> done\n\nand now?",
+            prompt!.TrimEnd());
+
+        Directory.Delete(harness.WorkDir, recursive: true);
+    }
+
+    /// <summary>In a room nothing but the envelope says who wrote a message, so one that does not is refused.</summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData(""" "principalId":"u_ann", """)]
+    [InlineData(""" "principalId":"u_ann","principalRole":"admin", """)]
+    [InlineData(""" "principalId":"","principalRole":"owner", """)]
+    public async Task ARoomCommand_WithNoVerifiedAuthor_RunsNothing(string author)
+    {
+        var harness = BuildIntake();
+        var south = new RecordingSouth();
+        var (consumer, _, counters, _) = Build(south, harness.Intake);
+        consumer.AckHook = _ => Task.CompletedTask;
+
+        await consumer.HandleDeliveryAsync(
+            RoomDelivery("submission.create", author, """{"text":"deploy it"}"""), CancellationToken.None);
+
+        Assert.Equal(1, counters.DispositionCount(ConversationSouthCounters.DispositionIntakeRejected));
+        Assert.Contains(south.Calls, c => c.Path == "/deliveries:complete");
+        Assert.DoesNotContain(harness.Executor.ReceivedCalls(), c => c.GetMethodInfo().Name == nameof(IAgentExecutor.ExecuteAsync));
+
+        Directory.Delete(harness.WorkDir, recursive: true);
+    }
+
     /// <summary>An unrecognised kind takes the identical path, under its own counter label.</summary>
     [Fact]
     public async Task AnUnrecognisedKindIsTerminatedRatherThanRequeued()

@@ -56,6 +56,10 @@ of work, and neither code, docs nor client-visible copy may imply it already exi
 - `eventId` is unique per emitted event. A redelivered event keeps its `eventId` and increments
   `identity.attempt`; receivers dedupe on `eventId`.
 - **Unknown `kind` values and unknown payload fields must be ignored, never treated as fatal.**
+- `actor` is present only on the events of a [room](first-party-api.md#rooms-877): `{"kind": "user" |
+  "agent", "id": "…", "name": "…"}`, who said or did it. The service sets it, from the credential or
+  from the agent's own token, never from a body. A direct conversation's events do not have it and
+  are the bytes they always were.
 
 ### Routing identity
 
@@ -160,7 +164,7 @@ marker and never appears in `text`.
 attachment of the caller's own conversation (#308). Bytes never travel on this path — they are moved
 by the reserve/PUT pair in `docs/first-party-api.md` before the submission is sent. An explicit `[]`
 means the same thing omitting the key means.
-| `submission.cancel` | `scope` ∈ `current`\|`all` |
+| `submission.cancel` | `scope` ∈ `current`\|`all`; in a room also `targetSubmissionId?`, `targetAttemptId?`, `requesterPrincipalId`, `requesterRole` (#877) |
 
 `replyToEventId` is confirmed by the chat service when it accepts the submission, echoed on the
 transcript entry, and reaches the agent as a short quotation of the message it names (who wrote
@@ -198,6 +202,25 @@ Injection/coalescing may produce one combined reply and terminal, not an acknowl
 accepted input is not replayed to manufacture another reply.
 Attributed late recovery or a stronger per-message reply guarantee needs a separately approved
 ownership contract; this guard does not isolate shared model context or change non-client recovery.
+
+### A room command (#877)
+
+A command for an agent in a room names its author in the envelope (`principalId`,
+`principalDisplayName`, `principalRole`) and adds `room: { title }` and `recentMessages: [{ actorKind,
+actorName, text }]`: the room's last messages before this one, at most 15 and 8 KiB together, so an
+agent addressed for the first time knows what it is joining.
+
+- **One room, one runtime key, one model context.** The conversation is resolved under the principal
+  `room`, and its channel anchor names the room and never a person.
+- **Who wrote a message travels with the message.** The author is on the submission's identity, and
+  the line `[from user=… name="…" role=…]` is on its own text, so both survive the queue, a merge with
+  someone else's message and an injection into a running turn. A room command without a verified
+  author is refused, and `[from` or `[channel` typed by a person is written `(from`, `(channel`.
+- **Priority and steering** follow the author of each message, not the room.
+- **A cancel names an attempt.** A member's cancel stops the running turn only while it is still that
+  attempt, still answers that submission, and answers nobody else. The owner may stop any turn, by
+  name or whatever is running. The check and the stop are one step under the turn's dispatch lock; a
+  cancel that no longer matches stops nothing and is answered `hadRunningTask: false`.
 
 ---
 

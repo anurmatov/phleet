@@ -30,7 +30,8 @@ namespace Fleet.Comms.Routes;
 /// the orchestrator at provisioning under the key the two services share. Every call names what it
 /// acts on — a command, a submission, an attempt, a conversation or an attachment — and is refused,
 /// as an unknown conversation, unless that belongs to a conversation with the token's agent. One
-/// agent's token cannot act on another agent's conversation (#530 MUST NOT 5).
+/// agent's token cannot act on another agent's conversation (#530 MUST NOT 5). In a room (#877),
+/// which has several agents, what was sent to one of them is that one's alone.
 /// </para>
 /// <para>
 /// The one exception is <see cref="SendTools.Path"/>, which takes the agent's
@@ -163,10 +164,15 @@ public static class SouthEndpoints
             // outcome is not a reply.
             if (replies is not null && !result.Replayed
                 && request.TerminalEvent.Kind == ConversationEventKind.TurnFinal
-                && await store.FindConversationIdAsync(AgentTargetKind.Attempt, request.AttemptId, ct) is { } conversationId
-                && !StreamEndpoint.HasLiveStream(conversationId))
+                && await store.FindConversationIdAsync(AgentTargetKind.Attempt, request.AttemptId, ct) is { } conversationId)
             {
-                replies.Replied((string)http.Items[AgentItem]!, conversationId, result.Seq, result.PrincipalId);
+                var agent = (string)http.Items[AgentItem]!;
+                if (result.PrincipalId == ConversationIdentity.RoomPrincipalId)
+                    await RoomNotices.NotifyAsync(
+                        replies, store, http.RequestServices.GetRequiredService<ILoggerFactory>(),
+                        conversationId, result.Seq, EventActor.ForAgent(agent), proactive: false, ct);
+                else if (!StreamEndpoint.HasLiveStream(conversationId))
+                    replies.Replied(agent, conversationId, result.Seq, result.PrincipalId);
             }
 
             return Results.Json(result, FleetProtocolJson.Options);
@@ -179,7 +185,9 @@ public static class SouthEndpoints
                     .. (request.Events ?? []).Select(e => (AgentTargetKind.Submission, e.SubmissionId)),
                     .. (request.Events ?? []).Select(e => (AgentTargetKind.Attempt, e.AttemptId)),
                 ])
-            ?? Results.Json(await store.AppendBatchAsync(request, ct), FleetProtocolJson.Options));
+            ?? Results.Json(
+                await store.AppendBatchAsync(request with { AgentName = (string)http.Items[AgentItem]! }, ct),
+                FleetProtocolJson.Options));
 
         group.MapPost("/leases:heartbeat", async Task<IResult> (HttpContext http, HeartbeatRequest request, CancellationToken ct) =>
             await RefuseForeignAsync(http, store, ct,
@@ -205,8 +213,8 @@ public static class SouthEndpoints
                     if (!AttachmentStore.IsSafeId(attachmentId))
                         return Error(ProtocolErrorCode.AttachmentNotFound, StatusCodes.Status404NotFound);
 
-                    var owner = await store.FindAgentAsync(AgentTargetKind.Attachment, attachmentId, ct);
-                    if (!string.Equals(owner, (string)http.Items[AgentItem]!, StringComparison.Ordinal))
+                    if (await store.BelongsToAgentAsync(
+                            AgentTargetKind.Attachment, attachmentId, (string)http.Items[AgentItem]!, ct) != true)
                         return Error(ProtocolErrorCode.AttachmentNotFound, StatusCodes.Status404NotFound);
 
                     var row = await store.GetAttachmentAsync(attachmentId, ct);
@@ -269,8 +277,8 @@ public static class SouthEndpoints
         HttpContext http, IConversationStore store, AttachmentStore files, string conversationId,
         string? fileName, ILoggerFactory loggers, CancellationToken ct)
     {
-        var owner = await store.FindAgentAsync(AgentTargetKind.Conversation, conversationId, ct);
-        if (!string.Equals(owner, (string)http.Items[AgentItem]!, StringComparison.Ordinal))
+        if (await store.BelongsToAgentAsync(
+                AgentTargetKind.Conversation, conversationId, (string)http.Items[AgentItem]!, ct) != true)
             return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
 
         var declared = http.Request.Headers[AttachmentFiles.ContentSha256Header].ToString();
@@ -431,8 +439,7 @@ public static class SouthEndpoints
         {
             if (string.IsNullOrEmpty(id)) continue;
 
-            var owner = await store.FindAgentAsync(kind, id, ct);
-            if (owner is not null && !string.Equals(owner, agent, StringComparison.Ordinal))
+            if (await store.BelongsToAgentAsync(kind, id, agent, ct) == false)
                 return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
         }
 

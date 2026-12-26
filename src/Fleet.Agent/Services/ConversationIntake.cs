@@ -1,7 +1,9 @@
 using System.Text;
+using System.Text.RegularExpressions;
 using Fleet.Agent.Abstractions;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Models;
+using Fleet.Agent.Services.Dispatch;
 using Fleet.Protocol;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -16,7 +18,7 @@ namespace Fleet.Agent.Services;
 /// executor passthrough; neither may become reachable from a channel that cannot yet authenticate
 /// its caller. Slash-prefixed text is conversation content, verbatim.
 /// </summary>
-public sealed class ConversationIntake
+public sealed partial class ConversationIntake
 {
     private readonly ConversationRegistry _registry;
     private readonly PrincipalBinder _binder;
@@ -135,11 +137,34 @@ public sealed class ConversationIntake
             return Reject(channelId, ProtocolErrorCode.Unauthorized);
         }
 
-        var reference = new ConversationRef(channelId, conversationId, principalId);
-        var runtimeKey = _registry.Resolve(reference);
+        return Resolve(channelId, conversationId, principalId,
+            FormatChannelAnchor(channelId, conversationId, principalId, principalDisplayName, principalRole));
+    }
 
-        _groupBehavior.GetGroupBuffer(runtimeKey).ChannelAnchorOverride =
-            FormatChannelAnchor(channelId, conversationId, principalId, principalDisplayName, principalRole);
+    /// <summary>
+    /// Open (or re-resolve) a room (#877): one runtime key, one buffer and one model context for
+    /// everyone in it.
+    /// </summary>
+    /// <remarks>
+    /// The anchor names the room and never a speaker. It lives on the shared buffer, where the next
+    /// person's message would overwrite the last one's before that was answered. Who wrote a message
+    /// is stamped on the message itself: see <see cref="SubmitAsync"/>.
+    /// </remarks>
+    public ConversationOpenResult OpenRoom(string channelId, string roomId, string? title)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(channelId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(roomId);
+
+        return ChannelIds.IsRuntimeOwned(channelId)
+            ? Reject(channelId, ProtocolErrorCode.Unauthorized)
+            : Resolve(channelId, roomId, ConversationIdentity.RoomPrincipalId,
+                $"[channel: {channelId} room={SanitizeAnchorField(roomId)} title=\"{SanitizeAnchorField(title, ProtocolLimits.MaxRoomTitleChars)}\"]");
+    }
+
+    private ConversationOpenResult Resolve(string channelId, string conversationId, string principalId, string anchor)
+    {
+        var runtimeKey = _registry.Resolve(new ConversationRef(channelId, conversationId, principalId));
+        _groupBehavior.GetGroupBuffer(runtimeKey).ChannelAnchorOverride = anchor;
 
         _logger.LogInformation(
             "South conversation resolved: channelId={ChannelId} runtimeKey={RuntimeKey}", channelId, runtimeKey);
@@ -167,11 +192,10 @@ public sealed class ConversationIntake
             : $"[channel: {channelId} conversation={conversationId} user={safeUser} role={principalRole}]";
     }
 
-    internal static string SanitizeAnchorField(string? value)
+    internal static string SanitizeAnchorField(string? value, int maxChars = 64)
     {
         if (string.IsNullOrWhiteSpace(value)) return string.Empty;
 
-        const int maxChars = 64;
         var sb = new StringBuilder(Math.Min(value.Length, maxChars));
         var previousSpace = false;
         foreach (var ch in value)
@@ -220,6 +244,11 @@ public sealed class ConversationIntake
     /// fetching, because it owns the south client and the failure policy; this seam only routes what
     /// it is handed.
     /// </param>
+    /// <param name="room">
+    /// Who wrote this message, when the conversation is a room (#877), and what was said there
+    /// before it. Null in a direct conversation.
+    /// </param>
+    /// <param name="attemptId">The store's id for this execution, so a cancel can name exactly it.</param>
     /// <remarks>
     /// <para>
     /// ⚠️ <b>There is deliberately no <c>attachments</c> parameter and no refusal path for an
@@ -246,7 +275,9 @@ public sealed class ConversationIntake
         IReadOnlyList<MessageImage>? images = null,
         ReplyQuote? replyQuote = null,
         IReadOnlyList<MessageDocument>? documents = null,
-        bool transcribed = false)
+        bool transcribed = false,
+        RoomMessage? room = null,
+        string? attemptId = null)
     {
         var reference = _registry.Lookup(runtimeKey);
         if (reference is null)
@@ -255,7 +286,11 @@ public sealed class ConversationIntake
             return null;
         }
 
-        var identity = NewSubmissionIdentity(reference, replyToEventId, submissionId);
+        var identity = NewSubmissionIdentity(reference, replyToEventId, submissionId) with
+        {
+            Author = room?.Author,
+            AttemptId = attemptId,
+        };
 
         if (text is null || Encoding.UTF8.GetByteCount(text) > ProtocolLimits.MaxInboundTextBytes)
         {
@@ -266,6 +301,7 @@ public sealed class ConversationIntake
         // The size check above is on what the person wrote. What follows is what the model reads:
         // the same words, after a line saying which earlier message they answer.
         var said = text;
+        if (room is not null) text = WithoutHeaders(text);
         text = WithReplyQuote(text, replyQuote);
 
         // Files that are not pictures reach the agent as paths it may open, in the same words the
@@ -277,7 +313,16 @@ public sealed class ConversationIntake
         }
 
         // Buffer in memory exactly as the DM path does: the chat buffer of this conversation.
-        _groupBehavior.BufferMessage(runtimeKey, "user", text, replyTo: null);
+        _groupBehavior.BufferMessage(
+            runtimeKey, room is null ? "user" : SpeakerOf(room.Author), text, replyTo: null);
+
+        if (room is not null)
+        {
+            // On this message's own text, so it stays with it through the queue, a merge with
+            // someone else's message and an injection into a running turn.
+            text = WithRoomHeader(text, room, transcribed);
+            transcribed = false;
+        }
 
         // Reuse the existing DM prompt shape rather than inventing one:
         //   telegramMessageId: 0  -> no [telegram_message_id:] tag (ForDm gates on > 0)
@@ -316,10 +361,11 @@ public sealed class ConversationIntake
         //
         // The primary human's chat message is first-class (#530 D11): the priority lane, and
         // eligibility to steer a running workflow turn — exactly what their Telegram message gets.
-        // The principal is the conversation's, bound from the server-derived envelope, never a
-        // field the client chose. Steering stays scoped to (this runtime key, userId 0), so a chat
-        // turn can steer only a turn this conversation owns or an unowned one.
-        var primary = IsPrimaryHuman(reference.PrincipalId);
+        // The principal is the conversation's, or in a room this message's author, bound from the
+        // server-derived envelope, never a field the client chose. Steering stays scoped to (this
+        // runtime key, userId 0), so a chat turn can steer only a turn this conversation owns or an
+        // unowned one.
+        var primary = IsPrimaryHuman(room is null ? reference.PrincipalId : room.Author.PrincipalId);
 
         return await _taskManager.StartTask(
             runtimeKey, prompt, Display(said), isSessionTask: true,
@@ -333,7 +379,58 @@ public sealed class ConversationIntake
     /// What a reply answers: who wrote the earlier message and how it starts, as the chat service
     /// read it from the conversation when it accepted the reply.
     /// </summary>
-    public sealed record ReplyQuote(bool FromUser, string Text, bool Truncated);
+    /// <param name="Name">In a room, whose message it is: another agent's may be the one answered.</param>
+    public sealed record ReplyQuote(bool FromUser, string Text, bool Truncated, string? Name = null);
+
+    /// <summary>One submission to a room (#877): who wrote it, as the service verified, and what came before.</summary>
+    /// <param name="Recent">The room's last messages before this one, oldest first, read by the service.</param>
+    public sealed record RoomMessage(SubmissionAuthor Author, IReadOnlyList<RecentMessage> Recent);
+
+    /// <summary>An earlier message of a room.</summary>
+    public sealed record RecentMessage(bool FromUser, string Name, string Text);
+
+    /// <summary>What the start of a header line the runtime writes looks like.</summary>
+    [GeneratedRegex(@"\[(?=\s*(?:from|channel)\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex HeaderStart();
+
+    /// <summary>
+    /// What a person typed, with nothing in it that reads as a header: in a room, a header is what
+    /// tells one speaker from another.
+    /// </summary>
+    internal static string WithoutHeaders(string text) => HeaderStart().Replace(text, "(");
+
+    private static string SpeakerOf(SubmissionAuthor author) =>
+        SanitizeAnchorField(author.DisplayName) is { Length: > 0 } name ? name : SanitizeAnchorField(author.PrincipalId);
+
+    /// <summary>
+    /// A room message as the model reads it: what was said before it, quoted, then a line naming its
+    /// verified author, then the message.
+    /// </summary>
+    internal static string WithRoomHeader(string text, RoomMessage room, bool transcribed)
+    {
+        var result = new StringBuilder();
+        if (room.Recent.Count > 0)
+        {
+            result.Append("[Earlier messages in this room, oldest first. For context only.]\n");
+            foreach (var message in room.Recent)
+            {
+                var name = SanitizeAnchorField(message.Name);
+                result.Append(Quoted($"{name}{(message.FromUser ? "" : " (agent)")}: {WithoutHeaders(message.Text.Trim())}")).Append('\n');
+            }
+            result.Append('\n');
+        }
+
+        var author = room.Author;
+        result.Append($"[from user={SanitizeAnchorField(author.PrincipalId)}");
+        if (SanitizeAnchorField(author.DisplayName) is { Length: > 0 } speaker) result.Append($" name=\"{speaker}\"");
+        result.Append($" role={(author.Role == "owner" ? "owner" : "member")}]\n");
+        if (transcribed) result.Append(PromptAssembler.VoiceTranscriptionMarker).Append('\n');
+        return result.Append(text).ToString();
+    }
+
+    /// <summary>Each line marked as a quotation, so none can be read as anything else.</summary>
+    private static string Quoted(string text) =>
+        string.Join("\n", text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(line => "> " + line));
 
     /// <summary>
     /// The message with a line ahead of it naming what it answers, and that message's start as a
@@ -349,7 +446,8 @@ public sealed class ConversationIntake
     {
         if (quote is null) return text;
 
-        var whose = quote.FromUser ? "an earlier message of their own" : "an earlier message of yours";
+        var whose = SanitizeAnchorField(quote.Name) is { Length: > 0 } name ? $"an earlier message from {name}"
+            : quote.FromUser ? "an earlier message of their own" : "an earlier message of yours";
         var quoted = quote.Text.Trim();
         if (quoted.Length == 0)
             return $"[The user is replying to {whose} in this chat, which had no text.]\n\n{text}";
@@ -361,8 +459,7 @@ public sealed class ConversationIntake
             truncated = true;
         }
 
-        var lines = quoted.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(line => "> " + line);
-        var block = string.Join("\n", lines) + (truncated ? " […]" : string.Empty);
+        var block = Quoted(quoted) + (truncated ? " […]" : string.Empty);
         return $"[The user is replying to {whose} in this chat:]\n{block}\n\n{text}";
     }
 
@@ -404,13 +501,25 @@ public sealed class ConversationIntake
     /// Request cancellation. The acknowledgement is owned HERE rather than by the task manager,
     /// whose human-readable strings go to the sink and no-op for a reserved key.
     /// </summary>
-    public async Task<bool> CancelAsync(long runtimeKey, CancelScope scope)
+    /// <param name="bound">
+    /// In a room (#877), who asks and the exact work they mean. Only the owner may name none, which
+    /// stops whatever runs here.
+    /// </param>
+    /// <returns>Whether there was a turn to stop.</returns>
+    internal async Task<bool> CancelAsync(long runtimeKey, CancelScope scope, BoundCancel? bound = null)
     {
         var reference = _registry.Lookup(runtimeKey);
         if (reference is null)
         {
             PublishRejection(ConversationIdentity.ForChannel(""), ProtocolErrorCode.ConversationNotFound, runtimeKey);
             return false;
+        }
+
+        if (bound is not null && (!bound.RequesterIsOwner || bound.TargetAttemptId is not null))
+        {
+            var stopped = await _taskManager.CancelBoundAsync(runtimeKey, bound);
+            AcknowledgeCancel(runtimeKey, reference, stopped);
+            return stopped;
         }
 
         var hadRunningTask = _taskManager.HasRunningTasks(runtimeKey);
@@ -427,8 +536,12 @@ public sealed class ConversationIntake
             userId: 0,
             reason: TurnCancelReason.User);
 
-        var identity = NewSubmissionIdentity(reference, null);
-        _events.Publish(runtimeKey, ConversationEventKind.ControlAck, identity,
+        AcknowledgeCancel(runtimeKey, reference, hadRunningTask);
+        return hadRunningTask;
+    }
+
+    private void AcknowledgeCancel(long runtimeKey, ConversationRef reference, bool hadRunningTask) =>
+        _events.Publish(runtimeKey, ConversationEventKind.ControlAck, NewSubmissionIdentity(reference, null),
             new ControlAckPayload
             {
                 Target = ControlTarget.Cancel,
@@ -438,9 +551,6 @@ public sealed class ConversationIntake
                 Accepted = true,
                 HadRunningTask = hadRunningTask,
             });
-
-        return hadRunningTask;
-    }
 
     /// <summary>An inbound kind the runtime does not recognise is rejected, never a connection drop.</summary>
     public void RejectUnknownKind(long runtimeKey, string channelId) =>

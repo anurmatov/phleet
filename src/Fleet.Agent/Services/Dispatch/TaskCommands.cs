@@ -8,6 +8,13 @@ using Microsoft.Extensions.Logging;
 namespace Fleet.Agent.Services.Dispatch;
 
 /// <summary>
+/// A room cancel that names the exact work it means (#877), as the service resolved it for a
+/// requester it verified.
+/// </summary>
+internal sealed record BoundCancel(
+    string RequesterPrincipalId, bool RequesterIsOwner, string? TargetSubmissionId, string? TargetAttemptId);
+
+/// <summary>
 /// The operator's commands over running turns (<c>/stop</c>, <c>/reset</c>, <c>/status</c>,
 /// <c>/cancel</c>) and the status the orchestrator heartbeat reports. They read the running set
 /// and cancel turns through each turn's own token; none of them starts or queues work.
@@ -229,6 +236,61 @@ internal sealed class TaskCommands(
         }
         list += "\nUse /cancel <id> or /cancel all";
         await _sink.SendTextAsync(chatId, list);
+    }
+
+    /// <summary>
+    /// How long a bound cancel waits for the turn's dispatch lock. A turn can hold it while it reads
+    /// an answer still under way, and the caller handles one delivery at a time.
+    /// </summary>
+    private static readonly TimeSpan BoundCancelWait = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Stops the chat's running turn if it is still the attempt the cancel was resolved to, still
+    /// answers the submission it names, and answers nobody but the requester unless that is the
+    /// owner.
+    /// </summary>
+    /// <remarks>
+    /// Decided under the turn's dispatch lock, which every merge into the turn and every handoff to
+    /// another submission holds, so the turn that is stopped is the turn that was checked. Anything
+    /// that does not match, or cannot be checked in time, is left alone: the cancel is stale.
+    /// </remarks>
+    /// <returns>Whether a turn was stopped.</returns>
+    internal async Task<bool> CancelBoundAsync(long chatId, BoundCancel cancel)
+    {
+        if (cancel is not { TargetSubmissionId: { Length: > 0 } submissionId, TargetAttemptId: { Length: > 0 } attemptId })
+            return false;
+
+        foreach (var task in _host.GetChatState(chatId).Snapshot())
+        {
+            if (!await task.TurnDispatchLock.WaitAsync(BoundCancelWait)) continue;
+
+            Task stopping;
+            try
+            {
+                if (!string.Equals(task.Identity?.AttemptId, attemptId, StringComparison.Ordinal)
+                    || !task.Answers(submissionId)
+                    || (!cancel.RequesterIsOwner && !task.IsOnlyBy(cancel.RequesterPrincipalId)))
+                    continue;
+
+                task.CancelReason = TurnCancelReason.User;
+                // The token is cancelled when this returns; what waits on it runs elsewhere and is
+                // awaited only after the lock is free again.
+                stopping = task.Cts.CancelAsync();
+            }
+            catch (ObjectDisposedException)
+            {
+                continue;
+            }
+            finally
+            {
+                task.TurnDispatchLock.Release();
+            }
+
+            await stopping;
+            return true;
+        }
+
+        return false;
     }
 
     private List<(long ChatId, List<RunningTask> Tasks)> GetAllRunningTasks() =>

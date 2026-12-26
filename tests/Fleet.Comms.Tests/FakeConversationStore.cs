@@ -81,20 +81,24 @@ internal sealed class FakeConversationStore : IConversationStore
         NextSeq = NextSeq,
         RetainedFloorSeq = RetainedFloorSeq,
         LastActivityAt = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+        Room = Room,
     };
+
+    /// <summary>Whether the one conversation is this person's: theirs, or a room they are in.</summary>
+    private bool IsFor(string? principalId) => Room is null
+        ? string.Equals(principalId, OwnerPrincipalId, StringComparison.Ordinal)
+        : Room.Members.Contains(principalId, StringComparer.Ordinal);
 
     public Task<ConversationSummary?> FindConversationAsync(
         string conversationId, string principalId, CancellationToken ct = default) =>
         Task.FromResult(
-            string.Equals(conversationId, ConversationId, StringComparison.Ordinal)
-            && string.Equals(principalId, OwnerPrincipalId, StringComparison.Ordinal)
+            string.Equals(conversationId, ConversationId, StringComparison.Ordinal) && IsFor(principalId)
                 ? Summary()
                 : null);
 
     public Task<IReadOnlyList<ConversationSummary>> ListConversationsAsync(
         string channelId, string principalId, int limit, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<ConversationSummary>>(
-            string.Equals(principalId, OwnerPrincipalId, StringComparison.Ordinal) ? [Summary()] : []);
+        Task.FromResult<IReadOnlyList<ConversationSummary>>(IsFor(principalId) ? [Summary()] : []);
 
     public Task<string?> FindConversationIdAsync(AgentTargetKind kind, string id, CancellationToken ct = default) =>
         Task.FromResult<string?>(
@@ -102,13 +106,94 @@ internal sealed class FakeConversationStore : IConversationStore
                 ? ConversationId
                 : null);
 
-    public Task<string?> FindAgentAsync(AgentTargetKind kind, string id, CancellationToken ct = default) =>
-        Task.FromResult<string?>(
+    public Task<bool?> BelongsToAgentAsync(
+        AgentTargetKind kind, string id, string agent, CancellationToken ct = default) =>
+        Task.FromResult<bool?>(
             (kind == AgentTargetKind.Conversation && string.Equals(id, ConversationId, StringComparison.Ordinal))
             // Every attachment this fake holds is in its one conversation, so belongs to its agent.
             || (kind == AgentTargetKind.Attachment && Attachments.ContainsKey(id))
-                ? AgentName
+                ? string.Equals(agent, AgentName, StringComparison.Ordinal)
                 : null);
+
+    // ── rooms (#877) ─────────────────────────────────────────────────────────────
+
+    /// <summary>Makes the one conversation a room with these people and agents.</summary>
+    public RoomInfo? Room { get; set; }
+
+    public List<CreateRoomRequest> CreatedRooms { get; } = [];
+    public List<UpdateRoomRequest> UpdatedRooms { get; } = [];
+    public List<AcceptRoomMessageRequest> RoomMessages { get; } = [];
+    public List<CancelRoomTurnsRequest> RoomCancels { get; } = [];
+    public List<(string RoomId, string Agent, string Text)> RoomAgentMessages { get; } = [];
+
+    private bool IsRoom(string id) => Room is not null && string.Equals(id, ConversationId, StringComparison.Ordinal);
+
+    public Task<string> CreateRoomAsync(CreateRoomRequest request, CancellationToken ct = default)
+    {
+        CreatedRooms.Add(request);
+        Room = new RoomInfo(request.Title, request.Agents, request.Members, Muted: false);
+        return Task.FromResult(ConversationId);
+    }
+
+    public Task<IReadOnlyList<string>?> UpdateRoomAsync(UpdateRoomRequest request, CancellationToken ct = default)
+    {
+        if (!IsRoom(request.RoomId)) return Task.FromResult<IReadOnlyList<string>?>(null);
+        UpdatedRooms.Add(request);
+        var before = Room!;
+        Room = new RoomInfo(
+            request.Title ?? before.Title, request.Agents ?? before.Agents, request.Members ?? before.Members, before.Muted);
+        return Task.FromResult<IReadOnlyList<string>?>([.. before.Members.Except(Room.Members, StringComparer.Ordinal)]);
+    }
+
+    public Task<bool> CloseRoomAsync(string roomId, CancellationToken ct = default)
+    {
+        var closed = IsRoom(roomId);
+        if (closed) Room = Room! with { Members = [] };
+        return Task.FromResult(closed);
+    }
+
+    public Task<bool> MuteRoomAsync(string roomId, string principalId, bool muted, CancellationToken ct = default)
+    {
+        if (!IsRoom(roomId) || !IsFor(principalId)) return Task.FromResult(false);
+        Room = Room! with { Muted = muted };
+        return Task.FromResult(true);
+    }
+
+    public Task<bool> IsRoomMemberAsync(string roomId, string principalId, CancellationToken ct = default) =>
+        Task.FromResult(IsRoom(roomId) && IsFor(principalId));
+
+    public Task<RoomAudience?> FindRoomAudienceAsync(string roomId, CancellationToken ct = default) =>
+        Task.FromResult(IsRoom(roomId) ? new RoomAudience(Room!.Title, Room.Members) : null);
+
+    public Task<AcceptSubmissionResult> AcceptRoomMessageAsync(
+        AcceptRoomMessageRequest request, CancellationToken ct = default)
+    {
+        RoomMessages.Add(request);
+        return Task.FromResult(new AcceptSubmissionResult
+        {
+            Outcome = NextOutcome,
+            SubmissionId = "01JSUBMISSION0000000000001",
+            ExternalSubmissionId = request.ExternalSubmissionId,
+            AcceptedSeq = NextOutcome is AcceptOutcome.Accepted or AcceptOutcome.Replay ? NextSeq : null,
+        });
+    }
+
+    public Task<int> CancelRoomTurnsAsync(CancelRoomTurnsRequest request, CancellationToken ct = default)
+    {
+        RoomCancels.Add(request);
+        return Task.FromResult(0);
+    }
+
+    public Task<AppendAgentMessageResult?> AppendRoomAgentMessageAsync(
+        string roomId, string agentName, string text, CancellationToken ct = default)
+    {
+        if (Unavailable) throw new InvalidOperationException("the conversation database is unreachable");
+        if (!IsRoom(roomId) || !Room!.Agents.Contains(agentName, StringComparer.Ordinal))
+            return Task.FromResult<AppendAgentMessageResult?>(null);
+        RoomAgentMessages.Add((roomId, agentName, text));
+        return Task.FromResult<AppendAgentMessageResult?>(
+            new AppendAgentMessageResult(ConversationId, "01JEVENT000000000000000001", NextSeq));
+    }
 
     public Task<AcceptSubmissionResult> AcceptSubmissionAsync(
         AcceptSubmissionRequest request, CancellationToken ct = default)
@@ -143,8 +228,7 @@ internal sealed class FakeConversationStore : IConversationStore
 
         // The existence oracle the real store closes, closed here too: a conversation belonging to
         // someone else is reported exactly as one that does not exist.
-        if (!string.Equals(request.PrincipalId, OwnerPrincipalId, StringComparison.Ordinal))
-            throw new Fleet.Conversations.ConversationNotFoundException();
+        if (!IsFor(request.PrincipalId)) throw new Fleet.Conversations.ConversationNotFoundException();
 
         Reads.Add(request);
 
@@ -213,8 +297,7 @@ internal sealed class FakeConversationStore : IConversationStore
     public Task<SearchConversationResult> SearchAsync(SearchConversationRequest request, CancellationToken ct = default)
     {
         if (Unavailable) throw new InvalidOperationException("the conversation database is unreachable");
-        if (!string.Equals(request.PrincipalId, OwnerPrincipalId, StringComparison.Ordinal))
-            throw new Fleet.Conversations.ConversationNotFoundException();
+        if (!IsFor(request.PrincipalId)) throw new Fleet.Conversations.ConversationNotFoundException();
         Searches.Add(request);
         return Task.FromResult(SearchResult);
     }
@@ -391,7 +474,7 @@ internal sealed class FakeConversationStore : IConversationStore
     public Task<AttachmentMetadata?> GetAttachmentForPrincipalAsync(
         string attachmentId, string principalId, CancellationToken ct = default) =>
         Task.FromResult(
-            string.Equals(principalId, OwnerPrincipalId, StringComparison.Ordinal)
+            IsFor(principalId)
                 ? Attachments.GetValueOrDefault(attachmentId)
                 : null);
 

@@ -115,4 +115,33 @@ public sealed class RunningTask
                 if (!_mergedSubmissionIds.Contains(id)) _mergedSubmissionIds.Add(id);
         }
     }
+
+    /// <summary>
+    /// Who wrote what this turn is answering in a room (#877), the turn's own submission and every
+    /// merged one. Changed with the merged ids, and read by a cancel, only while holding
+    /// <see cref="TurnDispatchLock"/>.
+    /// </summary>
+    private readonly HashSet<string> _authors = new(StringComparer.Ordinal);
+
+    /// <summary>Counts <paramref name="identity"/>'s author in. One that names nobody is nobody's match.</summary>
+    public void AddAuthor(ConversationIdentity? identity) => _authors.Add(AuthorOf(identity));
+
+    /// <summary>Replaces the authors, for a turn that answers different submissions.</summary>
+    public void ReplaceAuthors(IEnumerable<string> authors)
+    {
+        _authors.Clear();
+        _authors.UnionWith(authors);
+    }
+
+    /// <summary>Whether everything this turn answers was written by <paramref name="principalId"/>.</summary>
+    public bool IsOnlyBy(string principalId) =>
+        principalId.Length > 0 && _authors.Count == 1 && _authors.Contains(principalId);
+
+    /// <summary>Whether this turn answers <paramref name="submissionId"/>, as its own or merged into it.</summary>
+    public bool Answers(string submissionId) =>
+        string.Equals(Identity?.SubmissionId, submissionId, StringComparison.Ordinal)
+        || SnapshotMergedSubmissionIds().Contains(submissionId, StringComparer.Ordinal);
+
+    /// <summary>A submission's verified author, or empty when it has none.</summary>
+    public static string AuthorOf(ConversationIdentity? identity) => identity?.Author?.PrincipalId ?? "";
 }

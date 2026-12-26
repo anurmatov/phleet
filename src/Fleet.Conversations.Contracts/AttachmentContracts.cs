@@ -171,6 +171,12 @@ public sealed record AttachmentMetadata
     public required string AttachmentId { get; init; }
     public required string ConversationId { get; init; }
     public string? AgentName { get; init; }
+
+    /// <summary>
+    /// It is in a room (#877), and the row was read for someone who is in that room. Which agents
+    /// they may chat with alone says nothing about it.
+    /// </summary>
+    public bool InRoom { get; init; }
     public required AttachmentState State { get; init; }
     public required AttachmentKind Kind { get; init; }
 

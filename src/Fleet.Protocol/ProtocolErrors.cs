@@ -33,6 +33,7 @@ public static class ProtocolErrors
     public const string AgentUnavailable = "This agent does not accept chat.";
     public const string ReplyTargetNotFound = "The message being replied to is not available.";
     public const string ReplyUnavailable = "Reply is unavailable for the current runtime. Remove the reply to send a new message.";
+    public const string MemberUnavailable = "A person in this list cannot be added.";
 
     /// <summary>Look up the fixed message for a code. Never returns runtime-derived text.</summary>
     public static string MessageFor(ProtocolErrorCode code) => code switch
@@ -58,6 +59,7 @@ public static class ProtocolErrors
         ProtocolErrorCode.AgentUnavailable => AgentUnavailable,
         ProtocolErrorCode.ReplyTargetNotFound => ReplyTargetNotFound,
         ProtocolErrorCode.ReplyUnavailable => ReplyUnavailable,
+        ProtocolErrorCode.MemberUnavailable => MemberUnavailable,
         _ => Internal,
     };
 }
@@ -82,6 +84,22 @@ public static class ProtocolLimits
     /// not a second copy of it: the message itself is already in the conversation.
     /// </summary>
     public const int MaxReplyQuoteChars = 600;
+
+    // ── Rooms (#877) ─────────────────────────────────────────────────────────────────
+
+    public const int MaxRoomTitleChars = 120;
+
+    /// <summary>People in one room, the owner included.</summary>
+    public const int MaxRoomMembers = 20;
+
+    public const int MaxRoomAgents = 10;
+
+    /// <summary>
+    /// Earlier room messages a command carries, so an agent that was not addressed until now knows
+    /// what it is joining: this many, and this many UTF-8 bytes of names and text together.
+    /// </summary>
+    public const int MaxRoomRecentMessages = 15;
+    public const int MaxRoomRecentBytes = 8 * 1024;
 
     /// <summary>Outbound tool name. Exceeding it truncates silently.</summary>
     public const int MaxToolNameChars = 64;

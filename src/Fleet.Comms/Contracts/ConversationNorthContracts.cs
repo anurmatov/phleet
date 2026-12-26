@@ -64,6 +64,20 @@ public sealed record ConversationListItem
     /// line of each thread. Omitted when nothing has been said or everything said has aged out.
     /// </summary>
     public ConversationListLastMessage? LastMessage { get; init; }
+
+    // ── a room (#877). All absent on a direct conversation. ──
+
+    /// <summary><c>room</c>. A room's <see cref="Agent"/> is empty: it has <see cref="Agents"/>.</summary>
+    public string? Kind { get; init; }
+
+    public string? Title { get; init; }
+    public IReadOnlyList<string>? Agents { get; init; }
+
+    /// <summary>Principal ids, the caller's own included.</summary>
+    public IReadOnlyList<string>? Members { get; init; }
+
+    /// <summary>Whether the caller has muted it.</summary>
+    public bool? Muted { get; init; }
 }
 
 /// <summary>One line of a thread, in a list of threads.</summary>
@@ -121,6 +135,9 @@ public sealed record SearchMatchBody
 
     /// <summary>The words around the first match, on one line, cut at a whole character.</summary>
     public required string Snippet { get; init; }
+
+    /// <summary>Who wrote it, in a room (#877). Absent in a direct conversation.</summary>
+    public EventActor? Actor { get; init; }
 }
 
 /// <summary>`POST /v1/conversations/{id}/submissions` request. One route, two types.</summary>
@@ -265,6 +282,15 @@ public sealed record CancelBody
 
     /// <summary>`current` or `all`.</summary>
     public string? Scope { get; init; }
+
+    /// <summary>In a room (#877), only this agent's turn. Not read in a direct conversation.</summary>
+    public string? Agent { get; init; }
+
+    /// <summary>
+    /// In a room, only this submission: the id on a turn's events, or the one the caller sent their
+    /// own message with. Not read in a direct conversation.
+    /// </summary>
+    public string? TargetSubmissionId { get; init; }
 }
 
 /// <summary>
@@ -300,4 +326,34 @@ public sealed record StreamHello
     public required ulong NextSeq { get; init; }
     public required ulong RetainedFloorSeq { get; init; }
     public required SessionLimits Limits { get; init; }
+}
+
+/// <summary>
+/// `POST /v1/rooms` and `PATCH /v1/rooms/{id}` request (#877). A change leaves what it does not
+/// name as it is; a new room must name its title.
+/// </summary>
+public sealed record RoomBody
+{
+    public string? Protocol { get; init; }
+    public string? Title { get; init; }
+
+    /// <summary>Principal ids, all of them. The owner is always in a room and need not be named.</summary>
+    public IReadOnlyList<string>? MemberIds { get; init; }
+
+    /// <summary>All of them.</summary>
+    public IReadOnlyList<string>? AgentNames { get; init; }
+}
+
+/// <summary>The room as it now is, in the shape the list gives it.</summary>
+public sealed record RoomResponse
+{
+    public string Protocol { get; init; } = ProtocolVersion.Current;
+    public required ConversationListItem Room { get; init; }
+}
+
+/// <summary>`PUT /v1/rooms/{id}/mute` request.</summary>
+public sealed record MuteRoomBody
+{
+    public string? Protocol { get; init; }
+    public bool? Muted { get; init; }
 }

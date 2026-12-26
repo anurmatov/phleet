@@ -205,9 +205,8 @@ static async Task<int> RunServiceAsync(string[] args)
 
         // Composed by CommsApp, not here, so the south suite drives the same graph this line does.
         // Replies nobody is watching become a phone notification, through the orchestrator (#530).
-        var replies = new OrchestratorChatReplyNotifier(
-            new HttpClient { Timeout = Timeout.InfiniteTimeSpan }, options.OrchestratorUrl, options.Journal.Keys()[0],
-            northApp.Services.GetRequiredService<ILoggerFactory>().CreateLogger<OrchestratorChatReplyNotifier>());
+        // The same one the north routes tell of a message in a room (#877).
+        var replies = northApp.Services.GetRequiredService<IChatReplyNotifier>();
 
         southApp = CommsApp.BuildSouthApp(southBuilder, store, options, attachments, replies);
     }

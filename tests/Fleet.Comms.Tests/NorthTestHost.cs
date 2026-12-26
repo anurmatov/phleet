@@ -57,7 +57,8 @@ internal sealed class NorthTestHost : IAsyncDisposable
         bool? trustForwardedHeaders = null,
         Fleet.Conversations.Contracts.IConversationStore? conversations = null,
         string? attachmentRoot = null, ISignInCheck? issuer = null,
-        IDictionary<string, string?>? settings = null, Fleet.Comms.Routes.SpeechClient? speech = null)
+        IDictionary<string, string?>? settings = null, Fleet.Comms.Routes.SpeechClient? speech = null,
+        Action<IServiceCollection>? services = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -102,6 +103,7 @@ internal sealed class NorthTestHost : IAsyncDisposable
             builder.Configuration.AddInMemoryCollection(settings);
         if (speech is not null)
             builder.Services.AddSingleton(speech);
+        services?.Invoke(builder.Services);
 
         var signIn = new FakeSignIn();
         var time = new TestTimeProvider();
@@ -185,6 +187,15 @@ internal sealed class FakeSignIn : ISignInCheck
         var token = $"access-token-{n:D4}-{Guid.NewGuid():N}";
         _bearers[token] = new AuthenticatedPrincipal(principalId, device, $"t_{n:D4}", IsBrowser: false);
         return (device, token);
+    }
+
+    /// <summary>The bearer of someone who is not the owner and may chat with no agent of their own.</summary>
+    public string AddMember(string principalId, string? displayName = null)
+    {
+        var token = $"member-token-{Guid.NewGuid():N}";
+        _bearers[token] = new AuthenticatedPrincipal(principalId, $"d_{principalId}", $"t_{principalId}", IsBrowser: false,
+            Role: "member", DisplayName: displayName, AllowedAgents: new HashSet<string>(StringComparer.Ordinal));
+        return token;
     }
 
     /// <summary>A signed-in browser: the value of its session cookie.</summary>

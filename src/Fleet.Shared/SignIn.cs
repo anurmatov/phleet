@@ -60,10 +60,17 @@ public static class SignIn
     /// </summary>
     public const string SendTokenPurpose = "send";
 
-    /// <summary>The MCP server an agent messages people first through, and its two tools (#868).</summary>
+    /// <summary>The MCP server an agent messages people first through, and its tools (#868, #877).</summary>
     public const string SendServer = "fleet-comms";
     public const string SendToOwnerTool = "send_to_owner";
     public const string SendToUserTool = "send_to_user";
+    public const string SendToRoomTool = "send_to_room";
+
+    /// <summary>
+    /// Where the chat service asks whether people and agents may be put in a room (#877). It
+    /// presents its <see cref="CheckTokenPurpose"/> token.
+    /// </summary>
+    public const string RoomParticipantsPath = "/internal/chat/room-participants";
 
     /// <summary>
     /// Where the chat service asks whom an agent's message may go to, before it writes it. It

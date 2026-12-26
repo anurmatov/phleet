@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Endpoints;
@@ -153,6 +154,79 @@ public sealed class ChatReplyPushTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
         Assert.Empty(Replies.Take());
+    }
+
+    // ── a room (#877) ────────────────────────────────────────────────────────
+
+    private static object InRoom(object? recipients, string roomId = ConversationId, string? title = "Release", string? actor = "Ann") =>
+        new { conversationId = ConversationId, seq = 12, roomId, roomTitle = title, actorName = actor, recipientPrincipalIds = recipients };
+
+    /// <summary>
+    /// Each person is told once, whether or not they may chat with an agent of their own: being in
+    /// the room is what counts, and the chat service has checked that. Someone revoked is not told.
+    /// </summary>
+    [Fact]
+    public async Task A_room_message_is_queued_for_each_person_who_is_not_revoked()
+    {
+        await using (var scope = _app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.AuthUsers.Add(new AuthUser { UserId = "owner", DisplayName = "Owner", Role = UserRole.Owner });
+            db.AuthUsers.Add(new AuthUser { UserId = "u_ann", DisplayName = "Ann", Role = UserRole.Member });
+            db.AuthUsers.Add(new AuthUser { UserId = "u_gone", DisplayName = "Gone", Role = UserRole.Member, RevokedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
+        var response = await PostAsync(InRoom(new[] { "owner", "u_ann", "u_gone", "u_nobody", "OWNER" }), Token());
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var queued = Replies.Take();
+        Assert.Equal(["owner", "u_ann"], queued.Select(m => m.PrincipalId).Order());
+        Assert.All(queued, message => Assert.Equal(
+            ("room", "Release", "Ann sent a message"), (message.Kind, message.Title, message.Body)));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(InRoom(new[] { "u_gone" }), Token())).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(InRoom(Array.Empty<string>()), Token())).StatusCode);
+        Assert.Empty(Replies.Take());
+    }
+
+    [Fact]
+    public async Task A_room_message_that_does_not_say_which_room_who_and_whom_is_refused()
+    {
+        foreach (var body in new[]
+                 {
+                     InRoom(null), InRoom(Enumerable.Repeat("owner", PushEndpoints.MaxRoomRecipients + 1)),
+                     InRoom(new[] { "owner" }, roomId: "01JCHATREPXY0000000000000B"),
+                     InRoom(new[] { "owner" }, title: " "), InRoom(new[] { "owner" }, actor: null),
+                 })
+            Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(body, Token())).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await PostAsync(InRoom(new[] { "owner" }), Token(purpose: SignIn.CheckTokenPurpose))).StatusCode);
+        Assert.Empty(Replies.Take());
+    }
+
+    /// <summary>
+    /// The target is the conversation alone: the push relay refuses any other key, and the app reads
+    /// the kind beside it. A long or unprintable title or name still passes the relay's own check.
+    /// </summary>
+    [Fact]
+    public void A_room_notification_is_the_same_directly_and_through_the_push_relay()
+    {
+        var message = PushMessages.RoomMessage(ConversationId, new string('t', 200), "Ann\u0007 " + new string('n', 200), 12, "owner");
+        Assert.Equal(new Dictionary<string, string> { ["conversationId"] = ConversationId }, message.Target);
+
+        var request = Fleet.Shared.Push.PushRelayContract.FromPushMessage(new string('a', 64), message);
+        Assert.True(Fleet.Shared.Push.PushRelayContract.TryValidateAndBuild(request, out _, out var relayed, out var error), error);
+        Assert.Equal(message.Body, relayed!.Body);
+
+        foreach (var sent in new[] { message, relayed })
+        {
+            using var json = JsonDocument.Parse(sent.ToPayload());
+            Assert.Equal("""{"conversationId":"01JCHATREPXY0000000000000A","kind":"room"}""", json.RootElement.GetProperty("phleet").GetRawText());
+        }
+
+        Assert.NotEqual(message.Key, PushMessages.RoomMessage(ConversationId, "t", "Ann", 13, "owner").Key);
+        Assert.Equal(PushMessages.RoomMessage(ConversationId, "t", "Ann", 12, "owner").CollapseId, relayed!.CollapseId);
     }
 
     [Fact]

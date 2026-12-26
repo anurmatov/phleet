@@ -106,6 +106,7 @@ public static class ConversationEndpoints
             app.MapAttachmentApi();
         }
 
+        app.MapRoomApi();
         return app;
     }
 
@@ -187,65 +188,81 @@ public static class ConversationEndpoints
 
             return Json(new ConversationListResponse
             {
-                Conversations = rows.Where(row => caller.CanAccessAgent(row.AgentName)).Select(row => new ConversationListItem
-                {
-                    ConversationId = row.ConversationId,
-                    Agent = row.AgentName,
-                    ExternalRef = row.ExternalRef,
-                    NextSeq = row.NextSeq,
-                    RetainedFloorSeq = row.RetainedFloorSeq,
-                    LastActivityAt = row.LastActivityAt,
-                    LastMessage = row.LastMessage is { } last
-                        ? new ConversationListLastMessage
-                        {
-                            From = last.FromUser ? "user" : "agent",
-                            Text = last.Text,
-                            Truncated = last.Truncated ? true : null,
-                        }
-                        : null,
-                }).ToList(),
+                Conversations = rows.Where(row => CanUse(caller, row)).Select(ToListItem).ToList(),
             }, StatusCodes.Status200OK);
         });
     }
 
+    internal static ConversationListItem ToListItem(ConversationSummary row) => new()
+    {
+        ConversationId = row.ConversationId,
+        Agent = row.AgentName,
+        ExternalRef = row.ExternalRef,
+        NextSeq = row.NextSeq,
+        RetainedFloorSeq = row.RetainedFloorSeq,
+        LastActivityAt = row.LastActivityAt,
+        LastMessage = row.LastMessage is { } last
+            ? new ConversationListLastMessage
+            {
+                From = last.FromUser ? "user" : "agent",
+                Text = last.Text,
+                Truncated = last.Truncated ? true : null,
+            }
+            : null,
+        Kind = row.Room is null ? null : "room",
+        Title = row.Room?.Title,
+        Agents = row.Room?.Agents,
+        Members = row.Room?.Members,
+        Muted = row.Room?.Muted,
+    };
+
     /// <summary>
-    /// Null when the caller may send to conversation <paramref name="id"/>; otherwise the answer to
-    /// give instead.
+    /// Whether the caller may use a conversation the store found for them. Being in a room is all it
+    /// takes there (#877); in a direct conversation they must still be allowed its agent.
+    /// </summary>
+    internal static bool CanUse(AuthenticatedPrincipal caller, ConversationSummary conversation) =>
+        conversation.Room is not null || caller.CanAccessAgent(conversation.AgentName);
+
+    /// <summary>
+    /// No refusal when the caller may send to conversation <paramref name="id"/>; otherwise the
+    /// answer to give instead. The room comes with it when that is what the conversation is.
     /// </summary>
     /// <remarks>
     /// <para>
     /// Every route that leads to a command asks this BEFORE it writes (#530 MUST NOT 5). The
     /// conversation must be the caller's — someone else's is the same not-found as none — and its
-    /// agent must accept chat now, which the orchestrator answers.
+    /// agent must accept chat now, which the orchestrator answers. A room (#877) asks only that the
+    /// caller is in it: people talk there whatever its agents are doing.
     /// </para>
     /// <para>
     /// Called inside <see cref="GuardAsync"/>, so a store failure is the usual 503; a sign-in check
     /// that could not be answered passes through it to the north edge.
     /// </para>
     /// </remarks>
-    private static async Task<IResult?> RefuseUnlessChatAsync(
+    private static async Task<(IResult? Refusal, RoomInfo? Room)> RefuseUnlessChatAsync(
         HttpContext http, ISignInCheck signIn, IConversationStore store, string id,
         AuthenticatedPrincipal caller, CancellationToken ct, bool requiresReply = false)
     {
         var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
+        if (conversation?.Room is { } room) return (null, room);
         if (conversation is null || !caller.CanAccessAgent(conversation.AgentName))
-            return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
+            return (Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound), null);
 
         var answer = await NorthEndpoints.CheckAsync(http, signIn, conversation.AgentName, ct, fresh: requiresReply);
 
         // The same credential, asked again with the agent: it may have been revoked in between.
         if (answer?.Caller is null
             || !string.Equals(answer.Caller.PrincipalId, caller.PrincipalId, StringComparison.Ordinal))
-            return Unauthorized();
+            return (Unauthorized(), null);
 
         if (!answer.Caller.CanAccessAgent(conversation.AgentName))
-            return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
+            return (Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound), null);
 
         if (answer.AgentChatEnabled != true)
-            return Error(ProtocolErrorCode.AgentUnavailable, StatusCodes.Status409Conflict);
+            return (Error(ProtocolErrorCode.AgentUnavailable, StatusCodes.Status409Conflict), null);
         return requiresReply && answer.AgentReplySupported != true
-            ? Error(ProtocolErrorCode.ReplyUnavailable, StatusCodes.Status409Conflict)
-            : null;
+            ? (Error(ProtocolErrorCode.ReplyUnavailable, StatusCodes.Status409Conflict), null)
+            : (null, null);
     }
 
     // ── catch-up ─────────────────────────────────────────────────────────────
@@ -292,7 +309,7 @@ public static class ConversationEndpoints
             if (!caller.IsOwner)
             {
                 var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
-                if (conversation is null || !caller.CanAccessAgent(conversation.AgentName))
+                if (conversation is null || !CanUse(caller, conversation))
                     return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
             }
 
@@ -360,7 +377,7 @@ public static class ConversationEndpoints
             if (!caller.IsOwner)
             {
                 var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
-                if (conversation is null || !caller.CanAccessAgent(conversation.AgentName))
+                if (conversation is null || !CanUse(caller, conversation))
                     return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
             }
 
@@ -378,7 +395,7 @@ public static class ConversationEndpoints
                 Matches = result.Matches.Select(m => new SearchMatchBody
                 {
                     Seq = m.Seq, EventId = m.EventId, Kind = m.Kind, EmittedAt = m.EmittedAt,
-                    Snippet = Snippet(m.Text, query),
+                    Snippet = Snippet(m.Text, query), Actor = m.Actor,
                 }).ToList(),
                 HasMore = result.HasMore,
             }, StatusCodes.Status200OK);
@@ -435,6 +452,7 @@ public static class ConversationEndpoints
                 Attempt = 1,
             },
             Payload = stored.PayloadJson is null ? null : JsonNode.Parse(stored.PayloadJson),
+            Actor = stored.Actor,
         };
 
     // ── submit ───────────────────────────────────────────────────────────────
@@ -509,9 +527,10 @@ public static class ConversationEndpoints
 
         return await GuardAsync(async () =>
         {
-            if (await RefuseUnlessChatAsync(http, signIn, store, id, caller, ct,
-                    requiresReply: body.ReplyToEventId is not null) is { } refusal)
-                return refusal;
+            var (refusal, room) = await RefuseUnlessChatAsync(
+                http, signIn, store, id, caller, ct, requiresReply: body.ReplyToEventId is not null);
+            if (refusal is not null) return refusal;
+            if (room is not null) return await SubmitToRoomAsync(http, id, caller, store, body, kind, attachmentIds, ct);
 
             // A reply is confirmed before anything is made durable, and refused whole when what
             // it answers cannot be found: a message the agent reads without knowing what it
@@ -553,25 +572,76 @@ public static class ConversationEndpoints
                 Transcribed = transcribed,
             }, ct);
 
-            return result.Outcome switch
-            {
-                AcceptOutcome.Conflict => Error(
-                    ProtocolErrorCode.IdempotencyConflict, StatusCodes.Status409Conflict),
-
-                AcceptOutcome.ReplayPending => Json(new SubmitPendingResponse
-                {
-                    SubmissionId = result.ExternalSubmissionId ?? body.SubmissionId!,
-                }, StatusCodes.Status202Accepted),
-
-                // Accepted and Replay answer identically, which is what makes a replay
-                // byte-identical to the response it replays.
-                _ => Json(new SubmitAcceptedResponse
-                {
-                    SubmissionId = result.ExternalSubmissionId ?? body.SubmissionId!,
-                    AcceptedSeq = result.AcceptedSeq!.Value,
-                }, StatusCodes.Status201Created),
-            };
+            return SubmitAnswer(result, body.SubmissionId!);
         });
+    }
+
+    private static IResult SubmitAnswer(AcceptSubmissionResult result, string submissionId) =>
+        result.Outcome switch
+        {
+            AcceptOutcome.Conflict => Error(
+                ProtocolErrorCode.IdempotencyConflict, StatusCodes.Status409Conflict),
+
+            AcceptOutcome.ReplyTargetNotFound => Error(
+                ProtocolErrorCode.ReplyTargetNotFound, StatusCodes.Status400BadRequest),
+
+            AcceptOutcome.ReplayPending => Json(new SubmitPendingResponse
+            {
+                SubmissionId = result.ExternalSubmissionId ?? submissionId,
+            }, StatusCodes.Status202Accepted),
+
+            // Accepted and Replay answer identically, which is what makes a replay
+            // byte-identical to the response it replays.
+            _ => Json(new SubmitAcceptedResponse
+            {
+                SubmissionId = result.ExternalSubmissionId ?? submissionId,
+                AcceptedSeq = result.AcceptedSeq!.Value,
+            }, StatusCodes.Status201Created),
+        };
+
+    /// <summary>
+    /// A message to a room (#877). The store decides which agents it is for, inside the transaction
+    /// that writes it, and everyone else in the room is told.
+    /// </summary>
+    private static async Task<IResult> SubmitToRoomAsync(
+        HttpContext http, string id, AuthenticatedPrincipal caller, IConversationStore store, SubmitBody body,
+        string kind, IReadOnlyList<string> attachmentIds, CancellationToken ct)
+    {
+        var author = new EventActor(EventActor.User, caller.PrincipalId, NameOf(caller));
+        bool? transcribed = body.Transcribed == true ? true : null;
+
+        var result = await store.AcceptRoomMessageAsync(new AcceptRoomMessageRequest
+        {
+            RoomId = id,
+            Author = author,
+            ExternalSubmissionId = body.SubmissionId!,
+            IdempotencyKey = body.IdempotencyKey,
+            PayloadFingerprint = PayloadFingerprint.Compute(body.Text!, body.ReplyToEventId, id, attachmentIds),
+            Text = body.Text!,
+            ReplyToEventId = body.ReplyToEventId,
+            Transcribed = transcribed,
+            AttachmentIds = attachmentIds.Count > 0 ? attachmentIds : null,
+            CommandKind = kind,
+            CommandPayloadJson = dispatch => CommandPayload(
+                kind, caller, id, dispatch.SubmissionId, idempotencyKey: null, body.Text!,
+                body.ReplyToEventId, attachmentIds, dispatch.ReplyTo, transcribed, dispatch),
+        }, ct);
+
+        if (result.Outcome == AcceptOutcome.Accepted)
+            await RoomNotices.NotifyAsync(
+                http.RequestServices.GetService<IChatReplyNotifier>(), store,
+                http.RequestServices.GetRequiredService<ILoggerFactory>(),
+                id, result.AcceptedSeq!.Value, author, proactive: false, ct);
+
+        return SubmitAnswer(result, body.SubmissionId!);
+    }
+
+    /// <summary>What others in a room are shown for a person: their name, or their id when they have none.</summary>
+    private static string NameOf(AuthenticatedPrincipal caller)
+    {
+        const int Max = 128; // conversation_events.actor_name
+        var name = string.IsNullOrWhiteSpace(caller.DisplayName) ? caller.PrincipalId : caller.DisplayName.Trim();
+        return name.Length <= Max ? name : name[..Fleet.Shared.TextTruncation.SafeCutIndex(name, Max)];
     }
 
     // ── reserve an attachment ────────────────────────────────────────────────
@@ -630,8 +700,8 @@ public static class ConversationEndpoints
         return await GuardAsync(async () =>
         {
             // An attachment is only ever sent in a submission, so it is refused on the same terms.
-            if (await RefuseUnlessChatAsync(http, signIn, store, id, caller, ct) is { } refusal)
-                return refusal;
+            var (refusal, _) = await RefuseUnlessChatAsync(http, signIn, store, id, caller, ct);
+            if (refusal is not null) return refusal;
 
             var result = await store.ReserveAttachmentAsync(new ReserveAttachmentRequest
             {
@@ -718,7 +788,9 @@ public static class ConversationEndpoints
             return Error(ProtocolErrorCode.UnsupportedProtocol, StatusCodes.Status400BadRequest);
 
         var scope = body.Scope is "current" or "all" ? body.Scope : null;
-        if (scope is null)
+        if (scope is null
+            || (body.Agent is not null && !JournalTokens.IsValidSubject(body.Agent))
+            || (body.TargetSubmissionId is not null && !IsValidIdentifier(body.TargetSubmissionId)))
             return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
 
         return await GuardAsync(async () =>
@@ -730,8 +802,25 @@ public static class ConversationEndpoints
             //
             // It carries NO TranscriptText (#305): a cancel is a control action, not something the
             // user said, and an entry for it would put a button press into the transcript.
-            if (await RefuseUnlessChatAsync(http, signIn, store, id, caller, ct) is { } refusal)
-                return refusal;
+            var (refusal, room) = await RefuseUnlessChatAsync(http, signIn, store, id, caller, ct);
+            if (refusal is not null) return refusal;
+
+            if (room is not null)
+            {
+                // The store finds what the caller may stop and queues one cancel per agent working
+                // on it. Nothing to stop queues nothing, and is the same answer.
+                await store.CancelRoomTurnsAsync(new CancelRoomTurnsRequest
+                {
+                    RoomId = id,
+                    PrincipalId = caller.PrincipalId,
+                    IsOwner = caller.IsOwner,
+                    AgentName = body.Agent,
+                    TargetSubmissionId = body.TargetSubmissionId,
+                    PayloadFingerprint = PayloadFingerprint.Compute(scope, null, id),
+                    CommandPayloadJson = cancel => CancelPayload(caller, id, cancel.SubmissionId, scope, room, cancel),
+                }, ct);
+                return Json(new CancelResponse(), StatusCodes.Status200OK);
+            }
 
             var submissionId = Ulid.NewUlid();
 
@@ -777,7 +866,7 @@ public static class ConversationEndpoints
             if (!caller.IsOwner)
             {
                 var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
-                if (conversation is null || !caller.CanAccessAgent(conversation.AgentName))
+                if (conversation is null || !CanUse(caller, conversation))
                     return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
             }
 
@@ -861,10 +950,15 @@ public static class ConversationEndpoints
     /// publishing one before anyone owns it hands a redelivery an identifier another process is
     /// mid-way through using. The claim returns it, which is where ownership actually transfers.
     /// </remarks>
+    /// <param name="room">
+    /// Set for a message to a room (#877): it marks the command as one, and carries what the room
+    /// said before. The principal is then the one who wrote THIS message.
+    /// </param>
     private static string CommandPayload(
         string kind, AuthenticatedPrincipal caller, string conversationId, string submissionId,
         string? idempotencyKey, string text, string? replyToEventId,
-        IReadOnlyList<string> attachmentIds, ReplyTarget? replyTarget = null, bool? transcribed = null) =>
+        IReadOnlyList<string> attachmentIds, ReplyTarget? replyTarget = null, bool? transcribed = null,
+        RoomDispatch? room = null) =>
         JsonSerializer.Serialize(new
         {
             kind,
@@ -897,6 +991,9 @@ public static class ConversationEndpoints
                 // typed text, so that command is the envelope it always was.
                 transcribed,
             },
+
+            room = room is null ? null : new { title = room.RoomTitle },
+            recentMessages = room is { Recent.Count: > 0 } ? room.Recent : null,
         }, FleetProtocolJson.Options);
 
     /// <summary>
@@ -912,11 +1009,22 @@ public static class ConversationEndpoints
         if (truncated)
             text = text[..Fleet.Shared.TextTruncation.SafeCutIndex(text, ProtocolLimits.MaxReplyQuoteChars)];
 
-        return new { from = target.FromUser ? "user" : "agent", text, truncated = truncated ? true : (bool?)null };
+        return new
+        {
+            from = target.FromUser ? "user" : "agent", text, truncated = truncated ? true : (bool?)null,
+
+            // In a room (#877), whose message it is: "the agent" there is not always the one reading.
+            id = target.Actor?.Id, name = target.Actor?.Name,
+        };
     }
 
+    /// <param name="cancel">
+    /// Set in a room (#877): what this cancel is tied to, and who asked. The agent compares both with
+    /// the turn it is running when the cancel reaches it.
+    /// </param>
     private static string CancelPayload(
-        AuthenticatedPrincipal caller, string conversationId, string submissionId, string scope) =>
+        AuthenticatedPrincipal caller, string conversationId, string submissionId, string scope,
+        RoomInfo? room = null, RoomCancel? cancel = null) =>
         JsonSerializer.Serialize(new
         {
             kind = ConversationEventKind.SubmissionCancel,
@@ -926,7 +1034,15 @@ public static class ConversationEndpoints
             channelId = ClientChannelId,
             conversationId,
             submissionId,
-            payload = new { scope },
+            payload = new
+            {
+                scope,
+                targetSubmissionId = cancel?.TargetSubmissionId,
+                targetAttemptId = cancel?.TargetAttemptId,
+                requesterPrincipalId = cancel is null ? null : caller.PrincipalId,
+                requesterRole = cancel is null ? null : caller.Role,
+            },
+            room = room is null ? null : new { title = room.Title },
         }, FleetProtocolJson.Options);
 
     /// <summary>

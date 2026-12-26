@@ -50,6 +50,8 @@ client needs it. Leave it on loopback.
 | `POST` | `/v1/conversations/{id}:cancel` | stop the current turn (`current`) or all of it (`all`) |
 | `POST` | `/v1/conversations/{id}/cursor` | advance the durable cursor |
 | `GET` | `/v1/conversations/{id}/stream` | WebSocket upgrade |
+| `POST`, `PATCH`, `DELETE` | `/v1/rooms`, `/v1/rooms/{id}` | create, change and close a room (owner only) |
+| `PUT` | `/v1/rooms/{id}/mute` | mute a room for the caller |
 
 With an attachment root configured, `POST /v1/conversations/{id}/attachments` and
 `PUT`/`GET /v1/attachments/{id}/content` are added. With conversations off, **nothing** is mapped:
@@ -183,11 +185,13 @@ notification above, also while a client has the thread open.
 |---|---|
 | `send_to_owner(text)` | the owner |
 | `send_to_user(user_id, text)` | the owner, or a member who may chat with this agent. `user_id` is the id shown as `user=` in that person's messages, never a display name |
+| `send_to_room(room_id, text)` | everyone in a [room](#rooms) this agent is in. `room_id` is the id shown as `room=` in the room's messages. It starts no other agent |
 
 They work with chat alone: no journal, no Telegram. To give them to an agent:
 
 1. Add the MCP endpoint `fleet-comms` with URL `http://fleet-comms:8082/mcp` and transport `http`.
-2. Grant `mcp__fleet-comms__send_to_owner`, `mcp__fleet-comms__send_to_user`, or both. No template does.
+2. Grant `mcp__fleet-comms__send_to_owner`, `mcp__fleet-comms__send_to_user`,
+   `mcp__fleet-comms__send_to_room`, or any of them. No template does.
 3. Reprovision. This puts the agent's own `cj1.send.<agent name>` token in that endpoint's entry. It
    is refused when the endpoint is not at the origin of `Chat:SouthUrl` (`chat_send_origin_untrusted`)
    or chat does not apply to the agent (`chat_send_unavailable`).
@@ -201,6 +205,7 @@ Text is Markdown, up to 65,536 characters. The answer is `{conversation_id, mess
 | `not_granted` | this agent has no enabled grant for the tool |
 | `chat_unavailable` | chat does not apply to this agent |
 | `user_not_reachable` | no such person, or they are revoked or may not chat with this agent. One answer for all three |
+| `room_not_reachable` | no such room, it is closed, or this agent is not in it. One answer for all three |
 | `invalid_text` | the text is empty or too long. Nothing is cut |
 | `unavailable` | the orchestrator or the database did not answer. Try again |
 
@@ -208,6 +213,25 @@ Comms asks the orchestrator before every send (`POST /internal/chat/send-target`
 grant, revoking a person or removing an agent from their list applies to the next call. Messages are
 not de-duplicated: if an answer is lost after the write, sending again repeats the message. The `send`
 token opens `/mcp` on this listener and nothing else, and the `south` token does not open `/mcp`.
+
+#### Rooms
+
+A room is one conversation with several people and several agents (#877). The owner makes, changes and
+closes rooms through [`/v1/rooms`](first-party-api.md#rooms-877). There is no dashboard screen for them
+yet. A message goes to the agents it names with `@name`, or to the room's only agent; each agent sees
+who wrote it and the last messages before it.
+
+**Before the first room**, in this order:
+
+1. Upgrade the orchestrator.
+2. Run `conversations migrate` (migration `0009_group_rooms`) and upgrade Comms.
+3. Restart every agent that will be in a room on the new agent image. An older agent takes each person
+   in the room for a chat of its own: it does not see the room as one conversation, and a cancel can
+   miss the turn it names.
+
+Existing conversations are not changed, and until a room exists nothing behaves differently. Going back
+to an older Comms needs the database from before the migration: an older binary refuses a schema that is
+ahead of it.
 
 #### Dictation and read-aloud (opt-in)
 

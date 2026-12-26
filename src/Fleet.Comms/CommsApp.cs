@@ -105,6 +105,23 @@ public static class CommsApp
                 provider.GetRequiredService<ILogger<OrchestratorSignInCheck>>());
         });
 
+        // Rooms (#877): who may be put in one, asked of the orchestrator, and where a message in one
+        // is announced. Both LAZY, for the same reason.
+        services.TryAddSingleton<IRoomParticipantCheck>(provider =>
+        {
+            var options = provider.GetRequiredService<IOptions<CommsOptions>>().Value;
+            return new OrchestratorRoomParticipantCheck(
+                new HttpClient(), options.OrchestratorUrl, options.Journal.Keys()[0],
+                provider.GetRequiredService<ILogger<OrchestratorRoomParticipantCheck>>());
+        });
+        services.TryAddSingleton<IChatReplyNotifier>(provider =>
+        {
+            var options = provider.GetRequiredService<IOptions<CommsOptions>>().Value;
+            return new OrchestratorChatReplyNotifier(
+                new HttpClient { Timeout = Timeout.InfiniteTimeSpan }, options.OrchestratorUrl, options.Journal.Keys()[0],
+                provider.GetRequiredService<ILogger<OrchestratorChatReplyNotifier>>());
+        });
+
         // #827: the speech routes' upstream client; each call bounds itself (SpeechClient.Timeout).
         services.TryAddSingleton(provider => new SpeechClient(
             new HttpClient { Timeout = Timeout.InfiniteTimeSpan }, provider.GetService<ILogger<SpeechClient>>()));
@@ -388,6 +405,22 @@ public static class CommsApp
                 // binary would write rows a newer schema wrote differently.
                 if (conversations is not null)
                 {
+                    // The version first: a read written for this schema fails on an older one, and
+                    // would hide which of the two is wrong.
+                    if (migrationStatusConnectionString is { Length: > 0 })
+                    {
+                        var schema = await new MigrationRunner(migrationStatusConnectionString)
+                            .GetStatusAsync(ct);
+
+                        if (!schema.Matches)
+                        {
+                            return Results.Json(
+                                new { status = "unhealthy", schema = schema.Describe() },
+                                FleetProtocolJson.Options,
+                                statusCode: StatusCodes.Status503ServiceUnavailable);
+                        }
+                    }
+
                     try
                     {
                         await conversations.ReadAsync(new ReadConversationRequest
@@ -404,20 +437,6 @@ public static class CommsApp
                         // not-found means the query reached the database, ran and answered — which
                         // is the whole question. A transport or credential failure throws something
                         // else and is caught below.
-                    }
-
-                    if (migrationStatusConnectionString is { Length: > 0 })
-                    {
-                        var schema = await new MigrationRunner(migrationStatusConnectionString)
-                            .GetStatusAsync(ct);
-
-                        if (!schema.Matches)
-                        {
-                            return Results.Json(
-                                new { status = "unhealthy", schema = schema.Describe() },
-                                FleetProtocolJson.Options,
-                                statusCode: StatusCodes.Status503ServiceUnavailable);
-                        }
                     }
                 }
 

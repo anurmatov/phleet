@@ -28,8 +28,18 @@ public static partial class PushEndpoints
 
     public sealed record RegisterBody(string? Token);
 
-    /// <summary>What the chat service says when an agent replied and no client was attached.</summary>
-    public sealed record ChatReplyBody(string? Agent, string? ConversationId, ulong? Seq, string? PrincipalId = null);
+    /// <summary>
+    /// What the chat service says when an agent replied and no client was attached, or when a room
+    /// has a new message (#877). <paramref name="RoomId"/> decides which.
+    /// </summary>
+    /// <param name="RecipientPrincipalIds">Whom a room message is for. Read for a room only.</param>
+    public sealed record ChatReplyBody(
+        string? Agent, string? ConversationId, ulong? Seq, string? PrincipalId = null,
+        string? RoomId = null, string? RoomTitle = null, string? ActorName = null,
+        IReadOnlyList<string>? RecipientPrincipalIds = null);
+
+    /// <summary>More people than any room holds is not a room.</summary>
+    public const int MaxRoomRecipients = 100;
 
     [GeneratedRegex(@"\A[0-9A-HJKMNP-TV-Z]{26}\z")]
     private static partial Regex ConversationIdShape();
@@ -50,8 +60,12 @@ public static partial class PushEndpoints
                 || !string.Equals(subject, Fleet.Shared.SignIn.CheckTokenSubject, StringComparison.Ordinal))
                 return Results.Json(new { error = "push_token_invalid" }, statusCode: StatusCodes.Status403Forbidden);
 
-            if (body?.Seq is not { } seq || !ChatAgents.IsUsableName(body.Agent)
-                || body.ConversationId is null || !ConversationIdShape().IsMatch(body.ConversationId))
+            if (body?.Seq is not { } seq || body.ConversationId is null || !ConversationIdShape().IsMatch(body.ConversationId)
+                || (body.RoomId is null
+                    ? !ChatAgents.IsUsableName(body.Agent)
+                    : body.RoomId != body.ConversationId
+                      || string.IsNullOrWhiteSpace(body.RoomTitle) || string.IsNullOrWhiteSpace(body.ActorName)
+                      || body.RecipientPrincipalIds is not { Count: <= MaxRoomRecipients }))
                 return Results.BadRequest(new { error = "body_invalid" });
 
             if (!readiness.IsReady) return Results.NoContent();
@@ -59,6 +73,27 @@ public static partial class PushEndpoints
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetService<OrchestratorDbContext>();
             if (db is null) return Results.NoContent();
+
+            if (body.RoomId is not null)
+            {
+                // The database compares ids without regard to case; a revoked person is not told.
+                var active = (await db.AuthUsers.AsNoTracking()
+                        .Where(u => body.RecipientPrincipalIds!.Contains(u.UserId) && u.RevokedAt == null)
+                        .Select(u => u.UserId)
+                        .ToListAsync(ct))
+                    .Intersect(body.RecipientPrincipalIds!, StringComparer.Ordinal)
+                    .ToList();
+                if (active.Count == 0) return Results.NoContent();
+
+                var allQueued = true;
+                foreach (var recipient in active)
+                    allQueued &= replies.Enqueue(PushMessages.RoomMessage(
+                        body.RoomId, body.RoomTitle!, body.ActorName!, seq, recipient));
+
+                return allQueued
+                    ? Results.Accepted()
+                    : Results.Json(new { error = "too_many_requests" }, statusCode: StatusCodes.Status429TooManyRequests);
+            }
 
             // Ordinal after the query: the database compares names without regard to case.
             var agent = (await db.Agents.AsNoTracking()

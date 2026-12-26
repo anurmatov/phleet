@@ -56,18 +56,55 @@ public static class StreamEndpoint
     public static readonly TimeSpan PongTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// One active stream per conversation per client instance. A second upgrade supersedes the
-    /// first, which is closed <c>4409</c> rather than left to accumulate.
+    /// One active stream per conversation per person per client instance. A second upgrade supersedes
+    /// the first, which is closed <c>4409</c> rather than left to accumulate.
     /// </summary>
-    private static readonly ConcurrentDictionary<string, CancellationTokenSource> Live = new();
+    private static readonly ConcurrentDictionary<string, LiveStream> Live = new();
 
     /// <summary>
     /// Whether any client has a stream open on this conversation right now. A key is the
-    /// conversation id — always 26 characters — followed by the client instance, so a prefix match
-    /// is exact.
+    /// conversation id — always 26 characters — followed by the person and the client instance, so a
+    /// prefix match is exact.
     /// </summary>
-    public static bool HasLiveStream(string conversationId) =>
-        Live.Keys.Any(key => key.StartsWith(conversationId, StringComparison.Ordinal));
+    public static bool HasLiveStream(string conversationId) => LiveOn(conversationId, principalId: null).Any();
+
+    /// <summary>Whether this person has a stream open on this conversation right now.</summary>
+    public static bool HasLiveStreamForPrincipal(string conversationId, string principalId) =>
+        LiveOn(conversationId, principalId).Any();
+
+    /// <summary>
+    /// Closes this instance's streams on a room (#877) with <c>4403</c>: one person's, who was
+    /// removed, or everyone's when the room is closed. Another instance finds out on its next ping.
+    /// </summary>
+    public static async Task ClosePrincipalStreamsAsync(string conversationId, string? principalId = null)
+    {
+        foreach (var stream in LiveOn(conversationId, principalId).ToList())
+            await stream.CloseAsync(Close.Forbidden);
+    }
+
+    private static IEnumerable<LiveStream> LiveOn(string conversationId, string? principalId) =>
+        Live.Where(entry => entry.Key.StartsWith(conversationId, StringComparison.Ordinal)
+                && (principalId is null || string.Equals(entry.Value.PrincipalId, principalId, StringComparison.Ordinal)))
+            .Select(entry => entry.Value);
+
+    /// <summary>One open socket: whose it is, and why the server ended it, when it did.</summary>
+    private sealed class LiveStream(CancellationTokenSource lifetime, string principalId)
+    {
+        private int _refusal;
+
+        public string PrincipalId => principalId;
+
+        /// <summary>The close code to end with, or 0 when nothing refused the stream.</summary>
+        public int Refusal => Volatile.Read(ref _refusal);
+
+        /// <param name="code">Null when another connection takes this one's place.</param>
+        public async Task CloseAsync(int? code)
+        {
+            if (code is { } refusal) Interlocked.CompareExchange(ref _refusal, refusal, 0);
+            try { await lifetime.CancelAsync(); }
+            catch (ObjectDisposedException) { /* already closed */ }
+        }
+    }
 
     public static async Task HandleAsync(
         HttpContext http, string id, ISignInCheck signIn, IConversationStore store,
@@ -112,16 +149,18 @@ public static class StreamEndpoint
         // Authorisation before the upgrade, so a conversation belonging to someone else or to an
         // unassigned agent is a `404` on the HTTP response rather than a socket that opens and closes.
         string? agentName = null;
+        var isRoom = false;
         ReadConversationResult head;
         try
         {
             var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
-            if (!caller.IsOwner && (conversation is null || !caller.CanAccessAgent(conversation.AgentName)))
+            if (!caller.IsOwner && (conversation is null || !ConversationEndpoints.CanUse(caller, conversation)))
             {
                 http.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            agentName = conversation?.AgentName;
+            isRoom = conversation?.Room is not null;
+            agentName = isRoom ? null : conversation?.AgentName;
 
             head = await store.ReadAsync(new ReadConversationRequest
             {
@@ -144,8 +183,9 @@ public static class StreamEndpoint
 
         var afterSeq = ParseAfterSeq(http.Request.Query["afterSeq"]);
 
-        var key = $"{id}{clientInstanceId}";
+        var key = $"{id}\u001f{caller.PrincipalId}\u001f{clientInstanceId}";
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var live = new LiveStream(lifetime, caller.PrincipalId);
 
         // Supersede before accepting, so the old socket is already closing while the new one opens.
         //
@@ -155,26 +195,34 @@ public static class StreamEndpoint
         // The superseded socket then stayed OPEN, which is the opposite of what superseding means,
         // and no other assertion in this repository would have noticed.
         if (Live.TryRemove(key, out var previous))
-            await previous.CancelAsync();
+            await previous.CloseAsync(code: null);
 
-        Live[key] = lifetime;
-
-        using var socket = await http.WebSockets.AcceptWebSocketAsync();
+        Live[key] = live;
 
         try
         {
-            await PumpAsync(socket, store, signIn, caller, credential, id, agentName, afterSeq, head, lifetime, logger);
+            // Asked again now that a removal can see this stream: one that landed between the check
+            // above and the line above found nothing to close.
+            if (isRoom && !await store.IsRoomMemberAsync(id, caller.PrincipalId, ct))
+            {
+                http.Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+
+            using var socket = await http.WebSockets.AcceptWebSocketAsync();
+            await PumpAsync(
+                socket, store, signIn, caller, credential, id, agentName, isRoom, afterSeq, head, live, lifetime, logger);
         }
         finally
         {
-            Live.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, lifetime));
+            Live.TryRemove(new KeyValuePair<string, LiveStream>(key, live));
         }
     }
 
     private static async Task PumpAsync(
         WebSocket socket, IConversationStore store, ISignInCheck signIn, AuthenticatedPrincipal caller,
-        PresentedCredential credential, string conversationId, string? agentName, ulong afterSeq, ReadConversationResult head,
-        CancellationTokenSource lifetime, ILogger logger)
+        PresentedCredential credential, string conversationId, string? agentName, bool isRoom, ulong afterSeq,
+        ReadConversationResult head, LiveStream live, CancellationTokenSource lifetime, ILogger logger)
     {
         // Bounded, and DropWrite is deliberately NOT used: §9 says the server closes 4413 and drops
         // nothing. A dropped event would leave a hole no cursor can detect, which is the one failure
@@ -188,7 +236,6 @@ public static class StreamEndpoint
 
         var pongs = Channel.CreateUnbounded<bool>();
         var overflow = 0;
-        var unauthorized = 0;
 
         // Authentication runs independently of outbound traffic and blocked sends. A busy
         // conversation must not be able to postpone revocation by resetting the ping timer.
@@ -204,20 +251,23 @@ public static class StreamEndpoint
                     if (answer.Outcome == SignInOutcome.Signed
                         && answer.Caller is not null
                         && answer.Caller.SameIdentityAs(caller)
-                        && (answer.Caller.IsOwner || answer.Caller.CanAccessAgent(agentName)))
+                        && (isRoom || answer.Caller.IsOwner || answer.Caller.CanAccessAgent(agentName)))
                     {
-                        continue;
+                        // Signed in, and still in the room (#877)? Whoever was removed through
+                        // another instance is found here.
+                        if (!isRoom || await store.IsRoomMemberAsync(conversationId, caller.PrincipalId, lifetime.Token))
+                            continue;
+                        await live.CloseAsync(Close.Forbidden);
+                        return;
                     }
-                    Interlocked.Exchange(ref unauthorized, 1);
-                    await lifetime.CancelAsync();
+                    await live.CloseAsync(Close.Unauthorized);
                     return;
                 }
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
             catch (Exception)
             {
-                Interlocked.Exchange(ref unauthorized, 1);
-                await lifetime.CancelAsync();
+                await live.CloseAsync(Close.Unauthorized);
             }
         });
 
@@ -334,10 +384,10 @@ public static class StreamEndpoint
                 // Already torn down; nothing left to cancel.
             }
 
-            if (Volatile.Read(ref unauthorized) == 1)
+            if (live.Refusal is var refusal and not 0)
             {
-                closeCode = Close.Unauthorized;
-                closeReason = "unauthorized";
+                closeCode = refusal;
+                closeReason = refusal == Close.Forbidden ? "forbidden" : "unauthorized";
             }
             await CloseAsync(socket, closeCode, closeReason);
             await Task.WhenAll(reader, tail, auth);

@@ -27,6 +27,7 @@ public static class NorthEndpoints
     public static readonly IReadOnlyList<string> Routes =
     [
         "GET /v1/session",
+        "GET /v1/link-preview",
     ];
 
     public static IEndpointRouteBuilder MapNorthApi(this IEndpointRouteBuilder app)
@@ -35,7 +36,22 @@ public static class NorthEndpoints
         // every caller arrives from one address.
         app.MapGet("/v1/session", GetSessionAsync)
             .RequireRateLimiting(ConversationRateLimits.PolicyName);
+        app.MapGet("/v1/link-preview", GetLinkPreviewAsync)
+            .RequireRateLimiting(ConversationRateLimits.PolicyName);
         return app;
+    }
+
+    private static async Task<IResult> GetLinkPreviewAsync(
+        HttpContext http, ISignInCheck signIn, LinkPreviewClient previews, CancellationToken ct)
+    {
+        http.Response.Headers.CacheControl = "no-store";
+        if (await AuthenticateAsync(http, signIn, ct) is null)
+            return Unauthorized();
+
+        var url = http.Request.Query["url"];
+        return url.Count == 1 && await previews.GetAsync(url[0], ct) is { } preview
+            ? Json(preview, StatusCodes.Status200OK)
+            : Results.NoContent();
     }
 
     private static async Task<IResult> GetSessionAsync(

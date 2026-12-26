@@ -21,6 +21,20 @@ document's favour. Two documents disagreeing about `seq` is worse than either be
 > code `agent_unavailable` (`409`) means that agent does not accept chat. §1, §3 and §5 below are
 > updated; the enrollment and device rules in §18 Slice 1 are history.
 
+## Link previews
+
+`GET /v1/link-preview?url=<percent-encoded-url>` requires the same browser session cookie or app
+bearer as other north reads. It returns `200` with `{ url, canonicalUrl?, title?, description?,
+siteName?, imageUrl? }`, or `204` for rejected URLs, missing metadata or unavailable previews.
+Authentication is checked even on cache hits. Do not send credentials in the URL.
+
+Comms fetches public HTTP(S) pages on ports 80 and 443 without forwarding credentials. It checks
+all DNS answers before connecting and checks each of at most three redirects. Fetching has a
+five-second deadline and a 512 KiB body cap. X/Twitter status URLs can use FxTwitter when the page
+does not supply useful metadata. Comms caches up to 500 results for one hour on success or five
+minutes on failure. The dashboard requests previews for visible messages and loads optional HTTPS
+thumbnails without a referrer; it does not scrape linked pages in the browser.
+
 ---
 
 ## 1. The two boundaries

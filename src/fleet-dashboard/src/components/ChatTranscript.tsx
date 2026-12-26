@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import AgentMarkdown from './AgentMarkdown'
+import ChatLinkPreview from './ChatLinkPreview'
 import Avatar from './Avatar'
 import { CardFrame, Elapsed, Step } from './ActivityCard'
 import CopyButton from './CopyButton'
@@ -358,6 +359,7 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
         {entry.text !== '' && (
           <div className={`chat-bubble chat-bubble--${mine ? 'you' : 'other'}`}>
             {mine && <span className="chat-sr-only">You: </span>}{entry.text}
+            <ChatLinkPreview text={entry.text} />
           </div>
         )}
         <ReactionChips eventId={entry.key} reactions={reactions} principalId={principalId} onReact={onReact} />
@@ -380,6 +382,7 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
           <div className={`chat-bubble chat-bubble--agent chat-markdown${entry.interim ? ' chat-bubble--interim' : ''}`}>
             {!entry.from && <span className="chat-sr-only">Agent: </span>}
             <AgentMarkdown text={entry.text} copyCode />
+            {!entry.interim && <ChatLinkPreview text={entry.text} />}
           </div>
         )}
         {entry.attachments && entry.attachments.length > 0 && (

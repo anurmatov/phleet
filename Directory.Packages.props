@@ -17,6 +17,7 @@
   <ItemGroup Label="Services">
     <!-- 4.0.103.4: S3ObjectStore overrides two of this SDK's defaults (Fleet.Conversations.csproj). -->
     <PackageVersion Include="AWSSDK.S3" Version="4.0.103.4" />
+    <PackageVersion Include="AngleSharp" Version="1.11.4" />
     <PackageVersion Include="Konscious.Security.Cryptography.Argon2" Version="1.3.1" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore" Version="9.0.3" />
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="9.0.3" />

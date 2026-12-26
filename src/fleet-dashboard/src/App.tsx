@@ -641,7 +641,7 @@ function OwnerApp({ session }: { session: ActiveSession }) {
             lists={wfLists}
             actions={wfActions}
             agentByWorkflow={agentByWorkflow}
-            highlightedEntityId={highlightedEntityId}
+            highlightedEntityId={viewParam || highlightedEntityId}
             onClearHighlight={onClearHighlight}
             onEditDefinition={wfDefs.openEditor}
           />

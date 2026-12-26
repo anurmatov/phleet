@@ -2,10 +2,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  DEFAULT_USAGE_FILTERS, aggregateModelUsage, allMatchingUsage, chartSeries, coverageState, coverageText, formatValue, parseUsageSummary,
-  usageAxisTicks, usageFailure, usageQuery, usageRange, utcHourLabel, valueLabel,
+  DEFAULT_USAGE_FILTERS, aggregateModelUsage, allMatchingUsage, chartSeries, coverageState, coverageText, formatTurnDuration, formatValue, parseUsageSummary,
+  turnDetails, usageAxisTicks, usageFailure, usageQuery, usageRange, utcHourLabel, valueLabel,
 } from './usage.ts'
-import type { UsageGroup, UsageSummary } from './usage.ts'
+import type { UsageGroup, UsageSummary, UsageTopTurn } from './usage.ts'
 
 const NOW = new Date('2026-01-05T10:30:15.123Z')
 
@@ -42,6 +42,33 @@ test('a response must have the contract shape; anything else is not data', () =>
   assert.equal(parseUsageSummary(summary({ groups: [group({ reported_value: '-1' })] })), null)
   assert.equal(parseUsageSummary(summary({ groups: [group({ measured_turns: 1.5 })] })), null)
   assert.equal(parseUsageSummary(summary({ groups: [group({ buckets: [{ reported_value: '1', eligible_turns: 1, measured_turns: 1, reset_excluded: 0 } as never] })] })), null)
+})
+
+test('top turns preserve omitted and empty arrays, exact values, and nullable details', () => {
+  const turn: UsageTopTurn = {
+    turn_id: 'turn-1', turn_started_at: NOW.toISOString(), reported_value: '12345678901234567890',
+    duration_ms: 128_000, num_turns: 2, workflow_id: 'workflow/1', input_tokens: '1000',
+    output_tokens: null, cache_read_tokens: '0', cache_creation_tokens: null, cost_usd: '0.00400',
+  }
+  assert.equal(parseUsageSummary(summary())?.groups[0].top_turns, undefined)
+  assert.deepEqual(parseUsageSummary(summary({ groups: [group({ top_turns: [] })] }))?.groups[0].top_turns, [])
+  const withTurns = (top_turns: unknown) => parseUsageSummary(summary({ groups: [{ ...group(), top_turns } as UsageGroup] }))
+  assert.deepEqual(withTurns([turn])?.groups[0].top_turns, [turn])
+  assert.equal(withTurns(null), null)
+  assert.equal(withTurns([null]), null)
+  for (const bad of [
+    { reported_value: 5 }, { turn_started_at: 'invalid' }, { duration_ms: -1 }, { num_turns: 1.5 },
+    { cache_read_tokens: 0 }, { workflow_id: 9 },
+  ]) assert.equal(withTurns([{ ...turn, ...bad }]), null)
+  assert.equal(turnDetails(turn), '2m 08s · 1,000 in · 0 cache read · $0.00400')
+  assert.equal(turnDetails({ ...turn, duration_ms: null, input_tokens: null, cache_read_tokens: null, cost_usd: null }), '')
+})
+
+test('turn durations stay compact and carry rounded seconds into minutes', () => {
+  assert.equal(formatTurnDuration(0), '0s')
+  assert.equal(formatTurnDuration(12_440), '12.4s')
+  assert.equal(formatTurnDuration(59_980), '1m 00s')
+  assert.equal(formatTurnDuration(128_000), '2m 08s')
 })
 
 test('the orchestrator names disabled and misconfigured; every other failure is unavailable', () => {

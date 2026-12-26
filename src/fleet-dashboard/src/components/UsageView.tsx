@@ -3,9 +3,9 @@ import type { FormEvent, KeyboardEvent } from 'react'
 import { useUsage } from '../hooks/useUsage'
 import {
   DEFAULT_USAGE_FILTERS, USAGE_METRICS, USAGE_PRESETS, allMatchingUsage, chartSeries, coverageState, coverageText,
-  formatValue, groupKey, metricLabel, utcHourLabel, usageAxisTicks, valueLabel,
+  formatValue, groupKey, metricLabel, turnDetails, utcHourLabel, usageAxisTicks, valueLabel,
 } from '../usage'
-import type { UsageFailure, UsageFilters, UsageGroup, UsageMetric, UsagePreset, UsageSummary } from '../usage'
+import type { UsageFailure, UsageFilters, UsageGroup, UsageMetric, UsagePreset, UsageSummary, UsageTopTurn } from '../usage'
 
 const FAILURE_TEXT: Record<UsageFailure, string> = {
   disabled: 'Usage collection is off on this deployment.',
@@ -100,6 +100,9 @@ export default function UsageView() {
           )}
           <UsageChart key={`${data.from}/${data.to}/${data.metric}/${individual ? groupKey(individual) : 'all'}`}
             summary={data} group={current} aggregate={!individual} />
+          {individual?.top_turns !== undefined && (
+            <TopTurns group={individual} turns={individual.top_turns} metric={data.metric} />
+          )}
           <UsageTable summary={data} current={individual} onSelect={g => setSelected(groupKey(g))} />
           {data.truncated && (
             <p className="usage-note">
@@ -251,6 +254,57 @@ function UsageChart({ summary, group, aggregate }: { summary: UsageSummary; grou
         <span>peak {formatValue(series.maxRaw, summary.metric)}</span>
         <span>{utcHourLabel(summary.to)}</span>
       </div>
+    </section>
+  )
+}
+
+function TopTurns({ group, turns, metric }: { group: UsageGroup; turns: UsageTopTurn[]; metric: string }) {
+  const heading = useId()
+  return (
+    <section className="card usage-chart" aria-labelledby={heading}>
+      <h2 id={heading} className="usage-chart-title">Top 5 turns by {metricLabel(metric).toLowerCase()}</h2>
+      <p className="usage-chart-meta">{group.agent} · {group.provider} · {group.model}</p>
+      {turns.length === 0 ? (
+        <p className="usage-chart-meta">No individual turns reported for this metric in this range.</p>
+      ) : (
+        <div className="table-scroll">
+          <table className="data-table data-table-stack">
+            <thead>
+              <tr>
+                <th scope="col">Rank</th>
+                <th scope="col">Started (local)</th>
+                <th scope="col">Reported</th>
+                <th scope="col">Details</th>
+                <th scope="col">Turn or workflow</th>
+              </tr>
+            </thead>
+            <tbody>
+              {turns.slice(0, 5).map((turn, index) => {
+                const started = new Date(turn.turn_started_at)
+                return (
+                  <tr key={turn.turn_id}>
+                    <td data-label="Rank">#{index + 1}</td>
+                    <td data-label="Started (local)">
+                      <time dateTime={turn.turn_started_at} title={started.toUTCString()}>
+                        {started.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
+                      </time>
+                    </td>
+                    <td data-label="Reported" className="usage-value">{formatValue(turn.reported_value, metric)}</td>
+                    <td data-label="Details">{turnDetails(turn)}</td>
+                    <td data-label="Turn or workflow">
+                      {turn.workflow_id ? (
+                        <a className="usage-turn-link" href={`#workflows/${encodeURIComponent(turn.workflow_id)}`}>{turn.workflow_id}</a>
+                      ) : (
+                        <code className="usage-turn-id" title={turn.turn_id}>{turn.turn_id.slice(0, 12)}</code>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   )
 }

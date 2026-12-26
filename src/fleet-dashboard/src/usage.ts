@@ -41,11 +41,26 @@ export interface UsageBucket {
   reset_excluded: number
 }
 
+export interface UsageTopTurn {
+  turn_id: string
+  turn_started_at: string
+  reported_value: string
+  duration_ms?: number | null
+  num_turns?: number | null
+  workflow_id?: string | null
+  input_tokens?: string | null
+  output_tokens?: string | null
+  cache_read_tokens?: string | null
+  cache_creation_tokens?: string | null
+  cost_usd?: string | null
+}
+
 export interface UsageGroup extends Omit<UsageBucket, 'start'> {
   agent: string
   provider: string
   model: string
   buckets: UsageBucket[]
+  top_turns?: UsageTopTurn[]
 }
 
 export interface UsageSummary {
@@ -90,6 +105,18 @@ export function usageQuery(filters: UsageFilters, now: Date): string {
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0
 const isValue = (v: unknown): v is string | null => v === null || (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v))
 
+function isTopTurnShape(turn: unknown): boolean {
+  if (typeof turn !== 'object' || turn === null) return false
+  const t = turn as Record<string, unknown>
+  return typeof t.turn_id === 'string' && t.turn_id.length > 0 &&
+    typeof t.turn_started_at === 'string' && Number.isFinite(Date.parse(t.turn_started_at)) &&
+    typeof t.reported_value === 'string' && isValue(t.reported_value) &&
+    (t.duration_ms == null || (typeof t.duration_ms === 'number' && Number.isFinite(t.duration_ms) && t.duration_ms >= 0)) &&
+    (t.num_turns == null || isCount(t.num_turns)) &&
+    (t.workflow_id == null || typeof t.workflow_id === 'string') &&
+    USAGE_METRICS.every(({ id }) => t[id] === undefined || isValue(t[id]))
+}
+
 function isBucketShape(b: unknown): boolean {
   if (typeof b !== 'object' || b === null) return false
   const r = b as Record<string, unknown>
@@ -110,6 +137,7 @@ export function parseUsageSummary(body: unknown): UsageSummary | null {
     if (!isBucketShape(g)) return null
     const r = g as Record<string, unknown>
     if (typeof r.agent !== 'string' || typeof r.provider !== 'string' || typeof r.model !== 'string') return null
+    if (r.top_turns !== undefined && (!Array.isArray(r.top_turns) || !r.top_turns.every(isTopTurnShape))) return null
     if (!Array.isArray(r.buckets)) return null
     for (const b of r.buckets as unknown[]) {
       if (!isBucketShape(b) || typeof (b as Record<string, unknown>).start !== 'string') return null
@@ -150,6 +178,27 @@ export function formatValue(value: string | null, metric: string): string {
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
   const text = fraction === undefined ? grouped : `${grouped}.${fraction}`
   return metric === 'cost_usd' ? `$${text}` : text
+}
+
+export function formatTurnDuration(ms: number): string {
+  const tenths = Math.round(ms / 100)
+  if (tenths < 600) return `${tenths / 10}s`
+  const seconds = Math.round(ms / 1000)
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`
+}
+
+export function turnDetails(turn: UsageTopTurn): string {
+  const parts = turn.duration_ms == null ? [] : [formatTurnDuration(turn.duration_ms)]
+  const tokens = [
+    ['input_tokens', 'in'], ['output_tokens', 'out'],
+    ['cache_read_tokens', 'cache read'], ['cache_creation_tokens', 'cache write'],
+  ] as const
+  for (const [key, label] of tokens) {
+    const value = turn[key]
+    if (value != null) parts.push(`${formatValue(value, key)} ${label}`)
+  }
+  if (turn.cost_usd != null) parts.push(formatValue(turn.cost_usd, 'cost_usd'))
+  return parts.join(' · ')
 }
 
 /** The label of a group's value: a subtotal unless every eligible turn reported. */

@@ -553,6 +553,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
         [EnumeratorCancellation] CancellationToken ct)
     {
         var images = new TurnMcpImages(_logger);
+        var reactions = new TurnReactions();
         var pendingMcpCalls = new HashSet<string>(StringComparer.Ordinal);
         while (!endQuietlyOnCancel || !ct.IsCancellationRequested)
         {
@@ -586,11 +587,17 @@ public sealed class ClaudeExecutor : IAgentExecutor
                 {
                     if (evt.Type == "assistant" && block.Type == "tool_use"
                         && block.Name?.StartsWith("mcp__", StringComparison.Ordinal) == true && block.Id is { } id)
+                    {
                         pendingMcpCalls.Add(id);
+                        if (block.Name == TurnReactions.Tool) reactions.Started(id);
+                    }
                     else if (evt.Type == "user" && block.Type == "tool_result"
                         && block.ToolUseId is { } resultId && pendingMcpCalls.Remove(resultId)
                         && block.Content is { } content)
+                    {
                         images.CaptureClaude(content);
+                        reactions.Finished(resultId, JsonSerializer.SerializeToNode(content));
+                    }
                 }
             }
 
@@ -599,6 +606,7 @@ public sealed class ClaudeExecutor : IAgentExecutor
             {
                 if (isCurrentTurnResult && !progress.IsErrorResult)
                     progress.McpImages = images.Images;
+                progress.Reacted = reactions.Reacted;
                 yield return new TurnEvent(evt, isCurrentTurnResult, progress);
             }
         }

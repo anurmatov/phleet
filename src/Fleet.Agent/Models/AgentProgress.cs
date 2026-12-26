@@ -30,6 +30,9 @@ public sealed class AgentProgress
     // Internal to the turn-to-reply handoff; not visible to any progress serialization.
     internal IReadOnlyList<McpReplyImage>? McpImages { get; set; }
 
+    /// <summary>The turn has changed a reaction in first-party chat by now (#878).</summary>
+    internal bool Reacted { get; set; }
+
     /// <summary>
     /// Assistant text the model wrote before the tool call this event reports: a whole mid-turn
     /// message, in full. Null on every other event. The executor sets it only once a tool call has

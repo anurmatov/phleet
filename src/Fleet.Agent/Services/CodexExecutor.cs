@@ -1379,6 +1379,7 @@ public sealed class CodexExecutor : IAgentExecutor
 
         var resolvedTurnId = expectedTurnId;
         var mcpImages = new TurnMcpImages(_logger);
+        var reactions = new TurnReactions();
 
         while (true)
         {
@@ -1475,13 +1476,18 @@ public sealed class CodexExecutor : IAgentExecutor
 
             if (method == "item/completed" && @params["item"] is JsonObject item
                 && StringOf(item["type"]) == "mcpToolCall")
+            {
                 mcpImages.Capture((item["result"] as JsonObject)?["content"] as JsonArray);
+                if (StringOf(item["server"]) == SignIn.SendServer && StringOf(item["tool"]) == SignIn.SetReactionTool)
+                    reactions.Read(item["result"]);
+            }
 
             var progress = MapNotification(method, @params, resolvedTurnId!);
             if (progress is not null)
             {
                 if (progress.FinalResult is not null && !progress.IsErrorResult)
                     progress.McpImages = mcpImages.Images;
+                progress.Reacted = reactions.Reacted;
                 yield return progress;
                 if (progress.FinalResult is not null)
                     yield break;

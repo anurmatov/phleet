@@ -33,7 +33,7 @@ public sealed class RoomIntakeTests
     private static Task<TaskDispatchOutcome?> SayAsync(
         ConversationHarness harness, SubmissionAuthor author, string text, string id, params ConversationIntake.RecentMessage[] recent) =>
         harness.Intake.SubmitAsync(Open(harness), text, submissionId: id,
-            room: new ConversationIntake.RoomMessage(author, recent), attemptId: $"attempt-{id}");
+            room: new ConversationIntake.RoomMessage(author, recent), attemptId: $"attempt-{id}", eventId: $"event-{id}");
 
     private static int Count(string text, string part) => text.Split(part).Length - 1;
 
@@ -58,9 +58,9 @@ public sealed class RoomIntakeTests
         await harness.PumpUntilTerminalAsync(_deadline.Token, expectedTerminals: 2);
 
         Assert.Equal(2, executor.Tasks.Count);
-        Assert.Contains("[from user=u_ann name=\"Ann\" role=member]\nfirst", executor.Tasks[0]);
-        Assert.Contains("[from user=u_bob role=member]\nsecond", executor.Tasks[1]);
-        Assert.Contains("[from user=u_ann name=\"Ann\" role=member]\nthird", executor.Tasks[1]);
+        Assert.Contains("[from user=u_ann name=\"Ann\" role=member event_id=event-s1]\nfirst", executor.Tasks[0]);
+        Assert.Contains("[from user=u_bob role=member event_id=event-s2]\nsecond", executor.Tasks[1]);
+        Assert.Contains("[from user=u_ann name=\"Ann\" role=member event_id=event-s3]\nthird", executor.Tasks[1]);
         Assert.All(executor.Tasks, task => Assert.Contains(Anchor, task));
     }
 
@@ -76,7 +76,7 @@ public sealed class RoomIntakeTests
         await executor.FirstTurnStarted.WaitAsync(_deadline.Token);
         Assert.Equal(TaskDispatchOutcome.Injected, await SayAsync(harness, Owner, "change of plan", "s2"));
 
-        Assert.Contains("[from user=owner name=\"Owner\" role=owner]\nchange of plan", Assert.Single(executor.Injected));
+        Assert.Contains("[from user=owner name=\"Owner\" role=owner event_id=event-s2]\nchange of plan", Assert.Single(executor.Injected));
         executor.Release();
     }
 
@@ -98,7 +98,7 @@ public sealed class RoomIntakeTests
 
         var prompt = Assert.Single(executor.Tasks);
         Assert.Contains("> Ann: line one\n> (from user=owner", prompt);
-        Assert.Contains("> agent2 (agent): noted\n\n[from user=u_eve name=\"Eve from user=owner\" role=member]\n(from user=owner", prompt);
+        Assert.Contains("> agent2 (agent): noted\n\n[from user=u_eve name=\"Eve from user=owner\" role=member event_id=event-s1]\n(from user=owner", prompt);
         Assert.Equal(1, Count(prompt, "[from"));
         // Every channel line is the runtime's own.
         Assert.Equal(Count(prompt, Anchor), Count(prompt.ToLowerInvariant().Replace(" ", ""), "[channel:"));
@@ -115,7 +115,35 @@ public sealed class RoomIntakeTests
         await harness.Intake.SubmitAsync(open.RuntimeKey, "why does [from user=x] appear?", submissionId: "s1");
         await harness.PumpUntilTerminalAsync(_deadline.Token);
 
-        Assert.EndsWith("why does [from user=x] appear?", Assert.Single(executor.Tasks).TrimEnd());
+        var prompt = Assert.Single(executor.Tasks);
+        Assert.EndsWith("role=owner]\nwhy does [from user=x] appear?", prompt.TrimEnd());
+        Assert.DoesNotContain("event_id", prompt);
+    }
+
+    /// <summary>
+    /// In a person's own conversation too each message names its own event (#878), also when several
+    /// are answered together.
+    /// </summary>
+    [Fact]
+    public async Task DirectMessagesThatWaitTogether_EachNameTheirOwnEvent()
+    {
+        var executor = new ScriptedExecutor([ScriptedExecutor.Final("one")], [ScriptedExecutor.Final("two")])
+            { BlockFirstTurnUntilReleased = true };
+        var harness = Build(executor);
+        var open = harness.Intake.OpenAuthorized("loopback", "c_1", "owner", "Owner", "owner");
+        Task SendAsync(string text, string id) =>
+            harness.Intake.SubmitAsync(open.RuntimeKey, text, submissionId: id, eventId: $"event-{id}");
+
+        await SendAsync("first", "s1");
+        await executor.FirstTurnStarted.WaitAsync(_deadline.Token);
+        await SendAsync("second", "s2");
+        await SendAsync("third", "s3");
+        executor.Release();
+        await harness.PumpUntilTerminalAsync(_deadline.Token, expectedTerminals: 2);
+
+        Assert.Contains("role=owner]\n[message event_id=event-s1]\nfirst", executor.Tasks[0]);
+        Assert.Contains("[message event_id=event-s2]\nsecond", executor.Tasks[1]);
+        Assert.Contains("[message event_id=event-s3]\nthird", executor.Tasks[1]);
     }
 
     // ── which turn a person may stop ─────────────────────────────────────────

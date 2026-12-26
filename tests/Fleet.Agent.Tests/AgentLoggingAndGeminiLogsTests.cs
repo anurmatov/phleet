@@ -361,6 +361,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
     [InlineData("send_to_owner")]
     [InlineData("send_to_room")]
     [InlineData("send_to_user")]
+    [InlineData("set_reaction")]
     public void CodexExecutor_NeverLogsTheTextOfAMessageToAPerson(string tool)
     {
         var logger = new CapturingLogger<CodexExecutor>();
@@ -389,6 +390,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
     [InlineData("send_to_owner")]
     [InlineData("send_to_room")]
     [InlineData("send_to_user")]
+    [InlineData("set_reaction")]
     public void ClaudeExecutor_NeverLogsTheTextOfAMessageToAPerson(string tool)
     {
         var logger = new CapturingLogger<ClaudeExecutor>();
@@ -412,6 +414,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
     [InlineData("send_to_owner")]
     [InlineData("send_to_room")]
     [InlineData("send_to_user")]
+    [InlineData("set_reaction")]
     public async Task GeminiExecutor_NeverLogsTheTextOfAMessageToAPerson(string tool)
     {
         var logger = new CapturingLogger<GeminiExecutor>();
@@ -433,6 +436,28 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
             "[gemini tool_use:call_mcp_tool] [not logged]",
             "[gemini tool_use:tool] [not logged]",
             "[gemini tool_use:tool] [not logged]");
+    }
+
+    /// <summary>Only the chat service's <c>set_reaction</c>, and only one that was made, is a reaction (#878).</summary>
+    [Theory]
+    [InlineData("""{"name":"mcp__fleet-comms__set_reaction"}""", "conversation_id", true)]
+    [InlineData("""{"name":"call_mcp_tool","args":{"ServerName":"fleet-comms","ToolName":"set_reaction","Arguments":{}}}""", "conversation_id", true)]
+    [InlineData("""{"title":"fleet-comms/set_reaction","rawInput":{}}""", "conversation_id", true)]
+    [InlineData("""{"name":"mcp__fleet-comms__set_reaction","args":{"event_id":"e1"}}""", "error", false)]
+    [InlineData("""{"name":"mcp__fleet-telegram__set_reaction"}""", "conversation_id", false)]
+    [InlineData("""{"name":"mcp__fleet-comms__set_reaction"}""", null, false)]
+    public async Task GeminiExecutor_ReportsAReactionThatWasMade(string call, string? answer, bool reacted)
+    {
+        var update = JsonNode.Parse(call)!.AsObject();
+        update["status"] = "completed";
+        if (answer is not null)
+            update["rawOutput"] = JsonNode.Parse(ReactionTurnTests.AnswerOf(answer == "error" ? null : "e1"));
+        await using var executor = CreateExecutor(new CapturingLogger<GeminiExecutor>(), toolCalls: $"[{update.ToJsonString()}]");
+
+        var events = new List<Fleet.Agent.Models.AgentProgress>();
+        await foreach (var progress in executor.ExecuteAsync("react")) events.Add(progress);
+
+        Assert.Equal(reacted, events.Single(e => e.FinalResult is not null).Reacted);
     }
 
     /// <summary>

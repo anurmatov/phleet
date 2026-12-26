@@ -506,7 +506,8 @@ public sealed class ConversationSouthConsumer : BackgroundService
                         : null,
                     transcribed: envelope.Payload?.Transcribed == true,
                     room: room,
-                    attemptId: owned.AttemptId);
+                    attemptId: owned.AttemptId,
+                    eventId: envelope.EventId);
 
                 // A notice, not a failure, and emitted through the intake — which already owns the
                 // event publisher and the identity plumbing. A second publish path here would be a
@@ -1172,6 +1173,12 @@ public sealed class ConversationSouthConsumer : BackgroundService
         [JsonPropertyName("channelId")] public string? ChannelId { get; init; }
         [JsonPropertyName("conversationId")] public string? ConversationId { get; init; }
         [JsonPropertyName("submissionId")] public string? SubmissionId { get; init; }
+
+        /// <summary>
+        /// The event the message is stored as (#878), which names it to <c>set_reaction</c>. Absent
+        /// on every command from a chat service older than this field.
+        /// </summary>
+        [JsonPropertyName("eventId")] public string? EventId { get; init; }
         [JsonPropertyName("payload")] public CommandPayload? Payload { get; init; }
 
         /// <summary>The room the conversation is (#877). Absent for a person's own conversation.</summary>

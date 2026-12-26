@@ -249,6 +249,7 @@ public sealed partial class ConversationIntake
     /// before it. Null in a direct conversation.
     /// </param>
     /// <param name="attemptId">The store's id for this execution, so a cancel can name exactly it.</param>
+    /// <param name="eventId">The event this message is stored as, which the agent names to react to it (#878).</param>
     /// <remarks>
     /// <para>
     /// ⚠️ <b>There is deliberately no <c>attachments</c> parameter and no refusal path for an
@@ -277,7 +278,8 @@ public sealed partial class ConversationIntake
         IReadOnlyList<MessageDocument>? documents = null,
         bool transcribed = false,
         RoomMessage? room = null,
-        string? attemptId = null)
+        string? attemptId = null,
+        string? eventId = null)
     {
         var reference = _registry.Lookup(runtimeKey);
         if (reference is null)
@@ -316,12 +318,16 @@ public sealed partial class ConversationIntake
         _groupBehavior.BufferMessage(
             runtimeKey, room is null ? "user" : SpeakerOf(room.Author), text, replyTo: null);
 
+        // On this message's own text, so it stays with it through the queue, a merge with another
+        // message and an injection into a running turn.
         if (room is not null)
         {
-            // On this message's own text, so it stays with it through the queue, a merge with
-            // someone else's message and an injection into a running turn.
-            text = WithRoomHeader(text, room, transcribed);
+            text = WithRoomHeader(text, room, transcribed, eventId);
             transcribed = false;
+        }
+        else if (SanitizeAnchorField(eventId) is { Length: > 0 } stored)
+        {
+            text = $"[message event_id={stored}]\n{text}";
         }
 
         // Reuse the existing DM prompt shape rather than inventing one:
@@ -406,7 +412,7 @@ public sealed partial class ConversationIntake
     /// A room message as the model reads it: what was said before it, quoted, then a line naming its
     /// verified author, then the message.
     /// </summary>
-    internal static string WithRoomHeader(string text, RoomMessage room, bool transcribed)
+    internal static string WithRoomHeader(string text, RoomMessage room, bool transcribed, string? eventId = null)
     {
         var result = new StringBuilder();
         if (room.Recent.Count > 0)
@@ -423,7 +429,9 @@ public sealed partial class ConversationIntake
         var author = room.Author;
         result.Append($"[from user={SanitizeAnchorField(author.PrincipalId)}");
         if (SanitizeAnchorField(author.DisplayName) is { Length: > 0 } speaker) result.Append($" name=\"{speaker}\"");
-        result.Append($" role={(author.Role == "owner" ? "owner" : "member")}]\n");
+        result.Append($" role={(author.Role == "owner" ? "owner" : "member")}");
+        if (SanitizeAnchorField(eventId) is { Length: > 0 } stored) result.Append($" event_id={stored}");
+        result.Append("]\n");
         if (transcribed) result.Append(PromptAssembler.VoiceTranscriptionMarker).Append('\n');
         return result.Append(text).ToString();
     }

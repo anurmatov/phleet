@@ -67,6 +67,12 @@ internal sealed class TurnRun(
     private ExecutionStats? _stats;
     private bool _errorResult;
     private bool _processExitResult;
+
+    /// <summary>
+    /// The turn has reacted to a message in first-party chat (#878). Kept over a resume, which
+    /// answers the same submissions, and dropped for a continuation, which answers others.
+    /// </summary>
+    private bool _reacted;
     private List<(string Name, string Args)> _toolCalls = [];
 
     /// <summary>After the first tool call of an executor turn, this many calls go to the chat as one message.</summary>
@@ -247,6 +253,9 @@ internal sealed class TurnRun(
 
         if (progress.IsProcessExit)
             _processExitResult = true;
+
+        if (progress.Reacted)
+            _reacted = true;
 
         // What the model wrote before this tool call, for a client to show while the turn runs
         // (#286). Published ahead of the tool it preceded. A client event only: Telegram shows
@@ -465,6 +474,10 @@ internal sealed class TurnRun(
                             ReplyMedia = continuationFiles,
                         });
                 }
+                else if (_reacted && !_errorResult)
+                {
+                    PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity, IdleFinal());
+                }
                 else
                 {
                     deps.Activity?.EndIdle();
@@ -506,6 +519,7 @@ internal sealed class TurnRun(
                 _lastError = null;
                 _errorResult = false;
                 _processExitResult = false;
+                _reacted = false;
                 return true;
             }
 
@@ -523,6 +537,20 @@ internal sealed class TurnRun(
 
         return false;
     }
+
+    /// <summary>
+    /// The terminal of a turn that ended IDLE. One that reacted before it did says so (#878), and a
+    /// client then shows the reaction and no message.
+    /// </summary>
+    private TurnFinalPayload IdleFinal() => new()
+    {
+        Text = "",
+        Completion = TurnCompletion.Idle,
+        IsPartial = false,
+        Truncated = false,
+        MergedSubmissionIds = MergedIds(),
+        ReactionOnly = _reacted && !_errorResult ? true : null,
+    };
 
     /// <summary>The closed turn's result: the chat reply, the relay callback and the terminal event, in that order.</summary>
     private async Task DeliverOutcomeAsync()
@@ -546,15 +574,7 @@ internal sealed class TurnRun(
             // Nothing a Telegram user sees changes: the chat output stays suppressed, the
             // relay callback keeps its existing Idle behaviour, and the published event is
             // simply counted as not_routed. The literal string "IDLE" never reaches text.
-            PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
-                new TurnFinalPayload
-                {
-                    Text = "",
-                    Completion = TurnCompletion.Idle,
-                    IsPartial = false,
-                    Truncated = false,
-                    MergedSubmissionIds = MergedIds(),
-                });
+            PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity, IdleFinal());
             return;
         }
 

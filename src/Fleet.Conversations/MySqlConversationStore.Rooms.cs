@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
 using MySqlConnector;
@@ -657,8 +658,16 @@ public sealed partial class MySqlConversationStore
         // the exact attempt found here, and the agent checks it again before it stops anything.
         var bound = !request.IsOwner || request.TargetSubmissionId is not null;
 
+        var sent = 0;
         foreach (var row in perAgent)
         {
+            // A member stops no turn that also answers someone else (#887). The agent checks it again.
+            if (!request.IsOwner
+                && (await ReadTurnAuthorsAsync(connection, transaction, row.AttemptId, ct))
+                    .Any(author => author != request.PrincipalId))
+                continue;
+
+            sent++;
             await DispatchToRoomAgentAsync(
                 connection, transaction, room.Id, row.Agent, author: null, room.NextSeq,
                 request.PayloadFingerprint, ConversationEventKind.SubmissionCancel,
@@ -667,7 +676,7 @@ public sealed partial class MySqlConversationStore
         }
 
         await transaction.CommitAsync(ct);
-        return perAgent.Count;
+        return sent;
     }
 
     private sealed record ActiveRow(string Agent, string SubmissionId, string AttemptId);
@@ -716,6 +725,51 @@ public sealed partial class MySqlConversationStore
         while (await reader.ReadAsync(ct))
             rows.Add(new ActiveRow(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
         return rows;
+    }
+
+    /// <summary>
+    /// Everyone who wrote what an attempt answers: its own message, those merged into it while they
+    /// waited, and, while it runs, those that joined it, which name no host. Null stands for a
+    /// submission nobody wrote, such as a cancel.
+    /// </summary>
+    private static async Task<List<string?>> ReadTurnAuthorsAsync(
+        MySqlConnection connection, MySqlTransaction transaction, string attemptId, CancellationToken ct)
+    {
+        await using var command = Command(
+            """
+            SELECT s.author_principal_id
+              FROM execution_attempts a
+              JOIN submissions s ON s.id = a.submission_id
+             WHERE a.id = @attempt OR a.host_attempt_id = @attempt
+            UNION
+            SELECT s.author_principal_id
+              FROM execution_attempts host
+              JOIN submissions hs ON hs.id = host.submission_id
+              JOIN submissions s ON s.conversation_id = hs.conversation_id
+                                AND s.target_agent = hs.target_agent AND s.state = 'merged'
+              JOIN execution_attempts a ON a.submission_id = s.id AND a.host_attempt_id IS NULL
+             WHERE host.id = @attempt AND host.state = 'running'
+             ORDER BY 1
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@attempt", attemptId);
+
+        var authors = new List<string?>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) authors.Add(reader.IsDBNull(0) ? null : reader.GetString(0));
+        return authors;
+    }
+
+    /// <summary>
+    /// Puts <c>authorPrincipalIds</c> on a room event's payload. Left out unless every author is
+    /// known, so a client never takes part of the list for all of it.
+    /// </summary>
+    private static string? WithAuthors(string? payloadJson, IReadOnlyList<string?> authors)
+    {
+        if (authors.Count == 0 || authors.Contains(null)) return payloadJson;
+
+        var payload = (payloadJson is null ? null : JsonNode.Parse(payloadJson)) as JsonObject ?? [];
+        payload["authorPrincipalIds"] = new JsonArray([.. authors.Select(author => (JsonNode?)author)]);
+        return payload.ToJsonString();
     }
 
     // ────────────────────────────────────────────────────────────── a message an agent sends first

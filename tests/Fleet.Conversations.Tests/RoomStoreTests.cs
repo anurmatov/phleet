@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
 
@@ -103,12 +104,31 @@ public sealed class RoomStoreTests(MySqlFixture fixture) : IAsyncLifetime
     {
         var turn = await ClaimAsync(room, agent);
         await DisposeAsync(turn, SubmissionDisposition.Ran);
-        await _store.StartTurnAsync(new StartTurnRequest
-        {
-            AttemptId = turn.AttemptId, TurnId = "turn-" + turn.AttemptId, Epoch = turn.Epoch, Ordinal = ++turn.Ordinal,
-        });
+        await StartAsync(turn);
         return turn;
     }
+
+    private Task<StartTurnResult> StartAsync(Turn turn, params string[] merged) =>
+        _store.StartTurnAsync(new StartTurnRequest
+        {
+            AttemptId = turn.AttemptId, TurnId = "turn-" + turn.AttemptId, Epoch = turn.Epoch, Ordinal = ++turn.Ordinal,
+            MergedSubmissionIds = merged,
+        });
+
+    /// <summary>A message to agent1 that it takes while it runs <paramref name="host"/>.</summary>
+    private async Task<Turn> JoinAsync(Turn host, string by, SubmissionDisposition disposition)
+    {
+        await SayAsync(host.Room, "@agent1 and this", by: by);
+        var joined = await ClaimAsync(host.Room, "agent1", host.Epoch, host.Ordinal);
+        await DisposeAsync(joined, disposition);
+        host.Ordinal = joined.Ordinal;
+        return joined;
+    }
+
+    /// <summary>Each event of a room as its kind and the authors it names, if any.</summary>
+    private async Task<string[]> AuthorsAsync(string room) =>
+        [.. (await EventsAsync(room)).Select(e =>
+            $"{e.Kind}:{(e.PayloadJson is null ? null : JsonNode.Parse(e.PayloadJson)?["authorPrincipalIds"])?.ToJsonString()}")];
 
     private Task<AppendBatchResult> AppendAsync(Turn turn, string kind = ConversationEventKind.TurnProgress) =>
         _store.AppendBatchAsync(new AppendBatchRequest
@@ -527,19 +547,73 @@ public sealed class RoomStoreTests(MySqlFixture fixture) : IAsyncLifetime
         Assert.Equal(one.AttemptId, _cancels[^1].TargetAttemptId);
     }
 
-    /// <summary>A message that joined someone else's running turn runs as that turn's attempt.</summary>
+    /// <summary>A message that joined a running turn runs as that turn's attempt.</summary>
     [Fact]
     public async Task Work_merged_into_a_running_turn_is_cancelled_as_that_turn()
     {
         var room = await CreateAsync();
         await SayAsync(room, "@agent1 go", by: Ann);
         var host = await RunAsync(room, "agent1");
-        await SayAsync(room, "@agent1 and this", by: Bob);
-        var joined = await ClaimAsync(room, "agent1", host.Epoch, host.Ordinal);
-        await DisposeAsync(joined, SubmissionDisposition.Injected);
+        var joined = await JoinAsync(host, Ann, SubmissionDisposition.Injected);
 
-        Assert.Equal(1, await CancelAsync(room, Bob));
+        Assert.Equal(1, await CancelAsync(room, Ann, target: joined.SubmissionId));
 
         Assert.Equal((joined.SubmissionId, host.AttemptId), (_cancels[^1].TargetSubmissionId, _cancels[^1].TargetAttemptId));
+    }
+
+    /// <summary>
+    /// #887: a turn says whose messages it answers, and once they are several people's no member's
+    /// cancel is sent to the agent, whichever of the messages it names. The owner's still is.
+    /// </summary>
+    [Fact]
+    public async Task A_turn_someone_else_joined_names_both_and_is_the_owners_alone_to_stop()
+    {
+        var room = await CreateAsync();
+        await SayAsync(room, "@agent1 go", by: Ann);
+        var host = await RunAsync(room, "agent1");
+        await AppendAsync(host);
+        Assert.Equal(1, await CancelAsync(room, Ann));
+
+        var joined = await JoinAsync(host, Bob, SubmissionDisposition.Injected);
+        await AppendAsync(host);
+
+        _cancels.Clear();
+        foreach (var member in new[] { Ann, Bob })
+            foreach (var target in new[] { null, host.SubmissionId, joined.SubmissionId })
+                Assert.Equal(0, await CancelAsync(room, member, target: target));
+        Assert.Empty(_cancels);
+        Assert.Equal(1, await CancelAsync(room, Owner, owner: true, target: host.SubmissionId));
+
+        await CommitAsync(host, "done");
+        Assert.Equal(
+            [
+                "submission.text:", $"submission.accepted:[\"{Ann}\"]", $"turn.started:[\"{Ann}\"]", $"turn.progress:[\"{Ann}\"]",
+                "submission.text:", $"submission.accepted:[\"{Bob}\"]", $"turn.progress:[\"{Ann}\",\"{Bob}\"]",
+                $"turn.final:[\"{Ann}\",\"{Bob}\"]",
+            ],
+            await AuthorsAsync(room));
+    }
+
+    [Fact]
+    public async Task A_turn_made_of_messages_that_waited_together_names_all_their_authors()
+    {
+        var room = await CreateAsync();
+        await SayAsync(room, "@agent1 go", by: Owner);
+        var first = await RunAsync(room, "agent1");
+        var next = await JoinAsync(first, Bob, SubmissionDisposition.Queued);
+        var with = await JoinAsync(first, Ann, SubmissionDisposition.Queued);
+
+        // While they wait, each is its author's own.
+        Assert.Equal(1, await CancelAsync(room, Ann));
+        Assert.Equal(with.AttemptId, _cancels[^1].TargetAttemptId);
+
+        await CommitAsync(first, "done");
+        next.Ordinal = first.Ordinal;
+        await StartAsync(next, with.SubmissionId);
+
+        Assert.Equal($"turn.started:[\"{Ann}\",\"{Bob}\"]", (await AuthorsAsync(room))[^1]);
+        Assert.Equal(0, await CancelAsync(room, Ann));
+        Assert.Equal(0, await CancelAsync(room, Bob));
+        Assert.Equal(1, await CancelAsync(room, Owner, owner: true));
     }
 }

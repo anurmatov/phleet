@@ -696,16 +696,19 @@ public sealed class SouthRoundTripTests(
         await SayAsync("owner", $"@{_agentName} and this");
         await EventsAsync(e => Count(e, ConversationEventKind.SubmissionAccepted) == 3);
         await CancelAsync("ann");
-        var refused = await EventsAsync(e => Count(e, ConversationEventKind.ControlAck) == 2);
-        Assert.Equal(2, Count(refused, ConversationEventKind.ControlAck));
-        Assert.Equal(1, Count(refused, ConversationEventKind.TurnCanceled));
-        Assert.Equal([true, false], refused
-            .Where(e => e.GetProperty("kind").GetString() == ConversationEventKind.ControlAck)
-            .Select(e => e.GetProperty("payload").GetProperty("hadRunningTask").GetBoolean()));
+        // It never leaves the service (#887): the one cancel sent is the one that stopped her own turn.
+        Assert.Equal("1", await mysql.ScalarRowAsync(
+            $"SELECT COUNT(*) FROM command_outbox WHERE conversation_id = '{room}' AND kind = '{ConversationEventKind.SubmissionCancel}'"));
 
         await CancelAsync("owner");
         var events = await EventsAsync(e => Count(e, ConversationEventKind.TurnCanceled) == 2);
         Assert.Equal(2, Count(events, ConversationEventKind.TurnCanceled));
+
+        // And every client is told whose turn each was.
+        Assert.Equal([["p_ann"], ["owner", "p_ann"]], events
+            .Where(e => e.GetProperty("kind").GetString() == ConversationEventKind.TurnCanceled)
+            .Select(e => e.GetProperty("payload").GetProperty("authorPrincipalIds").EnumerateArray()
+                .Select(id => id.GetString()!).ToArray()));
 
         Assert.All(events, e =>
         {

@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Stop in a room knows whose turn it is:** In a room, `submission.accepted` and `turn.*` events now carry `authorPrincipalIds`, everyone whose message the turn answers. Web chat uses it to show a member Stop only on a turn that answers them alone, where it used to guess from the messages. A member's cancel of a turn that also answers someone else is no longer sent to the agent. Direct conversations are unchanged. Upgrade Comms before the dashboard: until Comms is upgraded, members see no Stop in rooms. No migration. See [Rooms](docs/first-party-api.md#rooms-877).
+
 - **Link previews in web chat:** DMs and rooms show compact preview cards for the first link outside code. Comms fetches and caches public page metadata behind the authenticated `GET /v1/link-preview` endpoint, with an X/Twitter fallback. Upgrade Comms and the dashboard; no migration.
 
 - **Redacted tool previews in Fleet Activity:** Non-chat turns (workflows, relays, consultations, Telegram and check-ins) now show `<tool>: <redacted-preview>` (up to 300 characters) in **Fleet → Activity** steps, **Live stream**, and the **Working now** strip. First-party chat turns and private messaging/reaction tools (`send_to_owner`, `send_to_user`, `send_to_room`, `set_reaction`, `send_message`, `send_to_ceo`, `send_attachment`) still report the tool name only; common secret patterns are scrubbed in memory and tool outputs are never emitted. Also fixes **Live stream** CSS clamping so 3-line folding only applies to expandable tool rows. Upgrade agents and the dashboard; no migration.

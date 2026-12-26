@@ -264,6 +264,36 @@
   box-shadow: var(--shadow-1);
 }
 /* Said mid-turn, before a tool: part of the thread, quieter than an answer. */
+.chat-link-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 320px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid currentColor;
+  border-radius: var(--r-s);
+  color: inherit;
+  white-space: normal;
+  text-decoration: none;
+}
+.chat-link-preview:hover strong { text-decoration: underline; }
+.chat-link-preview-copy { flex: 1; min-width: 0; }
+.chat-link-preview-copy > small, .chat-link-preview-copy > strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-link-preview-copy > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.chat-link-preview img { flex: none; object-fit: cover; border-radius: var(--r-s); }
+
 .chat-bubble--interim {
   border-style: dashed;
   background: transparent;

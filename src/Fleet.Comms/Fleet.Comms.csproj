@@ -17,6 +17,7 @@
       Pinned to the version Fleet.Telegram serves its tools with, so the fleet speaks one MCP SDK.
     -->
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <PackageReference Include="AngleSharp" />
   </ItemGroup>
 
   <ItemGroup>

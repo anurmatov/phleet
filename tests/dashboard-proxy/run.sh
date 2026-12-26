@@ -387,10 +387,11 @@ contains "$WS_OUTPUT" "X-Stub: COMMS" || fail_assert "chat stream reached the wr
 contains "$WS_OUTPUT" "X-Stub-Path: /v1/conversations/c1/stream?afterSeq=0" || fail_assert "chat stream path rewritten: $WS_OUTPUT"
 pass "/v1/ reaches the chat service for plain requests and the stream upgrade"
 
-PHASE="P6 search terms not logged"
-# #833: what someone searched their chat for is in the query string, and must not
-# reach the dashboard's access log. A control request on the same listener is
-# logged, so an empty log cannot pass this by accident.
+PHASE="P6 private chat queries not logged"
+# Chat searches and shared URLs can contain private query data. A control
+# request on the same listener is logged, so an empty log cannot pass this.
+PREVIEW_SENTINEL="signed-preview-$RUN"
+PREVIEW_PATH="/v1/link-preview?url=https%3A%2F%2Fexample.test%2Fasset%3Fsignature%3D$PREVIEW_SENTINEL%26download%3D1"
 SENTINEL="needle-q-$RUN"
 CONTROL="ctl-$RUN"
 LOG_LINES_BEFORE="$(docker logs "$DASH_HOST" 2>&1 | wc -l)" || fail_infra "docker logs $DASH_HOST"
@@ -399,12 +400,17 @@ probe "/v1/conversations/c1/search?q=$SENTINEL&limit=20"
 contains "$PROBE_BODY" "\"path\":\"/v1/conversations/c1/search?q=$SENTINEL&limit=20\"" \
   || fail_assert "search request URI rewritten: $PROBE_BODY"
 contains "$PROBE_BODY" '"instance":"COMMS"' || fail_assert "search reached the wrong upstream: $PROBE_BODY"
+probe "$PREVIEW_PATH"
+[ "$PROBE_STATUS" = "200" ] || fail_assert "link preview expected 200, got $PROBE_STATUS"
+contains "$PROBE_BODY" "\"path\":\"$PREVIEW_PATH\"" || fail_assert "link preview URI rewritten: $PROBE_BODY"
+contains "$PROBE_BODY" '"instance":"COMMS"' || fail_assert "link preview reached the wrong upstream: $PROBE_BODY"
 probe "/v1/conversations/c1/events?afterSeq=0&probe=$CONTROL"
 [ "$PROBE_STATUS" = "200" ] || fail_assert "control expected 200, got $PROBE_STATUS"
 sleep 1
 NEW_LOGS="$(docker logs "$DASH_HOST" 2>&1 | tail -n +"$((LOG_LINES_BEFORE + 1))")" || fail_infra "docker logs $DASH_HOST"
 contains "$NEW_LOGS" "$CONTROL" || fail_assert "the control request was not logged, so this check proves nothing"
 if contains "$NEW_LOGS" "$SENTINEL"; then fail_assert "a search query reached the access log"; fi
-pass "a search reaches the chat service unchanged and its query is not logged"
+if contains "$NEW_LOGS" "$PREVIEW_SENTINEL"; then fail_assert "a preview URL reached the access log"; fi
+pass "search and link preview reach the chat service unchanged without logging their queries"
 
 echo "PASS all phases ($RUN_ID)"

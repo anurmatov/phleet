@@ -90,6 +90,7 @@ public static class CommsApp
         });
 
         services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(provider => LinkPreviewClient.Create(provider.GetRequiredService<TimeProvider>()));
 
         // Who a caller is, asked of the orchestrator (#530 D7). Also LAZY: an install without the
         // conversation feature maps no north route, so nothing ever resolves it and the shared key it

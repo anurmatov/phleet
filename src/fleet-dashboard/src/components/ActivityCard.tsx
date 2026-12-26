@@ -6,7 +6,7 @@ import type { ActivityItem, ActivityStep } from '../types'
 import { formatTime } from '../utils'
 import Icon from './Icon'
 
-const STATUS_PILL: Record<ActivityItem['status'], string> = {
+export const STATUS_PILL: Record<ActivityItem['status'], string> = {
   running: 'pill-info', waiting: 'pill-warn', done: 'pill-ok', failed: 'pill-danger', canceled: '', unknown: 'pill-warn', idle: '',
 }
 

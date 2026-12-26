@@ -778,6 +778,163 @@ test('activity: after a lost connection a card that ended meanwhile is no longer
   await expect(pinned).toHaveCount(0)
 })
 
+// ── The strip of agents at work, and the live stream (#889) ──
+
+const workers = (page: Page): Locator => page.getByRole('region', { name: 'Working now' }).getByRole('button')
+const stream = (page: Page): Locator => page.getByRole('log', { name: 'Live stream' })
+const at = (second: number) => new Date(Date.UTC(2026, 10, 12, 12) + second * 1000).toISOString().replace('.000Z', '+00:00')
+const taken = (seq: number, kind: 'tool' | 'result' | 'phase', text: string, second: number) =>
+  ({ seq, kind, text, truncated: false, at: at(second) })
+const atEnd = (page: Page) => stream(page).evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight < 2)
+
+test('activity: every agent at work is in the strip, and pressing one shows only what it does', async ({ page }) => {
+  const fleet = await open(page, 'activity', f => {
+    f.activity = [
+      activityCard(1, { title: 'Of alpha', status: 'running', endedAt: null, lastStep: 'Read', startedAt: new Date(Date.now() - 65_000).toISOString() }),
+      activityCard(2, { title: 'Of beta', agent: 'beta' }),
+    ]
+  })
+  // alpha by its running turn, beta by its heartbeat alone.
+  await expect(workers(page)).toHaveCount(2)
+  await expect(workers(page).nth(0)).toContainText(/alphaRead1:0\d/)
+  await expect(workers(page).nth(0).locator('.avatar')).toHaveAttribute('data-initials', 'A')
+  await expect(workers(page).nth(0).locator('.dot')).toHaveCSS('animation-name', 'pulse')
+  await expect(workers(page).nth(1)).toHaveText('betaImplement the review step')
+
+  fleet.pushActivity(1, { lastStep: 'Bash' })
+  await expect(workers(page).nth(0)).toContainText('Bash')
+
+  const titles = page.locator('.act-title')
+  await workers(page).nth(1).click()
+  await expect(titles).toHaveText(['Of beta'])
+  await expect(page.getByLabel('Agent')).toHaveValue('beta')
+  await expect(workers(page).nth(1)).toHaveAttribute('aria-pressed', 'true')
+  // Whoever else is at work stays, with what it does.
+  await expect(workers(page).nth(0)).toContainText('Bash')
+  await workers(page).nth(1).click()
+  await expect(titles).toHaveText(['Of alpha', 'Of beta'])
+
+  fleet.pushAgent('beta', { currentTask: null, reportedStatus: 'idle', effectiveStatus: 'idle' })
+  fleet.pushActivity(1, { status: 'done', endedAt: '2026-11-12T12:01:00Z' })
+  await expect(workers(page)).toHaveCount(0)
+})
+
+test('activity: the live stream shows tools, results and phases in order, and is remembered', async ({ page }) => {
+  const run = { origin: 'workflow', namespace: 'fleet', workflowId: 'wf-review-1', runId: 'run-wf-review-1', sender: null } as const
+  const long = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join('\n')
+  const fleet = await open(page, 'activity', f => {
+    f.activity = [
+      activityCard(1, { ...run, title: 'Its turn', status: 'running', endedAt: null }),
+      activityCard(2, { ...run, kind: 'run', agent: null, title: 'Review of a change', status: 'running', endedAt: null }),
+      activityCard(3, { agent: 'beta', status: 'failed' }),
+    ]
+    f.activitySteps = {
+      1: [step(0, 'request', 'Never in the stream'), taken(1, 'tool', 'Read', 2), taken(2, 'tool', long, 3)],
+      2: [taken(1, 'phase', 'review', 1)],
+      3: [taken(4, 'result', 'It **broke**', 4)],
+    }
+  })
+  await expect(page.getByRole('button', { name: 'Cards' })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Live stream' }).click()
+  await expect(page.locator('.act-card')).toHaveCount(0)
+
+  const rows = stream(page).locator('[data-step]')
+  await expect(rows).toHaveCount(4)
+  await expect(rows.nth(0)).toContainText('Review of a change · review')
+  await expect(rows.nth(1)).toContainText('Read')
+  await expect(rows.nth(1).locator('.avatar')).toHaveAttribute('data-initials', 'A')
+  await expect(rows.nth(2).locator('.avatar')).toHaveCount(0)
+  await expect(rows.nth(3).locator('.avatar')).toHaveAttribute('data-initials', 'B')
+  await expect(rows.nth(3).locator('.chat-bubble strong')).toHaveText('broke')
+  await expect(rows.nth(3).locator('.pill')).toHaveText('failed')
+  await expect(stream(page)).not.toContainText('Never in the stream')
+
+  // Three lines of a long call show, and all of them once it is opened.
+  const tool = rows.nth(2).getByRole('button', { name: 'line 1' })
+  const folded = (await tool.boundingBox())!.height
+  expect(folded).toBeLessThan(70)
+  await tool.click()
+  await expect(tool).toHaveAttribute('aria-expanded', 'true')
+  expect((await tool.boundingBox())!.height).toBeGreaterThan(200)
+  await tool.click()
+  expect((await tool.boundingBox())!.height).toBe(folded)
+
+  fleet.pushStep(1, taken(3, 'result', 'Approved', 5))
+  await expect(rows).toHaveCount(5)
+  await rows.nth(4).getByRole('button', { name: 'Run' }).click()
+  await expect(page.getByRole('dialog', { name: 'Workflow history' })).toContainText('wf-review-1')
+  await page.keyboard.press('Escape')
+
+  // The filter and the agent decide here too.
+  await page.getByRole('button', { name: 'Errors' }).click()
+  await expect(rows).toHaveCount(1)
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  await workers(page).filter({ hasText: 'alpha' }).click()
+  await expect(rows).toHaveCount(3)
+
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Live stream' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(rows).toHaveCount(5)
+  await page.getByRole('button', { name: 'Cards' }).click()
+  await expect(page.locator('.act-card')).toHaveCount(3)
+})
+
+for (const phone of [false, true]) {
+  test(`activity: the live stream follows its end, and lets go while older steps are read${phone ? ', on a phone' : ''}`, async ({ page }) => {
+    const fleet = await open(page, 'activity', f => {
+      f.activity = [activityCard(1, { status: 'running', endedAt: null })]
+      f.activitySteps[1] = Array.from({ length: 150 }, (_, i) => taken(i, 'tool', `Tool ${i}`, i))
+    })
+    if (phone) await page.setViewportSize({ width: 360, height: 740 })
+    await page.getByRole('button', { name: 'Live stream' }).click()
+    const rows = stream(page).locator('[data-step]')
+    const row = (n: number) => rows.filter({ hasText: new RegExp(`Tool ${n}$`) })
+    await expect(rows).toHaveCount(100)
+    await expect.poll(() => atEnd(page)).toBe(true)
+    // The page itself does not scroll: the end is always on the screen.
+    expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true)
+    fleet.pushStep(1, taken(150, 'tool', 'Tool 150', 150))
+    await expect(row(150)).toBeInViewport()
+    await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0)
+
+    await stream(page).evaluate(el => { el.scrollTop = 0 })
+    await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
+    fleet.pushStep(1, taken(151, 'tool', 'Tool 151', 151))
+    await expect(rows).toHaveCount(102)
+    const before = (await row(50).boundingBox())!.y
+    await stream(page).getByRole('button', { name: 'Load older' }).click()
+    await expect(rows).toHaveCount(152)
+    // Two above it are new, and it has not moved but for the button that is gone from above.
+    expect(Math.abs((await row(50).boundingBox())!.y - before)).toBeLessThan(2)
+    await expect(stream(page).getByRole('button', { name: 'Load older' })).toHaveCount(0)
+
+    await page.getByRole('button', { name: 'Jump to latest' }).click()
+    await expect(row(151)).toBeInViewport()
+    await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0)
+  })
+}
+
+test('activity: after a lost connection the live stream has every step once', async ({ page }) => {
+  const fleet = await open(page, 'activity', f => {
+    f.activity = [activityCard(1, { status: 'running', endedAt: null })]
+    f.activitySteps[1] = [taken(1, 'tool', 'Read', 1)]
+  })
+  await page.getByRole('button', { name: 'Live stream' }).click()
+  const rows = stream(page).locator('[data-step] .act-tool, [data-step] .chat-bubble')
+  await expect(rows).toHaveText(['Read'])
+
+  const dropped = fleet.activitySocket!
+  fleet.pushStep(1, taken(2, 'tool', 'Bash', 2), false)
+  await dropped.close()
+  await expect(rows).toHaveText(['Read', 'Bash'])
+  await expect.poll(() => fleet.activitySocket !== dropped).toBe(true)
+  // The frame of a step that the page has just read.
+  fleet.activitySteps[1].pop()
+  fleet.pushStep(1, taken(2, 'tool', 'Bash', 2))
+  fleet.pushStep(1, taken(3, 'result', 'Done', 3))
+  await expect(rows).toHaveText(['Read', 'Bash', 'Done'])
+})
+
 // ── Live updates ────────────────────────────────────────────────────────────────────────────────
 
 test('live: a heartbeat on the socket changes the agent\'s card, and a dead agent raises an alert', async ({ page }) => {

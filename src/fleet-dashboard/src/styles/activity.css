@@ -1,6 +1,89 @@
 .act-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 20px; }
 .act-filters select { width: auto; min-width: 150px; margin-left: auto; }
 .act-list + .act-list { margin-top: 20px; }
+
+/* Who is at work (#889): stays in view while the cards scroll. */
+.act-working {
+  position: sticky;
+  z-index: 5;
+  top: calc(var(--header) + env(safe-area-inset-top, 0px));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 6px 0;
+  background: var(--bg);
+}
+.act-working-title { margin-right: 4px; color: var(--text-2); font-size: var(--fs-s); font-weight: 600; }
+.act-worker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(340px, 100%);
+  min-height: var(--control);
+  padding: 4px 12px 4px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-s);
+}
+.act-worker:hover { background: var(--surface-2); }
+.act-worker.active { border-color: var(--accent-line); background: var(--accent-soft); }
+.act-worker .dot { animation: pulse 1.6s ease-in-out infinite; }
+.act-worker-doing { min-width: 0; overflow: hidden; color: var(--text-2); font-family: var(--mono); font-size: var(--fs-xs); text-overflow: ellipsis; white-space: nowrap; }
+.act-worker-since { flex-shrink: 0; color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+
+/* The live stream (#889) fills the window and scrolls inside itself, as Chat does. */
+.app-main:has(> .act-page--stream) {
+  display: flex;
+  height: calc(100dvh - var(--header) - var(--tabbar) - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  padding-bottom: 16px;
+}
+.act-page--stream { display: flex; flex-direction: column; }
+.act-page--stream > * { flex-shrink: 0; }
+.act-page--stream .act-working { position: static; }
+.act-page--stream .act-filters { margin-bottom: 12px; }
+.act-page--stream > .act-stream-frame { position: relative; display: flex; flex: 1; min-height: 280px; }
+.act-stream {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  padding: 14px 16px;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+}
+.act-stream .act-more { margin: 0 auto 14px; }
+.act-stream-step { position: relative; margin-top: 6px; padding-left: 38px; }
+.act-stream-step > .avatar { position: absolute; left: 0; }
+.act-stream-main { display: grid; justify-items: start; gap: 4px; min-width: 0; max-width: 760px; }
+.act-stream-head { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; font-size: var(--fs-s); }
+.act-stream time { color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.act-stream-links { display: flex; gap: 12px; font-size: var(--fs-xs); }
+.act-stream-phase { margin: 12px 0; color: var(--text-2); font-size: var(--fs-xs); overflow-wrap: anywhere; text-align: center; }
+.act-tool {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: none;
+  border-left: 3px solid var(--accent-line);
+  border-radius: var(--r-s);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  line-height: 18px;
+  text-align: left;
+}
+.act-tool-text { display: -webkit-box; min-width: 0; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.act-tool.is-open .act-tool-text { display: block; }
+.act-tool .icon { flex-shrink: 0; color: var(--text-3); }
 .act-more { display: flex; margin: 16px auto 0; }
 
 .act-head {
@@ -39,6 +122,10 @@
 .act-turns > * + * { border-top: 1px solid var(--border); }
 
 @media (max-width: 899px) {
+  /* One line that scrolls sideways: the feed needs the height. */
+  .act-working { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .act-working > * { flex-shrink: 0; }
+  .act-worker { max-width: 260px; }
   .act-filters select { margin-left: 0; }
   .act-head { grid-template-columns: 16px minmax(0, 1fr) auto; padding: 10px 12px; }
   .act-main { flex-wrap: wrap; gap: 0 8px; }

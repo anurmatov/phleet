@@ -4,11 +4,14 @@
 // and hold its frames, read the cards again in place of the ones held so far, then apply the frames
 // that are newer (`rev`). A card that ended while nobody listened is therefore never left "running".
 //
+// As cards or as a stream (#889) it is the same cycle. The stream reads the steps of all cards in
+// order of time, and takes the socket's steps instead of its cards.
+//
 // Everything outside the page's own logic is passed in, so `node --test` drives it with fakes.
 
 import { errorMessage } from './apiClient.ts'
 import { afterClose } from './reconnect.ts'
-import type { ActivityItem, ActivityStep, WorkflowSummary } from './types'
+import type { ActivityItem, ActivityStep, ActivityStreamEntry, AgentState, WorkflowSummary } from './types'
 
 export const ACTIVITY_FILTERS = [
   { id: 'all', label: 'All' },
@@ -19,6 +22,9 @@ export const ACTIVITY_FILTERS = [
 ] as const
 
 export type ActivityFilter = (typeof ACTIVITY_FILTERS)[number]['id']
+
+/** How the page shows it: a card per turn and run, or their steps in order of time. */
+export type ActivityLayout = 'cards' | 'stream'
 
 /** What the page shows; `agent` is a name or empty. */
 export interface ActivityQuery { filter: ActivityFilter; agent: string }
@@ -37,6 +43,10 @@ export interface ActivityState {
   pinned: ActivityItem[]
   /** The cards that ended, newest first, as far down as was read. */
   feed: ActivityItem[]
+  /** The stream's steps, oldest first, as far back as was read. */
+  steps: ActivityStreamEntry[]
+  /** The turns running now, whatever the page is filtered by. The same array until one changes. */
+  working: readonly ActivityItem[]
   more: boolean
   loadingMore: boolean
   /** By card id: the open cards. */
@@ -58,16 +68,20 @@ export interface ActivityDeps {
 }
 
 interface Page { items: ActivityItem[]; nextBefore: number | null }
+interface StreamPage { entries: ActivityStreamEntry[]; nextBefore: string | null }
 interface StepsPage { item: ActivityItem; steps: ActivityStep[]; turns: ActivityItem[]; nextAfter: number | null }
 
 const PAGE = 100
 /** How much of the feed is read again after a drop. Older rows return on paging. */
 export const REFRESH_CARDS = 500
 
-export const isActive = (card: ActivityItem): boolean => card.status === 'running' || card.status === 'waiting'
+/** How many steps a page that is left open holds before it lets go of the oldest. */
+export const MAX_STEPS = 1000
 
-/** The server's filters, for a card that arrives on the socket. */
-export function matchesQuery(card: ActivityItem, { filter, agent }: ActivityQuery): boolean {
+export const isActive = (card: Pick<ActivityItem, 'status'>): boolean => card.status === 'running' || card.status === 'waiting'
+
+/** The server's filters, for a card or a step that arrives on the socket. */
+export function matchesQuery(card: Pick<ActivityItem, 'agent' | 'origin' | 'status'>, { filter, agent }: ActivityQuery): boolean {
   if (agent ? card.agent !== agent.toLowerCase() : card.status === 'idle') return false
   switch (filter) {
     case 'active': return isActive(card)
@@ -79,7 +93,10 @@ export function matchesQuery(card: ActivityItem, { filter, agent }: ActivityQuer
 }
 
 /** The run of a card as the history panel takes it: from the lists the page holds, else what the card knows. */
-export function runOf(card: ActivityItem, runs: readonly WorkflowSummary[]): WorkflowSummary {
+export function runOf(
+  card: Pick<ActivityItem, 'kind' | 'title' | 'status' | 'namespace' | 'workflowId' | 'runId' | 'startedAt' | 'endedAt'>,
+  runs: readonly WorkflowSummary[],
+): WorkflowSummary {
   return runs.find(run => run.namespace === card.namespace && run.runId === card.runId) ?? {
     workflowId: card.workflowId ?? '', runId: card.runId ?? '', namespace: card.namespace ?? '',
     workflowType: 'Workflow run', title: card.kind === 'run' ? card.title : null,
@@ -89,6 +106,16 @@ export function runOf(card: ActivityItem, runs: readonly WorkflowSummary[]): Wor
   }
 }
 
+/** A turn that runs now: what makes its agent one at work. */
+const isWorking = (card: ActivityItem): boolean => card.kind === 'turn' && card.agent !== null && card.status === 'running'
+
+function pageParams(filter: ActivityFilter, agent: string, before: number | string | null): URLSearchParams {
+  const params = new URLSearchParams({ filter, limit: String(PAGE) })
+  if (agent) params.set('agent', agent)
+  if (before !== null) params.set('before', String(before))
+  return params
+}
+
 /** `next` over `known`, a card at a time: the higher revision stays. */
 function merged(known: readonly ActivityItem[], next: readonly ActivityItem[]): ActivityItem[] {
   const cards = new Map(known.map(card => [card.id, card]))
@@ -96,20 +123,62 @@ function merged(known: readonly ActivityItem[], next: readonly ActivityItem[]): 
   return [...cards.values()].sort((a, b) => a.id - b.id)
 }
 
+export const stepKey = ({ itemId, seq }: ActivityStreamEntry): string => `${itemId}-${seq}`
+
+/** `held` with those of `more` that are not in it, oldest first: the order of the server's pages, turned round. */
+function withSteps(held: readonly ActivityStreamEntry[], more: readonly ActivityStreamEntry[]): ActivityStreamEntry[] {
+  const steps = new Map([...more, ...held].map(step => [stepKey(step), step]))
+  return [...steps.values()].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : a.itemId - b.itemId || a.seq - b.seq))
+}
+
+/** An agent at work: what it does, in a word, and since when, where its turn has a card. */
+export interface WorkingAgent {
+  name: string
+  avatarVersion: string | null
+  doing: string
+  since: string | null
+}
+
+/**
+ * Every agent at work, once, by name: those with a running turn, and those that say they are busy,
+ * such as one that does not report its turns yet.
+ */
+export function workingAgents(turns: readonly ActivityItem[], agents: readonly AgentState[]): WorkingAgent[] {
+  const known = new Map(agents.map(agent => [agent.agentName.toLowerCase(), agent]))
+  const running = new Map(turns.map(turn => [turn.agent!.toLowerCase(), turn]))
+  const busy = agents.filter(agent => agent.effectiveStatus === 'busy').map(agent => agent.agentName.toLowerCase())
+  return [...new Set([...running.keys(), ...busy])].map(id => {
+    const agent = known.get(id)
+    const turn = running.get(id)
+    const task = agent?.currentTask?.trim().split('\n')[0]
+    return {
+      name: agent?.agentName ?? id, avatarVersion: agent?.avatarVersion ?? null,
+      doing: turn?.lastStep || task || 'Working', since: turn?.startedAt ?? null,
+    }
+  }).sort((a, b) => a.name.localeCompare(b.name))
+}
+
 export class ActivityFeed {
   private readonly query: ActivityQuery
   private readonly deps: ActivityDeps
+  private readonly layout: ActivityLayout
   private readonly listeners = new Set<() => void>()
 
   private cards = new Map<number, ActivityItem>()
   /** The feed was read down to this id; 0 when that is all of it, null before the first read. */
   private floor: number | null = null
   private details: ReadonlyMap<number, ActivityDetail> = new Map()
+  /** The stream's steps, oldest first, and where the server goes on below them; null when that is all. */
+  private steps: ActivityStreamEntry[] = []
+  private older: string | null = null
+  /** The time of the last step that was read there. Empty before the first read. */
+  private oldest = ''
+  private working: readonly ActivityItem[] = []
   /** Cards whose steps are being read, and whether to read again after that. */
   private readonly reading = new Map<number, boolean>()
 
-  /** Frames that arrived while the cards were being read. Null when frames apply as they come. */
-  private held: ActivityItem[] | null = null
+  /** What arrived while the feed was being read. Null when frames apply as they come. */
+  private held: (() => void)[] | null = null
   private closeSocket = () => {}
   private cancelRetry = () => {}
   /** Both only grow. What belongs to an earlier connection or an earlier read is ignored. */
@@ -120,12 +189,14 @@ export class ActivityFeed {
   private loadingMore = false
   private error: string | null = null
   private state: ActivityState = {
-    pinned: [], feed: [], more: false, loadingMore: false, details: this.details, loading: true, live: false, error: null,
+    pinned: [], feed: [], steps: [], working: [], more: false, loadingMore: false, details: this.details, loading: true, live: false,
+    error: null,
   }
 
-  constructor(query: ActivityQuery, deps: ActivityDeps) {
+  constructor(query: ActivityQuery, deps: ActivityDeps, layout: ActivityLayout = 'cards') {
     this.query = query
     this.deps = deps
+    this.layout = layout
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -157,17 +228,32 @@ export class ActivityFeed {
     void this.readSteps(id)
   }
 
-  /** Reads the next page of older cards. */
+  /** Lets go of all but the newest steps once there are too many. For a page that shows its end. */
+  readonly trim = (): void => {
+    if (this.steps.length > MAX_STEPS && !this.held) this.readAgain(this.steps.at(-PAGE)!.at)
+  }
+
+  /** Reads the next page of older cards or steps. */
   readonly loadMore = async (): Promise<void> => {
-    if (this.loadingMore || !this.floor) return
+    if (this.loadingMore || !this.state.more) return
     const read = this.reads
+    const { floor, older } = this
     this.loadingMore = true
     this.emit()
     try {
-      const page = await this.page(this.query.filter, this.floor)
-      if (read !== this.reads) return
-      for (const card of page.items) this.put(card)
-      this.floor = page.nextBefore ?? 0
+      if (this.layout === 'stream') {
+        const page = await this.streamPage(older)
+        // Read again meanwhile: the stream goes on from somewhere else.
+        if (read !== this.reads || older !== this.older) return
+        this.steps = withSteps(this.steps, page.entries)
+        this.older = page.nextBefore
+        this.oldest = page.entries.at(-1)?.at ?? this.oldest
+      } else {
+        const page = await this.page(this.query.filter, floor)
+        if (read !== this.reads) return
+        for (const card of page.items) this.put(card)
+        this.floor = page.nextBefore ?? 0
+      }
       this.error = null
     } catch (e) {
       if (read === this.reads) this.error = errorMessage(e)
@@ -191,8 +277,9 @@ export class ActivityFeed {
       },
       message: data => {
         try {
-          const frame = JSON.parse(data) as { type?: string; item?: ActivityItem }
-          if (frame.type === 'item' && frame.item) this.receive(frame.item)
+          const { type, item, step } = JSON.parse(data) as { type?: string; item?: ActivityItem; step?: ActivityStreamEntry }
+          if (type === 'item' && item) this.receive(() => this.apply(item))
+          else if (type === 'step' && step && this.layout === 'stream') this.receive(() => this.applyStep(step))
         } catch { /* ignore malformed */ }
       },
       close: () => {
@@ -215,22 +302,42 @@ export class ActivityFeed {
     this.emit()
   }
 
-  /** Reads the active cards and the feed as far down as it was, in place of what was held. False when that failed. */
-  private async refresh(): Promise<boolean> {
+  /** Reads the feed again over the connection there is, as after a new one. */
+  private readAgain(downTo?: string): void {
+    const connection = this.connection
+    this.held = []
+    void this.refresh(downTo).then(read => { if (!read) this.lost(connection, null) })
+  }
+
+  /**
+   * Reads the active cards and the feed as far down as it was, the stream down to a time, in place of
+   * what was held. False when that failed.
+   */
+  private async refresh(downTo = this.oldest): Promise<boolean> {
     const read = ++this.reads
     const current = () => read === this.reads
     try {
       const cards: ActivityItem[] = []
       let before: number | null = null
       do {
-        const page: Page = await this.page('active', before)
+        const page: Page = await this.page('active', before, '')
         if (!current()) return true
         cards.push(...page.items)
         before = page.nextBefore
       } while (before !== null)
+      const working = cards.filter(isWorking).reverse()
 
       let floor = 0
-      if (this.query.filter !== 'active') {
+      const steps: ActivityStreamEntry[] = []
+      let older: string | null = null
+      if (this.layout === 'stream') {
+        do {
+          const page: StreamPage = await this.streamPage(older)
+          if (!current()) return true
+          steps.push(...page.entries)
+          older = page.nextBefore
+        } while (older !== null && downTo && steps.at(-1)!.at > downTo && steps.length < REFRESH_CARDS)
+      } else if (this.query.filter !== 'active') {
         let count = 0
         do {
           const page: Page = await this.page(this.query.filter, floor || null)
@@ -242,12 +349,16 @@ export class ActivityFeed {
       }
 
       this.cards = new Map()
-      for (const card of cards) if (matchesQuery(card, this.query)) this.put(card)
+      if (this.layout === 'cards') for (const card of cards) if (matchesQuery(card, this.query)) this.put(card)
+      this.working = working
+      this.steps = withSteps([], steps)
+      this.older = older
+      this.oldest = steps.at(-1)?.at ?? ''
       this.floor = floor
       this.error = null
       const held = this.held ?? []
       this.held = null
-      for (const card of held) this.apply(card)
+      for (const change of held) this.receive(change)
       for (const id of this.details.keys()) void this.readSteps(id)
       this.emit()
       return true
@@ -259,11 +370,12 @@ export class ActivityFeed {
     }
   }
 
-  private page(filter: ActivityFilter, before: number | null): Promise<Page> {
-    const params = new URLSearchParams({ filter, limit: String(PAGE) })
-    if (this.query.agent) params.set('agent', this.query.agent)
-    if (before !== null) params.set('before', String(before))
-    return this.deps.get<Page>(`/api/activity?${params}`)
+  private page(filter: ActivityFilter, before: number | null, agent = this.query.agent): Promise<Page> {
+    return this.deps.get<Page>(`/api/activity?${pageParams(filter, agent, before)}`)
+  }
+
+  private streamPage(before: string | null): Promise<StreamPage> {
+    return this.deps.get<StreamPage>(`/api/activity/stream?${pageParams(this.query.filter, this.query.agent, before)}`)
   }
 
   // ── cards ──────────────────────────────────────────────────────────────────────────────────────
@@ -272,13 +384,31 @@ export class ActivityFeed {
     if (card.rev >= (this.cards.get(card.id)?.rev ?? 0)) this.cards.set(card.id, card)
   }
 
-  private receive(card: ActivityItem): void {
-    if (this.held) { this.held.push(card); return }
-    this.apply(card)
+  private receive(change: () => void): void {
+    if (this.held) { this.held.push(change); return }
+    change()
     this.emit()
   }
 
+  private applyStep(step: ActivityStreamEntry): void {
+    // One that comes late, from below what was read, has its place on a page that is still to come.
+    if (this.older !== null && step.at < this.oldest) return
+    if (matchesQuery(step, this.query)) this.steps = withSteps(this.steps, [step])
+  }
+
   private apply(card: ActivityItem): void {
+    const known = this.working.find(turn => turn.id === card.id)
+    if (known ? card.rev > known.rev : isWorking(card))
+      this.working = [...this.working.filter(turn => turn !== known), ...(isWorking(card) ? [card] : [])]
+    if (this.layout === 'stream') {
+      // The server filters steps by how their card is now, so a card that changes takes its steps along.
+      const listed = this.steps.some(step => step.itemId === card.id)
+      const fits = matchesQuery(card, this.query)
+      if (listed && !fits) this.steps = this.steps.filter(step => step.itemId !== card.id)
+      // What it did before it failed was not listed while it ran.
+      if (!listed && fits && this.query.filter === 'errors') this.readAgain()
+      return
+    }
     if (card.rev > (this.cards.get(card.id)?.rev ?? 0)) {
       if (matchesQuery(card, this.query)) this.cards.set(card.id, card)
       else this.cards.delete(card.id)
@@ -318,7 +448,7 @@ export class ActivityFeed {
           rev: page.item.rev, steps: [...detail.steps, ...page.steps.filter(step => step.seq > last)],
           turns: merged(detail.turns, page.turns), loading: more, error: null,
         })
-        this.receive(page.item)
+        this.receive(() => this.apply(page.item))
         if (more) continue
         if (!this.reading.get(id)) return
         this.reading.set(id, false)
@@ -341,7 +471,9 @@ export class ActivityFeed {
     this.state = {
       pinned: cards.filter(isActive),
       feed: cards.filter(card => !isActive(card) && card.id >= floor),
-      more: floor > 0,
+      steps: this.steps,
+      working: this.working,
+      more: this.layout === 'stream' ? this.older !== null : floor > 0,
       loadingMore: this.loadingMore,
       details: this.details,
       loading: this.floor === null && this.error === null,

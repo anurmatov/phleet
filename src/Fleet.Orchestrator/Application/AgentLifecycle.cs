@@ -241,6 +241,9 @@ public sealed class AgentLifecycle(
         var deprovision = await provisioning.DeprovisionAsync(agentName);
 
         db.Agents.Remove(agent);
+        // By name, so an agent created with this one's name later does not start with its picture.
+        db.Avatars.RemoveRange(await db.Avatars
+            .Where(a => a.OwnerKind == Fleet.Shared.Avatars.Agent && a.OwnerId == agentName).ToListAsync());
         // Name-keyed assignment grants must go in the same commit as the deleted agent.
         var grantsChanged = await AgentProjectAccessSync.StageAssignmentsAsync(db, agent.Name, []);
         await db.SaveChangesAsync();

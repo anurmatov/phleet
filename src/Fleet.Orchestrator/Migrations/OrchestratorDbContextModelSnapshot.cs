@@ -834,6 +834,43 @@ namespace Fleet.Orchestrator.Migrations
                     b.ToTable("auth_user_agents", (string)null);
                 });
 
+            modelBuilder.Entity("Fleet.Orchestrator.Data.Avatar", b =>
+                {
+                    b.Property<string>("OwnerKind")
+                        .HasMaxLength(16)
+                        .HasColumnType("varchar(16)")
+                        .HasColumnName("owner_kind");
+
+                    b.Property<string>("OwnerId")
+                        .HasMaxLength(128)
+                        .HasColumnType("varchar(128)")
+                        .HasColumnName("owner_id");
+
+                    b.Property<string>("ContentType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)")
+                        .HasColumnName("content_type");
+
+                    b.Property<byte[]>("Data")
+                        .IsRequired()
+                        .HasColumnType("mediumblob")
+                        .HasColumnName("data");
+
+                    b.Property<string>("Sha256")
+                        .IsRequired()
+                        .HasColumnType("char(64)")
+                        .HasColumnName("sha256");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime(6)")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("OwnerKind", "OwnerId");
+
+                    b.ToTable("avatars", (string)null);
+                });
+
             modelBuilder.Entity("Fleet.Orchestrator.Data.ConsultationTokenEntity", b =>
                 {
                     b.Property<Guid>("Id")

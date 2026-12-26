@@ -364,6 +364,40 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
         Assert.True(seqs[1] > seqs[0]);
     }
 
+    /// <summary>
+    /// Whose picture a room shows (#878), by the real membership tables. The service behind the route
+    /// has one for everybody, so every <c>404</c> here is the room's own answer.
+    /// </summary>
+    [Fact]
+    public async Task A_room_shows_the_pictures_of_those_in_it_now_and_nobody_elses()
+    {
+        var store = fixture.CreateStore();
+        Task<string> RoomAsync(string[] members, params string[] agents) => store.CreateRoomAsync(
+            new CreateRoomRequest { ChannelId = "client", Title = "Release", Members = members, Agents = agents });
+        var room = await RoomAsync([OwnerPrincipal, "p_ann"], "agent1");
+        var other = await RoomAsync(["p_ann", "p_bob"], "agent2");
+
+        await using var host = await NorthHost.StartAsync(store);
+        var token = await host.EnrolledTokenAsync();
+        async Task AssertAsync(HttpStatusCode expected, string id, params string[] actors)
+        {
+            foreach (var actor in actors)
+                Assert.Equal((actor, expected),
+                    (actor, (await host.GetAsync($"/v1/conversations/{id}/avatars/{actor}", token)).StatusCode));
+        }
+
+        await AssertAsync(HttpStatusCode.OK, room, $"user/{OwnerPrincipal}", "user/p_ann", "agent/agent1");
+        await AssertAsync(HttpStatusCode.NotFound, room, "user/p_bob", "agent/agent2", "user/P_ANN", "user/agent1", "agent/p_ann");
+        await AssertAsync(HttpStatusCode.NotFound, other, "user/p_ann", "user/p_bob", "agent/agent2");
+
+        await store.UpdateRoomAsync(new UpdateRoomRequest { RoomId = room, Members = [OwnerPrincipal], Agents = [] });
+        await AssertAsync(HttpStatusCode.NotFound, room, "user/p_ann", "agent/agent1");
+        await AssertAsync(HttpStatusCode.OK, room, $"user/{OwnerPrincipal}");
+
+        await store.CloseRoomAsync(room);
+        await AssertAsync(HttpStatusCode.NotFound, room, $"user/{OwnerPrincipal}");
+    }
+
     private sealed record AcceptedSubmission(string SubmissionId, ulong AcceptedSeq);
 
     private sealed record CatchUpPage(IReadOnlyList<ConversationEvent> Events);
@@ -408,6 +442,7 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
             // Sign-in is the orchestrator's (#530). These tests are about the conversation store
             // behind the routes, so the question "who is this caller?" gets a fixed answer.
             builder.Services.AddSingleton<ISignInCheck>(new OneDeviceSignIn());
+            builder.Services.AddSingleton(EveryoneHasAPicture.Client());
 
             var app = CommsApp.BuildNorthApp(builder);
             await app.StartAsync();
@@ -469,5 +504,24 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
                     new AuthenticatedPrincipal(OwnerPrincipal, "d_1", "t_1", IsBrowser: false),
                     agent is null ? null : true)
                 : SignInAnswer.Refused);
+    }
+}
+
+/// <summary>An orchestrator that has a picture for whomever it is asked about.</summary>
+internal sealed class EveryoneHasAPicture : HttpMessageHandler
+{
+    public static AvatarClient Client() => new(
+        new HttpClient(new EveryoneHasAPicture()), "http://localhost", new byte[32],
+        Microsoft.Extensions.Logging.Abstractions.NullLogger<AvatarClient>.Instance);
+
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+    {
+        if (request.RequestUri!.AbsolutePath == Fleet.Shared.Avatars.InternalPath)
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new { users = new { }, agents = new { } }) });
+
+        var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1]) };
+        response.Content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+        response.Headers.ETag = new EntityTagHeaderValue($"\"{new string('a', 64)}\"");
+        return Task.FromResult(response);
     }
 }

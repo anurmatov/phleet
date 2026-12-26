@@ -177,6 +177,18 @@ public static class OrchestratorAuth
             return segment.Length > 0 && !segment.Contains('/');
         }
 
+        // Their own picture. Which others they may read, the handler decides (#878).
+        if ((HttpMethods.IsPut(method) || HttpMethods.IsDelete(method))
+            && path.Equals("/api/avatars/me", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (HttpMethods.IsGet(method))
+        {
+            foreach (var prefix in new[] { "/api/avatars/users/", "/api/avatars/agents/" })
+                if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    return path.Length > prefix.Length && !path[prefix.Length..].Contains('/');
+        }
+
         return false;
     }
 

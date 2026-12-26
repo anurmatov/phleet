@@ -1,4 +1,6 @@
 using Fleet.Orchestrator.Data;
+using Fleet.Orchestrator.Endpoints;
+using Fleet.Shared;
 using Microsoft.EntityFrameworkCore;
 
 namespace Fleet.Orchestrator.Services;
@@ -27,6 +29,7 @@ public sealed class AgentConfigService(
 
             foreach (var agent in agents)
                 registry.PreloadFromDbConfig(agent);
+            registry.SetAvatarVersions(await AvatarEndpoints.VersionsAsync(db, Avatars.Agent, cancellationToken));
 
             logger.LogInformation("AgentConfigService: loaded {Count} agent(s) from DB", agents.Count);
         }

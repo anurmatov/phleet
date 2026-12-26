@@ -747,6 +747,7 @@ public sealed class SouthRoundTripTests(
         builder.Services.AddSingleton<ISignInCheck>(new TwoPeople());
         builder.Services.AddSingleton<IRoomParticipantCheck>(new EveryoneMayJoin());
         builder.Services.AddSingleton<IChatReplyNotifier>(new NobodyIsTold());
+        builder.Services.AddSingleton(EveryoneHasAPicture.Client());
 
         var app = CommsApp.BuildNorthApp(builder);
         await app.StartAsync();

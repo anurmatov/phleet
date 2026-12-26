@@ -62,6 +62,7 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
     // The owner's activity feed (#876).
     public DbSet<ActivityItem> ActivityItems => Set<ActivityItem>();
     public DbSet<ActivityStep> ActivitySteps => Set<ActivityStep>();
+    public DbSet<Avatar> Avatars => Set<Avatar>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -536,6 +537,18 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Property(x => x.Truncated).HasColumnName("truncated");
             e.Property(x => x.At).HasColumnName("at");
             e.HasOne(x => x.Item).WithMany(x => x.Steps).HasForeignKey(x => x.ItemId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Avatar>(e =>
+        {
+            e.ToTable("avatars");
+            e.HasKey(x => new { x.OwnerKind, x.OwnerId });
+            e.Property(x => x.OwnerKind).HasColumnName("owner_kind").HasMaxLength(16);
+            e.Property(x => x.OwnerId).HasColumnName("owner_id").HasMaxLength(128);
+            e.Property(x => x.ContentType).HasColumnName("content_type").HasMaxLength(32);
+            e.Property(x => x.Sha256).HasColumnName("sha256").HasColumnType("char(64)");
+            e.Property(x => x.Data).HasColumnName("data").HasColumnType("mediumblob");
+            e.Property(x => x.UpdatedAt).HasColumnName("updated_at");
         });
     }
 }

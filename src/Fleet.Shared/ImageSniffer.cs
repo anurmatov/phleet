@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 
-namespace Fleet.Conversations;
+namespace Fleet.Shared;
 
 /// <summary>
 /// Decides an image's real container type from its magic bytes, and reads its declared dimensions

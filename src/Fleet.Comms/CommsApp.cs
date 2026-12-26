@@ -105,14 +105,21 @@ public static class CommsApp
                 provider.GetRequiredService<ILogger<OrchestratorSignInCheck>>());
         });
 
-        // Rooms (#877): who may be put in one, asked of the orchestrator, and where a message in one
-        // is announced. Both LAZY, for the same reason.
+        // Rooms (#877): who may be put in one, asked of the orchestrator, the pictures of those in it
+        // (#878), and where a message in one is announced. All LAZY, for the same reason.
         services.TryAddSingleton<IRoomParticipantCheck>(provider =>
         {
             var options = provider.GetRequiredService<IOptions<CommsOptions>>().Value;
             return new OrchestratorRoomParticipantCheck(
                 new HttpClient(), options.OrchestratorUrl, options.Journal.Keys()[0],
                 provider.GetRequiredService<ILogger<OrchestratorRoomParticipantCheck>>());
+        });
+        services.TryAddSingleton(provider =>
+        {
+            var options = provider.GetRequiredService<IOptions<CommsOptions>>().Value;
+            return new AvatarClient(
+                new HttpClient(), options.OrchestratorUrl, options.Journal.Keys()[0],
+                provider.GetRequiredService<ILogger<AvatarClient>>());
         });
         services.TryAddSingleton<IChatReplyNotifier>(provider =>
         {

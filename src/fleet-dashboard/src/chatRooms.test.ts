@@ -172,13 +172,13 @@ test('what one agent queues, folds in or is asked to stop says nothing of the ot
     ev(6, agent2, 'submission.accepted', 'X', { disposition: 'dropped' }),
   )
   assert.deepEqual(cards(t), [['agent1', 'S1', null, '']])
-  assert.deepEqual(t.agents.agent1.attached, { S1: ['S3'] })
-  assert.deepEqual([t.agents.agent1.lastAckSeq, t.agents.agent2.lastAckSeq, t.lastAckSeq], [0, 4, 0])
+  assert.deepEqual(t.agents.get('agent1')?.attached, { S1: ['S3'] })
+  assert.deepEqual([t.agents.get('agent1')?.lastAckSeq, t.agents.get('agent2')?.lastAckSeq, t.lastAckSeq], [0, 4, 0])
   assert.deepEqual(waitingAgents(t).map(a => a.id), ['agent2'])
   assert.deepEqual(shapes(t), ['agent2/system:Nothing was stopped.', 'agent2/system:Not run — the agent’s queue was full'])
 
   const after = applyEvents(t, [ev(7, agent1, 'turn.final', 'S1', { text: 'both' }), ev(8, agent2, 'turn.started', 'S2')])
-  assert.equal(after.agents.agent1.status.S3, 'answered')
+  assert.equal(after.agents.get('agent1')?.status.S3, 'answered')
   assert.deepEqual([cards(after).map(c => c[0]), waitingAgents(after)], [['agent2'], []])
 })
 
@@ -195,6 +195,26 @@ test('an older page in front gives each agent the turn it would have read from t
   applyEvents(tail, [tool(8, agent1, 'S1', 'Write')])
   assert.equal(openTurns(tail)[0].steps.length, 1)
 })
+
+// Both are names an agent can have, and properties every plain object has.
+for (const name of ['constructor', '__proto__']) {
+  test(`an agent named ${name} has its turns like any other, live and read back`, () => {
+    const named: Actor = { kind: 'agent', id: name, name }
+    const events = [
+      ev(1, member, 'submission.text', 'M1', { text: `@${name} @agent2 go` }),
+      ev(2, named, 'turn.started', 'S1'), ev(3, agent2, 'turn.started', 'S2'),
+      tool(4, named, 'S1', 'Read'), tool(5, agent2, 'S2', 'Bash'),
+    ]
+    const live = events.reduce((t, event) => applyEvents(t, [event]), emptyTranscript())
+    assert.deepEqual(cards(live), [[name, 'S1', 'Read', 'Read'], ['agent2', 'S2', 'Bash', 'Bash']])
+    assert.deepEqual(tailTranscript(events, false), live)
+    assert.deepEqual(prependEvents(tailTranscript(events.slice(3), true), events.slice(0, 3), false), live)
+
+    const ended = applyEvents(live, [ev(6, named, 'turn.final', 'S1', { text: 'done' })])
+    assert.deepEqual(cards(ended).map(c => c[0]), ['agent2'])
+    assert.deepEqual(shapes(ended).slice(1), [`${name}/turn:1`, `${name}/agent:done`])
+  })
+}
 
 test('a reply in a room says whose message it answers', () => {
   const t = fold(

@@ -107,8 +107,8 @@ export interface Transcript extends Lane {
   /** The seq of the last event applied: the cursor. 0 before any. */
   lastSeq: number
   entries: Entry[]
-  /** In a room: the lane of each agent that has written in it, by the agent's name. */
-  agents: Record<string, Lane>
+  /** In a room: the lane of each agent that has written in it, by the agent's name, which can be any word (`constructor`). */
+  agents: Map<string, Lane>
   /**
    * The events this transcript was folded from, oldest first (#832). An older page is folded in
    * front of them, all over again, so a turn that began on one page and ended on the next reads as
@@ -142,7 +142,7 @@ function copyLane(lane: Lane): Lane {
 }
 
 export function emptyTranscript(): Transcript {
-  return { ...emptyLane(), lastSeq: 0, entries: [], agents: {}, events: [], gaps: [], firstSeq: 0, hasOlder: false }
+  return { ...emptyLane(), lastSeq: 0, entries: [], agents: new Map(), events: [], gaps: [], firstSeq: 0, hasOlder: false }
 }
 
 export const GAP_TEXT = 'Earlier messages are no longer available.'
@@ -154,19 +154,19 @@ export function isTurnRunning(lane: Lane): boolean {
 
 /** The cards of the turns whose ending the transcript does not hold: one per agent at most. */
 export function openTurns(t: Pick<Transcript, 'turn' | 'agents'>): TurnCard[] {
-  return [t, ...Object.values(t.agents)].flatMap(lane => lane.turn ?? [])
+  return [t, ...t.agents.values()].flatMap(lane => lane.turn ?? [])
 }
 
 /** What is running now, one turn per agent at most. One of which nothing was seen yet has no steps. */
 export function runningTurns(t: Transcript): TurnCard[] {
-  return [t, ...Object.values(t.agents)].flatMap(lane => lane.turn ?? (isTurnRunning(lane)
+  return [t, ...t.agents.values()].flatMap(lane => lane.turn ?? (isTurnRunning(lane)
     ? { submissionId: lane.host ?? '', startedAt: null, steps: [], tool: null, partial: true, ...(lane.agent ? { agent: lane.agent } : {}) }
     : []))
 }
 
 /** The agents of a room that hold a message and are doing something else first. */
 export function waitingAgents(t: Transcript): Actor[] {
-  return Object.values(t.agents).flatMap(lane =>
+  return [...t.agents.values()].flatMap(lane =>
     (lane.agent && !isTurnRunning(lane) && Object.values(lane.status).includes('waiting') ? lane.agent : []))
 }
 
@@ -199,7 +199,7 @@ export function applyEvents(transcript: Transcript, events: readonly WireEvent[]
     ...transcript,
     ...copyLane(transcript),
     entries: [...transcript.entries],
-    agents: Object.fromEntries(Object.entries(transcript.agents).map(([name, lane]) => [name, copyLane(lane)])),
+    agents: new Map([...transcript.agents].map(([name, lane]) => [name, copyLane(lane)])),
     events: [...transcript.events],
   }
   for (const event of events) applyOne(next, event)
@@ -246,8 +246,9 @@ export function prependEvents(transcript: Transcript, older: readonly WireEvent[
   for (const gap of gaps) placeGap(t, gap)
   // What the page itself owns, not a property of the events: a cancel acknowledged is still that.
   t.lastAckSeq = Math.max(t.lastAckSeq, transcript.lastAckSeq)
-  for (const [name, lane] of Object.entries(transcript.agents)) {
-    if (t.agents[name]) t.agents[name].lastAckSeq = Math.max(t.agents[name].lastAckSeq, lane.lastAckSeq)
+  for (const [name, { lastAckSeq }] of transcript.agents) {
+    const lane = t.agents.get(name)
+    if (lane) lane.lastAckSeq = Math.max(lane.lastAckSeq, lastAckSeq)
   }
   t.hasOlder = hasOlder
   return t
@@ -268,12 +269,19 @@ function agentFiles(payload: Record<string, unknown>): { attachments?: Attachmen
   return attachments.length > 0 ? { attachments } : {}
 }
 
+/** The lane of an agent of a room, made when it first writes. */
+function laneOf(t: Transcript, agent: Actor): Lane {
+  const lane = t.agents.get(agent.id) ?? emptyLane(agent)
+  t.agents.set(agent.id, lane)
+  return lane
+}
+
 /** Applies one event to a transcript this module owns (a copy made by applyEvents). */
 function apply(t: Transcript, event: WireEvent): void {
   const submissionId = event.identity.submissionId
   const payload = event.payload
   const from = event.actor ? { from: event.actor } : {}
-  const lane = event.actor?.kind === 'agent' ? (t.agents[event.actor.id] ??= emptyLane(event.actor)) : t
+  const lane = event.actor?.kind === 'agent' ? laneOf(t, event.actor) : t
   if (submissionId) lane.firstSeen[submissionId] ??= event.seq
 
   switch (event.kind) {

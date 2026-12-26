@@ -567,7 +567,7 @@ export class ChatConnection {
       stopping,
     })
     for (const [submissionId, stop] of this.turnStops) {
-      const lane = transcript.agents[stop.agent]
+      const lane = transcript.agents.get(stop.agent)
       const running = lane?.host === submissionId || lane?.turn?.submissionId === submissionId
       if (!running || lane.lastAckSeq > stop.askedAtSeq) this.forgetTurnStop(submissionId)
     }

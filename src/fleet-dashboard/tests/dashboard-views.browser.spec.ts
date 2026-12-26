@@ -3150,6 +3150,25 @@ test('rooms: the owner creates, changes and closes one; a refusal keeps the dial
   expect(chat.writes('DELETE', /./).map(c => c.path)).toEqual(['/v1/rooms/R1'])
 })
 
+test('rooms: with no agent and no room yet, the owner can still create one for people only', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat', c => { c.agents = [] })
+  await page.route('**/api/auth/users', route => route.fulfill({ json: { users: [
+    { userId: 'u_m1', displayName: 'Member One', role: 'member', createdAt: '2026-11-01T00:00:00Z', revokedAt: null, allowedAgents: [], activeDeviceCount: 1 },
+  ] } }))
+  await expect(page.getByText('No agent has chat turned on.')).toBeVisible()
+  await page.getByRole('button', { name: 'New room' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Title').fill('People')
+  await dialog.getByLabel('Member One').check()
+  await dialog.getByRole('button', { name: 'Create room' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(chat.writes('POST', /^\/v1\/rooms$/).map(c => c.body)).toEqual(
+    [{ protocol: 'fleet.conversation.v1', title: 'People', memberIds: ['owner', 'u_m1'], agentNames: [] }])
+  await expect(page.locator('.chat-thread-title')).toHaveText('People')
+  await expect(page.locator('.chat-thread-standing')).toHaveText('2 people')
+  await expect(roomRow(page, 'People')).toHaveAttribute('aria-current', 'true')
+})
+
 test('rooms: @ offers the room’s agents by keyboard and pointer; Escape leaves the text alone', async ({ page }) => {
   const { chat } = await openChat(page, 'chat/room%3AR1', c => {
     c.agents = [...c.agents, { agentName: 'gamma', displayName: 'Gamma', replySupported: true }]

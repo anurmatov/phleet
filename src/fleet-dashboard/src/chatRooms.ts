@@ -97,7 +97,7 @@ export function addressees(text: string, agents: readonly string[], answers: str
  * offered: the chat service checks every Stop itself.
  */
 export function mayStop(transcript: Transcript, turn: TurnCard, room: RoomInfo, principalId: string, isOwner: boolean): boolean {
-  const lane = turn.agent && transcript.agents[turn.agent.id]
+  const lane = turn.agent && transcript.agents.get(turn.agent.id)
   if (!lane || !turn.submissionId) return false
   if (isOwner) return true
 

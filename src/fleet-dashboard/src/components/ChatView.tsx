@@ -292,13 +292,24 @@ export default function ChatView({
       </div>
     )
   }
+  const dialog = !isMember && roomDialog !== null && (
+    <RoomModal thread={roomDialog === 'new' ? null : roomDialog} agents={list.agents} principalId={principalId}
+      onClose={() => setRoomDialog(null)}
+      onSaved={saved => { chatActivity(principalId).putRoom(saved); setRoomDialog(null); choose(saved.agent) }}
+      onRoomClosed={ref => { setRoomDialog(null); choose(''); leaveRoom(ref) }} />
+  )
   const roomId = roomIdOf(selected)
   if (list.agents.length === 0 && rooms.length === 0 && roomId === null) {
     return (
       <div className="chat-view-message">
-        {isMember
-          ? 'No agents are assigned to your account yet. Ask the fleet owner to assign an agent.'
-          : 'No agent has chat turned on. Turn it on in an agent\u2019s settings (Config \u2192 General \u2192 Chat).'}
+        <p>
+          {isMember
+            ? 'No agents are assigned to your account yet. Ask the fleet owner to assign an agent.'
+            : 'No agent has chat turned on. Turn it on in an agent\u2019s settings (Config \u2192 General \u2192 Chat).'}
+        </p>
+        {/* A room can be for people only. */}
+        {!isMember && <button type="button" className="btn" onClick={() => setRoomDialog('new')}>New room</button>}
+        {dialog}
       </div>
     )
   }
@@ -360,12 +371,7 @@ export default function ChatView({
               <button type="button" className="btn" onClick={() => choose('')}>All chats</button>
             </div>
           )}
-      {!isMember && roomDialog !== null && (
-        <RoomModal thread={roomDialog === 'new' ? null : roomDialog} agents={list.agents} principalId={principalId}
-          onClose={() => setRoomDialog(null)}
-          onSaved={saved => { chatActivity(principalId).putRoom(saved); setRoomDialog(null); choose(saved.agent) }}
-          onRoomClosed={ref => { setRoomDialog(null); choose(''); leaveRoom(ref) }} />
-      )}
+      {dialog}
     </div>
   )
 }

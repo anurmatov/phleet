@@ -62,6 +62,10 @@ public sealed record ConversationIdentity
     [JsonIgnore]
     public string? AttemptId { get; init; }
 
+    /// <summary>True when the service dispatched a human reaction instead of a message.</summary>
+    [JsonIgnore]
+    public bool IsInboundReaction { get; init; }
+
     /// <summary>
     /// Derive a turn-bearing identity. Every other field is copied, never recomputed.
     /// </summary>

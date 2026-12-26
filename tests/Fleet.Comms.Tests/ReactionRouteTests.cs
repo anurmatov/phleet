@@ -78,7 +78,8 @@ public sealed class ReactionRouteTests : IAsyncLifetime
         Assert.All(_store.ReactionRequests, r => Assert.Equal(
             (_store.ConversationId, Target, Emoji, new EventActor(EventActor.User, id, name)), (r.ConversationId, r.EventId, r.Emoji, r.Actor)));
 
-        // A reaction is not a message: nothing is asked of an agent.
+        // The verified role is passed separately; delivery is the store's atomic side effect.
+        Assert.All(_store.ReactionRequests, r => Assert.Equal(room ? "member" : "owner", r.HumanRole));
         Assert.Empty(_store.Accepted);
         Assert.Empty(_store.RoomMessages);
     }

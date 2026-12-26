@@ -248,6 +248,9 @@ public sealed record ReactionUpdatedPayload
     public required EventActor Actor { get; init; }
 }
 
+/// <summary>Service-to-agent reaction input, never a client submission body.</summary>
+public sealed record InboundReactionPayload(string TargetEventId, string Emoji, string Excerpt);
+
 /// <summary>What happened to a reaction.</summary>
 public enum ReactionAction
 {

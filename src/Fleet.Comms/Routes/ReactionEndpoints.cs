@@ -76,6 +76,7 @@ public static class ReactionEndpoints
             Emoji = emoji,
             Action = action,
             Actor = new EventActor(EventActor.User, caller.PrincipalId, ConversationEndpoints.NameOf(caller)),
+            HumanRole = caller.Role,
         }, ct);
 
         return result.Outcome switch

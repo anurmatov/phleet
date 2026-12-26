@@ -243,10 +243,17 @@ public sealed class Reconciler(
             }
 
             await using (var advance = new MySqlCommand(
-                "UPDATE conversations SET next_seq = @next, last_activity_at = UTC_TIMESTAMP(6) WHERE id = @id",
+                """
+                UPDATE conversations SET next_seq = @next,
+                    last_activity_at = IF(EXISTS(SELECT 1 FROM submissions
+                        WHERE id = @sub AND external_ref LIKE @reaction), last_activity_at, UTC_TIMESTAMP(6))
+                WHERE id = @id
+                """,
                 connection, transaction))
             {
                 advance.Parameters.AddWithValue("@next", seq + 1);
+                advance.Parameters.AddWithValue("@sub", submissionId);
+                advance.Parameters.AddWithValue("@reaction", MySqlConversationStore.ReactionRefPrefix + "%");
                 advance.Parameters.AddWithValue("@id", conversationId);
                 await advance.ExecuteNonQueryAsync(ct);
             }

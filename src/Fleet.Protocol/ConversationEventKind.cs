@@ -115,6 +115,9 @@ public static class ConversationEventKind
     /// </summary>
     public const string SubmissionSteer = "submission.steer";
 
+    /// <summary>Service-only delivery for a newly added human reaction (#892).</summary>
+    public const string SubmissionReaction = "submission.reaction";
+
     /// <summary>Request cancellation of the current turn, or of all of this conversation's turns.</summary>
     public const string SubmissionCancel = "submission.cancel";
 

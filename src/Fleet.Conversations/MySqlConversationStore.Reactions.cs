@@ -7,6 +7,9 @@ namespace Fleet.Conversations;
 /// <summary>Emoji reactions (#878).</summary>
 public sealed partial class MySqlConversationStore
 {
+    // Internal external refs start with a control character, which north client IDs cannot contain.
+    // The marker lives with the submission, even after the command outbox is pruned.
+    internal const string ReactionRefPrefix = "\u001freaction:";
     /// <inheritdoc/>
     public async Task<SetReactionResult> SetReactionAsync(SetReactionRequest request, CancellationToken ct = default)
     {
@@ -25,7 +28,7 @@ public sealed partial class MySqlConversationStore
         if (conversation.Room is { IsOpen: false })
             return SetReactionResult.Refused(ReactionOutcome.ConversationClosed);
 
-        if (await ReadReplyTargetAsync(connection, transaction, conversation.Id, request.EventId, ct) is null)
+        if (await ReadReplyTargetAsync(connection, transaction, conversation.Id, request.EventId, ct) is not { } target)
             return SetReactionResult.Refused(ReactionOutcome.TargetNotFound);
 
         var before = await ReadReactionsAsync(connection, transaction, conversation.Id, [request.EventId], ct);
@@ -81,9 +84,54 @@ public sealed partial class MySqlConversationStore
             ct,
             isActivity: false);
 
+        if (add && actor.Kind == EventActor.User && request.HumanRole is "owner" or "member")
+            await EnqueueReactionAsync(connection, transaction, conversation, request, target, emoji, seq, ct);
+
         var after = await ReadReactionsAsync(connection, transaction, conversation.Id, [request.EventId], ct);
         await transaction.CommitAsync(ct);
         return new SetReactionResult(ReactionOutcome.Done, after.GetValueOrDefault(request.EventId) ?? [], seq);
+    }
+
+    private async Task EnqueueReactionAsync(
+        MySqlConnection connection, MySqlTransaction transaction, ConversationRow conversation,
+        SetReactionRequest request, ReplyTarget target, string emoji, ulong seq, CancellationToken ct)
+    {
+        string? targetAgent = null;
+        if (conversation.Room is not null)
+        {
+            if (target.Actor is not { Kind: EventActor.Agent } author) return;
+            await using var member = Command(
+                "SELECT agent_name FROM conversation_agents WHERE conversation_id = @id AND agent_name = @agent",
+                connection, transaction);
+            member.Parameters.AddWithValue("@id", conversation.Id);
+            member.Parameters.AddWithValue("@agent", author.Id);
+            if (await member.ExecuteScalarAsync(ct) is not string name
+                || !string.Equals(name, author.Id, StringComparison.Ordinal)) return;
+            targetAgent = name;
+        }
+
+        // The reaction change and its delivery are committed together. There is no submission.text.
+        var submission = Ulid.NewUlid();
+        var kind = ConversationEventKind.SubmissionReaction;
+        var excerpt = target.Text[..Fleet.Shared.TextTruncation.SafeCutIndex(
+            target.Text, Math.Min(target.Text.Length, ProtocolLimits.MaxReplyQuoteChars))];
+        var payload = FleetProtocolJson.Serialize(new
+        {
+            kind,
+            principalId = request.Actor.Id,
+            principalDisplayName = request.Actor.Name,
+            principalRole = request.HumanRole,
+            reaction = new InboundReactionPayload(request.EventId, emoji, excerpt),
+            room = conversation.Room is { } room ? new { title = room.Title } : null,
+        });
+
+        await InsertSubmissionAsync(
+            connection, transaction, submission, Ulid.NewUlid(), conversation.Id,
+            ReactionRefPrefix + submission, idempotencyKey: null,
+            PayloadFingerprint.Compute(emoji, request.EventId, conversation.Id), seq,
+            targetAgent ?? string.Empty, targetAgent is null ? null : request.Actor.Id, ct);
+        await WriteCommandOutboxAsync(
+            connection, transaction, Ulid.NewUlid(), conversation.Id, submission, kind, payload, targetAgent, ct);
     }
 
     /// <inheritdoc/>

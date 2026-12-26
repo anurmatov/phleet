@@ -149,8 +149,8 @@ public static partial class ChatAgents
         return new ChatProvisioning(
             SouthUrlOrDefault(southUrl),
             tokens.Mint(SignIn.AgentTokenPurpose, agent.Name),
-            // Sign-in's owner follows the deployment's primary human (AuthService.EnsureOwnerAsync),
-            // so when one is named, the owner principal IS that person.
+            // Sign-in's owner is the deployment's primary human, so when one is named, the owner
+            // principal IS that person.
             primaryHumanUserId is null ? null : UserRecord.OwnerId);
     }
 }

@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { apiFetch, heartbeatAge } from '../utils'
 import { avatarPath, avatarSrc } from '../avatar'
 import {
-  buildWebInviteUrl, deviceTitle, readDevices, readUsers,
-  type DeviceRow, type UserSummary,
+  TELEGRAM_USER_ID_PROBLEM, USER_NOTES_MAX_LENGTH, buildWebInviteUrl, deviceTitle, parseTelegramUserId, readDevices,
+  readUsers, userChanges, userWriteProblem, type DeviceRow, type UserSummary,
 } from '../session'
 import { readChatAgents, type ChatAgent } from '../chatProtocol'
 import {
@@ -23,14 +23,15 @@ export const SHARED_CONTEXT_WARNING =
   'Assign only agents whose tools and workspace are safe for this user, or use a dedicated agent for isolation.'
 
 type PanelState =
-  | { kind: 'edit'; user: UserSummary; displayName: string; allowedAgents: string[] }
+  | { kind: 'edit'; user: UserSummary; displayName: string; allowedAgents: string[]; notes: string; telegramId: string }
   | { kind: 'web-invite'; requestId: number; user: UserSummary; url: string | null; error: string; busy: boolean }
   | { kind: 'ios-invite'; requestId: number; user: UserSummary; form: PhoneSetupForm; code: string | null; error: string; busy: boolean }
   | { kind: 'devices'; requestId: number; user: UserSummary; devices: DeviceRow[] | null; error: string; confirming: string | null }
 
 /**
- * Owner-only Users page (authenticated mode only): create, edit, and revoke member users, manage
- * their agent allowlists and devices, and issue one-time QR + link invites for Web and iOS.
+ * Owner-only Users page (authenticated mode only): edit the owner's own profile, create, edit, and
+ * revoke member users, manage their agent allowlists and devices, and issue one-time QR + link
+ * invites for Web and iOS.
  */
 export default function UsersView({ onToast }: { onToast?: (message: string, ok: boolean) => void }) {
   useTick()
@@ -40,6 +41,8 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState('')
   const [newAgents, setNewAgents] = useState<string[]>([])
+  const [newNotes, setNewNotes] = useState('')
+  const [newTelegramId, setNewTelegramId] = useState('')
   const [createError, setCreateError] = useState('')
   const [creating, setCreating] = useState(false)
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null)
@@ -111,20 +114,24 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
   async function createMember(event: FormEvent) {
     event.preventDefault()
     if (creating || !newName.trim()) return
+    const telegramUserId = parseTelegramUserId(newTelegramId)
+    if (telegramUserId === undefined) return setCreateError(TELEGRAM_USER_ID_PROBLEM)
     setCreating(true)
     setCreateError('')
     try {
       const response = await apiFetch('/api/auth/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ displayName: newName.trim(), agents: newAgents }),
+        body: JSON.stringify({ displayName: newName.trim(), agents: newAgents, notes: newNotes, telegramUserId }),
       })
       if (!response.ok) {
-        setCreateError(`Could not create member (HTTP ${response.status}).`)
+        setCreateError(await userWriteProblem(response, 'Could not create member'))
         return
       }
       setNewName('')
       setNewAgents([])
+      setNewNotes('')
+      setNewTelegramId('')
       setAdding(false)
       onToast?.('Member added.', true)
       await load()
@@ -138,20 +145,22 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
   async function saveEdit(event: FormEvent) {
     event.preventDefault()
     if (!panel || panel.kind !== 'edit' || savingEdit || !panel.displayName.trim()) return
+    const telegramUserId = parseTelegramUserId(panel.telegramId)
+    if (telegramUserId === undefined) return setEditError(TELEGRAM_USER_ID_PROBLEM)
     setSavingEdit(true)
     setEditError('')
     try {
       const response = await apiFetch(`/api/auth/users/${encodeURIComponent(panel.user.userId)}`, {
-        method: 'PUT',
+        method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ displayName: panel.displayName.trim(), agents: panel.allowedAgents }),
+        body: JSON.stringify(userChanges(panel.user, { ...panel, displayName: panel.displayName.trim(), telegramUserId })),
       })
       if (!response.ok) {
-        setEditError(`Could not update member (HTTP ${response.status}).`)
+        setEditError(await userWriteProblem(response, `Could not update ${panel.user.displayName}`))
         return
       }
       setPanel(null)
-      onToast?.('Member updated.', true)
+      onToast?.(panel.user.role === 'owner' ? 'Your profile was updated.' : 'Member updated.', true)
       await load()
     } catch {
       setEditError('The orchestrator did not answer.')
@@ -177,6 +186,15 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
     } catch {
       onToast?.(`${user.displayName} could not be revoked.`, false)
     }
+  }
+
+  function openEdit(user: UserSummary) {
+    setEditError('')
+    panelRequestRef.current++
+    setPanel({
+      kind: 'edit', user, displayName: user.displayName, allowedAgents: [...(user.allowedAgents ?? [])],
+      notes: user.notes, telegramId: user.telegramUserId === null ? '' : String(user.telegramUserId),
+    })
   }
 
   function closePanel() {
@@ -332,7 +350,8 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
     }
   }
 
-  const activeUsers = users?.filter(u => !u.revokedAt) ?? []
+  const activeUsers = (users?.filter(u => !u.revokedAt) ?? [])
+    .sort((a, b) => Number(b.role === 'owner') - Number(a.role === 'owner'))
   const revokedUsers = users?.filter(u => u.revokedAt) ?? []
 
   return (
@@ -364,6 +383,8 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
               <input id="new-member-name" className="config-input" value={newName} maxLength={128}
                 onChange={e => setNewName(e.target.value)} autoComplete="off" autoFocus />
             </div>
+            <ProfileFields id="new-member" notes={newNotes} telegramId={newTelegramId}
+              onNotes={setNewNotes} onTelegramId={setNewTelegramId} />
             <div className="config-row">
               <div className="config-label">Assigned chat agents</div>
               <AgentCheckboxes agents={agents} selected={newAgents}
@@ -397,20 +418,23 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
                     {user.role === 'owner'
                       ? `All agents · ${user.activeDeviceCount} active device${user.activeDeviceCount === 1 ? '' : 's'}`
                       : `${user.allowedAgents && user.allowedAgents.length > 0 ? user.allowedAgents.join(', ') : 'No agents assigned'} · ${user.activeDeviceCount} active device${user.activeDeviceCount === 1 ? '' : 's'}`}
+                    {user.telegramUserId !== null ? ` · Telegram ${user.telegramUserId}` : ''}
                     {user.revokedAt ? ` · revoked ${heartbeatAge(user.revokedAt)}` : ''}
                   </div>
+                  {user.notes && <div className="device-row-meta">{user.notes}</div>}
                 </div>
                 {!user.revokedAt && (
                   <AvatarControls path={avatarPath({ kind: 'user', id: user.userId })} name={user.displayName} version={user.avatarVersion}
                     onChanged={avatarVersion => setUsers(held => held?.map(u => (u.userId === user.userId ? { ...u, avatarVersion } : u)) ?? null)} />
                 )}
+                {user.role === 'owner' && (
+                  <div className="users-row-actions">
+                    <button className="cred-action-btn" onClick={() => openEdit(user)}>Edit</button>
+                  </div>
+                )}
                 {user.role === 'member' && !user.revokedAt && (
                   <div className="users-row-actions">
-                    <button className="cred-action-btn" onClick={() => {
-                      setEditError('')
-                      panelRequestRef.current++
-                      setPanel({ kind: 'edit', user, displayName: user.displayName, allowedAgents: [...(user.allowedAgents ?? [])] })
-                    }}>Edit</button>
+                    <button className="cred-action-btn" onClick={() => openEdit(user)}>Edit</button>
                     <button className="cred-action-btn" onClick={() => void openWebInvite(user)}>Web invite</button>
                     <button className="cred-action-btn" onClick={() => openIosInvite(user)}>iOS setup</button>
                     <button className="cred-action-btn" onClick={() => void openDevices(user)}>Devices</button>
@@ -449,12 +473,17 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
               <input id="edit-member-name" className="config-input" value={panel.displayName} maxLength={128}
                 onChange={e => setPanel({ ...panel, displayName: e.target.value })} autoComplete="off" />
             </div>
-            <div className="config-row">
-              <div className="config-label">Assigned chat agents</div>
-              <AgentCheckboxes agents={agents} selected={panel.allowedAgents}
-                onToggle={name => setPanel({ ...panel, allowedAgents: toggleAgent(panel.allowedAgents, name) })} />
-              <p className="users-warning" role="note">{SHARED_CONTEXT_WARNING}</p>
-            </div>
+            <ProfileFields id="edit-member" notes={panel.notes} telegramId={panel.telegramId}
+              onNotes={notes => setPanel({ ...panel, notes })}
+              onTelegramId={telegramId => setPanel({ ...panel, telegramId })} />
+            {panel.user.role === 'member' && (
+              <div className="config-row">
+                <div className="config-label">Assigned chat agents</div>
+                <AgentCheckboxes agents={agents} selected={panel.allowedAgents}
+                  onToggle={name => setPanel({ ...panel, allowedAgents: toggleAgent(panel.allowedAgents, name) })} />
+                <p className="users-warning" role="note">{SHARED_CONTEXT_WARNING}</p>
+              </div>
+            )}
             {editError && <p className="cred-note cred-note-error" role="alert">{editError}</p>}
             <div className="config-actions">
               <button className="config-save-btn" type="submit" disabled={savingEdit || !panel.displayName.trim()}>
@@ -626,6 +655,31 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
         </section>
       )}
     </div>
+  )
+}
+
+function ProfileFields({ id, notes, telegramId, onNotes, onTelegramId }: {
+  id: string
+  notes: string
+  telegramId: string
+  onNotes: (notes: string) => void
+  onTelegramId: (telegramId: string) => void
+}) {
+  return (
+    <>
+      <div className="config-row">
+        <label className="config-label" htmlFor={`${id}-notes`}>Notes for the agents (optional)</label>
+        <textarea id={`${id}-notes`} className="config-textarea" value={notes} maxLength={USER_NOTES_MAX_LENGTH} rows={2}
+          onChange={e => onNotes(e.target.value)} />
+        <p className="cred-note">Only you can read these here. The agents this person may use read them too, from their next start.</p>
+      </div>
+      <div className="config-row">
+        <label className="config-label" htmlFor={`${id}-telegram`}>Telegram user ID (optional)</label>
+        <input id={`${id}-telegram`} className="config-input" value={telegramId} inputMode="numeric"
+          onChange={e => onTelegramId(e.target.value)} autoComplete="off" />
+        <p className="cred-note">Lets those agents recognize this person on Telegram too. It gives no access to a bot.</p>
+      </div>
+    </>
   )
 }
 

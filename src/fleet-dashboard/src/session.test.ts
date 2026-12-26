@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildWebInviteUrl, describeBrowser, deviceTitle, extractSignInCode, isWrite, readDevices,
-  readSession, readUsers, signInCodeProblem, signInProblem,
+  parseTelegramUserId, readSession, readUsers, signInCodeProblem, signInProblem, userChanges, userWriteProblem,
 } from './session.ts'
 
 test('a signed-in answer is read with its fields', () => {
@@ -70,6 +70,41 @@ test('buildWebInviteUrl and readUsers handle invite links and user summaries', (
   assert.equal(rows[0].allowedAgents, null)
   assert.deepEqual(rows[1].allowedAgents, ['agent1'])
   assert.deepEqual(rows.map(row => row.avatarVersion), [null, '0123456789ab'])
+  // An orchestrator from before #891 says nothing of notes or Telegram.
+  assert.deepEqual(rows.map(row => [row.notes, row.telegramUserId]), [['', null], ['', null]])
+  const [linked] = readUsers({ users: [{ userId: 'owner', role: 'owner', notes: 'Short answers', telegramUserId: 4242 }] })
+  assert.deepEqual([linked.notes, linked.telegramUserId], ['Short answers', 4242])
+})
+
+test('a Telegram user ID is a positive whole number, or left blank', () => {
+  assert.equal(parseTelegramUserId(' 4242 '), 4242)
+  assert.equal(parseTelegramUserId('  '), null)
+  for (const typed of ['@someone', '0', '-1001', '1.5', '4e3', '0x10', '99999999999999999999'])
+    assert.equal(parseTelegramUserId(typed), undefined, typed)
+})
+
+test('an edit sends only what it changed, so an old page restores nothing', () => {
+  const [member, owner] = readUsers({ users: [
+    { userId: 'u_1', displayName: 'Member One', role: 'member', allowedAgents: ['agent1', 'agent2'], telegramUserId: 4242 },
+    { userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null },
+  ] })
+  const same = { displayName: 'Member One', notes: '', telegramUserId: 4242, allowedAgents: ['agent2', 'agent1'] }
+  assert.deepEqual(userChanges(member, same), {})
+  assert.deepEqual(userChanges(member, { ...same, notes: 'New here.' }), { notes: 'New here.' })
+  assert.deepEqual(userChanges(member, { ...same, telegramUserId: null }), { telegramUserId: null })
+  assert.deepEqual(userChanges(member, { ...same, allowedAgents: ['agent1', 'agent3'] }), { agents: ['agent1', 'agent3'] })
+  assert.deepEqual(userChanges(member, { ...same, allowedAgents: [] }), { agents: [] })
+  assert.deepEqual(userChanges(owner, { displayName: 'Sample Owner', notes: '', telegramUserId: null, allowedAgents: [] }),
+    { displayName: 'Sample Owner' })
+})
+
+test('a refused change of a person says what to fix, or the status when it is not known', async () => {
+  const say = (status: number, body: string) => userWriteProblem(new Response(body, { status }), 'Could not update member')
+  assert.match(await say(409, '{"error":"telegram_user_already_linked"}'), /already linked to someone else/)
+  assert.match(await say(400, '{"error":"invalid_telegram_user_id"}'), /positive whole number/)
+  assert.equal(await say(409, '{"error":"user_revoked"}'), 'Could not update member (HTTP 409).')
+  assert.equal(await say(502, '<html>'), 'Could not update member (HTTP 502).')
+  assert.equal(await say(500, 'null'), 'Could not update member (HTTP 500).')
 })
 
 test('every sign-in refusal has its own words', () => {

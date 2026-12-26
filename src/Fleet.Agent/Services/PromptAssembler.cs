@@ -70,10 +70,11 @@ public sealed class PromptAssembler
     /// True when <paramref name="taskText"/> came from speech-to-text; adds
     /// <see cref="VoiceTranscriptionMarker"/> to the prompt metadata.
     /// </param>
+    /// <param name="speaker">The sender as the fleet knows them; see <see cref="GroupChatBuffer.RenderHeader"/>.</param>
     public string ForDm(GroupChatBuffer buffer, string taskText,
         long? replyToTelegramMessageId = null, long telegramMessageId = 0,
-        bool isVoiceTranscription = false) =>
-        RenderDm(buffer, taskText, replyToTelegramMessageId, telegramMessageId, isVoiceTranscription,
+        bool isVoiceTranscription = false, string? speaker = null) =>
+        RenderDm(buffer, taskText, replyToTelegramMessageId, telegramMessageId, isVoiceTranscription, speaker,
             HasConversation);
 
     /// <summary>
@@ -85,14 +86,14 @@ public sealed class PromptAssembler
     /// </summary>
     public string ForDmColdStart(GroupChatBuffer buffer, string taskText,
         long? replyToTelegramMessageId = null, long telegramMessageId = 0,
-        bool isVoiceTranscription = false) =>
-        RenderDm(buffer, taskText, replyToTelegramMessageId, telegramMessageId, isVoiceTranscription,
+        bool isVoiceTranscription = false, string? speaker = null) =>
+        RenderDm(buffer, taskText, replyToTelegramMessageId, telegramMessageId, isVoiceTranscription, speaker,
             processWarm: _executor.KeepsConversation);
 
     private static string RenderDm(GroupChatBuffer buffer, string taskText,
-        long? replyToTelegramMessageId, long telegramMessageId, bool isVoiceTranscription, bool processWarm)
+        long? replyToTelegramMessageId, long telegramMessageId, bool isVoiceTranscription, string? speaker, bool processWarm)
     {
-        var channelAnchor = buffer.RenderHeader();
+        var channelAnchor = buffer.RenderHeader(speaker);
         var msgIdTag = telegramMessageId > 0 ? $"[telegram_message_id: {telegramMessageId}]" : "";
         var channelLine = channelAnchor is not null ? $"\n{channelAnchor}" : "";
         var voiceLine = isVoiceTranscription ? $"\n{VoiceTranscriptionMarker}" : "";
@@ -123,21 +124,21 @@ public sealed class PromptAssembler
     /// </summary>
     public string ForGroupMessage(GroupChatBuffer buffer, string sender, string taskText,
         long? replyToTelegramMessageId = null, long telegramMessageId = 0,
-        bool isVoiceTranscription = false) =>
+        bool isVoiceTranscription = false, string? speaker = null) =>
         RenderGroupMessage(buffer, sender, taskText, replyToTelegramMessageId, telegramMessageId,
-            isVoiceTranscription, HasConversation);
+            isVoiceTranscription, speaker, HasConversation);
 
     /// <summary><see cref="ForGroupMessage"/> for a cold provider process. See <see cref="ForDmColdStart"/>.</summary>
     public string ForGroupMessageColdStart(GroupChatBuffer buffer, string sender, string taskText,
         long? replyToTelegramMessageId = null, long telegramMessageId = 0,
-        bool isVoiceTranscription = false) =>
+        bool isVoiceTranscription = false, string? speaker = null) =>
         RenderGroupMessage(buffer, sender, taskText, replyToTelegramMessageId, telegramMessageId,
-            isVoiceTranscription, processWarm: _executor.KeepsConversation);
+            isVoiceTranscription, speaker, processWarm: _executor.KeepsConversation);
 
     private static string RenderGroupMessage(GroupChatBuffer buffer, string sender, string taskText,
-        long? replyToTelegramMessageId, long telegramMessageId, bool isVoiceTranscription, bool processWarm)
+        long? replyToTelegramMessageId, long telegramMessageId, bool isVoiceTranscription, string? speaker, bool processWarm)
     {
-        var channelAnchor = buffer.RenderHeader();
+        var channelAnchor = buffer.RenderHeader(speaker);
         var replyTag = replyToTelegramMessageId is > 0 ? $"[reply_to_message_id: {replyToTelegramMessageId}]" : "";
         var idTags = string.Join(" ", new[]
         {
@@ -157,7 +158,8 @@ public sealed class PromptAssembler
         var result = "";
         if (context.Length > 0)
         {
-            var historySection = channelAnchor is not null ? $"{channelAnchor}\n{context}" : context;
+            // The history is everyone's, so its header names no one.
+            var historySection = buffer.RenderHeader() is { } groupAnchor ? $"{groupAnchor}\n{context}" : context;
             result += $"[Recent group conversation]\n{historySection}\n\n";
         }
 

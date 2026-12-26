@@ -33,6 +33,10 @@ In `auto` mode, `.png`, `.jpg`, `.jpeg` and `.webp` files up to 10 MiB go as pho
 - The orchestrator emits `Agent.ReplyLookup` only for bot agents, with precedence `journal_capture_off`, `provider_headers_unsupported`, `tool_not_granted`, then `available`. `PromptBuilder` renders the same pinned block on every provider; headless agents receive no block.
 - The explicitly granted `mcp__fleet-journal-files__fetch_attachment` tool runs on `127.0.0.1:8091` only for journal-enabled bot agents (headerless MCP server using `ModelContextProtocol.AspNetCore` `0.8.0-preview.1`). It uses the read-purpose token to fetch only observed files in the current bound human conversation, verifies them into `{AttachmentDir}/journal/`, and returns a private path. See [comms-journal.md](comms-journal.md) and [comms-deployment.md](comms-deployment.md).
 
+## Who wrote a message
+
+A sender whose Telegram user ID the owner linked on the **Users** page is named in the `[channel: …]` header as in chat: `user=… name="…" role=owner|member`. See [Profiles and Telegram](sign-in.md#profiles-and-telegram).
+
 ## Image handling
 
 - **Image-only messages** (no caption): `TelegramMessageIntake` passes the photo to `MessageRouter`, which substitutes `TelegramOptions.DefaultImagePrompt` (default `"(image attached — please analyze)"`).

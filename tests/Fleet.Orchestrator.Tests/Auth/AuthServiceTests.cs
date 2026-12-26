@@ -50,7 +50,7 @@ public class AuthServiceTests
     // ── the owner ────────────────────────────────────────────────────────────
 
     [Fact]
-    public async Task TheOwnerIsCreatedOnce_AndFollowsTheDeploymentsTelegramId()
+    public async Task TheOwnerIsCreatedOnce_AndTheDeploymentsTelegramIdFillsInABlank()
     {
         var f = new Fixture();
 
@@ -67,6 +67,18 @@ public class AuthServiceTests
         var kept = await f.Auth.FindUserAsync(Owner);
         Assert.Equal(4242, kept!.TelegramUserId);
         Assert.Equal(created.CreatedAt, kept.CreatedAt);
+
+        // Edited by the owner (#891): a restart with the old setting does not undo it.
+        await f.Auth.UpdateUserAsync(Owner, "Sample Owner", null, telegramUserId: 4343);
+        await f.Auth.EnsureOwnerAsync(4242);
+        var edited = await f.Auth.FindUserAsync(Owner);
+        Assert.Equal((4343L, "Sample Owner"), (edited!.TelegramUserId, edited.DisplayName));
+
+        // Someone else has the deployment's id: the owner starts without one, and does start.
+        await f.Auth.CreateMemberAsync("Member One", [], telegramUserId: 4242);
+        await f.Auth.UpdateUserAsync(Owner, null, null, telegramUserId: 0);
+        await f.Auth.EnsureOwnerAsync(4242);
+        Assert.Null((await f.Auth.FindUserAsync(Owner))!.TelegramUserId);
     }
 
     [Fact]

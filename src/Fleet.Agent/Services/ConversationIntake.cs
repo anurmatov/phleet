@@ -185,11 +185,17 @@ public sealed partial class ConversationIntake
         if (principalRole is not ("owner" or "member"))
             return $"[channel: {channelId} conversation={conversationId}]";
 
-        var safeUser = SanitizeAnchorField(principalId);
-        var safeName = SanitizeAnchorField(principalDisplayName);
-        return safeName.Length > 0
-            ? $"[channel: {channelId} conversation={conversationId} user={safeUser} name=\"{safeName}\" role={principalRole}]"
-            : $"[channel: {channelId} conversation={conversationId} user={safeUser} role={principalRole}]";
+        return $"[channel: {channelId} conversation={conversationId} {SpeakerFields(principalId, principalDisplayName, principalRole)}]";
+    }
+
+    /// <summary>
+    /// A verified person as every header names them, whatever the channel: <c>user=… name="…" role=…</c>.
+    /// The name is left out when nothing of it is fit to show.
+    /// </summary>
+    internal static string SpeakerFields(string principalId, string? displayName, string role)
+    {
+        var name = SanitizeAnchorField(displayName) is { Length: > 0 } shown ? $" name=\"{shown}\"" : "";
+        return $"user={SanitizeAnchorField(principalId)}{name} role={(role == "owner" ? "owner" : "member")}";
     }
 
     internal static string SanitizeAnchorField(string? value, int maxChars = 64)
@@ -427,10 +433,7 @@ public sealed partial class ConversationIntake
         }
 
         var author = room.Author;
-        result.Append(MessageLine(eventId)).Append($"[from user={SanitizeAnchorField(author.PrincipalId)}");
-        if (SanitizeAnchorField(author.DisplayName) is { Length: > 0 } speaker) result.Append($" name=\"{speaker}\"");
-        result.Append($" role={(author.Role == "owner" ? "owner" : "member")}");
-        result.Append("]\n");
+        result.Append(MessageLine(eventId)).Append($"[from {SpeakerFields(author.PrincipalId, author.DisplayName, author.Role)}]\n");
         if (transcribed) result.Append(PromptAssembler.VoiceTranscriptionMarker).Append('\n');
         return result.Append(text).ToString();
     }

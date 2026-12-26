@@ -221,9 +221,9 @@ if (!string.IsNullOrEmpty(connectionString))
     }
 }
 
-// Sign-in needs its one user before the first request. The owner's Telegram id follows the
-// deployment's primary human, so a chat message and a Telegram message from the same person are
-// known to be the same person. A failure here exits like any other startup failure above.
+// Sign-in needs its one user before the first request. The owner's Telegram id, when they have none,
+// is the deployment's primary human, so a chat message and a Telegram message from the same person
+// are known to be the same person. A failure here exits like any other startup failure above.
 try
 {
     var authService = app.Services.GetRequiredService<AuthService>();
@@ -236,6 +236,8 @@ try
         Console.Error.WriteLine("Fleet.Orchestrator startup aborted, exiting 1: Orchestrator:AuthToken is required when active member users exist.");
         Environment.Exit(1);
     }
+
+    await UserDirectoryFiles.SyncAllAsync(app.Services.GetRequiredService<IServiceScopeFactory>());
 }
 catch (Exception ex)
 {

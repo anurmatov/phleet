@@ -271,6 +271,8 @@ public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> optio
             e.Property(x => x.UserId).HasMaxLength(64);
             e.Property(x => x.DisplayName).HasMaxLength(128).IsRequired();
             e.Property(x => x.Role).HasMaxLength(16).IsRequired().HasDefaultValue(Auth.UserRole.Owner);
+            e.Property(x => x.Notes).HasMaxLength(Auth.AuthService.MaxNotesLength);
+            e.HasIndex(x => x.TelegramUserId).IsUnique();
         });
 
         modelBuilder.Entity<AuthUserAgent>(e =>

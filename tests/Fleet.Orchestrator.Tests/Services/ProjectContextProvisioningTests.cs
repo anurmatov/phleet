@@ -93,6 +93,33 @@ public class ProjectContextProvisioningTests
         Assert.Equal(ProjectContextGoldenTests.FullV2, Read(h, "projects", "Project-A", "context.md"));
     }
 
+    /// <summary>The agent finds the people it may know at its very first start (#891).</summary>
+    [Fact]
+    public async Task TheUserDirectory_IsThere_BeforeTheContainerIsCreated()
+    {
+        await using var h = ProvisioningHarness.Create();
+        await h.SeedAsync(db =>
+        {
+            ProjectContextGoldenTests.SeedScenario(db, "claude");
+            db.AuthUsers.Add(new AuthUser { UserId = "owner", DisplayName = "Sample Owner" });
+            db.AuthUsers.Add(new AuthUser { UserId = "u_m1", DisplayName = "Member One", Role = "member" });
+            db.AuthUsers.Add(new AuthUser { UserId = "u_m2", DisplayName = "Member Two", Role = "member" });
+            db.AuthUserAgents.Add(new AuthUserAgent { UserId = "u_m1", AgentName = AgentName });
+        });
+        var file = Path.Combine(h.BaseDir, "agent-skills", Container, Fleet.Contracts.UserDirectoryEntry.FileName);
+        string? atCreate = null;
+        h.OnDockerRequest = async request =>
+        {
+            if (request.Contains("/containers/create", StringComparison.Ordinal)) atCreate = await File.ReadAllTextAsync(file);
+        };
+
+        var result = await h.Service.ProvisionAsync(AgentName);
+        Assert.True(result.Success, result.Message);
+
+        Assert.Equal(["Sample Owner", "Member One"], System.Text.Json.JsonSerializer
+            .Deserialize<Fleet.Contracts.UserDirectoryEntry[]>(atCreate!)!.Select(u => u.DisplayName));
+    }
+
     [Fact]
     public async Task CanonicalIsTheCurrentVersion_ElseTheLatest()
     {

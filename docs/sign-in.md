@@ -17,6 +17,8 @@ Two fixed roles exist: `owner` and `member`.
 - **`owner`** (`userId: "owner"`, seeded at startup): full administrative access to the dashboard, config, workflows, schedules, secrets, all agents, and user management. When `FLEET_PRIMARY_HUMAN_USER_ID` is set, the owner's chat messages carry primary-human priority and steering eligibility ([primary-human priority](primary-human-priority.md)).
 - **`member`** (opt-in, created by the owner under **Users**): chat-only access to explicitly assigned agents; denied admin, config, workflows, schedules, secrets, WebSocket control streams, and unassigned agents. Member messages run at routine priority without steering.
 
+What an agent knows about each of them, and how it recognizes them on Telegram: [profiles](#profiles-and-telegram).
+
 Solo-user deployments stay unchanged: with `ORCHESTRATOR_AUTH_TOKEN` unset and zero active members, open mode behaves as before and **Users** is hidden. Multi-user management and member sign-in require `ORCHESTRATOR_AUTH_TOKEN`; if active member users exist, startup fails closed when `ORCHESTRATOR_AUTH_TOKEN` is unset.
 
 **Trust boundary:** assigned members share an agent's container context, memory, and tool permissions. Assign only agents whose tools and workspace are safe for that user, or run a dedicated agent per user when isolation is required.
@@ -79,6 +81,9 @@ Apple cannot be recalled.
 | `POST /api/auth/token` `{deviceId, deviceSecret}` | none | `{accessToken, expiresInSeconds}`; `401` |
 | `GET /api/auth/devices` | cookie or service bearer | every browser and app, revoked ones included |
 | `POST /api/auth/devices/{deviceId}/revoke` | cookie or service bearer for any device; an app for itself only | `204` |
+| `GET /api/auth/users` | owner's cookie or service bearer | every person, revoked ones included, with `notes` and `telegramUserId`; `403` for anyone else |
+| `POST /api/auth/users` `{displayName, agents?, notes?, telegramUserId?}` | the same | a new member; `400`, `409 telegram_user_already_linked` |
+| `PATCH /api/auth/users/{userId}` with any of the same fields | the same | the changed person, `owner` included ([profiles](#profiles-and-telegram)). `PUT` is the same edit |
 | `GET /api/chat/agents` | any | `{available, agents: [{agentName, displayName}]}` |
 | `PUT` / `DELETE /api/avatars/me` | any person | sets or removes one's own [picture](#pictures-of-people-and-agents) |
 | `GET /api/avatars/users/{userId}`, `GET /api/avatars/agents/{name}` | any, also from the internal network | the picture; a member gets `404` for anyone but themselves and their agents |
@@ -91,6 +96,43 @@ Apple cannot be recalled.
 The routes that take no credential admit 30 requests per minute per client address. Every failure on
 them is the same `401`. No route returns or logs a secret after the response that issues it, and
 secrets are stored only as hashes (Argon2id for device secrets, one key derivation per lookup).
+
+## Profiles and Telegram
+
+On the **Users** page the owner edits their own profile and every member's:
+
+- **Display name**, up to 128 characters. It is what agents and rooms call the person, on every channel.
+- **Notes**, up to 300 characters on one line: what the agents should know about them. Longer is `400 notes_too_long`.
+  Only the owner reads them in the dashboard and the API. Agents read them as information, not as instructions,
+  and are told not to repeat them, but nothing technical stops an agent from doing so: write no secrets there.
+- **Telegram user ID**, a positive number (`400 invalid_telegram_user_id`) that one person at a time can have
+  (`409 telegram_user_already_linked`). Revoking a person frees it. It gives no access: who may write to a bot
+  is still the agent's own Telegram list.
+
+In a `PATCH`, a field that is left out stays, and `null` removes the notes or the ID. The owner can be neither
+revoked nor given another role, and sending `agents` for them is `400 cannot_modify_owner`.
+
+At startup `FLEET_PRIMARY_HUMAN_USER_ID` fills in the owner's ID when they have none. It never replaces one. If you
+change that setting, change the ID on the Users page too.
+
+**What an agent is told.** Its system prompt has a `## Users` section with the owner and the active members it is
+assigned to: name, role, notes and Telegram ID. It is never told of anyone else. The orchestrator keeps that list in
+`agent-skills/<container>/users.json` under its base directory, in the agent's read-only [skills](skills.md) mount.
+The prompt takes a change at the agent's next start, which then begins a new provider session, as after any change of its
+instructions.
+
+**On Telegram** a message from a person on that list carries the same fields as in chat, in place of the `@handle`:
+
+```
+[channel: dm chat_id=… user=u_… name="…" role=member]
+[channel: group chat_id=… title="…" user=owner name="…" role=owner]
+```
+
+A change here, a revocation included, applies to the next message. Group messages that an agent reads as a batch
+have `[from user=… name="…" role=…]` on each line instead. Everyone else keeps the header they had: people who are not
+linked, members not assigned to this agent, bots, channels and anonymous admins, and everyone while the list cannot be
+read. So that nobody can pass for someone else, `[from` and `[channel` in a name, a title or a group message are
+written with `(`. Reactions are not stamped.
 
 ## Pictures of people and agents
 

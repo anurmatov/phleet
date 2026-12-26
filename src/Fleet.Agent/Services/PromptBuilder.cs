@@ -12,7 +12,7 @@ namespace Fleet.Agent.Services;
 /// </summary>
 public sealed class PromptBuilder(
     IOptions<AgentOptions> config, ILogger<PromptBuilder> logger, IOptions<TelegramOptions>? telegram = null,
-    AgentHarness? harness = null, SkillsHolder? skills = null)
+    AgentHarness? harness = null, SkillsHolder? skills = null, UserDirectory? users = null)
 {
     private readonly AgentOptions _config = config.Value;
 
@@ -106,6 +106,9 @@ public sealed class PromptBuilder(
                 sb.AppendLine();
             }
         }
+
+        if (users?.PromptSection() is { Length: > 0 } people)
+            sb.AppendLine(people);
 
         // Inject memory instructions based on agent's tool access
         var hasMemoryStore = _config.AllowedTools.Any(t =>

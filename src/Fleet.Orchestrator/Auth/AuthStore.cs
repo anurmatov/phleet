@@ -44,8 +44,11 @@ public sealed record UserRecord
     public string DisplayName { get; init; } = "";
     public string Role { get; init; } = UserRole.Owner;
 
-    /// <summary>The same person on Telegram, when known. Null otherwise.</summary>
+    /// <summary>The same person on Telegram, when known. Null otherwise. No two users share one.</summary>
     public long? TelegramUserId { get; init; }
+
+    /// <summary>What the owner wrote about this person for the agents (#891). Null for nothing.</summary>
+    public string? Notes { get; init; }
 
     public required DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset? RevokedAt { get; init; }
@@ -136,6 +139,9 @@ public sealed record TokenRecord
 
     public DateTimeOffset? RevokedAt { get; init; }
 }
+
+/// <summary>Raised inside a user write, which it undoes: another user has that Telegram id.</summary>
+public sealed class TelegramUserLinkedException() : Exception("Another user has this Telegram id.");
 
 /// <summary>Raised when the auth store cannot answer. Always becomes a 503 — never a pass.</summary>
 public sealed class AuthStoreUnavailableException(string message, Exception? inner = null)

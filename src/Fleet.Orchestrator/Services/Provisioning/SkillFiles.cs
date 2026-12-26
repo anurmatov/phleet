@@ -116,14 +116,14 @@ internal static partial class SkillFiles
         }
     }
 
-    private static string NoLink(string path)
+    internal static string NoLink(string path)
     {
         if (new FileInfo(path).LinkTarget is not null || new DirectoryInfo(path).LinkTarget is not null)
             throw new InvalidOperationException("A generated skills path must not be a symbolic link.");
         return path;
     }
 
-    private static async Task ReplaceAsync(string path, string content, CancellationToken ct)
+    internal static async Task ReplaceAsync(string path, string content, CancellationToken ct)
     {
         NoLink(path);
         var temporary = Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.tmp");

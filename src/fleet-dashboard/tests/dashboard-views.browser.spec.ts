@@ -5490,3 +5490,76 @@ test('pictures: the owner sets and removes anyone’s on the Users page, and an 
   await expect(alpha.locator('.agent-row-dot .dot')).toBeVisible()
   await expect(alpha.getByRole('button', { name: 'Remove picture of alpha' })).toBeVisible()
 })
+
+test('users: the owner edits their own profile and members’, and is told when a Telegram ID is taken', async ({ page }) => {
+  await new FakeFleet().install(page)
+  const people: Record<string, unknown>[] = [
+    { userId: 'u_m1', displayName: 'Member One', role: 'member', createdAt: '2026-11-01T00:00:00Z', revokedAt: null, allowedAgents: ['alpha'], activeDeviceCount: 1, notes: null, telegramUserId: 4242 },
+    { userId: 'owner', displayName: 'Owner', role: 'owner', createdAt: '2026-11-02T00:00:00Z', revokedAt: null, allowedAgents: null, activeDeviceCount: 2, notes: null, telegramUserId: null },
+  ]
+  const written: { method: string; path: string; body: Record<string, unknown>; header: string | undefined }[] = []
+  await page.route('**/api/auth/session', route => route.fulfill({ json: {
+    authRequired: true, signedIn: true, kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1',
+  } }))
+  await page.route('**/api/chat/agents', route => route.fulfill({ json: { available: true, agents: [{ agentName: 'alpha', displayName: 'Alpha' }, { agentName: 'beta', displayName: 'Beta' }] } }))
+  await page.route(/\/api\/auth\/users(\/[^/]+)?$/, async route => {
+    const request = route.request()
+    if (request.method() === 'GET') return route.fulfill({ json: { users: people } })
+    const path = new URL(request.url()).pathname
+    const body = request.postDataJSON() as Record<string, unknown>
+    written.push({ method: request.method(), path, body, header: request.headers()['x-fleet-request'] })
+    const target = people.find(p => path.endsWith(`/${String(p.userId)}`))
+    if (people.some(p => p !== target && body.telegramUserId !== null && p.telegramUserId === body.telegramUserId))
+      return route.fulfill({ status: 409, json: { error: 'telegram_user_already_linked' } })
+    if (target) Object.assign(target, body)
+    else people.push({ userId: 'u_m2', role: 'member', createdAt: '2026-11-03T00:00:00Z', revokedAt: null, activeDeviceCount: 0, allowedAgents: body.agents, ...body })
+    return route.fulfill({ status: target ? 200 : 201, json: {} })
+  })
+  await page.goto('/#users')
+  const rows = page.locator('.device-row')
+
+  // The owner is on top, whoever came first, and can be edited but never revoked.
+  await expect(rows.locator('.device-row-name')).toHaveText([/^Owner/, /^Member One/])
+  await expect(rows.first().getByRole('button', { name: 'Revoke' })).toHaveCount(0)
+  await rows.first().getByRole('button', { name: 'Edit' }).click()
+  await expect(page.getByText('Assigned chat agents')).toHaveCount(0)
+  await page.getByLabel('Display name').fill('Sample Owner')
+  await page.getByLabel(/^Notes for the agents/).fill('Prefers short answers.')
+  const telegram = page.getByLabel(/^Telegram user ID/)
+  await telegram.fill('@someone')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByRole('alert')).toContainText('positive whole number')
+  expect(written).toHaveLength(0)
+
+  await telegram.fill('4242')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByRole('alert')).toHaveText('That Telegram user ID is already linked to someone else.')
+  await expect(page.getByLabel(/^Notes for the agents/)).toHaveValue('Prefers short answers.')
+  await telegram.fill('4343')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(rows.first()).toContainText('Sample Owner')
+  await expect(rows.first()).toContainText('Telegram 4343')
+  await expect(rows.first()).toContainText('Prefers short answers.')
+  expect(written.at(-1)).toEqual({ method: 'PATCH', path: '/api/auth/users/owner', header: '1',
+    body: { displayName: 'Sample Owner', notes: 'Prefers short answers.', telegramUserId: 4343 } })
+
+  // A member keeps their agents, and a cleared ID is unlinked.
+  await rows.nth(1).getByRole('button', { name: 'Edit' }).click()
+  await telegram.fill('')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(rows.nth(1)).not.toContainText('Telegram')
+  expect(written.at(-1)!.body).toEqual({ displayName: 'Member One', notes: '', telegramUserId: null, agents: ['alpha'] })
+
+  await page.getByRole('button', { name: 'Add member' }).click()
+  await page.getByLabel('Display name').fill('Member Two')
+  const long = 'x'.repeat(300)
+  await page.getByLabel(/^Notes for the agents/).fill(long)
+  await telegram.fill('4242')
+  await page.getByRole('button', { name: 'Add member' }).click()
+  await expect(rows.nth(2)).toContainText('Member Two')
+  expect(written.at(-1)).toEqual({ method: 'POST', path: '/api/auth/users', header: '1',
+    body: { displayName: 'Member Two', agents: [], notes: long, telegramUserId: 4242 } })
+  // A note with no space in it wraps instead of widening the page.
+  await expect(rows.nth(2)).toContainText(long)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+})

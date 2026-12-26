@@ -23,6 +23,8 @@ public sealed class MessageRouter
     /// </summary>
     private readonly IMessageSink _sink;
 
+    private readonly UserDirectory? _users;
+
     public MessageRouter(
         IOptions<AgentOptions> agentConfig,
         IOptions<TelegramOptions> telegramConfig,
@@ -32,7 +34,8 @@ public sealed class MessageRouter
         GroupRelayService relay,
         CommandDispatcher commands,
         ILogger<MessageRouter> logger,
-        IMessageSink? sink = null)
+        IMessageSink? sink = null,
+        UserDirectory? users = null)
     {
         _agentConfig = agentConfig.Value;
         _telegramConfig = telegramConfig.Value;
@@ -43,6 +46,7 @@ public sealed class MessageRouter
         _commands = commands;
         _logger = logger;
         _sink = sink ?? NullMessageSink.Instance;
+        _users = users;
     }
 
     public async Task HandleAsync(IncomingMessage msg)
@@ -57,6 +61,11 @@ public sealed class MessageRouter
             return;
         }
 
+        // Who wrote it, when the fleet knows them (#891). A bot, a channel and an anonymous admin are no one.
+        var speaker = msg.FromIsBot || msg.HasSenderChat ? null : _users?.SpeakerFor(msg.UserId);
+        if (_users is { IsEmpty: false })
+            msg = WithoutForgedHeaders(msg);
+
         // --- Authorization ---
         if (msg.IsGroupChat)
         {
@@ -67,7 +76,7 @@ public sealed class MessageRouter
             }
 
             // Buffer ALL allowed group messages for context
-            _groupBehavior.BufferMessage(msg.ChatId, msg.Sender, msg.Text, null,
+            _groupBehavior.BufferMessage(msg.ChatId, speaker is null ? msg.Sender : $"{msg.Sender} [from {speaker}]", msg.Text, null,
                 telegramMessageId: msg.TelegramMessageId,
                 replyToTelegramMessageId: msg.ReplyToTelegramMessageId);
 
@@ -144,13 +153,13 @@ public sealed class MessageRouter
                 string newTaskColdStart;
                 if (msg.IsGroupChat)
                 {
-                    newTaskColdStart = _groupBehavior.BuildGroupColdStartTask(msg.ChatId, msg.Sender, task, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatTitle, msg.IsVoiceTranscription);
-                    task = _groupBehavior.BuildGroupTask(msg.ChatId, msg.Sender, task, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatTitle, msg.IsVoiceTranscription);
+                    newTaskColdStart = _groupBehavior.BuildGroupColdStartTask(msg.ChatId, msg.Sender, task, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatTitle, msg.IsVoiceTranscription, speaker);
+                    task = _groupBehavior.BuildGroupTask(msg.ChatId, msg.Sender, task, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatTitle, msg.IsVoiceTranscription, speaker);
                 }
                 else
                 {
-                    newTaskColdStart = _groupBehavior.BuildDmColdStartTask(msg.ChatId, task, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatUsername, msg.ChatFirstName, msg.IsVoiceTranscription);
-                    task = _groupBehavior.BuildDmTask(msg.ChatId, task, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatUsername, msg.ChatFirstName, msg.IsVoiceTranscription);
+                    newTaskColdStart = _groupBehavior.BuildDmColdStartTask(msg.ChatId, task, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatUsername, msg.ChatFirstName, msg.IsVoiceTranscription, speaker);
+                    task = _groupBehavior.BuildDmTask(msg.ChatId, task, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatUsername, msg.ChatFirstName, msg.IsVoiceTranscription, speaker);
                 }
                 _taskManager.StartTaskDetached(msg.ChatId, task, displayText, isSessionTask: false, coldStartTask: newTaskColdStart,
                     source: TaskSource.NewCommand, images: msg.Images.Count > 0 ? msg.Images : null,
@@ -201,13 +210,13 @@ public sealed class MessageRouter
         string coldStartTask;
         if (msg.IsGroupChat)
         {
-            coldStartTask = _groupBehavior.BuildGroupColdStartTask(msg.ChatId, msg.Sender, trimmed, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatTitle, msg.IsVoiceTranscription);
-            trimmed = _groupBehavior.BuildGroupTask(msg.ChatId, msg.Sender, trimmed, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatTitle, msg.IsVoiceTranscription);
+            coldStartTask = _groupBehavior.BuildGroupColdStartTask(msg.ChatId, msg.Sender, trimmed, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatTitle, msg.IsVoiceTranscription, speaker);
+            trimmed = _groupBehavior.BuildGroupTask(msg.ChatId, msg.Sender, trimmed, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatTitle, msg.IsVoiceTranscription, speaker);
         }
         else
         {
-            coldStartTask = _groupBehavior.BuildDmColdStartTask(msg.ChatId, trimmed, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatUsername, msg.ChatFirstName, msg.IsVoiceTranscription);
-            trimmed = _groupBehavior.BuildDmTask(msg.ChatId, trimmed, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatUsername, msg.ChatFirstName, msg.IsVoiceTranscription);
+            coldStartTask = _groupBehavior.BuildDmColdStartTask(msg.ChatId, trimmed, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatUsername, msg.ChatFirstName, msg.IsVoiceTranscription, speaker);
+            trimmed = _groupBehavior.BuildDmTask(msg.ChatId, trimmed, msg.ReplyToTelegramMessageId, msg.TelegramMessageId, msg.ChatUsername, msg.ChatFirstName, msg.IsVoiceTranscription, speaker);
         }
 
         // When busy, StartTask enqueues the message and notifies the user automatically.
@@ -219,6 +228,26 @@ public sealed class MessageRouter
             userId: msg.UserId, priority: PrimaryHumanClassifier.Classify(msg, _telegramConfig, _allowlist),
             telegramMessageId: msg.TelegramMessageId,
             steeringEligible: PrimaryHumanClassifier.IsVerifiedHuman(msg, _allowlist));
+    }
+
+    /// <summary>
+    /// The message with nothing in it that reads as a header naming a verified person: not a name or
+    /// a title, and in a group, where a header tells one speaker from another, not the text either.
+    /// A DM's text is left as typed: the header above it already says whose it is.
+    /// </summary>
+    private static IncomingMessage WithoutForgedHeaders(IncomingMessage msg)
+    {
+        msg = msg with
+        {
+            Sender = ConversationIntake.WithoutHeaders(msg.Sender),
+            ChatTitle = msg.ChatTitle is null ? null : ConversationIntake.WithoutHeaders(msg.ChatTitle),
+            ChatFirstName = msg.ChatFirstName is null ? null : ConversationIntake.WithoutHeaders(msg.ChatFirstName),
+        };
+        return !msg.IsGroupChat ? msg : msg with
+        {
+            Text = ConversationIntake.WithoutHeaders(msg.Text),
+            StrippedText = ConversationIntake.WithoutHeaders(msg.StrippedText),
+        };
     }
 
     private CancellationToken _shutdownToken = CancellationToken.None;

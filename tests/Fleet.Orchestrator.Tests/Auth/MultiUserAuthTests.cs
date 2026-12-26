@@ -66,10 +66,10 @@ public sealed class MultiUserAuthTests
         Assert.Equal("member", created.GetProperty("role").GetString());
         Assert.Equal(["agent1"], created.GetProperty("allowedAgents").EnumerateArray().Select(e => e.GetString()!).ToArray());
 
-        // Cannot modify or revoke the seeded owner.
+        // The seeded owner has every agent and cannot be revoked.
         Assert.Equal(HttpStatusCode.BadRequest,
             (await host.SendAsync(HttpMethod.Put, "/api/auth/users/owner", cookie: ownerCookie, requestHeader: true,
-                body: new { displayName = "Nope" })).StatusCode);
+                body: new { agents = new[] { "agent1" } })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest,
             (await host.SendAsync(HttpMethod.Post, "/api/auth/users/owner/revoke", cookie: ownerCookie, requestHeader: true)).StatusCode);
 

@@ -835,7 +835,7 @@ input[type='file']::file-selector-button {
 .device-row--revoked { color: var(--text-3); }
 .device-row-main { flex: 1; min-width: 180px; }
 .device-row-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-weight: 600; }
-.device-row-meta { color: var(--text-3); font-size: var(--fs-s); }
+.device-row-meta { color: var(--text-3); font-size: var(--fs-s); overflow-wrap: anywhere; }
 .phone-setup { max-width: 560px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .phone-setup-actions { margin: 12px 0; }
 .phone-setup-result { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }

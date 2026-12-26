@@ -3,7 +3,7 @@ import { apiFetch, heartbeatAge } from '../utils'
 import { avatarPath, avatarSrc } from '../avatar'
 import {
   TELEGRAM_USER_ID_PROBLEM, USER_NOTES_MAX_LENGTH, buildWebInviteUrl, deviceTitle, parseTelegramUserId, readDevices,
-  readUsers, userWriteProblem, type DeviceRow, type UserSummary,
+  readUsers, userChanges, userWriteProblem, type DeviceRow, type UserSummary,
 } from '../session'
 import { readChatAgents, type ChatAgent } from '../chatProtocol'
 import {
@@ -153,11 +153,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
       const response = await apiFetch(`/api/auth/users/${encodeURIComponent(panel.user.userId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          displayName: panel.displayName.trim(), notes: panel.notes, telegramUserId,
-          // The owner has every agent, so there is no list of theirs to send.
-          ...(panel.user.role === 'member' ? { agents: panel.allowedAgents } : {}),
-        }),
+        body: JSON.stringify(userChanges(panel.user, { ...panel, displayName: panel.displayName.trim(), telegramUserId })),
       })
       if (!response.ok) {
         setEditError(await userWriteProblem(response, `Could not update ${panel.user.displayName}`))

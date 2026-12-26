@@ -5543,12 +5543,18 @@ test('users: the owner edits their own profile and members’, and is told when 
   expect(written.at(-1)).toEqual({ method: 'PATCH', path: '/api/auth/users/owner', header: '1',
     body: { displayName: 'Sample Owner', notes: 'Prefers short answers.', telegramUserId: 4343 } })
 
-  // A member keeps their agents, and a cleared ID is unlinked.
+  // Only what changed is sent, so a page left open does not restore an agent or a link removed elsewhere.
+  await rows.nth(1).getByRole('button', { name: 'Edit' }).click()
+  await page.getByLabel(/^Notes for the agents/).fill('New here.')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(rows.nth(1)).toContainText('New here.')
+  expect(written.at(-1)!.body).toEqual({ notes: 'New here.' })
+  // A cleared ID is unlinked.
   await rows.nth(1).getByRole('button', { name: 'Edit' }).click()
   await telegram.fill('')
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(rows.nth(1)).not.toContainText('Telegram')
-  expect(written.at(-1)!.body).toEqual({ displayName: 'Member One', notes: '', telegramUserId: null, agents: ['alpha'] })
+  expect(written.at(-1)!.body).toEqual({ telegramUserId: null })
 
   await page.getByRole('button', { name: 'Add member' }).click()
   await page.getByLabel('Display name').fill('Member Two')

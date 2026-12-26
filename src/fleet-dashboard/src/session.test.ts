@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   buildWebInviteUrl, describeBrowser, deviceTitle, extractSignInCode, isWrite, readDevices,
-  parseTelegramUserId, readSession, readUsers, signInCodeProblem, signInProblem, userWriteProblem,
+  parseTelegramUserId, readSession, readUsers, signInCodeProblem, signInProblem, userChanges, userWriteProblem,
 } from './session.ts'
 
 test('a signed-in answer is read with its fields', () => {
@@ -81,6 +81,21 @@ test('a Telegram user ID is a positive whole number, or left blank', () => {
   assert.equal(parseTelegramUserId('  '), null)
   for (const typed of ['@someone', '0', '-1001', '1.5', '4e3', '0x10', '99999999999999999999'])
     assert.equal(parseTelegramUserId(typed), undefined, typed)
+})
+
+test('an edit sends only what it changed, so an old page restores nothing', () => {
+  const [member, owner] = readUsers({ users: [
+    { userId: 'u_1', displayName: 'Member One', role: 'member', allowedAgents: ['agent1', 'agent2'], telegramUserId: 4242 },
+    { userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null },
+  ] })
+  const same = { displayName: 'Member One', notes: '', telegramUserId: 4242, allowedAgents: ['agent2', 'agent1'] }
+  assert.deepEqual(userChanges(member, same), {})
+  assert.deepEqual(userChanges(member, { ...same, notes: 'New here.' }), { notes: 'New here.' })
+  assert.deepEqual(userChanges(member, { ...same, telegramUserId: null }), { telegramUserId: null })
+  assert.deepEqual(userChanges(member, { ...same, allowedAgents: ['agent1', 'agent3'] }), { agents: ['agent1', 'agent3'] })
+  assert.deepEqual(userChanges(member, { ...same, allowedAgents: [] }), { agents: [] })
+  assert.deepEqual(userChanges(owner, { displayName: 'Sample Owner', notes: '', telegramUserId: null, allowedAgents: [] }),
+    { displayName: 'Sample Owner' })
 })
 
 test('a refused change of a person says what to fix, or the status when it is not known', async () => {

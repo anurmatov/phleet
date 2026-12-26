@@ -163,6 +163,24 @@ export function parseTelegramUserId(typed: string): number | null | undefined {
 
 export const TELEGRAM_USER_ID_PROBLEM = 'A Telegram user ID is a positive whole number, not a @name.'
 
+/**
+ * What an edit of a person changes, and nothing else: a field sent as an old page still shows it
+ * would undo what was saved elsewhere since, a removed agent or Telegram link included.
+ */
+export function userChanges(
+  user: UserSummary, edit: Pick<UserSummary, 'displayName' | 'notes' | 'telegramUserId'> & { allowedAgents: string[] },
+): Record<string, unknown> {
+  const had = user.allowedAgents ?? []
+  const sameAgents = had.length === edit.allowedAgents.length && had.every(name => edit.allowedAgents.includes(name))
+  return {
+    ...(edit.displayName !== user.displayName ? { displayName: edit.displayName } : {}),
+    ...(edit.notes !== user.notes ? { notes: edit.notes } : {}),
+    ...(edit.telegramUserId !== user.telegramUserId ? { telegramUserId: edit.telegramUserId } : {}),
+    // The owner has every agent, so there is no list of theirs to send.
+    ...(user.role === 'member' && !sameAgents ? { agents: edit.allowedAgents } : {}),
+  }
+}
+
 /** Why the orchestrator refused to add or change a person, from its answer. */
 export async function userWriteProblem(response: Response, what: string): Promise<string> {
   let error: unknown = null

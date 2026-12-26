@@ -43,7 +43,7 @@ public static class ReactionEndpoints
         if (!ProtocolVersion.IsSupported(body.Protocol))
             return Error(ProtocolErrorCode.UnsupportedProtocol, StatusCodes.Status400BadRequest);
 
-        return await SetAsync(store, caller, id, eventId, body.Emoji, ReactionAction.Add, ct);
+        return await SetAsync(http, signIn, store, caller, id, eventId, body.Emoji, ReactionAction.Add, ct);
     }
 
     private static async Task<IResult> RemoveAsync(
@@ -52,22 +52,28 @@ public static class ReactionEndpoints
         var caller = await NorthEndpoints.AuthenticateAsync(http, signIn, ct);
         if (caller is null) return await RefuseAsync(http, signIn, ct);
 
-        return await SetAsync(store, caller, id, eventId, http.Request.Query["emoji"], ReactionAction.Remove, ct);
+        return await SetAsync(http, signIn, store, caller, id, eventId, http.Request.Query["emoji"], ReactionAction.Remove, ct);
     }
 
     private static Task<IResult> SetAsync(
-        IConversationStore store, AuthenticatedPrincipal caller, string id, string eventId, string? emoji,
+        HttpContext http, ISignInCheck signIn, IConversationStore store, AuthenticatedPrincipal caller,
+        string id, string eventId, string? emoji,
         ReactionAction action, CancellationToken ct) => ConversationEndpoints.GuardAsync(async () =>
     {
         // A direct conversation with an agent the caller may no longer use is not found, as it is to
         // read. A closed room is not found here either, and the store says which of the two it is.
-        if (await store.FindConversationAsync(id, caller.PrincipalId, ct) is { } conversation
-            && !ConversationEndpoints.CanUse(caller, conversation))
+        var conversation = await store.FindConversationAsync(id, caller.PrincipalId, ct);
+        if (conversation is not null && !ConversationEndpoints.CanUse(caller, conversation))
             return Error(ProtocolErrorCode.ConversationNotFound, StatusCodes.Status404NotFound);
 
         // An event id is a ULID and nothing else; anything that is not one names no message.
         if (!AttachmentStore.IsSafeId(eventId))
             return Error(ProtocolErrorCode.ReactionTargetNotFound, StatusCodes.Status404NotFound);
+
+        if (action == ReactionAction.Add && conversation is { Room: null }
+            && await ConversationEndpoints.RefuseUnlessAgentChatAsync(http, signIn, conversation.AgentName, caller, ct)
+                is { } refusal)
+            return refusal;
 
         var result = await store.SetReactionAsync(new SetReactionRequest
         {

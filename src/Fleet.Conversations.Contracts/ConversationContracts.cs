@@ -508,6 +508,24 @@ public sealed record CommitTerminalRequest
     /// does not bind (not an agent upload, not sealed, another conversation) is left out.
     /// </summary>
     public IReadOnlyList<string>? AttachmentIds { get; init; }
+
+    /// <summary>An empty reaction-only terminal is neither a reply nor a recovered answer.</summary>
+    public bool IsSilentReaction()
+    {
+        if (TerminalEvent.Kind != ConversationEventKind.TurnFinal
+            || AttachmentIds is { Count: > 0 } || TerminalEvent.PayloadJson is not { } json)
+            return false;
+
+        try
+        {
+            return FleetProtocolJson.Deserialize<TurnFinalPayload>(json) is { ReactionOnly: true } final
+                && string.IsNullOrWhiteSpace(final.Text) && final.Attachments is not { Count: > 0 };
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
 }
 
 public sealed record CommitTerminalResult

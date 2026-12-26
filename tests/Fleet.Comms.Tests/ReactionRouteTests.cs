@@ -84,6 +84,21 @@ public sealed class ReactionRouteTests : IAsyncLifetime
         Assert.Empty(_store.RoomMessages);
     }
 
+    [Fact]
+    public async Task A_direct_reaction_cannot_queue_work_after_chat_is_disabled()
+    {
+        _host.SignIn.ChatAgents[_store.AgentName] = false;
+
+        var (status, body) = await SendAsync(Put(PathOf()), _owner);
+        Assert.Equal(HttpStatusCode.Conflict, status);
+        Assert.Equal("agent_unavailable", body.GetProperty("code").GetString());
+        Assert.Empty(_store.ReactionRequests); // no store call means no atomic outbox write
+
+        var (removed, _) = await SendAsync(Delete(PathOf()), _owner);
+        Assert.Equal(HttpStatusCode.OK, removed);
+        Assert.Equal(ReactionAction.Remove, Assert.Single(_store.ReactionRequests).Action);
+    }
+
     [Theory]
     [InlineData(ReactionOutcome.InvalidEmoji, HttpStatusCode.BadRequest, "invalid_emoji")]
     [InlineData(ReactionOutcome.TargetNotFound, HttpStatusCode.NotFound, "reaction_target_not_found")]

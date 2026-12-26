@@ -287,12 +287,13 @@ public sealed class ReactionStoreTests(MySqlFixture fixture) : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
     public async Task Human_add_dispatches_once_to_the_target_agent_and_only_a_reply_counts_as_activity(
-        bool room, bool realReply)
+        bool room, bool realReply, bool late)
     {
         AppendAgentMessageResult message;
         if (room)
@@ -349,6 +350,14 @@ public sealed class ReactionStoreTests(MySqlFixture fixture) : IAsyncLifetime
         Task<string> Inactive() => fixture.ScalarRowAsync(
             $"SELECT last_activity_at = '2026-01-01 00:00:00' FROM conversations WHERE id = '{conversation}'");
         Assert.Equal("1", await Inactive());
+        if (late)
+        {
+            var reconciler = new Reconciler(fixture.ConnectionString, fixture.Options, NullLogger<Reconciler>.Instance);
+            await reconciler.RecordHealthyAsync();
+            await fixture.ExecuteAsync($"UPDATE execution_attempts SET lease_expires_at = DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 DAY) WHERE id = '{claim.AttemptId}'");
+            await reconciler.ScanOnceAsync();
+            Assert.Equal(ConversationEventKind.TurnOutcomeUnknown, (await PageAsync(conversation)).Events[^1].Kind);
+        }
         var replies = new ReactionReplies();
         await using var host = await SouthTestHost.StartAsync(_store, replies);
         using var response = await host.PostAsAsync("/turns:commit", new CommitTerminalRequest
@@ -368,6 +377,8 @@ public sealed class ReactionStoreTests(MySqlFixture fixture) : IAsyncLifetime
         Assert.Equal(System.Net.HttpStatusCode.OK, response.StatusCode);
         Assert.Equal(realReply ? 1 : 0, replies.Calls);
         Assert.Equal(realReply ? "0" : "1", await Inactive());
+        if (late)
+            Assert.Equal(ConversationEventKind.TurnOutcomeUnknown, (await PageAsync(conversation)).Events[^1].Kind);
         Assert.Equal(realReply ? "A real reply" : "An earlier answer",
             (await _store.ListConversationsAsync("client", Ann, 200))
             .Single(c => c.ConversationId == conversation).LastMessage!.Text);

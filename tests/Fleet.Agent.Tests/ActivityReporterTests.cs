@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using Fleet.Agent.Abstractions;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Models;
 using Fleet.Agent.Services;
@@ -15,9 +16,11 @@ using RabbitMQ.Client;
 namespace Fleet.Agent.Tests;
 
 /// <summary>
-/// The agent's end of the activity feed (#876): one card per turn whatever started it, a stable card
-/// id and an increasing seq, nothing from a tool but its name, nothing from a first-party chat turn
-/// but who, which tools and how it ended, and a queue that keeps starts and endings.
+/// The agent's end of the activity feed (#876, #893): one card per turn whatever started it, a
+/// stable card id and an increasing seq, redacted bounded tool previews on non-chat turns only,
+/// tool-name-only for private send/reaction tools and first-party chat turns, nothing from a
+/// first-party chat turn but who, which tools and how it ended, and a queue that keeps starts and
+/// endings.
 /// </summary>
 public sealed class ActivityReporterTests
 {
@@ -44,9 +47,8 @@ public sealed class ActivityReporterTests
             (e.Agent, e.Origin, e.Sender, e.Title, e.Namespace, e.WorkflowId, e.RunId)));
         Assert.Equal("[fleet-wf:Review:wf-1]\n\nReview the change\nCarefully.", events[0].Text);
         Assert.Equal("I will read it first.", events[1].Text);
-        Assert.Equal("Read", events[2].Text);
+        Assert.Equal("Read: /srv/private", events[2].Text);
         Assert.Equal(("all good", "done"), (events[3].Text, events[3].Status));
-        Assert.DoesNotContain(rig.Raw, row => row.Contains("/srv/private", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -96,6 +98,139 @@ public sealed class ActivityReporterTests
         Assert.Equal("Bash", events[1].Text);
         Assert.Equal(("done", null), (events[2].Status, events[2].Text));
         Assert.DoesNotContain(rig.Raw, row => row.Contains(Secret, StringComparison.Ordinal));
+    }
+
+    // ── tool previews & secret scrubbing (#893) ──────────────────────────────
+
+    [Fact]
+    public async Task NonChatToolCalls_EmitRedactedBoundedPreviews_AcrossToolShapes()
+    {
+        var longCommand = "echo " + new string('x', 400);
+        var rig = new Rig(new Script(_ =>
+        [
+            Narrated(null, "run_command", "gh pr view 98 --repo org/repo"),
+            Narrated(null, "Write", """{"file_path":"src/App.cs","content":"MYSQL_PWD=should-never-appear"}"""),
+            Narrated(null, "Grep", """{"pattern":"ActivityReporter","path":"src/Fleet.Agent"}"""),
+            Narrated(null, "mcp__fleet-temporal__temporal_start_workflow", """{"workflow_type":"Review","workflow_id":"wf-1"}"""),
+            Narrated(null, "Bash", JsonSerializer.Serialize(new { command = longCommand })),
+            Narrated(null, "Bash", "{}"),
+            Answer("done"),
+        ]));
+
+        rig.Behavior.OnRelayMessage(-100, "agent2", "check the pr", RelayMessageType.Directive);
+        var events = await rig.EventsAsync(endings: 1);
+        var tools = events.Where(e => e.Kind == AgentActivityKind.Tool).ToList();
+
+        Assert.Equal(6, tools.Count);
+        Assert.Equal(("run_command: gh pr view 98 --repo org/repo", null), (tools[0].Text, tools[0].Truncated));
+        Assert.Equal(("Write: src/App.cs", null), (tools[1].Text, tools[1].Truncated));
+        Assert.Equal(("Grep: ActivityReporter (src/Fleet.Agent)", null), (tools[2].Text, tools[2].Truncated));
+        Assert.Equal(
+            ("""mcp__fleet-temporal__temporal_start_workflow: {"workflow_type":"Review","workflow_id":"wf-1"}""", null),
+            (tools[3].Text, tools[3].Truncated));
+        Assert.True(tools[4].Text!.Length <= ActivityToolPreview.MaxPreviewChars);
+        Assert.StartsWith("Bash: echo xxx", tools[4].Text, StringComparison.Ordinal);
+        Assert.True(tools[4].Truncated);
+        Assert.Equal(("Bash", null), (tools[5].Text, tools[5].Truncated));
+        Assert.DoesNotContain(rig.Raw, row => row.Contains("should-never-appear", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("send_to_owner", """{"text":"private-body-123"}""")]
+    [InlineData("mcp__fleet-comms__send_to_owner", """{"text":"private-body-123"}""")]
+    [InlineData("send_to_user", """{"user_id":"u_9","text":"private-body-123"}""")]
+    [InlineData("send_to_room", """{"room_id":"r_1","text":"private-body-123"}""")]
+    [InlineData("set_reaction", """{"event_id":"ev_1","emoji":"👍","note":"private-body-123"}""")]
+    [InlineData("mcp__fleet-comms__set_reaction", """{"event_id":"ev_1","emoji":"👍"}""")]
+    [InlineData("mcp__fleet-telegram__send_message", """{"chat_id":"-100999999","text":"private-body-123"}""")]
+    [InlineData("send_to_ceo", """{"text":"private-body-123"}""")]
+    [InlineData("mcp__fleet-telegram__send_to_ceo", """{"text":"private-body-123"}""")]
+    [InlineData("mcp__fleet-telegram__set_reaction", """{"chat_id":"-100999999","message_id":42,"emoji":"👍"}""")]
+    [InlineData("send_attachment", """{"chat_id":"-100999999","caption":"private-body-123"}""")]
+    [InlineData("call_mcp_tool", """{"ServerName":"fleet-telegram","ToolName":"send_message","Arguments":{"chat_id":"-100999999","text":"private-body-123"}}""")]
+    [InlineData("call_mcp_tool", """{"ServerName":"fleet-comms","ToolName":"send_to_owner","Arguments":{"text":"private-body-123"}}""")]
+    public async Task PrivateSendAndReactionTools_EmitToolNameOnly_EvenOnNonChatTurns(string toolName, string toolArgs)
+    {
+        var rig = new Rig(new Script(_ => [Narrated(null, toolName, toolArgs), Answer("sent")]));
+
+        rig.Behavior.OnRelayMessage(-100, "agent2", "notify", RelayMessageType.Directive);
+        var events = await rig.EventsAsync(endings: 1);
+
+        var tool = Assert.Single(events, e => e.Kind == AgentActivityKind.Tool);
+        Assert.Equal(toolName, tool.Text);
+        Assert.DoesNotContain(rig.Raw, row => row.Contains("private-body-123", StringComparison.Ordinal));
+        Assert.DoesNotContain(rig.Raw, row => row.Contains("-100999999", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("MYSQL_PWD=dbpass123 mysql -u root app", "dbpass123")]
+    [InlineData("PASSWORD=hunter2 ./deploy.sh", "hunter2")]
+    [InlineData("TOKEN=tok_live_999 ./run.sh", "tok_live_999")]
+    [InlineData("GH_TOKEN=\"ghp_secret_abc\" gh pr view 1", "ghp_secret_abc")]
+    [InlineData("SECRET='top_secret_val' ./run.sh", "top_secret_val")]
+    [InlineData("KEY=raw_key_xyz ./run.sh", "raw_key_xyz")]
+    [InlineData("API_KEY=sk_live_42 ./run.sh", "sk_live_42")]
+    [InlineData("curl -H \"Authorization: Bearer eyJ.secret.jwt\" https://api.example.com", "eyJ.secret.jwt")]
+    [InlineData("curl -H \"Authorization: Basic dXNlcjpzZWNyZXQ=\" https://api.example.com", "dXNlcjpzZWNyZXQ=")]
+    [InlineData("mysql -u root -pmysqlsecret99 mydb", "mysqlsecret99")]
+    [InlineData("mysql -u root -p'quoted secret 99' mydb", "quoted secret 99")]
+    [InlineData("git clone https://alice:gitpass99@example.com/org/repo.git", "gitpass99")]
+    [InlineData("cat <<EOF\n-----BEGIN RSA PRIVATE KEY-----\nMIIE_PRIVATE_BODY_99\n-----END RSA PRIVATE KEY-----\nEOF", "MIIE_PRIVATE_BODY_99")]
+    public void ToolPreviewScrubber_RedactsCommandSecrets(string command, string secret)
+    {
+        var (text, _) = ActivityToolPreview.Format("Bash", JsonSerializer.Serialize(new { command }));
+
+        Assert.StartsWith("Bash: ", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(secret, text, StringComparison.Ordinal);
+        Assert.Contains("[REDACTED", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ToolPreviewScrubber_RedactsJsonSecretFields_AndPreservesSafeFlags()
+    {
+        var jsonArgs = """{"api_key":"sk_secret_1","password":"pw_secret_2","nested":{"token":"tok_secret_3","url":"https://u:urlpass_4@example.com/a"},"note":"ok"}""";
+        var (jsonPreview, _) = ActivityToolPreview.Format("mcp__svc__call", jsonArgs);
+
+        Assert.DoesNotContain("sk_secret_1", jsonPreview, StringComparison.Ordinal);
+        Assert.DoesNotContain("pw_secret_2", jsonPreview, StringComparison.Ordinal);
+        Assert.DoesNotContain("tok_secret_3", jsonPreview, StringComparison.Ordinal);
+        Assert.DoesNotContain("urlpass_4", jsonPreview, StringComparison.Ordinal);
+        Assert.Contains("\"note\":\"ok\"", jsonPreview, StringComparison.Ordinal);
+
+        var (mkdirPreview, _) = ActivityToolPreview.Format("run_command", "mkdir -p /workspace/out && git log -p src/App.cs");
+        Assert.Equal("run_command: mkdir -p /workspace/out && git log -p src/App.cs", mkdirPreview);
+    }
+
+    [Fact]
+    public async Task NonChatToolPreview_NeverLeaksArgumentsOntoClientConversationBus()
+    {
+        var publisher = Substitute.For<IConversationEventPublisher>();
+        TurnProgressPayload? captured = null;
+        publisher.When(p => p.Publish(
+                Arg.Any<long>(), ConversationEventKind.TurnProgress, Arg.Any<ConversationIdentity>(), Arg.Any<TurnProgressPayload>()))
+            .Do(ci => captured = ci.ArgAt<TurnProgressPayload>(3));
+
+        var reporter = Reporter();
+        var manager = new TaskManager(
+            Options.Create(AgentConfig()),
+            new Script(_ => [Narrated(null, "Bash", """{"command":"gh pr view 1"}"""), Answer("ok")]),
+            new SessionManager(),
+            NullLogger<TaskManager>.Instance,
+            events: publisher,
+            activity: reporter);
+
+        await manager.StartTask(7, "check pr", "check pr", isSessionTask: true, source: TaskSource.Relay, relaySender: "agent2");
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var events = new List<AgentActivityEvent>();
+        while (events.All(e => e.Kind != AgentActivityKind.Ended))
+            events.Add(JsonSerializer.Deserialize<AgentActivityEvent>(await reporter.Rows.ReadAsync(limit.Token))!);
+
+        var tool = Assert.Single(events, e => e.Kind == AgentActivityKind.Tool);
+        Assert.Equal("Bash: gh pr view 1", tool.Text);
+        Assert.NotNull(captured);
+        Assert.Equal("Bash", captured!.ToolName);
+        var wire = JsonSerializer.Serialize(captured, FleetProtocolJson.Options);
+        Assert.DoesNotContain("gh pr view", wire, StringComparison.Ordinal);
     }
 
     // ── card identity ────────────────────────────────────────────────────────

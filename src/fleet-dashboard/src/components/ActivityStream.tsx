@@ -132,7 +132,7 @@ function Tool({ step, open, onToggle }: { step: ActivityStreamEntry; open: boole
   const text = <span className="act-tool-text">{step.text}{step.truncated && <em> (shortened)</em>}</span>
   if (!isLong(step.text)) return <div className="act-tool">{text}</div>
   return (
-    <button type="button" className={`act-tool${open ? ' is-open' : ''}`} aria-expanded={open} onClick={onToggle}>
+    <button type="button" className={`act-tool act-tool--expandable${open ? ' is-open' : ''}`} aria-expanded={open} onClick={onToggle}>
       {text}<Icon name={open ? 'chevronUp' : 'chevronDown'} size={14} />
     </button>
   )

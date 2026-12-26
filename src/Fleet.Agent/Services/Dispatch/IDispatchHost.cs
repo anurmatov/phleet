@@ -15,6 +15,8 @@ internal interface IDispatchHost
     void PublishEvent<TPayload>(long chatId, string kind, ConversationIdentity? identity, TPayload? payload)
         where TPayload : class;
 
+    void PublishToolProgress(long chatId, ConversationIdentity? identity, TurnProgressPayload payload, string? toolArgs);
+
     void PublishTerminal<TPayload>(long chatId, int taskId, string kind, ConversationIdentity? identity, TPayload? payload)
         where TPayload : class;
 

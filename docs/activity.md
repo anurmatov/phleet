@@ -9,7 +9,7 @@ Open **Fleet → Activity** in the web dashboard to see what every agent and wor
 Each agent turn and each workflow run is one card, updated in place. What is running or waiting for you is on top, what has ended is below it, newest first.
 
 - A closed card shows the agent (`sender → agent` when another agent asked), a title, the status, when it started, the number of steps and how long it took.
-- Open it to read its steps: the request, each tool's name, what the agent said on the way, and its answer. A workflow run lists its phases and the agent turns that belong to it.
+- Open it to read its steps: the request, each tool call (with a short redacted argument preview on non-chat turns), what the agent said on the way, and its answer. A workflow run lists its phases and the agent turns that belong to it.
 - **Run** opens the workflow run's history. **Logs** follows the agent's container log.
 - Filter by **Active**, **Workflows**, **Relays** or **Errors**, or choose one agent. A check-in that had nothing to say is listed only when its agent is chosen.
 
@@ -39,8 +39,9 @@ This card reads the events of the open conversation and nothing else: a chat pag
 
 ## What is kept
 
-- Of a tool call only the **tool's name** leaves the agent, never its arguments or output.
-- A **web or phone chat** turn has a card with its tools, times and status, but no title and no text. The conversation stays in the chat service, under its own access rules.
+- On **non-chat** turns (workflows, relays, consultations, Telegram and check-ins), a tool call carries `<tool>: <redacted-preview>` (at most 300 characters), formatted in memory at tool-start time with secret-shaped values scrubbed (`MYSQL_PWD=`, `PASSWORD=`, `TOKEN=`, `SECRET=`, `KEY=`, `Authorization: Bearer …`, `-p<pwd>`, URL credentials, and private key headers). Tool **outputs** never leave the agent.
+- Private messaging and reaction tools (`send_to_owner`, `send_to_user`, `send_to_room`, `set_reaction`, `send_message`, `send_to_ceo`, `send_attachment`) report only the **tool's name**, never message bodies or chat IDs.
+- A **web or phone chat** turn has a card with its tool names only (never arguments), times and status, and no title or text. The conversation stays in the chat service, under its own access rules.
 - Requests, messages and answers of relays, workflow tasks, consultations and Telegram turns are kept, at most 4,000 characters each. Treat them as private, like the container logs.
 - A card keeps its first 500 steps and its answer; the count goes on. Cards are deleted 14 days after they ended. A card that is still open is never deleted.
 
@@ -79,7 +80,7 @@ The socket replays nothing: after a lost connection a client opens it, holds the
 
 **MUST NOT**
 
-- Put a tool's arguments or output, or the text of a first-party chat turn, in an event, a row or a frame, or a title or step text in a log line.
+- Put a tool's output, an unredacted secret, arguments of a first-party chat turn or private messaging/reaction tool, or the text of a first-party chat turn in an event, a row or a frame, or a title or step text in a log line.
 - Rely on the shared request gate alone for the owner check: it lets reads from the internal network through without a credential. All routes and the socket check the caller themselves (401 without a credential, 403 for a member).
 - Let activity block, delay or fail a turn or a heartbeat.
 - Join a turn to a run by workflow id alone. It repeats across namespaces and runs.

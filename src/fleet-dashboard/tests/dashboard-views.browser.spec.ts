@@ -3324,9 +3324,9 @@ test('rooms: two agents work at once on cards of their own, each stopped by itse
 test('rooms: a member has Stop on their own turn only, and nothing to create or change a room with', async ({ page }) => {
   const chat = await openRoomAsMember(page, c => {
     c.pushRoom('R1', c.me, 'submission.text', 'M1', { text: '@alpha mine' })
-    c.pushRoom('R1', 'alpha', 'turn.started', 'S1')
+    c.pushRoom('R1', 'alpha', 'turn.started', 'S1', { authorPrincipalIds: [c.me.id] })
     c.pushRoom('R1', { id: 'owner', name: 'Owner' }, 'submission.text', 'M2', { text: '@beta the owner’s' })
-    c.pushRoom('R1', 'beta', 'turn.started', 'S2')
+    c.pushRoom('R1', 'beta', 'turn.started', 'S2', { authorPrincipalIds: ['owner'] })
   })
   await expect(page.locator('.chat-turn--live')).toHaveCount(2)
   await expect(page.locator('.chat-bubble--you')).toHaveText('You: @alpha mine')

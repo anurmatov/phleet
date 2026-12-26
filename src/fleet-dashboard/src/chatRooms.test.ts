@@ -4,7 +4,7 @@ import { ChatActivityStore, unreadAgents, unreadRooms } from './chatActivity.ts'
 import { PROTOCOL, cancelBody, parseFrame, readRoom, readThreads, roomIdOf, roomRef } from './chatProtocol.ts'
 import type { Actor, RoomInfo, WireEvent } from './chatProtocol'
 import {
-  addressees, mayStop, mentionAt, mentionMatches, roomChange, roomParticipants, roomProblem, roomsOf,
+  mayStop, mentionAt, mentionMatches, roomChange, roomParticipants, roomProblem, roomsOf,
 } from './chatRooms.ts'
 import {
   applyEvents, cardHolding, cardId, emptyTranscript, linesOf, openTurns, prependEvents, quotedBy, runningTurns, tailTranscript,
@@ -250,59 +250,38 @@ test('the @name being typed, up to the caret', () => {
   assert.deepEqual(mentionMatches('agent1', ['agent1', 'agent10']), ['agent1', 'agent10'])
 })
 
-test('a message is for whom the chat service would send it to', () => {
-  const both = ['agent1', 'agent2']
-  const cases: [string, string | null, string[]][] = [
-    ['@agent1 look', null, ['agent1']],
-    ['@Agent2 and @agent1, and @agent2 again', null, ['agent2', 'agent1']],
-    ['@agent1- look', null, ['agent1']],
-    ['@agent12 look', null, []],
-    ['mail me@agent1 or a/@agent1 or @agent1@example', null, []],
-    ['`@agent1` is a name', null, []],
-    ['```\n@agent1\n```\nsee above', null, []],
-    ['```\n@agent1 never closed', null, []],
-    ['just saying', null, []],
-    ['yes', 'agent2', ['agent2']],
-    ['@agent1 yes', 'agent2', ['agent1']],
-    ['yes', 'gone', []],
-  ]
-  for (const [text, answers, expected] of cases) assert.deepEqual(addressees(text, both, answers), expected, text)
-  assert.deepEqual(addressees('just saying', ['agent1'], null), ['agent1'])
-})
-
-test('Stop: the owner on any turn, a member on one that answers only them', () => {
-  const room: RoomInfo = { title: 'Release', agents: ['agent1', 'agent2'], members: ['owner', 'u_1'], muted: false }
+test('Stop: the owner on any turn, a member on one the chat service says answers only them (#887)', () => {
+  const by = (...authorPrincipalIds: string[]) => ({ authorPrincipalIds })
   const t = fold(
-    ev(1, member, 'submission.text', 'M1', { text: '@agent1 mine' }),
-    ev(2, agent1, 'turn.started', 'S1'),
-    ev(3, owner, 'submission.text', 'M2', { text: '@agent2 the owner’s' }),
-    ev(4, agent2, 'turn.started', 'S2'),
-    ev(5, member, 'submission.text', 'M3', { text: 'not for an agent' }),
+    // Its words are for nobody in particular: whose turn it is comes from the service alone.
+    ev(1, owner, 'submission.text', 'M1', { text: '@agent1 @agent2 go' }),
+    ev(2, agent1, 'turn.started', 'S1', by('u_1')),
+    ev(3, agent1, 'submission.accepted', 'S1', { disposition: 'ran', ...by('u_1') }),
+    ev(4, agent2, 'turn.started', 'S2', by('owner')),
   )
-  const offered = (at: Transcript, id: string, isOwner = false) => runningTurns(at).filter(c => mayStop(at, c, room, id, isOwner)).map(c => c.agent!.id)
+  const offered = (at: Transcript, id: string, isOwner = false) => runningTurns(at).filter(c => mayStop(at, c, id, isOwner)).map(c => c.agent!.id)
   assert.deepEqual(offered(t, 'owner', true), ['agent1', 'agent2'])
   assert.deepEqual(offered(t, 'u_1'), ['agent1'])
   assert.deepEqual(offered(t, 'u_2'), [])
 
-  // Someone else's message folded into the member's turn: it answers both of them now.
-  const merged = applyEvents(t, [
-    ev(6, owner, 'submission.text', 'M4', { text: '@agent1 this too' }),
-    ev(7, agent1, 'submission.accepted', 'S3', { disposition: 'injected' }),
-  ])
-  assert.deepEqual(offered(merged, 'u_1'), [])
-  assert.deepEqual(offered(merged, 'owner', true), ['agent1', 'agent2'])
+  // Someone else's message folded into the member's turn: it answers both of them now, before the
+  // turn's next event says so as well as after.
+  const joined = applyEvents(t, [ev(5, agent1, 'submission.accepted', 'S3', { disposition: 'injected', ...by('owner') })])
+  assert.deepEqual(offered(joined, 'u_1'), [])
+  assert.deepEqual(offered(joined, 'owner', true), ['agent1', 'agent2'])
+  const own = applyEvents(t, [ev(5, agent1, 'submission.accepted', 'S3', { disposition: 'injected', ...by('u_1') })])
+  assert.deepEqual(offered(own, 'u_1'), ['agent1'])
 
-  // A queued message is its sender's, whatever was said before its turn came.
-  const queued = applyEvents(t, [
-    ev(6, member, 'submission.text', 'M4', { text: '@agent2 then mine' }),
-    ev(7, agent2, 'submission.accepted', 'S4', { disposition: 'queued' }),
-    ev(8, owner, 'submission.text', 'M5', { text: '@agent2 and mine' }),
-    ev(9, agent2, 'submission.accepted', 'S5', { disposition: 'queued' }),
-    ev(10, agent2, 'turn.final', 'S2', { text: 'done' }),
-    ev(11, agent2, 'turn.started', 'S4'),
-  ])
-  assert.deepEqual(offered(queued, 'u_1'), ['agent1', 'agent2'])
+  // Messages that waited together are one turn, and the first one's own `accepted` does not narrow it.
+  const together = fold(
+    ev(1, agent1, 'turn.started', 'S1', by('owner', 'u_1')),
+    ev(2, agent1, 'submission.accepted', 'S1', { disposition: 'ran', ...by('u_1') }),
+  )
+  assert.deepEqual(offered(together, 'u_1'), [])
 
-  // The message is above what this page holds: offered, and the chat service decides.
-  assert.deepEqual(offered(fold(tool(40, agent1, 'S9', 'Read')), 'u_1'), ['agent1'])
+  // A page opened in the middle of a turn: its next event says it. One that does not, offers nothing.
+  assert.deepEqual(offered(fold(ev(40, agent1, 'turn.progress', 'S9', { activity: 'tool', toolName: 'Read', ...by('u_1') })), 'u_1'), ['agent1'])
+  const untold = fold(tool(40, agent1, 'S9', 'Read'))
+  assert.deepEqual(offered(untold, 'u_1'), [])
+  assert.deepEqual(offered(untold, 'owner', true), ['agent1'])
 })

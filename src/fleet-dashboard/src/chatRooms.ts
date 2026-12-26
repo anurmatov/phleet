@@ -1,12 +1,11 @@
 // Rooms (#877): one conversation with several people and several agents.
 //
-// What this page works out for itself about one: who a message is for, whose turn is whose, and
-// what to say when the chat service refuses a change. Who is in a room and who may stop what is
-// decided by the chat service; nothing here grants anything.
+// What this page works out for itself about one: the names a mention can become, and what to say
+// when the chat service refuses a change. Who is in a room and who may stop what is decided by the
+// chat service; nothing here grants anything.
 //
 // Free of JSX and of `window`, so `node --test` can run it.
 
-import { linesOf } from './chatTranscript.ts'
 import { PROTOCOL, errorCode } from './chatProtocol.ts'
 import type { RoomInfo, ThreadSummary } from './chatProtocol'
 import type { Transcript, TurnCard } from './chatTranscript'
@@ -69,47 +68,15 @@ export function mentionMatches(typed: string, agents: readonly string[]): string
 }
 
 /**
- * The agents a message was for, by the chat service's own rule (RoomRouting.cs): those it names with
- * `@name` outside code; else the agent whose message it answers; else the room's only agent.
- */
-export function addressees(text: string, agents: readonly string[], answers: string | null): string[] {
-  const words = text
-    .replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t\r]*$|(?![\s\S]))/gm, ' ')
-    .replace(/(?<!`)(`+)(?!`)[\s\S]+?(?<!`)\1(?!`)/g, ' ')
-  const named = new Set<string>()
-  for (const [, word] of words.matchAll(/(?<![A-Za-z0-9_.+/@-])@([A-Za-z0-9_-]+)(?![A-Za-z0-9_@-])/g)) {
-    // A name may itself end in - or _, and so may the words around it: "@agent1- look".
-    for (let name = word; name !== ''; name = name.slice(0, -1)) {
-      const agent = agents.find(a => a === name) ?? agents.find(a => a.toLowerCase() === name.toLowerCase())
-      if (agent) { named.add(agent); break }
-      if (!/[-_]$/.test(name)) break
-    }
-  }
-  if (named.size > 0) return [...named]
-  if (answers !== null && agents.includes(answers)) return [answers]
-  return agents.length === 1 ? [agents[0]] : []
-}
-
-/**
  * Whether to offer Stop on a running turn. The owner stops any. A member stops a turn that answers
- * nobody but them, and the events do not say whom a turn answers. So each message in it is taken to
- * be the last one that was for that agent before the agent first mentioned it. What cannot be told is
- * offered: the chat service checks every Stop itself.
+ * nobody but them, which the chat service says on the turn's events (#887); until it has, there is no
+ * Stop. It checks every Stop itself.
  */
-export function mayStop(transcript: Transcript, turn: TurnCard, room: RoomInfo, principalId: string, isOwner: boolean): boolean {
+export function mayStop(transcript: Transcript, turn: TurnCard, principalId: string, isOwner: boolean): boolean {
   const lane = turn.agent && transcript.agents.get(turn.agent.id)
   if (!lane || !turn.submissionId) return false
   if (isOwner) return true
 
-  const lines = linesOf(transcript).reverse()
-  const agentOf = (key: string | undefined) => {
-    const from = lines.find(line => line.key === key)?.from
-    return from?.kind === 'agent' ? from.id : null
-  }
   const answered = [turn.submissionId, ...(lane.attached[turn.submissionId] ?? []), ...lane.attachedToUnknown]
-  return answered.every(submissionId => {
-    const asked = lines.find(line => line.type === 'you' && line.seq < (lane.firstSeen[submissionId] ?? 0)
-      && addressees(line.text, room.agents, agentOf(line.replyTo)).includes(lane.agent!.id))
-    return !asked?.from || asked.from.id === principalId
-  })
+  return answered.every(id => lane.authors[id]?.length === 1 && lane.authors[id][0] === principalId)
 }

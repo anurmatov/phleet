@@ -778,7 +778,7 @@ function ChatThread({
   }
 
   function stopOf(turn: TurnCard): StopState {
-    if (!state || !room || !mayStop(state.transcript, turn, room.room, principalId, !isMember)) return null
+    if (!state || !room || !mayStop(state.transcript, turn, principalId, !isMember)) return null
     return state.stoppingTurns.includes(turn.submissionId) ? 'sent' : 'offer'
   }
 

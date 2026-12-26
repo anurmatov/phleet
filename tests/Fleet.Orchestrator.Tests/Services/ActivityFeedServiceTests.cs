@@ -96,7 +96,7 @@ public sealed class ActivityFeedServiceTests : IAsyncLifetime
     {
         Assert.True(_rig.Feed.TryEnqueue("activity.agent1", WireGolden.SampleBytes("orchestrator.activity.json")));
 
-        await RunFeedUntilAsync(() => _rig.Cards().Count == 1);
+        await RunFeedUntilStoredAsync();
         var card = _rig.Card("turn:turn-1");
         Assert.Equal(("agent1", "workflow", "Review the change", "default", "wf-1", "run-1"),
             (card.Agent, card.Origin, card.Title, card.Namespace, card.WorkflowId, card.RunId));
@@ -127,7 +127,7 @@ public sealed class ActivityFeedServiceTests : IAsyncLifetime
         var e = _rig.Event("t1", 0, "started", new string('x', 9_000), ns: "default", workflowId: "wf-1") with { Title = new string('t', 900), Sender = new string('s', 900) };
         Assert.True(_rig.Feed.TryEnqueue("activity.agent1", ActivityRig.Body(e)));
 
-        await RunFeedUntilAsync(() => _rig.Cards().Count == 1);
+        await RunFeedUntilStoredAsync();
         var card = Assert.Single(_rig.Cards());
         Assert.Equal((300, 100, 4_000, null), (card.Title!.Length, card.Sender!.Length, card.Steps.Single().Text.Length, card.Namespace));
     }
@@ -476,10 +476,15 @@ public sealed class ActivityFeedServiceTests : IAsyncLifetime
         _rig.ApplyAsync(events).GetAwaiter().GetResult();
     }
 
-    private async Task RunFeedUntilAsync(Func<bool> done)
+    /// <summary>
+    /// Waits for the frame, which is sent once the card is saved. Reading the cards meanwhile would share
+    /// the feed's connection and see a card that is not committed yet, which stopping then rolls back.
+    /// </summary>
+    private async Task RunFeedUntilStoredAsync()
     {
+        var page = _rig.Feed.Subscribe();
         await _rig.Feed.StartAsync(CancellationToken.None);
-        for (var i = 0; i < 200 && !done(); i++) await Task.Delay(25);
+        await page.Reader.WaitToReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         await _rig.Feed.StopAsync(CancellationToken.None);
     }
 }

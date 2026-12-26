@@ -85,8 +85,8 @@ export interface Lane {
   agent?: Actor
   /** By submission id, for every submission an event has named. */
   status: Record<string, SubmissionStatus>
-  /** The seq of the first event that named each submission. */
-  firstSeen: Record<string, number>
+  /** In a room: who wrote what each submission's turn answers, as the chat service says it (#887). */
+  authors: Record<string, string[]>
   /** The submission whose turn is running, when known. */
   host: string | null
   /** Submissions folded into a running turn, by the turn's submission id. */
@@ -126,7 +126,7 @@ export interface Transcript extends Lane {
 function emptyLane(agent?: Actor): Lane {
   return {
     ...(agent ? { agent } : {}),
-    status: {}, firstSeen: {}, host: null, attached: {}, attachedToUnknown: [], turn: null, lastAckSeq: 0,
+    status: {}, authors: {}, host: null, attached: {}, attachedToUnknown: [], turn: null, lastAckSeq: 0,
   }
 }
 
@@ -134,7 +134,7 @@ function copyLane(lane: Lane): Lane {
   return {
     ...lane,
     status: { ...lane.status },
-    firstSeen: { ...lane.firstSeen },
+    authors: { ...lane.authors },
     attached: { ...lane.attached },
     attachedToUnknown: [...lane.attachedToUnknown],
     turn: lane.turn && { ...lane.turn, steps: [...lane.turn.steps] },
@@ -284,7 +284,10 @@ function apply(t: Transcript, event: WireEvent): void {
   const payload = event.payload
   const from = event.actor ? { from: event.actor } : {}
   const lane = event.actor?.kind === 'agent' ? laneOf(t, event.actor) : t
-  if (submissionId) lane.firstSeen[submissionId] ??= event.seq
+  // Added up: `submission.accepted` names one message's author, and can come after the turn's own events.
+  if (submissionId && Array.isArray(payload.authorPrincipalIds)) {
+    lane.authors[submissionId] = [...new Set([...(lane.authors[submissionId] ?? []), ...payload.authorPrincipalIds.map(text)])]
+  }
 
   switch (event.kind) {
     case 'submission.text':

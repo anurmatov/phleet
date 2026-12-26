@@ -100,6 +100,11 @@ public sealed partial class MySqlConversationStore
             }
         }
 
+        // In a room, whose messages this is about (#887). A direct conversation has one person in it.
+        if (conversation.Room is not null && attemptId is not null)
+            payloadJson = WithAuthors(payloadJson, await ReadTurnAuthorsAsync(
+                connection, transaction, conversation.Id, conversation.Room.Agent, attemptId, ct));
+
         return await WriteEventAsync(
             connection, transaction, conversation,
             eventId, kind, payloadJson, submissionId, attemptId,

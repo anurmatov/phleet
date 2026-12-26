@@ -812,6 +812,8 @@ public sealed class ConversationStoreTests(MySqlFixture fixture)
         Assert.Equal(
             [ConversationEventKind.SubmissionAccepted, ConversationEventKind.TurnStarted, ConversationEventKind.TurnFinal],
             read.Events.Select(e => e.Kind).ToArray());
+        // Whose turn it is goes without saying in a direct conversation (#887).
+        Assert.DoesNotContain(read.Events, e => e.PayloadJson?.Contains("authorPrincipalIds", StringComparison.Ordinal) is true);
     }
 
     [Fact]

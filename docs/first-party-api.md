@@ -692,7 +692,14 @@ POST /v1/rooms
   people may use the same ids.
 - **Every event has an `actor`**, and so does a search match.
 - **Cancel** also takes `agent` and `targetSubmissionId`. A member stops only their own turns, and no
-  turn that also answers someone else; the owner stops any.
+  turn that also answers someone else; the owner stops any. A cancel the caller may not make is the
+  same `200` and is not sent to the agent.
+- **Whose turn it is** (#887). In a room the payload of `submission.accepted` and of the agent's `turn.*`
+  events has `authorPrincipalIds`: the principal ids, as in `actor.id`, of everyone whose message this
+  answers so far. On `submission.accepted` that is the message's own author; with `disposition:
+  "injected"` they join the turn that is running. So a client offers a member Stop when the lists for
+  the running turn name them and nobody else. Without a list it is not known: offer it to the owner only.
+  A direct conversation never has the field.
 - **Leaving.** Whoever is removed loses an open stream at once with `4403`, or within 30 seconds when
   it is open on another instance of the service. What was queued for an agent that is removed, or in a
   room that is closed, is ended and never delivered.

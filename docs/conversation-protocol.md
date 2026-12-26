@@ -60,6 +60,8 @@ of work, and neither code, docs nor client-visible copy may imply it already exi
   "agent", "id": "…", "name": "…"}`, who said or did it. The service sets it, from the credential or
   from the agent's own token, never from a body. A direct conversation's events do not have it and
   are the bytes they always were.
+- `authorPrincipalIds` in the payload of `submission.accepted` and `turn.*` is likewise only in a
+  [room](first-party-api.md#rooms-877): who wrote the messages this answers (#887). The service adds it.
 
 ### Routing identity
 

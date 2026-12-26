@@ -213,9 +213,9 @@ ownership contract; this guard does not isolate shared model context or change n
 ### Which message a command is (#878)
 
 A submission command carries `eventId`: the transcript entry (`submission.text`) it was made from. The
-agent sees it ahead of the text, as `[message event_id=…]` in a direct conversation and inside
-`[from …]` in a room, and names it to `set_reaction`. A command from an older chat service has none, and
-the line is left out.
+agent sees it on a line of its own ahead of the text, `[message event_id=…]`, and names it to
+`set_reaction`. In a room that line comes before `[from …]`. A command from an older chat service has none,
+and the line is left out.
 
 ### A room command (#877)
 
@@ -227,9 +227,9 @@ agent addressed for the first time knows what it is joining.
 - **One room, one runtime key, one model context.** The conversation is resolved under the principal
   `room`, and its channel anchor names the room and never a person.
 - **Who wrote a message travels with the message.** The author is on the submission's identity, and
-  the line `[from user=… name="…" role=… event_id=…]` is on its own text, so both survive the queue, a merge with
+  the line `[from user=… name="…" role=…]` is on its own text, so both survive the queue, a merge with
   someone else's message and an injection into a running turn. A room command without a verified
-  author is refused, and `[from` or `[channel` typed by a person is written `(from`, `(channel`.
+  author is refused, and `[from`, `[channel` or `[message event_id` typed by a person is written with `(`.
 - **Priority and steering** follow the author of each message, not the room.
 - **A cancel names an attempt.** A member's cancel stops the running turn only while it is still that
   attempt, still answers that submission, and answers nobody else. The owner may stop any turn, by

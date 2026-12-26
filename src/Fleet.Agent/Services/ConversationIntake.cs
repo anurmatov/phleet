@@ -325,9 +325,9 @@ public sealed partial class ConversationIntake
             text = WithRoomHeader(text, room, transcribed, eventId);
             transcribed = false;
         }
-        else if (SanitizeAnchorField(eventId) is { Length: > 0 } stored)
+        else
         {
-            text = $"[message event_id={stored}]\n{text}";
+            text = MessageLine(eventId) + text;
         }
 
         // Reuse the existing DM prompt shape rather than inventing one:
@@ -396,7 +396,7 @@ public sealed partial class ConversationIntake
     public sealed record RecentMessage(bool FromUser, string Name, string Text);
 
     /// <summary>What the start of a header line the runtime writes looks like.</summary>
-    [GeneratedRegex(@"\[(?=\s*(?:from|channel)\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\[(?=\s*(?:from|channel|message\s+event_id)\b)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex HeaderStart();
 
     /// <summary>
@@ -427,14 +427,17 @@ public sealed partial class ConversationIntake
         }
 
         var author = room.Author;
-        result.Append($"[from user={SanitizeAnchorField(author.PrincipalId)}");
+        result.Append(MessageLine(eventId)).Append($"[from user={SanitizeAnchorField(author.PrincipalId)}");
         if (SanitizeAnchorField(author.DisplayName) is { Length: > 0 } speaker) result.Append($" name=\"{speaker}\"");
         result.Append($" role={(author.Role == "owner" ? "owner" : "member")}");
-        if (SanitizeAnchorField(eventId) is { Length: > 0 } stored) result.Append($" event_id={stored}");
         result.Append("]\n");
         if (transcribed) result.Append(PromptAssembler.VoiceTranscriptionMarker).Append('\n');
         return result.Append(text).ToString();
     }
+
+    /// <summary>The line that says which stored message this is (#878), or nothing when that is not known.</summary>
+    private static string MessageLine(string? eventId) =>
+        SanitizeAnchorField(eventId) is { Length: > 0 } stored ? $"[message event_id={stored}]\n" : "";
 
     /// <summary>Each line marked as a quotation, so none can be read as anything else.</summary>
     private static string Quoted(string text) =>

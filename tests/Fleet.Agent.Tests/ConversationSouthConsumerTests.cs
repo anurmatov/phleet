@@ -624,7 +624,7 @@ public sealed class ConversationSouthConsumerTests
 
         Assert.Contains($"[channel: client room={ConversationId} title=\"Release\"]", prompt);
         Assert.EndsWith(
-            "> Bob: ship it\n> agent2 (agent): done\n\n[from user=u_ann name=\"Ann\" role=member event_id=event-1]\n"
+            "> Bob: ship it\n> agent2 (agent): done\n\n[message event_id=event-1]\n[from user=u_ann name=\"Ann\" role=member]\n"
             + PromptAssembler.VoiceTranscriptionMarker
             + "\n[The user is replying to an earlier message from agent2 in this chat:]\n> done\n\nand now?",
             prompt!.TrimEnd());

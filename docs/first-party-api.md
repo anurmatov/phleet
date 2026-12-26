@@ -681,9 +681,12 @@ POST /v1/rooms
 - **Everyone named is checked** with the orchestrator first: `409 member_unavailable` or
   `409 agent_unavailable`, and `503` when it does not answer. Nothing is written in any of the three.
 - **In the list** a room has the fields above. A direct conversation has none of them.
-- **Who a message is for.** The agents it names with `@name`, outside code; else the agent whose
-  message it answers; else the only agent in the room; else nobody, and it is just said. An agent's
-  own words start no other agent.
+- **Who a message is for.** The agents it names with `@name` outside code (or every agent in the
+  room in room order when `@all` is used); else the agent whose message it answers; else the only
+  agent in the room; else nobody, and it is just said. An agent's own words start no other agent.
+- **Agent chat history.** `search_chat_messages` and `get_chat_message` include messages from open
+  rooms the calling agent currently belongs to (with `room_title`, `sender_kind`, and `sender_name`),
+  alongside its direct chats, and hide rooms it is not in, was removed from, or that are closed.
 - **`submissionId` and `idempotencyKey` belong to the person who sent them.** A resend is recognised
   before anything is routed, so it starts nothing even if the room's agents have changed since. Two
   people may use the same ids.

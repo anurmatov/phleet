@@ -4,7 +4,7 @@ import { ChatActivityStore, unreadAgents, unreadRooms } from './chatActivity.ts'
 import { PROTOCOL, cancelBody, parseFrame, readRoom, readThreads, roomIdOf, roomRef } from './chatProtocol.ts'
 import type { Actor, RoomInfo, WireEvent } from './chatProtocol'
 import {
-  addressees, mayStop, mentionAt, mentionMatches, roomChange, roomParticipants, roomProblem, roomsOf,
+  addressees, composerPlaceholder, mayStop, mentionAt, mentionMatches, roomChange, roomParticipants, roomProblem, roomsOf,
 } from './chatRooms.ts'
 import {
   applyEvents, cardHolding, cardId, emptyTranscript, linesOf, openTurns, prependEvents, quotedBy, runningTurns, tailTranscript,
@@ -256,6 +256,12 @@ test('a message is for whom the chat service would send it to', () => {
     ['@agent1 look', null, ['agent1']],
     ['@Agent2 and @agent1, and @agent2 again', null, ['agent2', 'agent1']],
     ['@agent1- look', null, ['agent1']],
+    ['@all check this', null, ['agent1', 'agent2']],
+    ['hey @ALL, status?', null, ['agent1', 'agent2']],
+    ['@agent2 and @all', null, ['agent1', 'agent2']],
+    ['`@all` in code', null, []],
+    ['```\n@all\n```', null, []],
+    ['mail me@all or @all@example or @all2', null, []],
     ['@agent12 look', null, []],
     ['mail me@agent1 or a/@agent1 or @agent1@example', null, []],
     ['`@agent1` is a name', null, []],
@@ -268,6 +274,16 @@ test('a message is for whom the chat service would send it to', () => {
   ]
   for (const [text, answers, expected] of cases) assert.deepEqual(addressees(text, both, answers), expected, text)
   assert.deepEqual(addressees('just saying', ['agent1'], null), ['agent1'])
+})
+
+test('composer placeholder hints @name/@all only in multi-agent rooms (#902)', () => {
+  assert.equal(composerPlaceholder('agent1'), 'Message agent1')
+  assert.equal(composerPlaceholder('Notes', { agents: [] }), 'Message Notes')
+  assert.equal(composerPlaceholder('Solo', { agents: ['agent1'] }), 'Message Solo')
+  assert.equal(
+    composerPlaceholder('Release', { agents: ['agent1', 'agent2'] }),
+    'Message Release — @name or @all to wake agents',
+  )
 })
 
 test('Stop: the owner on any turn, a member on one that answers only them', () => {

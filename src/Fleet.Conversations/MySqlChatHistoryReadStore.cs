@@ -41,17 +41,34 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
     internal static string KindList { get; } =
         string.Join(", ", ReplyTarget.Kinds.Order(StringComparer.Ordinal).Select(kind => $"'{kind}'"));
 
+    /// <summary>
+    /// Scope applied inside every query: direct conversations owned by <c>@agent</c>, plus open
+    /// group rooms where <c>@agent</c> is currently a participant in <c>conversation_agents</c>.
+    /// </summary>
+    internal const string ScopePredicate =
+        """
+        c.channel_id = @channel
+        AND (
+          (c.kind = 'direct' AND c.agent_name = @agent)
+          OR (c.kind = 'room' AND c.state = 'open'
+              AND EXISTS (
+                SELECT 1 FROM conversation_agents ca
+                 WHERE ca.conversation_id = c.id AND ca.agent_name = @agent
+              ))
+        )
+        """;
+
     public async Task<ChatHistoryPage> SearchAsync(string agentName, ChatHistoryQuery query, CancellationToken ct = default)
     {
-        // The scope is in the statement: the agent's own conversations on the client channel. Every
-        // optional filter is an extra AND; none can widen it.
+        // The scope is in the statement: the agent's own direct conversations and open rooms on
+        // the client channel. Every optional filter is an extra AND; none can widen it.
         var sql = new System.Text.StringBuilder(
             $"""
-             SELECT e.event_id, e.conversation_id, e.kind, e.emitted_at, {TextExpression}
+             SELECT e.event_id, e.conversation_id, e.kind, e.emitted_at, {TextExpression},
+                    c.kind, c.title, e.actor_kind, e.actor_name, e.actor_id
                FROM conversation_events e
                JOIN conversations c ON c.id = e.conversation_id
-              WHERE c.agent_name = @agent
-                AND c.channel_id = @channel
+              WHERE {ScopePredicate}
                 AND e.kind IN ({KindList})
              """);
 
@@ -113,12 +130,12 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
             await connection.OpenAsync(ct);
             await using var command = new MySqlCommand(
                 $"""
-                 SELECT e.event_id, e.conversation_id, e.kind, e.emitted_at, {TextExpression}
+                 SELECT e.event_id, e.conversation_id, e.kind, e.emitted_at, {TextExpression},
+                        c.kind, c.title, e.actor_kind, e.actor_name, e.actor_id
                    FROM conversation_events e
                    JOIN conversations c ON c.id = e.conversation_id
                   WHERE e.event_id = @event
-                    AND c.agent_name = @agent
-                    AND c.channel_id = @channel
+                    AND {ScopePredicate}
                     AND e.kind IN ({KindList})
                  """, connection);
 
@@ -136,14 +153,31 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
         }
     }
 
-    private static ChatHistoryMessage Read(MySqlDataReader reader) => new()
+    private static ChatHistoryMessage Read(MySqlDataReader reader)
     {
-        EventId = reader.GetString(0),
-        ConversationId = reader.GetString(1),
-        Kind = reader.GetString(2),
-        At = new DateTimeOffset(DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)),
-        Text = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
-    };
+        var isRoom = string.Equals(reader.GetString(5), "room", StringComparison.Ordinal);
+        string? senderKind = null;
+        string? senderName = null;
+        if (isRoom)
+        {
+            senderKind = reader.IsDBNull(7) ? null : reader.GetString(7);
+            var name = reader.IsDBNull(8) ? null : reader.GetString(8);
+            var id = reader.IsDBNull(9) ? null : reader.GetString(9);
+            senderName = !string.IsNullOrEmpty(name) ? name : !string.IsNullOrEmpty(id) ? id : null;
+        }
+
+        return new()
+        {
+            EventId = reader.GetString(0),
+            ConversationId = reader.GetString(1),
+            Kind = reader.GetString(2),
+            At = new DateTimeOffset(DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)),
+            Text = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+            RoomTitle = isRoom ? (reader.IsDBNull(6) ? string.Empty : reader.GetString(6)) : null,
+            SenderKind = senderKind,
+            SenderName = senderName,
+        };
+    }
 
     /// <summary>The query as a literal: `%`, `_` and the escape character itself match only themselves.</summary>
     internal static string EscapeLike(string value) =>

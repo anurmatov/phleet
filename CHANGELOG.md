@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Room chat history & `@all` room mentions:** `search_chat_messages` and `get_chat_message` now include messages from open rooms the calling agent currently belongs to (adding `room_title`, `sender_kind`, and `sender_name` on room items while keeping DM items unchanged, and strictly hiding rooms the agent is not in, was removed from, or that are closed). Human messages in rooms now support `@all` (case-insensitive, outside code blocks) to wake every agent in the room in room order without duplicates, and multi-agent rooms in the dashboard show a `@name` / `@all` composer placeholder hint. Upgrade Comms and the dashboard; no migration.
+
 - **Agents see their own avatar file:** The orchestrator syncs each agent's own avatar (`avatar.png`, `avatar.jpg`, or `avatar.webp`) into its read-only `/app/skills/` mount on avatar upload/delete, agent provisioning, and orchestrator startup, removing stale extensions on format switch or delete and never exposing user or other agents' avatars. When present or changed, `Fleet.Agent` adds a single-line path hint (`Your avatar image is at /app/skills/avatar.<ext>.`) on the next turn (and a short removal notice if deleted) without restarting the agent, omitting it when absent or unchanged. Upgrade the orchestrator and agent image; no migration.
 
 - **Link previews in web chat:** DMs and rooms show compact preview cards for the first link outside code. Comms fetches and caches public page metadata behind the authenticated `GET /v1/link-preview` endpoint, with an X/Twitter fallback. Upgrade Comms and the dashboard; no migration.

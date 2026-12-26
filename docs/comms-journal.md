@@ -662,14 +662,16 @@ look in either place:
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `search_chat_messages` | `query?` (2–256 chars, a substring matched without regard to case), `from?` (`user`\|`agent`), `since?`, `until?`, `limit` 1–50 (default 20), `cursor?` | `{items, next_cursor}`, newest first; each item is `message_id`, `conversation_id`, `from`, `kind`, `sent_at`, `text_preview` (600 chars), `text_truncated` |
+| `search_chat_messages` | `query?` (2–256 chars, a substring matched without regard to case), `from?` (`user`\|`agent`), `since?`, `until?`, `limit` 1–50 (default 20), `cursor?` | `{items, next_cursor}`, newest first; each item is `message_id`, `conversation_id`, `from`, `kind`, `sent_at`, `text_preview` (600 chars), `text_truncated` (plus `room_title`, `sender_kind`, `sender_name` for room messages) |
 | `get_chat_message` | `message_id` | the same fields with the whole `text` |
 
 - **Scope is the calling agent, applied inside every query.** The reader is the read token's
-  subject, never an argument. An agent reads conversations on the `client` channel whose agent it
-  is, and no other agent's. A subject in `Comms__Journal__ReadAllSubjects` is all-scope for
-  Telegram only; its chat is its own. Another agent's message and one that does not exist answer
-  with the same bytes (`{"error":"not_found"}`).
+  subject, never an argument. An agent reads its direct conversations on the `client` channel and
+  the open rooms it currently belongs to in `conversation_agents`, and nothing else (rooms it is
+  not in, was removed from, or that are closed are excluded). A subject in
+  `Comms__Journal__ReadAllSubjects` is all-scope for Telegram only; its chat is its own. Another
+  agent's or room's message and one that does not exist answer with the same bytes
+  (`{"error":"not_found"}`).
 - **A message is something someone said**: the person's `submission.text`, and the agent's
   `turn.final`, `turn.message` and `turn.recovered_answer`. Progress, notices and acknowledgements
   are never returned.

@@ -23,6 +23,13 @@ export function roomsOf(threads: Readonly<Record<string, ThreadSummary>>): RoomT
     .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.room.title.localeCompare(b.room.title))
 }
 
+/** Composer placeholder: reminds the writer how to wake agents in a multi-agent room (#902). */
+export function composerPlaceholder(displayName: string, room?: Pick<RoomInfo, 'agents'>): string {
+  return room && room.agents.length >= 2
+    ? `Message ${displayName} — @name or @all to wake agents`
+    : `Message ${displayName}`
+}
+
 /** Who is in a room, in a line: `agent1, agent2 · 3 people`. */
 export function roomParticipants(room: RoomInfo): string {
   const people = room.members.length === 1 ? '1 person' : `${room.members.length} people`
@@ -70,7 +77,7 @@ export function mentionMatches(typed: string, agents: readonly string[]): string
 
 /**
  * The agents a message was for, by the chat service's own rule (RoomRouting.cs): those it names with
- * `@name` outside code; else the agent whose message it answers; else the room's only agent.
+ * `@name` or `@all` outside code; else the agent whose message it answers; else the room's only agent.
  */
 export function addressees(text: string, agents: readonly string[], answers: string | null): string[] {
   const words = text
@@ -78,6 +85,7 @@ export function addressees(text: string, agents: readonly string[], answers: str
     .replace(/(?<!`)(`+)(?!`)[\s\S]+?(?<!`)\1(?!`)/g, ' ')
   const named = new Set<string>()
   for (const [, word] of words.matchAll(/(?<![A-Za-z0-9_.+/@-])@([A-Za-z0-9_-]+)(?![A-Za-z0-9_@-])/g)) {
+    if (word.replace(/[-_]+$/, '').toLowerCase() === 'all') return [...new Set(agents)]
     // A name may itself end in - or _, and so may the words around it: "@agent1- look".
     for (let name = word; name !== ''; name = name.slice(0, -1)) {
       const agent = agents.find(a => a === name) ?? agents.find(a => a.toLowerCase() === name.toLowerCase())

@@ -9,9 +9,9 @@ namespace Fleet.Conversations.Contracts;
 /// <remarks>
 /// <para>
 /// <b>Scope is the agent, and it is applied inside every query.</b> The reader is named by the
-/// caller's verified token, never by an argument, and sees only conversations on the client
-/// channel whose agent it is. A message of another agent's conversation and one that does not
-/// exist come back as the same nothing.
+/// caller's verified token, never by an argument, and sees only its direct conversations on the
+/// client channel and the open rooms it currently belongs to. A message outside that scope and one
+/// that does not exist come back as the same nothing.
 /// </para>
 /// <para>
 /// A message here is one of the four kinds that are something someone said: the person's
@@ -64,6 +64,15 @@ public sealed record ChatHistoryMessage
     public required string Kind { get; init; }
     public required DateTimeOffset At { get; init; }
     public required string Text { get; init; }
+
+    /// <summary>Room title when the message belongs to a group room; null for a direct 1:1 conversation.</summary>
+    public string? RoomTitle { get; init; }
+
+    /// <summary>Room sender kind (<c>user</c> or <c>agent</c>) when the message belongs to a room; null for a DM.</summary>
+    public string? SenderKind { get; init; }
+
+    /// <summary>Room sender display name or agent name when the message belongs to a room; null for a DM.</summary>
+    public string? SenderName { get; init; }
 
     public bool FromUser => string.Equals(Kind, ConversationEventKind.SubmissionText, StringComparison.Ordinal);
 }

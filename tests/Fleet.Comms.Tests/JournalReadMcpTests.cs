@@ -268,6 +268,78 @@ public sealed partial class JournalReadMcpTests
         Assert.Equal("invalid_argument", malformed.Json.GetProperty("error").GetString());
     }
 
+    /// <summary>
+    /// Issue #902: room messages carry room_title, sender_kind and sender_name in both search and get,
+    /// DM items omit those optional fields, and rooms the caller is not in (or left) return empty / not_found.
+    /// </summary>
+    [Fact]
+    public async Task Chat_search_and_get_include_room_context_preserve_dm_shape_and_isolate_non_members()
+    {
+        await using var host = await McpHost.StartAsync();
+        var roomMsgId = "01JCHATR00MEVENT0000000001";
+        var roomAgentMsgId = "01JCHATR00MEVENT0000000002";
+        var roomConvId = "01JCHATR00MC0NV00000000001";
+
+        var roomUserMsg = new ChatHistoryMessage
+        {
+            EventId = roomMsgId, ConversationId = roomConvId, Kind = ConversationEventKind.SubmissionText,
+            Text = "@all check release notes", At = new DateTimeOffset(2026, 11, 14, 9, 5, 0, TimeSpan.Zero),
+            RoomTitle = "Release", SenderKind = "user", SenderName = "Owner",
+        };
+        var roomAgentMsg = new ChatHistoryMessage
+        {
+            EventId = roomAgentMsgId, ConversationId = roomConvId, Kind = ConversationEventKind.TurnFinal,
+            Text = "notes look good", At = new DateTimeOffset(2026, 11, 14, 9, 6, 0, TimeSpan.Zero),
+            RoomTitle = "Release", SenderKind = "agent", SenderName = AgentB,
+        };
+        var dmMsg = Said(ChatA1, ConversationEventKind.SubmissionText, "direct hello", 1);
+
+        host.Chat.ByAgent[AgentA] = [roomAgentMsg, roomUserMsg, dmMsg];
+
+        var a = Token(JournalTokens.PurposeRead, AgentA);
+        var b = Token(JournalTokens.PurposeRead, AgentB);
+
+        var found = await host.CallAsync(a, "search_chat_messages", new { });
+        Assert.False(found.IsError);
+        var items = found.Json.GetProperty("items").EnumerateArray().ToArray();
+        Assert.Equal(3, items.Length);
+
+        // Room messages carry compact room context.
+        Assert.Equal("Release", items[0].GetProperty("room_title").GetString());
+        Assert.Equal("agent", items[0].GetProperty("sender_kind").GetString());
+        Assert.Equal(AgentB, items[0].GetProperty("sender_name").GetString());
+        Assert.Equal("agent", items[0].GetProperty("from").GetString());
+
+        Assert.Equal("Release", items[1].GetProperty("room_title").GetString());
+        Assert.Equal("user", items[1].GetProperty("sender_kind").GetString());
+        Assert.Equal("Owner", items[1].GetProperty("sender_name").GetString());
+        Assert.Equal("user", items[1].GetProperty("from").GetString());
+
+        // Direct 1:1 message keeps its exact field set without room properties.
+        Assert.False(items[2].TryGetProperty("room_title", out _));
+        Assert.False(items[2].TryGetProperty("sender_kind", out _));
+        Assert.False(items[2].TryGetProperty("sender_name", out _));
+
+        // get_chat_message returns full room message with context and omits room fields on DM.
+        var gotRoom = await host.CallAsync(a, "get_chat_message", new { message_id = roomMsgId });
+        Assert.Equal("@all check release notes", gotRoom.Json.GetProperty("text").GetString());
+        Assert.Equal("Release", gotRoom.Json.GetProperty("room_title").GetString());
+        Assert.Equal("user", gotRoom.Json.GetProperty("sender_kind").GetString());
+        Assert.Equal("Owner", gotRoom.Json.GetProperty("sender_name").GetString());
+
+        var gotDm = await host.CallAsync(a, "get_chat_message", new { message_id = ChatA1 });
+        Assert.False(gotDm.Json.TryGetProperty("room_title", out _));
+        Assert.False(gotDm.Json.TryGetProperty("sender_kind", out _));
+        Assert.False(gotDm.Json.TryGetProperty("sender_name", out _));
+
+        // Non-member sees zero items and byte-identical not_found.
+        var outsiderSearch = await host.CallAsync(b, "search_chat_messages", new { });
+        Assert.Empty(outsiderSearch.Json.GetProperty("items").EnumerateArray());
+        var outsiderGet = await host.CallAsync(b, "get_chat_message", new { message_id = roomMsgId });
+        Assert.True(outsiderGet.IsError);
+        Assert.Equal(ChatHistoryTools.NotFoundBody, outsiderGet.Text);
+    }
+
     [Fact]
     public void A_chat_cursor_that_is_not_one_is_refused()
     {

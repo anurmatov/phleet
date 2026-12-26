@@ -60,15 +60,15 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
 
     [McpServerTool(Name = SearchTool, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description(
-        "Search the messages of your own chat with the people who talk to you through the dashboard and the phone app "
+        "Search the messages of your own direct chats and open rooms you belong to in the dashboard and phone app "
         + "(not Telegram: use search_messages for that). Newest first. Every filter is optional; with none, this is the "
         + "recent history. Returns {items, next_cursor}; pass next_cursor back with the SAME filters for the next page. "
-        + "Items carry the start of each message; use get_chat_message for the whole of one. Only messages the chat "
-        + "still keeps are found (30 days by default).")]
+        + "Items carry the start of each message (plus room_title, sender_kind, and sender_name for room messages); "
+        + "use get_chat_message for the whole of one. Only messages the chat still keeps are found (30 days by default).")]
     public Task<CallToolResult> SearchChatMessagesAsync(
         [Description("Text the message must contain, 2-256 characters, matched as written without regard to case.")]
         string? query = null,
-        [Description("Only messages written by: user (the person) or agent (you).")]
+        [Description("Only messages written by: user (a person) or agent (an agent).")]
         string? from = null,
         [Description("Only messages written at or after this instant: ISO-8601 with an offset, e.g. 2026-01-02T03:04:05Z.")]
         string? since = null,
@@ -124,8 +124,9 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
 
     [McpServerTool(Name = GetTool, ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description(
-        "Get one message of your own dashboard and phone chat in full, by the message_id a search returned. "
-        + "A message that is not in your chat answers exactly like one that does not exist.")]
+        "Get one message of your own dashboard and phone direct chats or open rooms you belong to in full, "
+        + "by the message_id a search returned. Room messages include room_title, sender_kind, and sender_name. "
+        + "A message outside your chats or rooms answers exactly like one that does not exist.")]
     public Task<CallToolResult> GetChatMessageAsync(
         [Description("A message_id from search_chat_messages.")]
         string message_id,
@@ -138,15 +139,16 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
             var message = await store.GetAsync(agent, message_id, cancellationToken);
             if (message is null) return Refuse("not_found", NotFoundBody);
 
-            return Ok(new
-            {
-                message_id = message.EventId,
-                conversation_id = message.ConversationId,
-                from = message.FromUser ? "user" : "agent",
-                kind = message.Kind,
-                sent_at = Time(message.At),
-                text = message.Text,
-            });
+            return Ok(new ChatHistoryDetailDto(
+                message.EventId,
+                message.ConversationId,
+                message.FromUser ? "user" : "agent",
+                message.Kind,
+                Time(message.At),
+                message.Text,
+                message.RoomTitle,
+                message.SenderKind,
+                message.SenderName));
         }, cancellationToken);
     }
 
@@ -188,24 +190,48 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
 
     // ── output ───────────────────────────────────────────────────────────────
 
-    private static object Summary(ChatHistoryMessage m)
+    private static ChatHistorySummaryDto Summary(ChatHistoryMessage m)
     {
         var truncated = m.Text.Length > ChatHistoryLimits.PreviewChars;
         var preview = truncated
             ? m.Text[..Fleet.Shared.TextTruncation.SafeCutIndex(m.Text, ChatHistoryLimits.PreviewChars)]
             : m.Text;
 
-        return new
-        {
-            message_id = m.EventId,
-            conversation_id = m.ConversationId,
-            from = m.FromUser ? "user" : "agent",
-            kind = m.Kind,
-            sent_at = Time(m.At),
-            text_preview = preview,
-            text_truncated = truncated,
-        };
+        return new ChatHistorySummaryDto(
+            m.EventId,
+            m.ConversationId,
+            m.FromUser ? "user" : "agent",
+            m.Kind,
+            Time(m.At),
+            preview,
+            truncated,
+            m.RoomTitle,
+            m.SenderKind,
+            m.SenderName);
     }
+
+    private sealed record ChatHistorySummaryDto(
+        [property: JsonPropertyName("message_id")] string MessageId,
+        [property: JsonPropertyName("conversation_id")] string ConversationId,
+        [property: JsonPropertyName("from")] string From,
+        [property: JsonPropertyName("kind")] string Kind,
+        [property: JsonPropertyName("sent_at")] string SentAt,
+        [property: JsonPropertyName("text_preview")] string TextPreview,
+        [property: JsonPropertyName("text_truncated")] bool TextTruncated,
+        [property: JsonPropertyName("room_title"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RoomTitle = null,
+        [property: JsonPropertyName("sender_kind"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderKind = null,
+        [property: JsonPropertyName("sender_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderName = null);
+
+    private sealed record ChatHistoryDetailDto(
+        [property: JsonPropertyName("message_id")] string MessageId,
+        [property: JsonPropertyName("conversation_id")] string ConversationId,
+        [property: JsonPropertyName("from")] string From,
+        [property: JsonPropertyName("kind")] string Kind,
+        [property: JsonPropertyName("sent_at")] string SentAt,
+        [property: JsonPropertyName("text")] string Text,
+        [property: JsonPropertyName("room_title"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RoomTitle = null,
+        [property: JsonPropertyName("sender_kind"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderKind = null,
+        [property: JsonPropertyName("sender_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderName = null);
 
     private static string Time(DateTimeOffset value) =>
         value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);

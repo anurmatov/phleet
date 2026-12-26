@@ -10,19 +10,25 @@ namespace Fleet.Conversations;
 public static partial class RoomRouting
 {
     /// <summary>
-    /// The agents named with <c>@</c>, in the order they are named; or else the agent the message
-    /// answers; or else the room's only agent; or else none.
+    /// The agents named with <c>@</c>, in the order they are named (or every agent in the room in
+    /// room order when <c>@all</c> is present); or else the agent the message answers; or else the
+    /// room's only agent; or else none.
     /// </summary>
     /// <param name="agents">The agents in the room now.</param>
     /// <param name="replyTo">Who wrote the message this one answers, when it answers one.</param>
     public static IReadOnlyList<string> Route(string text, IReadOnlyList<string> agents, EventActor? replyTo)
     {
         var words = InlineCode().Replace(FencedCode().Replace(text, " "), " ");
-        var mentioned = Mention().Matches(words)
-            .Select(m => AgentNamed(m.Groups[1].Value, agents))
-            .OfType<string>()
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        var mentioned = new List<string>();
+        foreach (Match match in Mention().Matches(words))
+        {
+            var token = match.Groups[1].Value;
+            if (IsAllMention(token))
+                return agents.Distinct(StringComparer.Ordinal).ToList();
+
+            if (AgentNamed(token, agents) is { } agent && !mentioned.Contains(agent, StringComparer.Ordinal))
+                mentioned.Add(agent);
+        }
         if (mentioned.Count > 0) return mentioned;
 
         if (replyTo is { Kind: EventActor.Agent } && agents.Contains(replyTo.Id, StringComparer.Ordinal))
@@ -30,6 +36,9 @@ public static partial class RoomRouting
 
         return agents.Count == 1 ? [agents[0]] : [];
     }
+
+    private static bool IsAllMention(string name) =>
+        string.Equals(name.TrimEnd('-', '_'), "all", StringComparison.OrdinalIgnoreCase);
 
     private static string? AgentNamed(string name, IReadOnlyList<string> agents)
     {

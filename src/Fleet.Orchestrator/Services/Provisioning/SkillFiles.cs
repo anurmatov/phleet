@@ -137,4 +137,19 @@ internal static partial class SkillFiles
             File.Delete(temporary);
         }
     }
+
+    internal static async Task ReplaceAsync(string path, byte[] content, CancellationToken ct)
+    {
+        NoLink(path);
+        var temporary = Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await File.WriteAllBytesAsync(temporary, content, ct);
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
 }

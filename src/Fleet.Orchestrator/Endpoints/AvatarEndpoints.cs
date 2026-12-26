@@ -208,6 +208,8 @@ public static class AvatarEndpoints
 
         var avatarVersion = Avatars.VersionOf(sha256);
         registry?.SetAvatarVersion(id, avatarVersion);
+        if (kind == Avatars.Agent)
+            await AgentAvatarFiles.SyncAgentAsync(scopes, id);
         return Results.Ok(new { avatarVersion });
     }
 
@@ -220,6 +222,8 @@ public static class AvatarEndpoints
 
         await db.Avatars.Where(a => a.OwnerKind == kind && a.OwnerId == id).ExecuteDeleteAsync(ct);
         registry?.SetAvatarVersion(id, null);
+        if (kind == Avatars.Agent)
+            await AgentAvatarFiles.SyncAgentAsync(scopes, id);
         return Results.NoContent();
     }
 

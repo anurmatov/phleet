@@ -129,6 +129,21 @@ public sealed class ProgramRegistrationGraphTests : IDisposable
         Assert.Same(host.Services.GetService<UserDirectory>(), held);
     }
 
+    /// <summary>
+    /// #899. PromptBuilder takes AgentAvatar as an optional parameter, so the daemon host must register it.
+    /// </summary>
+    [Fact]
+    public async Task TheHost_GivesThePromptBuilderItsAgentAvatar()
+    {
+        await using var host = await StartAsync(botToken: "", startHost: false);
+
+        var field = typeof(PromptBuilder).GetFields(BindingFlags.Instance | BindingFlags.NonPublic)
+            .Single(f => f.FieldType == typeof(AgentAvatar));
+        var held = field.GetValue(host.Services.GetRequiredService<PromptBuilder>());
+        Assert.NotNull(held);
+        Assert.Same(host.Services.GetService<AgentAvatar>(), held);
+    }
+
     // ── T10 / T13b: relay completion, once, from one instance ─────────────────────────────
 
     /// <summary>

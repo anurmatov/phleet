@@ -776,6 +776,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
             SELECT kind, JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.text')), actor_kind, actor_id, actor_name
             FROM conversation_events
             WHERE event_id = @event AND conversation_id = @conversation
+              AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.reactionOnly')), '') <> 'true'
             """, connection, transaction);
         command.Parameters.AddWithValue("@event", eventId);
         command.Parameters.AddWithValue("@conversation", conversationId);

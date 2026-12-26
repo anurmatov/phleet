@@ -603,6 +603,33 @@ public sealed class ConversationSouthConsumerTests
                "room":{"title":"Release"},{{extra}}"payload":{{payload}}}
               """));
 
+    [Fact]
+    public async Task AReactionCommandDispatchesThroughTheSouthConsumer()
+    {
+        var harness = BuildIntake();
+        try
+        {
+            var south = new RecordingSouth();
+            var (consumer, _, _, _) = Build(south, harness.Intake);
+            consumer.AckHook = _ => Task.CompletedTask;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            await consumer.HandleDeliveryAsync(RoomDelivery(ConversationEventKind.SubmissionReaction,
+                """ "principalId":"person1","principalDisplayName":"Reader","principalRole":"member", """,
+                "{}",
+                """ "reaction":{"targetEventId":"target1","emoji":"❓","excerpt":"An earlier answer"}, """),
+                deadline.Token);
+
+            string? prompt = null;
+            await WaitForAsync(() => (prompt = harness.Executor.ReceivedCalls()
+                .Where(c => c.GetMethodInfo().Name == nameof(IAgentExecutor.ExecuteAsync))
+                .Select(c => (string)c.GetArguments()[0]!).FirstOrDefault()) is not null);
+            Assert.Contains("[from user=person1 name=\"Reader\" role=member]\n[reaction] ❓ on event_id=target1\n> An earlier answer", prompt);
+            Assert.Contains(south.Calls, c => c.Path == "/submissions:disposition");
+        }
+        finally { Directory.Delete(harness.WorkDir, recursive: true); }
+    }
+
     /// <summary>Everything a room command says of who, and what came before, reaches the model.</summary>
     [Fact]
     public async Task ARoomCommand_ReachesTheModelWithItsAuthorAndWhatCameBefore()

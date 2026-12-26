@@ -441,6 +441,7 @@ internal sealed class TurnRun(
                         _primaryDedup.Dispatched(chatId, pending.TelegramMessageId);
 
                 var continuationImages = _turnImages;
+                PreserveReactionReplyFiles();
                 // Deliver the completed turn's result before starting the next merged turn.
                 if (_lastResult is not null && !_errorResult
                     && !_lastResult.Trim().Equals("IDLE", StringComparison.OrdinalIgnoreCase))
@@ -474,7 +475,7 @@ internal sealed class TurnRun(
                             ReplyMedia = continuationFiles,
                         });
                 }
-                else if (_reacted && !_errorResult)
+                else if (IsSilentReaction)
                 {
                     PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity, IdleFinal());
                 }
@@ -549,12 +550,23 @@ internal sealed class TurnRun(
         IsPartial = false,
         Truncated = false,
         MergedSubmissionIds = MergedIds(),
-        ReactionOnly = _reacted && !_errorResult ? true : null,
+        ReactionOnly = IsSilentReaction ? true : null,
     };
+
+    private bool IsSilentReaction => (_reacted || _identity.IsInboundReaction) && !_errorResult;
+
+    // IDLE with files is not a no-op: publish the files but never the literal marker.
+    private void PreserveReactionReplyFiles()
+    {
+        if (_identity.IsInboundReaction && _turnImages is { Count: > 0 }
+            && ProtocolSanitizer.IsIdleMarker(_lastResult))
+            _lastResult = string.Empty;
+    }
 
     /// <summary>The closed turn's result: the chat reply, the relay callback and the terminal event, in that order.</summary>
     private async Task DeliverOutcomeAsync()
     {
+        PreserveReactionReplyFiles();
         // IDLE is an internal contract marker — never deliver it to chat,
         // regardless of which task source emitted it.
         if (_lastResult is not null && _lastResult.Trim().Equals("IDLE", StringComparison.OrdinalIgnoreCase))

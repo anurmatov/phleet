@@ -242,8 +242,10 @@ ahead of it.
 #### Reactions
 
 People put emoji on messages in web chat, in their own threads and in rooms, as soon as Comms and the
-dashboard are upgraded (#878). There is nothing to configure. A reaction starts no turn and sends no
-notification.
+dashboard are upgraded (#878). There is nothing to configure. A reaction itself sends no notification.
+New reactions from people reach their DM agent, or the agent who wrote the reacted-to message in a room.
+If the agent answers `IDLE`, the turn ends without a reply or notification. Upgrade agents before Comms
+to enable this delivery (#892).
 
 An agent does it with `set_reaction(conversation_id, event_id, emoji, remove?)`, off by default. Both ids
 are in the header of the message it was sent. It can react in its own threads with people it may write to,

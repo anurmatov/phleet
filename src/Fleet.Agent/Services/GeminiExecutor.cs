@@ -1460,10 +1460,11 @@ public sealed class GeminiExecutor : IAgentExecutor
                 var name = update["name"]?.GetValue<string>();
                 var toolName = string.IsNullOrWhiteSpace(name) ? "tool" : name;
                 var toolArgs = FormatToolArgs(update);
+                var isPrivateSend = SendToolLog.IsPrivateSendTool(update.ToJsonString());
                 var argsPreview = FormatToolArgsForLog(update, toolArgs, _config.ToolArgsTruncateLength);
                 // The whole update is searched: an MCP call can come through call_mcp_tool, or without a
                 // name, and then only its arguments or its title say which tool it is.
-                _logger.LogInformation("[gemini tool_use:{Tool}] {Args}", toolName, SendToolLog.Preview(update.ToJsonString(), argsPreview));
+                _logger.LogInformation("[gemini tool_use:{Tool}] {Args}", toolName, isPrivateSend ? SendToolLog.NotLogged : argsPreview);
 
                 string? narration = null;
                 if (segmentText.Length > 0)
@@ -1474,14 +1475,15 @@ public sealed class GeminiExecutor : IAgentExecutor
                         narration = candidate;
                 }
 
+                var exposedArgs = isPrivateSend ? null : toolArgs;
                 return new AgentProgress
                 {
                     EventType = "tool_use",
                     IsSignificant = true,
                     ToolName = toolName,
-                    ToolArgs = toolArgs,
+                    ToolArgs = exposedArgs,
                     Narration = narration,
-                    Summary = string.IsNullOrEmpty(toolArgs) ? $"Using {toolName}" : $"Using {toolName}: {toolArgs}",
+                    Summary = string.IsNullOrEmpty(exposedArgs) ? $"Using {toolName}" : $"Using {toolName}: {exposedArgs}",
                     SessionId = sessionId,
                 };
             }

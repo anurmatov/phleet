@@ -818,6 +818,18 @@ public sealed class TaskManager
         where TPayload : class
     {
         _activity?.Observe(kind, identity, payload);
+        PublishClientEvent(chatId, kind, identity, payload);
+    }
+
+    private void PublishToolProgress(long chatId, ConversationIdentity? identity, TurnProgressPayload payload, string? toolArgs)
+    {
+        _activity?.ObserveToolProgress(identity, payload, toolArgs);
+        PublishClientEvent(chatId, ConversationEventKind.TurnProgress, identity, payload);
+    }
+
+    private void PublishClientEvent<TPayload>(long chatId, string kind, ConversationIdentity? identity, TPayload? payload)
+        where TPayload : class
+    {
         if (_events is null || identity is null) return;
         try
         {
@@ -1292,6 +1304,9 @@ public sealed class TaskManager
 
         public void PublishEvent<TPayload>(long chatId, string kind, ConversationIdentity? identity, TPayload? payload)
             where TPayload : class => owner.PublishEvent(chatId, kind, identity, payload);
+
+        public void PublishToolProgress(long chatId, ConversationIdentity? identity, TurnProgressPayload payload, string? toolArgs) =>
+            owner.PublishToolProgress(chatId, identity, payload, toolArgs);
 
         public void PublishTerminal<TPayload>(long chatId, int taskId, string kind, ConversationIdentity? identity, TPayload? payload)
             where TPayload : class => owner.PublishTerminal(chatId, taskId, kind, identity, payload);

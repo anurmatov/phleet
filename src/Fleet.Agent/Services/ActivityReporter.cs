@@ -141,6 +141,25 @@ public sealed class ActivityReporter
     /// <summary>Ends the open card for a turn that has nothing to say and publishes no ending itself.</summary>
     public void EndIdle() => Guarded(() => End(ActivityStatus.Idle, null));
 
+    /// <summary>
+    /// One tool-start progress event, carrying the raw tool arguments only inside the agent process
+    /// so non-chat activity cards can show a bounded, secret-scrubbed preview (#893). Chat turns
+    /// and private send/reaction tools emit only the tool name.
+    /// </summary>
+    public void ObserveToolProgress(ConversationIdentity? identity, TurnProgressPayload payload, string? toolArgs) => Guarded(() =>
+    {
+        if (_open is null || identity?.TurnId != _open.TurnId || payload.ToolName is not { Length: > 0 } tool) return;
+
+        if (_open.IsChat)
+        {
+            Emit(AgentActivityKind.Tool, tool);
+            return;
+        }
+
+        var (preview, truncated) = ActivityToolPreview.Format(tool, toolArgs, _attachmentDir);
+        Emit(AgentActivityKind.Tool, preview, truncated);
+    });
+
     /// <summary>One conversation event, as the turn publishes it.</summary>
     public void Observe(string kind, ConversationIdentity? identity, object? payload) => Guarded(() =>
     {

@@ -81,8 +81,8 @@
   line-height: 18px;
   text-align: left;
 }
-.act-tool-text { display: -webkit-box; min-width: 0; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
-.act-tool.is-open .act-tool-text { display: block; }
+.act-tool-text { display: block; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.act-tool--expandable:not(.is-open) .act-tool-text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .act-tool .icon { flex-shrink: 0; color: var(--text-3); }
 .act-more { display: flex; margin: 16px auto 0; }
 

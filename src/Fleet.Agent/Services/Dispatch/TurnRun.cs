@@ -313,17 +313,16 @@ internal sealed class TurnRun(
                     await SendToolLinesAsync();
             }
 
-            // Only the tool NAME leaves the runtime. The Telegram line built by ToolLine
-            // carries the call's summary and its truncated ARGUMENTS, and reusing it here is
-            // specifically prohibited — arguments routinely carry absolute paths and
-            // secret-shaped values. An executor must therefore never put a command line or any
-            // other argument text in ToolName (a Codex shell call is `shell`).
-            PublishEvent(chatId, ConversationEventKind.TurnProgress, _identity,
+            // Only the tool NAME leaves the runtime on the client conversation channel. The
+            // owner-only activity reporter receives raw arguments separately so it can build a
+            // bounded, secret-scrubbed preview for non-chat turns only (#893).
+            _host.PublishToolProgress(chatId, _identity,
                 new TurnProgressPayload
                 {
                     Activity = ProgressActivity.Tool,
                     ToolName = ProtocolSanitizer.BoundToolName(progress.ToolName),
-                });
+                },
+                progress.ToolArgs);
         }
     }
 

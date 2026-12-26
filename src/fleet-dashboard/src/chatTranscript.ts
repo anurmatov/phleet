@@ -278,6 +278,8 @@ function laneOf(t: Transcript, agent: Actor): Lane {
 
 /** Applies one event to a transcript this module owns (a copy made by applyEvents). */
 function apply(t: Transcript, event: WireEvent): void {
+  // On a message, not in the thread, and no sign of its writer at work: `chatReactions` has it.
+  if (event.kind === 'reaction.updated') return
   const submissionId = event.identity.submissionId
   const payload = event.payload
   const from = event.actor ? { from: event.actor } : {}
@@ -371,6 +373,8 @@ function apply(t: Transcript, event: WireEvent): void {
 
     case 'turn.final':
       close(t, lane, event, 'answered')
+      // The turn answered with a reaction alone (#878): it is on the message, and there is no text to show.
+      if (payload.reactionOnly === true && text(payload.text).trim() === '' && readAttachments(payload).length === 0) return
       t.entries.push({
         type: 'agent', ...from, key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text), note: replyNote(payload),
         ...agentFiles(payload),

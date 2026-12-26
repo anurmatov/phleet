@@ -4,11 +4,13 @@ import { CardFrame, Elapsed, Step } from './ActivityCard'
 import CopyButton from './CopyButton'
 import Icon from './Icon'
 import ImageLightbox, { type LightboxImage } from './ImageLightbox'
+import { ReactionChips, ReactionPicker, type OnReact } from './Reactions'
 import {
   attachmentWords, cardId, dayKey, dayLabel, excerpt, foldSteps, linesIn, quotedBy, statusLabel, stepsLabel, timeLabel,
   type Entry, type Quoted, type SubmissionStatus, type TurnCard,
 } from '../chatTranscript'
-import { attachmentContentPath, attachmentViewer, type Actor, type AttachmentRef } from '../chatProtocol'
+import { attachmentContentPath, attachmentViewer, type Actor, type AttachmentRef, type Reaction } from '../chatProtocol'
+import { NO_REACTIONS, reactionsOn, type Reactions } from '../chatReactions'
 import { sizeLabel } from '../chatFiles'
 import type { PendingSend } from '../chatConnection'
 import { IDLE, SpeechPlayer, type Playback } from '../chatSpeech'
@@ -259,13 +261,17 @@ const isoTime = (at: number | null) => (at === null ? null : new Date(at).toISOS
  * What a turn did on the way to its answer (#876): the tools it used and what the agent said
  * between them. While the turn runs, its line says what the agent is doing.
  */
-const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open, onToggle, onReply, agentLabel, stop = null, onStop }: {
+const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open, onToggle, onReply, reactions, principalId, onReact, agentLabel, stop = null, onStop }: {
   turn: TurnCard
   endedAt?: number | null
   live?: boolean
   open: boolean
   onToggle: (id: string, open: boolean) => void
   onReply?: (quoted: Quoted) => void
+  /** What is on the messages (#878): those said inside the card are found in it. */
+  reactions: Reactions
+  principalId: string
+  onReact?: OnReact
   agentLabel: string
   /** In a room each running turn has its own Stop. */
   stop?: StopState
@@ -297,8 +303,10 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
             : (
               <Step key={step.seq} kind="message" at={isoTime(step.at)} id={entryElementId(step.key)}>
                 <div className="chat-markdown"><AgentMarkdown text={step.text} copyCode /></div>
+                <ReactionChips eventId={step.key} reactions={reactionsOn(reactions, step.key)} principalId={principalId} onReact={onReact} />
                 <div className="chat-meta">
                   {step.note && <span>{step.note}</span>}
+                  {onReact && <ReactionPicker eventId={step.key} reactions={reactionsOn(reactions, step.key)} principalId={principalId} onReact={onReact} />}
                   <CopyButton text={step.text} label="Copy message" />
                   {onReply && <ReplyButton onReply={() => onReply({ key: step.key, who: 'agent', text: excerpt(step.text), from: step.from })} />}
                 </div>
@@ -310,11 +318,13 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
   )
 })
 
-const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo, agentLabel, principalId, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
+const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, reactions, onReact, onGoTo, agentLabel, principalId, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
   entry: Exclude<Entry, { type: 'turn' }>
   label: string | null
   quoted: Quoted | null
   onReply?: (quoted: Quoted) => void
+  reactions: readonly Reaction[]
+  onReact?: OnReact
   onGoTo: (key: string) => void
   agentLabel: string
   principalId: string
@@ -326,6 +336,7 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo,
   listenFailed?: boolean
   reducedMotion?: boolean
 }) {
+  const picker = onReact && <ReactionPicker eventId={entry.key} reactions={reactions} principalId={principalId} onReact={onReact} />
   if (entry.type === 'you') {
     const words = entry.text.trim() !== '' ? entry.text : attachmentWords(entry.attachments)
     const mine = isMine(entry.from, principalId)
@@ -343,8 +354,10 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo,
             {mine && <span className="chat-sr-only">You: </span>}{entry.text}
           </div>
         )}
-        {(onReply || entry.at !== null || label) && (
+        <ReactionChips eventId={entry.key} reactions={reactions} principalId={principalId} onReact={onReact} />
+        {(onReply || onReact || entry.at !== null || label) && (
           <div className="chat-meta">
+            {picker}
             {onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'you', text: excerpt(words), from: entry.from })} />}
             <Time at={entry.at} />{label && <span>{label}</span>}
           </div>
@@ -368,7 +381,8 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo,
             {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} onOpenImage={onOpenImage} reducedMotion={reducedMotion} />)}
           </div>
         )}
-        {(entry.at !== null || entry.note || !empty) && (
+        <ReactionChips eventId={entry.key} reactions={reactions} principalId={principalId} onReact={onReact} />
+        {(entry.at !== null || entry.note || onReact || !empty) && (
           <div className="chat-meta">
             <Time at={entry.at} />
             {entry.note && <span>{entry.note}</span>}
@@ -377,6 +391,7 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo,
               <ListenButton phase={listening} failed={listenFailed} onToggle={() => onListen(entry.key, entry.text)} />
             )}
             {!empty && onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'agent', text: excerpt(entry.text), from: entry.from })} />}
+            {picker}
           </div>
         )}
       </div>
@@ -442,7 +457,7 @@ const nothing = () => {}
  */
 export default function ChatTranscript({
   entries, turns = NO_TURNS, live = false, cards = NO_CARDS, onToggleCard = nothing, onGoTo = nothing,
-  status, pending, onRetry, onDiscard, onRemoveReply, onReply, agentLabel = 'Agent', principalId = '', stopOf, onStop, canListen = false, now = Date.now(), reducedMotion,
+  status, pending, onRetry, onDiscard, onRemoveReply, onReply, reactions = NO_REACTIONS, onReact, agentLabel = 'Agent', principalId = '', stopOf, onStop, canListen = false, now = Date.now(), reducedMotion,
 }: {
   entries: Entry[]
   /** The turns whose ending these entries do not hold: one, or in a room one per agent. */
@@ -468,6 +483,10 @@ export default function ChatTranscript({
   onStop?: (turn: TurnCard) => void
   /** Start a reply to a message. Absent where replying is not offered. */
   onReply?: (quoted: Quoted) => void
+  /** What is on the messages (#878). */
+  reactions?: Reactions
+  /** Put an emoji on a message or take it off. Absent where reacting is not offered. */
+  onReact?: OnReact
   /** The chat service reads replies aloud: each finished reply has Listen. */
   canListen?: boolean
   /** The moment "Today" is judged from. */
@@ -513,11 +532,12 @@ export default function ChatTranscript({
     }
     if (entry.type === 'turn') {
       rows.push(<TurnRow key={entry.key} turn={entry.turn} endedAt={entry.at} open={cards.get(entry.key) ?? false}
-        onToggle={onToggleCard} onReply={onReply} agentLabel={agentLabel} />)
+        onToggle={onToggleCard} onReply={onReply} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} />)
       continue
     }
     rows.push(
       <EntryRow key={entry.key} entry={entry} quoted={quotedBy(entry, byKey)} onReply={onReply} onGoTo={onGoTo} agentLabel={agentLabel} principalId={principalId} onOpenImage={openImage}
+        reactions={reactionsOn(reactions, entry.key)} onReact={onReact}
         label={entry.type === 'you' ? statusLabel(status[entry.submissionId]) : null}
         onListen={canListen && entry.type === 'agent' ? toggle : undefined}
         listening={playback.key === entry.key ? playback.phase : null} listenFailed={playback.failedKey === entry.key}
@@ -535,7 +555,7 @@ export default function ChatTranscript({
       ))}
       {turns.map(turn => (live || turn.steps.length > 0) && (
         <TurnRow key={turn.agent?.id ?? ''} turn={live ? turn : { ...turn, partial: true }} live={live} open={cards.get(cardId(turn, live)) ?? live}
-          onToggle={onToggleCard} onReply={onReply} agentLabel={agentLabel} stop={live && stopOf ? stopOf(turn) : null} onStop={onStop} />
+          onToggle={onToggleCard} onReply={onReply} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} stop={live && stopOf ? stopOf(turn) : null} onStop={onStop} />
       ))}
     </>
   )

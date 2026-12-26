@@ -3015,6 +3015,105 @@ async function openRoomAsMember(page: Page, prepare?: (chat: FakeChat) => void) 
   return chat
 }
 
+const reactionsOf = (row: Locator): Locator => row.locator('.chat-reaction')
+const alphaAgent = { kind: 'agent' as const, id: 'alpha', name: 'Alpha' }
+
+test('chat: a reaction is picked, joined by the agent’s, and taken off with a click', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => exchange(c, 'alpha', 's1', 'shipped?', 'It is out.'))
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  const answer = page.locator('.chat-row--agent')
+  const mine = page.locator('.chat-row--you')
+
+  await answer.hover()
+  await answer.getByRole('button', { name: 'React', exact: true }).click()
+  const options = answer.getByRole('group', { name: 'Choose a reaction' })
+  await expect(options.getByRole('button').first()).toBeFocused()
+  await options.getByRole('button', { name: '🎉' }).click()
+  await expect(options).toHaveCount(0)
+  await expect(reactionsOf(answer)).toHaveText(['🎉1'])
+  await expect(reactionsOf(answer)).toHaveAttribute('aria-pressed', 'true')
+  await expect(reactionsOf(answer)).toHaveAttribute('title', 'You')
+  const put = chat.writes('PUT', /\/reactions$/)
+  expect(put.map(c => [c.path, c.body])).toEqual([['/v1/conversations/c-alpha/events/c-alpha-e3/reactions', { protocol: 'fleet.conversation.v1', emoji: '🎉' }]])
+  expect(put[0].headers['x-fleet-request']).toBeTruthy()
+
+  // The agent reacts to both messages, live: one chip counts the two, and names them.
+  chat.react('c-alpha', 'c-alpha-e3', '🎉', 'add', alphaAgent)
+  chat.react('c-alpha', 'c-alpha-e1', '👀', 'add', alphaAgent)
+  await expect(reactionsOf(answer)).toHaveText(['🎉2'])
+  await expect(reactionsOf(answer)).toHaveAttribute('title', 'You, Alpha')
+  await expect(reactionsOf(mine)).toHaveAttribute('aria-pressed', 'false')
+
+  // Pressing a chip takes the reader's own off, or adds it to someone else's.
+  await reactionsOf(answer).click()
+  await expect(reactionsOf(answer)).toHaveText(['🎉1'])
+  await expect(reactionsOf(answer)).toHaveAttribute('title', 'Alpha')
+  await reactionsOf(mine).click()
+  await expect(reactionsOf(mine)).toHaveText(['👀2'])
+  expect(chat.writes('DELETE', /\/reactions$/).map(c => decodeURIComponent(c.search))).toEqual(['?emoji=🎉'])
+
+  // Escape closes the picker and gives the focus back.
+  await answer.hover()
+  await answer.getByRole('button', { name: 'React', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await expect(options).toHaveCount(0)
+  await expect(answer.getByRole('button', { name: 'React', exact: true })).toBeFocused()
+
+  // A refusal is said, and nothing changes.
+  chat.reactionRefusal = { status: 422, code: 'reaction_limit' }
+  await reactionsOf(answer).click()
+  await expect(page.locator('.chat-notice')).toContainText('as many different reactions as it can take')
+  await expect(reactionsOf(answer)).toHaveText(['🎉1'])
+})
+
+test('chat: the last reaction taken off while the page was offline is gone once it reconnects', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    exchange(c, 'alpha', 's1', 'shipped?', 'It is out.')
+    c.react('c-alpha', 'c-alpha-e1', '👍', 'add', alphaAgent)
+  })
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  await expect(reactionsOf(page.locator('.chat-row--you'))).toHaveText(['👍1'])
+
+  await chat.disconnect('c-alpha')
+  chat.react('c-alpha', 'c-alpha-e1', '👍', 'remove', alphaAgent)
+  await expect(reactionsOf(page.locator('.chat-thread'))).toHaveCount(0)
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+
+  // Opened again from nothing it is the same.
+  await page.reload()
+  await expect(page.locator('.chat-bubble--agent')).toHaveText(/It is out\./)
+  await expect(reactionsOf(page.locator('.chat-thread'))).toHaveCount(0)
+})
+
+test('chat: a turn that only reacted ends its card with no empty answer under it', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => c.push('alpha', 'submission.text', 's1', { text: 'thanks!' }))
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  chat.push('alpha', 'turn.started', 's1')
+  chat.push('alpha', 'turn.progress', 's1', { activity: 'tool', toolName: 'set_reaction' })
+  await expect(page.locator('.chat-turn--live')).toBeVisible()
+  chat.react('c-alpha', 'c-alpha-e1', '👍', 'add', alphaAgent)
+  chat.push('alpha', 'turn.final', 's1', { text: '', completion: 'idle', reactionOnly: true, mergedSubmissionIds: [] })
+
+  await expect(page.locator('.chat-turn--live')).toHaveCount(0)
+  await expect(reactionsOf(page.locator('.chat-row--you'))).toHaveText(['👍1'])
+  await expect(page.locator('.chat-turn')).toHaveCount(1)
+  await expect(page.locator('.chat-row--agent')).toHaveCount(0)
+  await expect(page.getByText('The agent had nothing to add.')).toHaveCount(0)
+})
+
+test('rooms: a member reacts to someone’s message and sees who else did', async ({ page }) => {
+  const chat = await openRoomAsMember(page, c => {
+    c.pushRoom('R1', { id: 'owner', name: 'Owner' }, 'submission.text', 'M1', { text: 'lunch?' })
+    c.react('R1', 'R1-e1', '👍', 'add', { kind: 'user', id: 'owner', name: 'Owner' })
+  })
+  const row = page.locator('.chat-row--other')
+  await expect(reactionsOf(row)).toHaveAttribute('title', 'Owner')
+  await reactionsOf(row).click()
+  await expect(reactionsOf(row)).toHaveText(['👍2'])
+  await expect(reactionsOf(row)).toHaveAttribute('title', 'You, Owner')
+  expect(chat.writes('PUT', /\/reactions$/).map(c => c.path)).toEqual(['/v1/conversations/R1/events/R1-e1/reactions'])
+})
+
 test('rooms: two agents work at once on cards of their own, each stopped by itself (AC10)', async ({ page }) => {
   const { chat } = await openChat(page, 'chat', c => {
     c.rooms.R1 = release()
@@ -3238,7 +3337,11 @@ test.describe('chat on a phone', () => {
   test.use({ viewport: { width: 390, height: 844 } })
 
   test('the list and the thread take turns on the screen', async ({ page }) => {
-    await openChat(page, 'chat', chat => exchange(chat, 'alpha', 's1', 'first', 'answer one'))
+    await openChat(page, 'chat', chat => {
+      exchange(chat, 'alpha', 's1', 'first', 'answer one')
+      chat.push('alpha', 'submission.text', 's2', { text: 'next' })
+      chat.push('alpha', 'turn.message', 's2', { text: 'On it.' })
+    })
     await expect(chatAgent(page, 'Alpha')).toBeVisible()
     await expect(page.locator('.chat-thread')).toBeHidden()
 
@@ -3246,6 +3349,13 @@ test.describe('chat on a phone', () => {
     await expect(page.locator('.chat-bubble--agent')).toHaveText(/answer one/)
     await expect(page.locator('.chat-agents')).toBeHidden()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true)
+
+    // The reactions offered (#878) are all on screen, beside either edge and inside a card.
+    for (const row of ['.chat-row--you', '.chat-row--agent', '.act-step']) {
+      await page.locator(row).first().getByRole('button', { name: 'React', exact: true }).click()
+      for (const emoji of await page.locator('.chat-react-options button').all()) await expect(emoji).toBeInViewport({ ratio: 1 })
+      await page.keyboard.press('Escape')
+    }
 
     await page.getByRole('button', { name: 'All chats' }).click()
     await expect(chatAgent(page, 'Alpha')).toBeVisible()

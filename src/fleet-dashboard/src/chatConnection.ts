@@ -14,9 +14,11 @@ import {
   cancelBody, closeAction, conversationPath, errorCode, eventsUrl, failureAction, newIdentifier, openBody,
   aroundEventsUrl, olderEventsUrl, parseFrame, readSearch, searchUrl, readAcceptedSeq, readCatchUp, readLimits, readNextSeq, readOpen, readReservation, readSpeech,
   reconnectDelayMs, reserveBody,
+  reactionBody, reactionProblem, reactionsPath, readReactionAnswer,
   sendProblem, streamUrl, submitBody, uploadProblem, utf8Bytes, MAX_ATTACHMENTS,
 } from './chatProtocol.ts'
-import type { AttachmentRef, ChatLimits, ChatSpeech, FailureAction, Refusal, SearchMatch, WireEvent } from './chatProtocol'
+import type { AttachmentRef, CatchUpPage, ChatLimits, ChatSpeech, FailureAction, Refusal, SearchMatch, WireEvent } from './chatProtocol'
+import { NO_REACTIONS, applyChanges, applyPage, applySnapshot, type Reactions } from './chatReactions.ts'
 import { sha256Hex } from './sha256.ts'
 import {
   applyEvents, applyGap, emptyTranscript, isTurnRunning, prependEvents, tailTranscript, type Quoted, type Transcript,
@@ -104,6 +106,10 @@ export interface ChatState {
   problem: string | null
   conversationId: string | null
   transcript: Transcript
+  /** What is on the messages (#878), for the live transcript and a stretch jumped to alike. */
+  reactions: Reactions
+  /** The chat service takes reactions: the thread offers them. */
+  canReact: boolean
   /** Sends not yet in the transcript, oldest first. */
   pending: PendingSend[]
   limits: ChatLimits
@@ -113,7 +119,7 @@ export interface ChatState {
   stopping: boolean
   /** In a room (#877): the turns a Stop was asked for, by submission id. */
   stoppingTurns: string[]
-  /** A Stop that could not be sent, in words. */
+  /** A Stop or a reaction that did not go through, in words. */
   notice: string | null
   /** The chat service said it takes no files: the composer stops offering them. */
   filesOff: boolean
@@ -197,7 +203,7 @@ export class ChatConnection {
     this.newId = deps.newId ?? (() => newIdentifier())
     this.state = retained ? { ...retained, phase: 'connecting', stopping: false, stoppingTurns: [], older: 'idle', newer: 'idle' } : {
       phase: 'connecting', connectedOnce: false, stopReason: null, problem: null, conversationId: room?.conversationId ?? null,
-      transcript: emptyTranscript(), pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, stoppingTurns: [],
+      transcript: emptyTranscript(), reactions: NO_REACTIONS, canReact: false, pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, stoppingTurns: [],
       notice: null, filesOff: false, older: 'idle', pendingTail: room && room.nextSeq > 1 ? room.nextSeq : null, jump: null, newer: 'idle',
     }
   }
@@ -279,6 +285,7 @@ export class ChatConnection {
       if (generation !== this.generation) return null
       const read = answer.status === 200 ? readCatchUp(answer.body) : null
       if (!read) return this.refused('catch-up', answer)
+      this.takeReactions(read)
       // A chat service from before #832 ignores beforeSeq and answers the first page instead. Its
       // cursor gives it away; that page, with its gap, is then the start of an ordinary catch-up.
       this.setTranscript(read.nextAfterSeq === tail - 1
@@ -294,6 +301,7 @@ export class ChatConnection {
 
       const read = answer.status === 200 ? readCatchUp(answer.body) : null
       if (read) {
+        this.takeReactions(read)
         let transcript = read.gap ? applyGap(this.state.transcript, read.gap) : this.state.transcript
         transcript = applyEvents(transcript, read.events)
         this.setTranscript(transcript)
@@ -457,6 +465,7 @@ export class ChatConnection {
     }
     const read = answer.status === 200 ? readCatchUp(answer.body) : null
     if (!read) { this.update({ older: 'failed' }); return }
+    this.takeReactions(read)
     const transcript = prependEvents(now, read.events, read.hasMore)
     if (this.state.jump) this.update({ jump: { ...this.state.jump, transcript }, older: 'idle' })
     else { this.setTranscript(transcript); this.update({ older: 'idle' }) }
@@ -494,6 +503,7 @@ export class ChatConnection {
     if (generation !== this.jumpGeneration) return 'superseded'
     const read = answer.status === 200 ? readCatchUp(answer.body) : null
     if (!read) return 'failed'
+    this.takeReactions(read)
     const window = tailTranscript(read.events, read.hasOlder === true)
     this.showStretch(window, read.hasNewer === true)
     return 'shown'
@@ -511,6 +521,7 @@ export class ChatConnection {
     if (this.state.jump?.transcript.lastSeq !== lastSeq) { this.update({ newer: 'idle' }); return }
     const read = answer.status === 200 ? readCatchUp(answer.body) : null
     if (!read) { this.update({ newer: 'failed' }); return }
+    this.takeReactions(read)
     this.showStretch(applyEvents(this.state.jump.transcript, read.events), read.hasMore)
     this.update({ newer: 'idle' })
   }
@@ -547,13 +558,43 @@ export class ChatConnection {
   // ── the transcript ────────────────────────────────────────────────────────
 
   private applyLive(events: WireEvent[]): void {
+    this.setReactions(applyChanges(this.state.reactions, events))
     this.setTranscript(applyEvents(this.state.transcript, events))
+  }
+
+  /** What a page of history says about the reactions on its messages (#878). */
+  private takeReactions(page: CatchUpPage): void {
+    if (page.reactionsAsOfSeq !== null && !this.state.canReact) this.update({ canReact: true })
+    this.setReactions(applyPage(this.state.reactions, page))
+  }
+
+  private setReactions(reactions: Reactions): void {
+    if (reactions !== this.state.reactions) this.update({ reactions })
+  }
+
+  /**
+   * Put an emoji on a message or take it off (#878). It shows once the chat service has it, from its
+   * answer or from the stream, whichever is first.
+   */
+  async react(eventId: string, emoji: string, on: boolean): Promise<void> {
+    const conversationId = this.state.conversationId
+    if (!conversationId || !this.canSend()) return
+    const path = reactionsPath(conversationId, eventId)
+    const answer = on
+      ? await this.request(path, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(reactionBody(emoji)),
+      })
+      : await this.request(`${path}?emoji=${encodeURIComponent(emoji)}`, { method: 'DELETE' })
+    if (this.disposed || this.state.conversationId !== conversationId) return
+    const now = answer.status === 200 ? readReactionAnswer(answer.body) : null
+    if (now) this.setReactions(applySnapshot(this.state.reactions, eventId, now.reactions, now.asOfSeq))
+    this.update({ notice: now ? null : reactionProblem({ httpStatus: answer.status, code: errorCode(answer.body) }) })
   }
 
   /** Start the transcript over, to be read again from the conversation's start. */
   private resetTranscript(): void {
     this.forgetTurnStops()
-    this.update({ transcript: emptyTranscript(), stopping: false })
+    this.update({ transcript: emptyTranscript(), reactions: NO_REACTIONS, stopping: false })
   }
 
   /** A new transcript, with the sends it now shows dropped and a finished Stop cleared. */

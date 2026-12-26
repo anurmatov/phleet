@@ -4,6 +4,7 @@ import { LIVENESS_TIMEOUT_MS, PONG_FRAME, PROTOCOL } from './chatProtocol.ts'
 import {
   ChatConnection, STOP_WAIT_MS, pendingToShow, type ChatState, type OutgoingFile, type PendingSend, type RoomTarget, type StreamHandlers,
 } from './chatConnection.ts'
+import { reactionsOn } from './chatReactions.ts'
 import { sha256Hex } from './sha256.ts'
 import { GAP_TEXT, emptyTranscript as emptyTranscriptForTest } from './chatTranscript.ts'
 
@@ -1388,4 +1389,138 @@ test('in a room only the person’s own message hides their send, not the same w
   })
   assert.equal(pendingToShow(said('u_1'), [send], 'owner').length, 1)
   assert.equal(pendingToShow(said('owner'), [send], 'owner').length, 0)
+})
+
+// ── reactions (#878) ────────────────────────────────────────────────────────
+
+const ME = { kind: 'user', id: 'owner', name: 'Owner' }
+const ALPHA = { kind: 'agent', id: 'alpha', name: 'alpha' }
+const reacted = (seq: number, targetEventId: string, action: 'add' | 'remove', actor = ME, emoji = '👍') =>
+  event(seq, 'reaction.updated', '', { targetEventId, emoji, action, actor })
+/** A history page as a chat service with reactions answers it. */
+const withReactions = (history: unknown[], url: string, asOfSeq: number, reactions: Record<string, unknown> = {}) => {
+  const answer = eventsAnswer(history, url)
+  return { ...answer, body: { ...answer.body, reactions, reactionsAsOfSeq: asOfSeq } }
+}
+const chipsOn = (state: ChatState, eventId: string) =>
+  reactionsOn(state.reactions, eventId).map(r => `${r.emoji} ${r.actors.map(a => a.id).join(' ')}`.trim())
+
+test('reactions: a page brings them, the stream changes them, and neither starts a turn or adds a line', async () => {
+  const history = [event(1, 'submission.text', 'S1', { text: 'hello' }), event(2, 'turn.final', 'S1', { text: 'hi', completion: 'completed' })]
+  const server = chatService(history).on('GET', /\/events\?/, call =>
+    withReactions(history, call.url, 2, { e2: [{ emoji: '👍', actors: [ME] }] }))
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  assert.equal(last().canReact, true)
+  assert.deepEqual(chipsOn(last(), 'e2'), ['👍 owner'])
+
+  const { entries } = last().transcript
+  stream().deliver(reacted(3, 'e2', 'add', ALPHA))
+  assert.deepEqual(chipsOn(last(), 'e2'), ['👍 owner alpha'])
+  assert.equal(last().transcript.lastSeq, 3)
+  assert.deepEqual(last().transcript.entries, entries)
+  chat.dispose()
+})
+
+test('reactions: the last one taken off by someone else while this page was offline is gone after it reconnects, and an older page cannot restore it', async () => {
+  const history: unknown[] = longHistory()
+  let on: Record<string, unknown> = { e60: [{ emoji: '👍', actors: [ALPHA] }], e200: [{ emoji: '👍', actors: [ALPHA] }] }
+  const server = chatService(history).on('GET', /\/events\?/, call => withReactions(history, call.url, history.length, on))
+  const { chat, clock, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  assert.deepEqual(chipsOn(last(), 'e200'), ['👍 alpha'])
+
+  // An older page is asked for, and its answer, read now, will come only after the reconnect.
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  const stale = withReactions(history, '/events?beforeSeq=151&limit=100', 250, on)
+  server.on('GET', /beforeSeq=151/, async () => { await held; return stale })
+  const older = chat.loadOlder()
+
+  stream().serverClose(1006)
+  assert.equal(last().phase, 'waiting')
+  history.push(reacted(251, 'e200', 'remove', ALPHA), reacted(252, 'e60', 'remove', ALPHA))
+  on = {}
+  clock.advance(60_000)
+  await settle()
+  stream().hello()
+  assert.equal(last().transcript.lastSeq, 252)
+  assert.deepEqual(chipsOn(last(), 'e200'), [])
+
+  // The older page still has the reaction taken off at 252: the page stood at 250.
+  release()
+  await older
+  assert.equal(last().transcript.firstSeq, 51)
+  assert.deepEqual(chipsOn(last(), 'e60'), [])
+  // Nor does a late copy of the event that put it on.
+  stream().deliver(reacted(249, 'e200', 'add', ALPHA))
+  assert.deepEqual(chipsOn(last(), 'e200'), [])
+  chat.dispose()
+})
+
+test('reactions: a message read again without any loses what this page still showed on it', async () => {
+  const history: unknown[] = longHistory()
+  let on: Record<string, unknown> = { e40: [{ emoji: '👍', actors: [ALPHA] }] }
+  let asOf = 250
+  const server = chatService(history).on('GET', /\/events\?/, call => withReactions(history, call.url, asOf, on))
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  await chat.jumpTo(40)
+  assert.deepEqual(chipsOn(last(), 'e40'), ['👍 alpha'])
+  chat.leaveJump()
+
+  // The page came back with `reactions: {}`: that is an answer about every message on it.
+  on = {}
+  asOf = 260
+  await chat.jumpTo(40)
+  assert.deepEqual(chipsOn(last(), 'e40'), [])
+  chat.dispose()
+})
+
+test('reactions: putting one on and taking it off, from the answer or the stream, whichever is first', async () => {
+  const history = [event(1, 'submission.text', 'S1', { text: 'hello' })]
+  const server = chatService(history)
+    .on('GET', /\/events\?/, call => withReactions(history, call.url, 1))
+    .on('PUT', /\/events\/e1\/reactions$/, { status: 200, body: { protocol: PROTOCOL, eventId: 'e1', reactions: [{ emoji: '👍', actors: [ME] }], reactionsAsOfSeq: 2 } })
+    .on('DELETE', /\/events\/e1\/reactions\?emoji=/, { status: 200, body: { protocol: PROTOCOL, eventId: 'e1', reactions: [], reactionsAsOfSeq: 3 } })
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+
+  await chat.react('e1', '👍', true)
+  assert.deepEqual(server.callsTo('PUT', /reactions/)[0].body, { protocol: PROTOCOL, emoji: '👍' })
+  assert.deepEqual(chipsOn(last(), 'e1'), ['👍 owner'])
+  stream().deliver(reacted(2, 'e1', 'add'))
+  assert.deepEqual(chipsOn(last(), 'e1'), ['👍 owner'])
+
+  const gone = chat.react('e1', '👍', false)
+  stream().deliver(reacted(3, 'e1', 'remove'))
+  assert.deepEqual(chipsOn(last(), 'e1'), [])
+  await gone
+  assert.equal(server.callsTo('DELETE', /reactions/)[0].url, '/v1/conversations/C1/events/e1/reactions?emoji=%F0%9F%91%8D')
+  assert.deepEqual(chipsOn(last(), 'e1'), [])
+  assert.equal(last().notice, null)
+  chat.dispose()
+})
+
+test('reactions: a refusal changes nothing and is said; a chat service without them offers none', async () => {
+  const server = chatService([event(1, 'submission.text', 'S1', { text: 'hello' })])
+    .on('PUT', /\/reactions$/, { status: 422, body: { protocol: PROTOCOL, code: 'reaction_limit', message: '' } })
+  const { chat, stream, last } = connect(server)
+  chat.start()
+  await settle()
+  stream().hello()
+  assert.equal(last().canReact, false)
+
+  await chat.react('e1', '👍', true)
+  assert.match(last().notice!, /as many different reactions/)
+  assert.deepEqual(chipsOn(last(), 'e1'), [])
+  chat.dispose()
 })

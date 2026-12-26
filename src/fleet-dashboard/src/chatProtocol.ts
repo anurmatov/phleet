@@ -291,9 +291,56 @@ export interface CatchUpPage {
   /** A window page only (#833): more is above it, and more is below it. */
   hasOlder: boolean | null
   hasNewer: boolean | null
+  /** What is on the messages of this page that have any reaction (#878), by event id. */
+  reactions: ReadonlyMap<string, Reaction[]>
+  /** The seq that holds at, for every message of the page. Null from a chat service without reactions. */
+  reactionsAsOfSeq: number | null
 }
 
-function readActor(value: unknown): Actor | null {
+/** One emoji on a message (#878) and who put it there. */
+export interface Reaction {
+  emoji: string
+  actors: Actor[]
+}
+
+/** Reactions as the chat service writes them, without what cannot be read. */
+function readReactions(value: unknown): Reaction[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap(item => {
+    const fields = record(item)
+    const emoji = text(fields?.emoji)
+    const actors = Array.isArray(fields?.actors) ? fields.actors.flatMap(actor => readActor(actor) ?? []) : []
+    return emoji && actors.length > 0 ? [{ emoji, actors }] : []
+  })
+}
+
+/** Where the reactions of one message are put on and taken off (#878). */
+export function reactionsPath(conversationId: string, eventId: string): string {
+  return `${conversationPath(conversationId)}/events/${encodeURIComponent(eventId)}/reactions`
+}
+
+export function reactionBody(emoji: string): Record<string, unknown> {
+  return { protocol: PROTOCOL, emoji }
+}
+
+/** What a message has on it after a reaction was changed, or null when the answer cannot be read. */
+export function readReactionAnswer(body: unknown): { reactions: Reaction[]; asOfSeq: number } | null {
+  const fields = record(body)
+  const asOfSeq = count(fields?.reactionsAsOfSeq)
+  return fields && Array.isArray(fields.reactions) && asOfSeq !== null ? { reactions: readReactions(fields.reactions), asOfSeq } : null
+}
+
+/** Why a reaction was not changed, in words. */
+export function reactionProblem({ httpStatus, code }: Refusal): string {
+  if (httpStatus === 0) return 'The reaction was not saved: the chat service did not answer.'
+  if (httpStatus === 429) return 'The reaction was not saved: too many requests just now. Try again in a moment.'
+  if (httpStatus === 401) return 'This browser is signed out of chat. Reload the page to sign in.'
+  if (code === 'reaction_limit') return 'The reaction was not saved: this message has as many different reactions as it can take.'
+  if (code === 'reaction_target_not_found') return 'The reaction was not saved: that message is no longer in the conversation.'
+  return `The reaction was not saved (${code || `HTTP ${httpStatus}`}).`
+}
+
+export function readActor(value: unknown): Actor | null {
   const fields = record(value)
   const id = text(fields?.id)
   if (!id || (fields?.kind !== 'user' && fields?.kind !== 'agent')) return null
@@ -342,6 +389,8 @@ export function readCatchUp(body: unknown): CatchUpPage | null {
     nextAfterSeq: count(fields.nextAfterSeq),
     hasOlder: typeof fields.hasOlder === 'boolean' ? fields.hasOlder : null,
     hasNewer: typeof fields.hasNewer === 'boolean' ? fields.hasNewer : null,
+    reactions: new Map(Object.entries(record(fields.reactions) ?? {}).map(([eventId, on]) => [eventId, readReactions(on)])),
+    reactionsAsOfSeq: count(fields.reactionsAsOfSeq),
   }
 }
 

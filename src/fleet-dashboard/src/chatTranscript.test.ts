@@ -174,6 +174,30 @@ test('answers that need a word: shortened, partial, unfinished, empty', () => {
   assert.deepEqual(t.entries, [{ type: 'agent', key: 'e2', seq: 2, at: null, text: '', note: 'The agent had nothing to add.' }])
 })
 
+test('a turn that only reacted closes its message and its card, and shows no answer (#878)', () => {
+  const t = fold(
+    ev(1, 'submission.text', 'A', { text: 'thanks' }), ev(2, 'turn.started', 'A'), tool(3, 'A', 'set_reaction'),
+    ev(4, 'turn.final', 'A', { text: '', completion: 'idle', reactionOnly: true, mergedSubmissionIds: [] }),
+  )
+  assert.deepEqual(shapes(t), ['you:thanks', 'turn:set_reaction'])
+  assert.equal(t.status.A, 'answered')
+  assert.equal(isTurnRunning(t), false)
+  // Text is always shown, whatever the mark says.
+  assert.deepEqual(shapes(fold(ev(1, 'turn.final', 'A', { text: 'done', completion: 'idle', reactionOnly: true }))), ['agent:done'])
+})
+
+test('a reaction moves the cursor and nothing else: no line, no lane, no turn (#878)', () => {
+  const alpha = { kind: 'agent' as const, id: 'alpha', name: 'alpha' }
+  const t = fold(
+    ev(1, 'submission.text', 'A', { text: 'hi' }),
+    { ...ev(2, 'reaction.updated', '', { targetEventId: 'e1', emoji: '👍', action: 'add', actor: alpha }), actor: alpha },
+  )
+  assert.equal(t.lastSeq, 2)
+  assert.deepEqual(shapes(t), ['you:hi'])
+  assert.equal(t.agents.size, 0)
+  assert.equal(isTurnRunning(t), false)
+})
+
 test('stopped, canceled by the operator, unconfirmed, refused, and a notice each get their line', () => {
   const t = fold(
     ev(1, 'turn.started', 'A'),

@@ -500,6 +500,8 @@ function ChatThread({
     input.current?.focus()
   }, [setReplyTo])
 
+  const react = useCallback((eventId: string, emoji: string, on: boolean) => void connection.current?.react(eventId, emoji, on), [])
+
   // Where this thread stands, for the list and the mark on the Chat tab. It counts as shown only
   // while the page is in front: an answer that lands in a hidden tab is still news.
   const conversationId = state?.conversationId ?? null
@@ -549,7 +551,7 @@ function ChatThread({
     else if (rows > shown.current && !jumped) setFresh(true)
     shown.current = rows
     if (el) fromBottom.current = el.scrollHeight - el.scrollTop
-  }, [state?.transcript, state?.pending, rows, firstSeq, jumped])
+  }, [state?.transcript, state?.pending, state?.reactions, rows, firstSeq, jumped])
 
   // The turn cards the reader opened or closed, by card id.
   const [cards, setCards] = useState<ReadonlyMap<string, boolean>>(() => new Map())
@@ -974,6 +976,7 @@ function ChatThread({
             pending={state.jump ? [] : pendingToShow(state.transcript, state.pending, principalId)}
             onRetry={id => chat?.retry(id)} onDiscard={id => chat?.discard(id)} onRemoveReply={id => chat?.removeReply(id)}
             onReply={canSend && agent.replySupported === true ? startReply : undefined} agentLabel={agent.displayName}
+            reactions={state.reactions} onReact={canSend && state.canReact ? react : undefined}
             canListen={state.speech.tts} />
           {!state.jump && waitingAgents(state.transcript).map(({ id, name }) => (
             <div key={id} className="chat-system chat-system--info">{name} is busy with something else. A message waits for it.</div>

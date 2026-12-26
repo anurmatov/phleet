@@ -4,6 +4,7 @@ import {
   CLIENT_INSTANCE_KEY, DEFAULT_LIMITS, NO_SPEECH, PONG_FRAME, PROTOCOL, THREAD_REF,
   cancelBody, closeAction, errorCode, eventsUrl, failureAction, isValidIdentifier, loadClientInstanceId,
   newIdentifier, openBody, parseFrame, pickAgent, readAcceptedSeq, readCatchUp, readChatAgents, readLimits, readOpen, readSpeech,
+  reactionBody, reactionProblem, reactionsPath, readReactionAnswer,
   reconnectDelayMs, sendProblem, shouldSendOnKey, sizeNote, streamUrl, submitBody, utf8Bytes, wsBaseFor,
   attachmentContentPath, attachmentViewer, isImageAttachment, readAttachments, readReservation, readThreads, uploadProblem,
 } from './chatProtocol.ts'
@@ -174,10 +175,38 @@ test('catch-up page: events in order, the gap, hasMore; events that cannot be pl
     nextAfterSeq: 11,
     hasOlder: null,
     hasNewer: null,
+    reactions: new Map(),
+    reactionsAsOfSeq: null,
   })
   assert.equal(readCatchUp({ events: [], hasMore: false })?.gap, null)
   assert.equal(readCatchUp({ hasMore: false }), null)
   assert.equal(readCatchUp('nope'), null)
+})
+
+test('reactions: a page says what is on its messages and at which seq, even when nothing is', () => {
+  const actor = { kind: 'user', id: 'owner', name: 'Owner' }
+  const page = readCatchUp({
+    events: [], reactionsAsOfSeq: 12,
+    reactions: { e1: [{ emoji: '👍', actors: [actor, { kind: 'agent', id: 'alpha' }, { kind: 'robot', id: 'x' }] }, { emoji: '🎉', actors: [] }], e2: 'nope' },
+  })
+  assert.equal(page?.reactionsAsOfSeq, 12)
+  assert.deepEqual(page?.reactions, new Map([
+    ['e1', [{ emoji: '👍', actors: [actor, { kind: 'agent', id: 'alpha', name: 'alpha' }] }]], ['e2', []],
+  ]))
+  assert.deepEqual([readCatchUp({ events: [], reactions: {}, reactionsAsOfSeq: 0 })?.reactionsAsOfSeq, readCatchUp({ events: [] })?.reactionsAsOfSeq], [0, null])
+
+  assert.deepEqual(readReactionAnswer({ eventId: 'e1', reactions: [], reactionsAsOfSeq: 9 }), { reactions: [], asOfSeq: 9 })
+  assert.equal(readReactionAnswer({ reactions: [] }), null)
+  assert.equal(readReactionAnswer(null), null)
+})
+
+test('reactions: where one message’s are written, and a refusal in words', () => {
+  assert.equal(reactionsPath('C 1', 'e1'), '/v1/conversations/C%201/events/e1/reactions')
+  assert.deepEqual(reactionBody('👍'), { protocol: PROTOCOL, emoji: '👍' })
+  assert.match(reactionProblem({ httpStatus: 422, code: 'reaction_limit' }), /as many different reactions/)
+  assert.match(reactionProblem({ httpStatus: 404, code: 'reaction_target_not_found' }), /no longer in the conversation/)
+  assert.match(reactionProblem({ httpStatus: 0, code: '' }), /did not answer/)
+  assert.match(reactionProblem({ httpStatus: 409, code: 'conversation_closed' }), /\(conversation_closed\)/)
 })
 
 test('accepted seq: a positive whole number or nothing', () => {

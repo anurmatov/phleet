@@ -153,6 +153,8 @@ public static class SouthEndpoints
 
         group.MapPost("/turns:commit", async Task<IResult> (HttpContext http, CommitTerminalRequest request, CancellationToken ct) =>
         {
+            if (IsReserved(request.TerminalEvent)) return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
+
             if (await RefuseForeignAsync(http, store, ct,
                     [(AgentTargetKind.Attempt, request.AttemptId), .. Submissions(request.MergedSubmissionIds)]) is { } refusal)
                 return refusal;
@@ -180,7 +182,9 @@ public static class SouthEndpoints
         });
 
         group.MapPost("/events:append", async Task<IResult> (HttpContext http, AppendBatchRequest request, CancellationToken ct) =>
-            await RefuseForeignAsync(http, store, ct,
+            (request.Events ?? []).Any(e => IsReserved(e.Event))
+            ? Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest)
+            : await RefuseForeignAsync(http, store, ct,
                 [
                     (AgentTargetKind.Conversation, request.ConversationId),
                     .. (request.Events ?? []).Select(e => (AgentTargetKind.Submission, e.SubmissionId)),
@@ -258,6 +262,13 @@ public static class SouthEndpoints
                     UploadReplyFileAsync(http, store, attachments, conversationId, fileName, loggers, ct));
         }
     }
+
+    /// <summary>
+    /// A kind this service alone writes. A <c>reaction.updated</c> (#878) names who reacted and clients
+    /// believe it, so one from an agent could speak for anyone. An agent reacts with
+    /// <c>set_reaction</c>, which checks its grant and writes the reaction and the event together.
+    /// </summary>
+    private static bool IsReserved(EventDescriptor e) => e.Kind == ConversationEventKind.ReactionUpdated;
 
     /// <summary>
     /// Verify, type and store one reply file for the calling agent's own conversation (#847).

@@ -577,6 +577,9 @@ Five properties are worth knowing before changing anything here:
   same `identity.turnId`, so the consumer starts the turn from it. A `turn.started` arriving
   afterwards is then suppressed, because a second `/turns:start` on a non-`pending` attempt takes the
   store's lost-attempt branch and abandons the turn's merged children.
+- **`reaction.updated` is the service's own (#878).** `/events:append` and `/turns:commit` refuse one with
+  `400 unsupported_kind` and write nothing of the request: it names who reacted. An agent reacts with
+  `set_reaction`.
 - **Terminal kinds go to `/turns:commit`, never `/events:append`.** Appending one would write the
   event without closing the attempt, and the reconciler would later abandon an attempt that had
   already answered.

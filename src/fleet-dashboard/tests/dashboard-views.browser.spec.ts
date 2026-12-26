@@ -3718,6 +3718,47 @@ test('#usage loads once with the last 24 hours of output tokens, and rows select
   await expect.poll(() => requests.length).toBe(2)
 })
 
+test('#usage top turns follow individual selection and link to the dashboard workflow view', async ({ page }) => {
+  const top_turns = Array.from({ length: 6 }, (_, i) => ({
+    turn_id: `turn-example-${i}`, turn_started_at: '2026-01-05T09:01:00Z', reported_value: '1234',
+    ...(i === 0 ? { workflow_id: 'run/example #1', duration_ms: 12_400, input_tokens: '1000', output_tokens: null } : {}),
+  }))
+  await openUsage(page, () => usageAnswer([
+    usageGroup('agent-a', { top_turns }), usageGroup('agent-b', { top_turns: [] }), usageGroup('agent-c'),
+  ]))
+  const panel = page.getByRole('region', { name: 'Top 5 turns by output tokens' })
+  await expect(panel).toHaveCount(0)
+  await usageRow(page, 'agent-a').click()
+  await expect(panel).toContainText('agent-a · claude · model-x')
+  const rows = panel.locator('tbody tr')
+  await expect(rows).toHaveCount(5)
+  await expect(rows.first()).toContainText('#1')
+  await expect(rows.first()).toContainText('1,234')
+  await expect(rows.first()).toContainText('12.4s · 1,000 in')
+  await expect(rows.first().locator('time')).toHaveAttribute('title', 'Mon, 05 Jan 2026 09:01:00 GMT')
+  await expect(rows.nth(1).locator('code')).toHaveAttribute('title', 'turn-example-1')
+  await usageRow(page, 'agent-b').click()
+  await expect(panel).toContainText('No individual turns reported for this metric in this range.')
+  await usageRow(page, 'agent-c').click()
+  await expect(panel).toHaveCount(0)
+  await usageRow(page, 'agent-a').click()
+  await page.getByRole('button', { name: 'All matching', exact: true }).click()
+  await expect(panel).toHaveCount(0)
+  await usageRow(page, 'agent-a').click()
+  const link = panel.getByRole('link', { name: 'run/example #1' })
+  await expect(link).toHaveAttribute('href', '#workflows/run%2Fexample%20%231')
+  await link.focus()
+  await link.press('Enter')
+  await expect(page).toHaveURL(/#workflows\/run%2Fexample%20%231$/)
+  await expect(page.locator('.view-page-title', { hasText: 'Workflows' })).toBeVisible()
+})
+
+test('#usage top turns are visible for the only matching group without selection', async ({ page }) => {
+  await openUsage(page, () => usageAnswer([usageGroup('agent-a', { top_turns: [] })]))
+  await expect(page.getByRole('region', { name: 'Top 5 turns by output tokens' }))
+    .toContainText('No individual turns reported for this metric in this range.')
+})
+
 test('#usage survives a reload and sends exact filters and the week preset only when asked', async ({ page }) => {
   const requests = await openUsage(page, () => usageAnswer([usageGroup('agent-a')]))
   await page.reload()

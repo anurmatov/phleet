@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Features:** Usage shows the five highest reported turns for the selected model group and metric when the receiver supplies them.
+
 - **Inline video in Telegram `send_message`:** `file_type="video"`, or `auto` for `.mp4`/`.mov`/`.m4v`/`.webm`, sends attachments up to 50 MiB as a streaming video instead of a file card. Upgrade `fleet-telegram`; no migration.
 
 - **Fixes:** Telegram `set_reaction` accepts emoji sent with the U+FE0F presentation selector, such as `❤️` and `🤷‍♂️`. Upgrade `fleet-telegram`; no migration.

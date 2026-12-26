@@ -547,13 +547,17 @@ public sealed class RoomStoreTests(MySqlFixture fixture) : IAsyncLifetime
         Assert.Equal(one.AttemptId, _cancels[^1].TargetAttemptId);
     }
 
-    /// <summary>A message that joined a running turn runs as that turn's attempt.</summary>
-    [Fact]
-    public async Task Work_merged_into_a_running_turn_is_cancelled_as_that_turn()
+    /// <summary>A message that joined a running turn runs as that turn's attempt, its start stored or not.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Work_merged_into_a_running_turn_is_cancelled_as_that_turn(bool started)
     {
         var room = await CreateAsync();
         await SayAsync(room, "@agent1 go", by: Ann);
-        var host = await RunAsync(room, "agent1");
+        var host = await ClaimAsync(room, "agent1");
+        await DisposeAsync(host, SubmissionDisposition.Ran);
+        if (started) await StartAsync(host);
         var joined = await JoinAsync(host, Ann, SubmissionDisposition.Injected);
 
         Assert.Equal(1, await CancelAsync(room, Ann, target: joined.SubmissionId));
@@ -592,6 +596,63 @@ public sealed class RoomStoreTests(MySqlFixture fixture) : IAsyncLifetime
                 $"turn.final:[\"{Ann}\",\"{Bob}\"]",
             ],
             await AuthorsAsync(room));
+    }
+
+    /// <summary>
+    /// A message can join a turn before that turn's start is stored, whether the turn ran at once or
+    /// came off the queue. It is as shared then as it is afterwards.
+    /// </summary>
+    [Theory]
+    [InlineData(SubmissionDisposition.Ran)]
+    [InlineData(SubmissionDisposition.Queued)]
+    public async Task A_turn_someone_else_joined_before_its_start_is_stored_is_no_members_to_stop(SubmissionDisposition disposition)
+    {
+        var room = await CreateAsync();
+        await SayAsync(room, "@agent1 go", by: Ann);
+        var host = await ClaimAsync(room, "agent1");
+        await DisposeAsync(host, disposition);
+        var joined = await JoinAsync(host, Bob, SubmissionDisposition.Injected);
+
+        foreach (var member in new[] { Ann, Bob })
+            foreach (var target in new[] { null, host.SubmissionId, joined.SubmissionId })
+                Assert.Equal(0, await CancelAsync(room, member, target: target));
+        Assert.Empty(_cancels);
+        Assert.Equal(1, await CancelAsync(room, Owner, owner: true));
+
+        await StartAsync(host, joined.SubmissionId);
+        Assert.Equal($"turn.started:[\"{Ann}\",\"{Bob}\"]", (await AuthorsAsync(room))[^1]);
+
+        // What waits behind it is still its author's own.
+        var waiting = await JoinAsync(host, Ann, SubmissionDisposition.Queued);
+        Assert.Equal(1, await CancelAsync(room, Ann, target: waiting.SubmissionId));
+        Assert.Equal(waiting.AttemptId, _cancels[^1].TargetAttemptId);
+    }
+
+    /// <summary>
+    /// One agent in two rooms may name either's work. What it says in one never carries who is in the
+    /// other, and a turn that took something from elsewhere is not known to be anyone's alone.
+    /// </summary>
+    [Fact]
+    public async Task An_event_never_names_the_people_of_another_room_the_agent_is_in()
+    {
+        var here = await CreateAsync(members: [Owner, Ann]);
+        var there = await CreateAsync(members: [Owner, Bob]);
+        await SayAsync(here, "@agent1 go", by: Ann);
+        await SayAsync(there, "@agent1 go", by: Bob);
+        var mine = await ClaimAsync(here, "agent1");
+        await DisposeAsync(mine, SubmissionDisposition.Ran);
+        var foreign = await RunAsync(there, "agent1");
+        var waiting = await JoinAsync(foreign, Bob, SubmissionDisposition.Queued);
+
+        var naming = mine with { SubmissionId = foreign.SubmissionId, AttemptId = foreign.AttemptId };
+        await AppendAsync(naming);
+        Assert.Equal("turn.progress:", (await AuthorsAsync(here))[^1]);
+
+        mine.Ordinal = naming.Ordinal;
+        await StartAsync(mine, waiting.SubmissionId);
+        Assert.Equal("turn.started:", (await AuthorsAsync(here))[^1]);
+        Assert.Equal(0, await CancelAsync(here, Ann));
+        Assert.DoesNotContain(await EventsAsync(here), e => e.PayloadJson?.Contains(Bob, StringComparison.Ordinal) is true);
     }
 
     [Fact]

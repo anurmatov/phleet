@@ -663,7 +663,7 @@ public sealed partial class MySqlConversationStore
         {
             // A member stops no turn that also answers someone else (#887). The agent checks it again.
             if (!request.IsOwner
-                && (await ReadTurnAuthorsAsync(connection, transaction, row.AttemptId, ct))
+                && (await ReadTurnAuthorsAsync(connection, transaction, room.Id, row.Agent, row.AttemptId, ct))
                     .Any(author => author != request.PrincipalId))
                 continue;
 
@@ -690,16 +690,9 @@ public sealed partial class MySqlConversationStore
         //
         // An author is what makes a row something a person said: a cancel has none.
         await using var command = Command(
-            """
+            $"""
             SELECT s.target_agent, s.id,
-                   COALESCE(a.host_attempt_id,
-                            IF(s.state = 'merged',
-                               (SELECT ra.id FROM submissions rs
-                                  JOIN execution_attempts ra ON ra.submission_id = rs.id AND ra.state = 'running'
-                                 WHERE rs.conversation_id = s.conversation_id AND rs.target_agent = s.target_agent
-                                 ORDER BY ra.started_at DESC LIMIT 1),
-                               NULL),
-                            a.id)
+                   COALESCE(a.host_attempt_id, IF(s.state = 'merged', ({RunningAttempt}), NULL), a.id)
               FROM submissions s
               JOIN execution_attempts a ON a.submission_id = s.id
               JOIN conversation_agents g ON g.conversation_id = s.conversation_id AND g.agent_name = s.target_agent
@@ -728,29 +721,52 @@ public sealed partial class MySqlConversationStore
     }
 
     /// <summary>
-    /// Everyone who wrote what an attempt answers: its own message, those merged into it while they
-    /// waited, and, while it runs, those that joined it, which name no host. Null stands for a
-    /// submission nobody wrote, such as a cancel.
+    /// The attempt the agent of <c>s</c> is running in that room. The agent says it ran a message
+    /// before it says the turn began, and one not begun yet is the newer of two.
     /// </summary>
+    private const string RunningAttempt = """
+        SELECT ra.id FROM submissions rs
+          JOIN execution_attempts ra ON ra.submission_id = rs.id AND ra.state IN ('pending','running')
+         WHERE rs.conversation_id = s.conversation_id AND rs.target_agent = s.target_agent
+           AND rs.state IN ('running','merged') AND 'running' IN (rs.state, ra.state)
+         ORDER BY ra.started_at IS NULL DESC, ra.started_at DESC LIMIT 1
+        """;
+
+    /// <summary>
+    /// Everyone who wrote what an attempt of this agent in this room answers: its own message, those
+    /// merged into it, and those that joined it and name no host. Null stands for an author who is
+    /// not known here: a submission nobody wrote, or one that is another room's or agent's.
+    /// </summary>
+    /// <remarks>
+    /// A message can join a turn that came off the queue before anything says that turn runs. Then
+    /// what joined counts for all that waits, and what waits counts for it.
+    /// </remarks>
     private static async Task<List<string?>> ReadTurnAuthorsAsync(
-        MySqlConnection connection, MySqlTransaction transaction, string attemptId, CancellationToken ct)
+        MySqlConnection connection, MySqlTransaction transaction,
+        string roomId, string? agent, string attemptId, CancellationToken ct)
     {
         await using var command = Command(
-            """
-            SELECT s.author_principal_id
+            $"""
+            SELECT IF(s.conversation_id = @conv AND s.target_agent = @agent, s.author_principal_id, NULL)
               FROM execution_attempts a
               JOIN submissions s ON s.id = a.submission_id
              WHERE a.id = @attempt OR a.host_attempt_id = @attempt
             UNION
             SELECT s.author_principal_id
-              FROM execution_attempts host
-              JOIN submissions hs ON hs.id = host.submission_id
-              JOIN submissions s ON s.conversation_id = hs.conversation_id
-                                AND s.target_agent = hs.target_agent AND s.state = 'merged'
+              FROM execution_attempts t
+              JOIN submissions ts ON ts.id = t.submission_id AND ts.state IN ('running','merged','queued')
+              JOIN submissions s ON s.conversation_id = ts.conversation_id AND s.target_agent = ts.target_agent
+                                AND s.state IN ('merged','queued')
               JOIN execution_attempts a ON a.submission_id = s.id AND a.host_attempt_id IS NULL
-             WHERE host.id = @attempt AND host.state = 'running'
+             WHERE t.id = @attempt AND t.state IN ('pending','running')
+               AND ts.conversation_id = @conv AND ts.target_agent = @agent
+               AND IF('running' IN (ts.state, t.state),
+                      s.state = 'merged',
+                      'merged' IN (ts.state, s.state) AND NOT EXISTS ({RunningAttempt}))
              ORDER BY 1
             """, connection, transaction);
+        command.Parameters.AddWithValue("@conv", roomId);
+        command.Parameters.AddWithValue("@agent", agent);
         command.Parameters.AddWithValue("@attempt", attemptId);
 
         var authors = new List<string?>();

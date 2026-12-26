@@ -12,9 +12,10 @@
 // fetch and storage is hooks/useChatActivity.ts.
 
 import { readChatAgents, readThreads } from './chatProtocol.ts'
+import { roomsOf } from './chatRooms.ts'
 import type { ChatAgent, ThreadSummary } from './chatProtocol'
 
-/** Where the seq each thread was shown up to is kept, by agent name. */
+/** Where the seq each thread was shown up to is kept, by agent name (a room by its `roomRef`). */
 export const SEEN_KEY = 'fleet.chat.seen'
 
 export function seenKeyFor(principalId?: string): string {
@@ -54,8 +55,10 @@ export interface ChatActivity {
   /** Whether this deployment has chat. Null until the orchestrator has said. */
   available: boolean | null
   agents: ChatAgent[]
-  /** By agent name. */
+  /** By agent name; a room (#877) by its `roomRef`. */
   threads: Record<string, ThreadSummary>
+  /** The list of threads has been read: a room that is not in it is closed, or not the person's. */
+  listed: boolean
   /** The seq each thread was shown up to, by agent name. */
   seen: Record<string, number>
 }
@@ -67,6 +70,13 @@ export function unreadAgents(activity: ChatActivity): string[] {
     .filter(name => isUnread(activity.threads[name], activity.seen[name]))
 }
 
+/** The rooms that have moved on, leaving out those the person muted. */
+export function unreadRooms(activity: ChatActivity): string[] {
+  return roomsOf(activity.threads)
+    .filter(thread => !thread.room.muted && isUnread(thread, activity.seen[thread.agent]))
+    .map(thread => thread.agent)
+}
+
 export interface ActivityDeps {
   fetch(url: string, init?: RequestInit): Promise<Response>
   storage: SeenStorage
@@ -74,11 +84,13 @@ export interface ActivityDeps {
 }
 
 export class ChatActivityStore {
-  private state: ChatActivity = { available: null, agents: [], threads: {}, seen: {} }
+  private state: ChatActivity = { available: null, agents: [], threads: {}, listed: false, seen: {} }
   private listeners = new Set<() => void>()
   /** Whether this browser had positions kept before this page. False until the first list is read. */
   private baselined: boolean
   private refreshing: Promise<void> | null = null
+  /** Counts the rooms put in or taken out here, so a list asked for before one does not undo it. */
+  private roomEdits = 0
   private readonly deps: ActivityDeps
   private readonly seenKey: string
 
@@ -104,6 +116,7 @@ export class ChatActivityStore {
   }
 
   private async read(): Promise<void> {
+    const edits = this.roomEdits
     const agents = await this.json('/api/chat/agents')
     if (!agents) return
     const answer = readChatAgents(agents.status, agents.body)
@@ -117,13 +130,15 @@ export class ChatActivityStore {
 
     const list = await this.json('/v1/conversations')
     const fetched = list?.status === 200 ? readThreads(list.body) : null
-    if (!fetched) return
+    if (!fetched || edits !== this.roomEdits) return
 
     // A thread this page is showing live can be ahead of what the list just said.
     const threads: Record<string, ThreadSummary> = { ...fetched }
     for (const [agent, held] of Object.entries(this.state.threads)) {
       const read = threads[agent]
-      if (read && read.conversationId === held.conversationId && held.nextSeq > read.nextSeq) threads[agent] = held
+      if (read && read.conversationId === held.conversationId && held.nextSeq > read.nextSeq) {
+        threads[agent] = { ...held, ...(read.room ? { room: read.room } : {}) }
+      }
     }
 
     if (!this.baselined) {
@@ -131,10 +146,10 @@ export class ChatActivityStore {
       const seen: Record<string, number> = { ...this.state.seen }
       for (const thread of Object.values(threads)) seen[thread.agent] = Math.max(seen[thread.agent] ?? 0, thread.nextSeq - 1)
       writeSeen(this.deps.storage, seen, this.seenKey)
-      this.set({ threads, seen })
+      this.set({ threads, seen, listed: true })
       return
     }
-    this.set({ threads })
+    this.set({ threads, listed: true })
   }
 
   /** The thread this page shows live has reached `lastSeq`, and this is its newest message. */
@@ -153,9 +168,24 @@ export class ChatActivityStore {
         [agent]: {
           conversationId, agent, nextSeq: lastSeq + 1, lastActivityAt: nextAt,
           ...(newest ? { lastMessage: newest } : {}),
+          ...(sameConversation && held.room ? { room: held.room } : {}),
         },
       },
     })
+  }
+
+  /** A room as the chat service just answered it was made, or changed. */
+  putRoom(room: ThreadSummary): void {
+    this.roomEdits++
+    this.set({ threads: { ...this.state.threads, [room.agent]: room } })
+  }
+
+  /** A room the person is no longer in, or that is closed. */
+  dropRoom(ref: string): void {
+    this.roomEdits++
+    const threads = { ...this.state.threads }
+    delete threads[ref]
+    this.set({ threads, listed: true })
   }
 
   /** The thread has been shown up to `seq`. Never moves a position back. */

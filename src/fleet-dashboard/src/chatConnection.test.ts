@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { LIVENESS_TIMEOUT_MS, PONG_FRAME, PROTOCOL } from './chatProtocol.ts'
-import { ChatConnection, pendingToShow, type ChatState, type OutgoingFile, type PendingSend, type StreamHandlers } from './chatConnection.ts'
+import {
+  ChatConnection, STOP_WAIT_MS, pendingToShow, type ChatState, type OutgoingFile, type PendingSend, type RoomTarget, type StreamHandlers,
+} from './chatConnection.ts'
 import { sha256Hex } from './sha256.ts'
 import { GAP_TEXT, emptyTranscript as emptyTranscriptForTest } from './chatTranscript.ts'
 
@@ -128,12 +130,12 @@ function eventsAnswer(history: unknown[], url: string) {
   return catchUp(page, rest.length > page.length)
 }
 
-function connect(server: FakeServer, options: { ids?: string[]; retained?: ChatState } = {}) {
+function connect(server: FakeServer, options: { ids?: string[]; retained?: ChatState; room?: RoomTarget } = {}) {
   const clock = new Clock()
   const streams: FakeStream[] = []
   const states: ChatState[] = []
   const ids = [...(options.ids ?? ['sub-1', 'sub-2', 'sub-3'])]
-  const chat = new ChatConnection('cto', {
+  const chat = new ChatConnection(options.room ?? 'cto', {
     fetch: server.fetch,
     openStream: (url, handlers) => {
       const stream = new FakeStream(url, handlers)
@@ -1277,4 +1279,113 @@ test('a Reply refusal keeps the message and removes only the quotation on explic
   assert.equal(retried.text, 'my unsent words')
   assert.equal(retried.replyToEventId, undefined)
   assert.equal(retried.submissionId, pending.submissionId)
+})
+
+// ── rooms (#877) ────────────────────────────────────────────────────────────
+
+const by = (kind: 'user' | 'agent', id: string) => ({ kind, id, name: id })
+const inRoom = (seq: number, actor: ReturnType<typeof by>, kind: string, submissionId = '', payload: Record<string, unknown> = {}) =>
+  ({ ...event(seq, kind, submissionId, payload), actor })
+
+/** A page live in room C1, which the list last saw holding `history`. */
+async function liveInRoom(server: FakeServer, history: unknown[] = []) {
+  const c = connect(server, { room: { conversationId: 'C1', nextSeq: history.length + 1 } })
+  c.chat.start()
+  await settle()
+  c.stream().hello()
+  return c
+}
+
+test('a room is read from its end by its own id and is never opened by an agent’s name', async () => {
+  const history = [inRoom(1, by('user', 'u_1'), 'submission.text', 'M1', { text: 'hi' }), inRoom(2, by('user', 'owner'), 'submission.text', 'M2', { text: 'yo' })]
+  const server = chatService(history)
+  const c = await liveInRoom(server, history)
+  assert.deepEqual(server.calls.map(call => `${call.method} ${call.url}`), [
+    'GET /v1/session',
+    'GET /v1/conversations/C1/events?beforeSeq=3&limit=100',
+    'GET /v1/conversations/C1/events?afterSeq=2&limit=1000',
+  ])
+  assert.equal(c.last().phase, 'live')
+  assert.deepEqual(c.last().transcript.entries.map(e => e.from?.id), ['u_1', 'owner'])
+  c.chat.dispose()
+})
+
+test('4403 in a room stops for good: no retry is waiting and nothing more is asked', async () => {
+  const server = chatService()
+  const c = await liveInRoom(server)
+  const asked = server.calls.length
+  c.stream().serverClose(4403)
+  await settle()
+  c.clock.advance(10 * 60_000)
+  await settle()
+  assert.deepEqual([c.last().phase, c.last().stopReason], ['stopped', 'forbidden'])
+  assert.equal(c.last().problem, 'You are no longer in this room, or it was closed.')
+  assert.deepEqual([c.clock.pending(), c.streams.length, server.calls.length], [[], 1, asked])
+})
+
+test('a room found gone on a reconnect or a send is stopped, not opened again as a thread', async () => {
+  const gone = { status: 404, body: { protocol: PROTOCOL, code: 'conversation_not_found' } }
+  const reconnecting = chatService()
+  const a = await liveInRoom(reconnecting)
+  reconnecting.on('GET', /\/events/, gone)
+  a.stream().serverClose(1006)
+  a.clock.advance(60_000)
+  await settle()
+  assert.deepEqual([a.last().phase, a.last().stopReason, a.last().conversationId], ['stopped', 'forbidden', 'C1'])
+  assert.equal(reconnecting.callsTo('POST', /conversations$/).length, 0)
+
+  const sending = chatService().on('POST', /\/submissions$/, gone)
+  const b = await liveInRoom(sending)
+  b.chat.send('anyone?')
+  await settle()
+  assert.deepEqual([b.last().phase, b.last().stopReason], ['stopped', 'forbidden'])
+  assert.equal(b.last().pending[0].text, 'anyone?')
+})
+
+test('Stop in a room names one agent’s turn, and only that turn’s end or answer settles it', async () => {
+  const server = chatService().on('POST', /:cancel$/, { status: 200, body: { protocol: PROTOCOL } })
+  const c = await liveInRoom(server)
+  c.stream().deliver(inRoom(1, by('agent', 'agent1'), 'turn.started', 'S1'))
+  c.stream().deliver(inRoom(2, by('agent', 'agent2'), 'turn.started', 'S2'))
+  await c.chat.stopRoomTurn({ agent: 'agent1', submissionId: 'S1' })
+  await c.chat.stopRoomTurn({ agent: 'agent2', submissionId: 'S2' })
+  // Pressed twice, sent once.
+  await c.chat.stopRoomTurn({ agent: 'agent2', submissionId: 'S2' })
+  assert.deepEqual(server.callsTo('POST', /:cancel$/).map(call => call.body), [
+    { protocol: PROTOCOL, scope: 'current', agent: 'agent1', targetSubmissionId: 'S1' },
+    { protocol: PROTOCOL, scope: 'current', agent: 'agent2', targetSubmissionId: 'S2' },
+  ])
+  assert.deepEqual(c.last().stoppingTurns, ['S1', 'S2'])
+
+  c.stream().deliver(inRoom(3, by('agent', 'agent2'), 'turn.canceled', 'S2', { reason: 'user' }))
+  assert.deepEqual(c.last().stoppingTurns, ['S1'])
+  c.stream().deliver(inRoom(4, by('agent', 'agent1'), 'control.ack', 'X', { target: 'cancel', accepted: true, hadRunningTask: false }))
+  assert.deepEqual(c.last().stoppingTurns, [])
+  assert.deepEqual(c.clock.pending(), [])
+  assert.equal(c.last().notice, null)
+})
+
+test('a Stop the chat service took and did nothing with is given up in words, and can be pressed again', async () => {
+  const server = chatService().on('POST', /:cancel$/, { status: 200, body: { protocol: PROTOCOL } })
+  const c = await liveInRoom(server)
+  c.stream().deliver(inRoom(1, by('agent', 'agent1'), 'turn.started', 'S1'))
+  await c.chat.stopRoomTurn({ agent: 'agent1', submissionId: 'S1' })
+  c.clock.advance(STOP_WAIT_MS)
+  assert.deepEqual(c.last().stoppingTurns, [])
+  assert.match(c.last().notice!, /^agent1 has not stopped yet\./)
+
+  server.on('POST', /:cancel$/, 'network-error')
+  await c.chat.stopRoomTurn({ agent: 'agent1', submissionId: 'S1' })
+  assert.deepEqual([c.last().stoppingTurns, c.last().notice], [[], 'Stop was not sent: the chat service did not answer.'])
+  assert.equal(server.callsTo('POST', /:cancel$/).length, 2)
+})
+
+test('in a room only the person’s own message hides their send, not the same words from someone else', () => {
+  const send: PendingSend = { submissionId: 'p', text: 'ok', files: [], status: 'sending', acceptedSeq: null, problem: null, canRetry: false, sentAfterSeq: 4 }
+  const said = (id: string) => ({
+    ...emptyTranscriptForTest(),
+    entries: [{ type: 'you' as const, key: 'e5', seq: 5, at: null, submissionId: 'M', text: 'ok', attachments: [], from: by('user', id) }],
+  })
+  assert.equal(pendingToShow(said('u_1'), [send], 'owner').length, 1)
+  assert.equal(pendingToShow(said('owner'), [send], 'owner').length, 0)
 })

@@ -19,7 +19,7 @@ import {
 import type { AttachmentRef, ChatLimits, ChatSpeech, FailureAction, Refusal, SearchMatch, WireEvent } from './chatProtocol'
 import { sha256Hex } from './sha256.ts'
 import {
-  applyEvents, applyGap, emptyTranscript, isTurnRunning, prependEvents, tailTranscript, type Transcript,
+  applyEvents, applyGap, emptyTranscript, isTurnRunning, prependEvents, tailTranscript, type Quoted, type Transcript,
 } from './chatTranscript.ts'
 
 /** A stream as the connection uses it. The component adapts a browser WebSocket to this. */
@@ -83,7 +83,7 @@ export interface PendingSend {
   /** The files that go with it, in the order they were picked. */
   files: OutgoingFile[]
   /** The message it answers, when it answers one: its event id, and how to show it until the thread does. */
-  replyTo?: { key: string; who: 'you' | 'agent'; text: string } | null
+  replyTo?: Quoted | null
   /** Its words were dictated (#831): the agent is told they may be mis-heard. */
   transcribed?: true
   status: 'sending' | 'sent' | 'failed'
@@ -111,6 +111,8 @@ export interface ChatState {
   speech: ChatSpeech
   /** A Stop was asked for and the turn has not ended yet. */
   stopping: boolean
+  /** In a room (#877): the turns a Stop was asked for, by submission id. */
+  stoppingTurns: string[]
   /** A Stop that could not be sent, in words. */
   notice: string | null
   /** The chat service said it takes no files: the composer stops offering them. */
@@ -153,6 +155,16 @@ const MAX_CATCH_UP_PAGES = 200
 /** How many events a thread opens with, and how many each page above it adds (#832). */
 export const HISTORY_PAGE = 100
 
+/** How long a Stop in a room waits to be seen to work before the page says that it did not. */
+export const STOP_WAIT_MS = 15_000
+
+/** What a room is opened by: it is there already, and nobody opens it by an agent's name. */
+export interface RoomTarget {
+  conversationId: string
+  /** The seq its next event took when it was last listed. */
+  nextSeq: number
+}
+
 interface Answer { status: number; body: unknown }
 
 export class ChatConnection {
@@ -167,22 +179,26 @@ export class ChatConnection {
   /** Bumped by every jump and by leaving one (#833): a window read for an earlier one is dropped. */
   private jumpGeneration = 0
   private stopAskedAtSeq = 0
+  /** In a room: the turns a Stop was asked for, by submission id. */
+  private readonly turnStops = new Map<string, { agent: string; askedAtSeq: number; forget: () => void }>()
   private readonly newId: () => string
   // Plain fields rather than constructor parameter properties: `npm test` runs this file through
   // Node's type stripping, which does not support them.
-  private readonly agent: string
+  /** The agent the thread is with; null in a room. */
+  private readonly agent: string | null
   private readonly deps: ChatDeps
   private readonly onChange: (state: ChatState) => void
 
-  constructor(agent: string, deps: ChatDeps, onChange: (state: ChatState) => void, retained?: ChatState) {
-    this.agent = agent
+  constructor(target: string | RoomTarget, deps: ChatDeps, onChange: (state: ChatState) => void, retained?: ChatState) {
+    const room = typeof target === 'string' ? null : target
+    this.agent = typeof target === 'string' ? target : null
     this.deps = deps
     this.onChange = onChange
     this.newId = deps.newId ?? (() => newIdentifier())
-    this.state = retained ? { ...retained, phase: 'connecting', stopping: false, older: 'idle', newer: 'idle' } : {
-      phase: 'connecting', connectedOnce: false, stopReason: null, problem: null, conversationId: null,
-      transcript: emptyTranscript(), pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, notice: null, filesOff: false,
-      older: 'idle', pendingTail: null, jump: null, newer: 'idle',
+    this.state = retained ? { ...retained, phase: 'connecting', stopping: false, stoppingTurns: [], older: 'idle', newer: 'idle' } : {
+      phase: 'connecting', connectedOnce: false, stopReason: null, problem: null, conversationId: room?.conversationId ?? null,
+      transcript: emptyTranscript(), pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, stoppingTurns: [],
+      notice: null, filesOff: false, older: 'idle', pendingTail: room && room.nextSeq > 1 ? room.nextSeq : null, jump: null, newer: 'idle',
     }
   }
 
@@ -208,6 +224,7 @@ export class ChatConnection {
     this.update({ pending: this.state.pending.map(p => p.status === 'sending'
       ? { ...p, status: 'failed', problem: 'The send outcome is unknown. Retry with the same message id.', canRetry: true }
       : p) })
+    this.forgetTurnStops()
     this.disposed = true
     this.generation++
     this.clearTimer()
@@ -242,7 +259,7 @@ export class ChatConnection {
       const answer = await this.request('/v1/conversations', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(openBody(this.agent, this.deps.clientInstanceId)),
+        body: JSON.stringify(openBody(this.agent!, this.deps.clientInstanceId)),
       })
       if (generation !== this.generation) return null
       const conversationId = answer.status === 200 ? readOpen(answer.body) : null
@@ -313,6 +330,8 @@ export class ChatConnection {
         this.stop(action, problem)
         return
       case 'reopen':
+        // A room is not opened again: it was closed, or the person was taken out of it.
+        if (this.agent === null) { this.stop('forbidden', ROOM_GONE); return }
         // Gone for this person: open the thread again from nothing. Sends it had accepted went
         // with it; a failed one stays, to be retried into the new thread.
         this.resetTranscript()
@@ -357,7 +376,7 @@ export class ChatConnection {
           if (action.type === 'superseded') {
             this.stop('superseded', 'This chat is open in another tab of this browser.')
           } else if (action.type === 'forbidden') {
-            this.stop('forbidden', 'The chat service does not let this account read this conversation.')
+            this.stop('forbidden', this.agent === null ? ROOM_GONE : 'The chat service does not let this account read this conversation.')
           } else if (action.type === 'wait') {
             this.retryAfter(action.seconds * 1000, 'The chat service asked this page to wait.')
           } else {
@@ -533,6 +552,7 @@ export class ChatConnection {
 
   /** Start the transcript over, to be read again from the conversation's start. */
   private resetTranscript(): void {
+    this.forgetTurnStops()
     this.update({ transcript: emptyTranscript(), stopping: false })
   }
 
@@ -546,6 +566,11 @@ export class ChatConnection {
       pending: pending.length === this.state.pending.length ? this.state.pending : pending,
       stopping,
     })
+    for (const [submissionId, stop] of this.turnStops) {
+      const lane = transcript.agents.get(stop.agent)
+      const running = lane?.host === submissionId || lane?.turn?.submissionId === submissionId
+      if (!running || lane.lastAckSeq > stop.askedAtSeq) this.forgetTurnStop(submissionId)
+    }
   }
 
   // ── sending ───────────────────────────────────────────────────────────────
@@ -711,21 +736,53 @@ export class ChatConnection {
     this.stopAskedAtSeq = this.state.transcript.lastSeq
     this.update({ stopping: true, notice: null })
 
+    const notice = await this.cancel(conversationId)
+    // Sent: the turn's end, or the acknowledgement, clears `stopping`.
+    if (notice !== null) this.update({ stopping: false, notice })
+  }
+
+  /**
+   * Stop one agent's turn in a room (#877), and no other. The chat service answers a Stop that is
+   * not this person's to give like any other and then does nothing, so one that shows no effect is
+   * given up after a while.
+   */
+  async stopRoomTurn(turn: { agent: string; submissionId: string }): Promise<void> {
+    const conversationId = this.state.conversationId
+    if (!conversationId || this.disposed || this.turnStops.has(turn.submissionId)) return
+    const forget = this.deps.schedule(() => {
+      this.forgetTurnStop(turn.submissionId)
+      this.update({ notice: `${turn.agent} has not stopped yet. Only the owner can stop a turn that also answers someone else.` })
+    }, STOP_WAIT_MS)
+    this.turnStops.set(turn.submissionId, { agent: turn.agent, askedAtSeq: this.state.transcript.lastSeq, forget })
+    this.update({ stoppingTurns: [...this.turnStops.keys()], notice: null })
+
+    const notice = await this.cancel(conversationId, turn)
+    if (notice === null) return
+    this.forgetTurnStop(turn.submissionId)
+    this.update({ notice })
+  }
+
+  private forgetTurnStop(submissionId: string): void {
+    this.turnStops.get(submissionId)?.forget()
+    if (this.turnStops.delete(submissionId)) this.update({ stoppingTurns: [...this.turnStops.keys()] })
+  }
+
+  private forgetTurnStops(): void {
+    for (const submissionId of [...this.turnStops.keys()]) this.forgetTurnStop(submissionId)
+  }
+
+  /** Send a Stop. Null once it is sent, or why it was not. */
+  private async cancel(conversationId: string, turn?: { agent: string; submissionId: string }): Promise<string | null> {
     const answer = await this.request(`${conversationPath(conversationId)}:cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(cancelBody()),
+      body: JSON.stringify(cancelBody(turn)),
     })
-    if (this.disposed) return
-    if (answer.status === 200) return // the turn's end, or the acknowledgement, clears `stopping`
-
+    if (answer.status === 200) return null
     const code = errorCode(answer.body)
-    this.update({
-      stopping: false,
-      notice: code === 'agent_unavailable' ? AGENT_UNAVAILABLE
-        : answer.status === 0 ? 'Stop was not sent: the chat service did not answer.'
-        : `Stop was refused (${code || `HTTP ${answer.status}`}).`,
-    })
+    return code === 'agent_unavailable' ? AGENT_UNAVAILABLE
+      : answer.status === 0 ? 'Stop was not sent: the chat service did not answer.'
+      : `Stop was refused (${code || `HTTP ${answer.status}`}).`
   }
 
   dismissNotice(): void {
@@ -751,6 +808,8 @@ export class ChatConnection {
     this.onChange(this.state)
   }
 }
+
+const ROOM_GONE = 'You are no longer in this room, or it was closed.'
 
 /** Why the page is waiting or stopped, for the line above the thread. */
 function describe(action: FailureAction, refusal: Refusal): string {
@@ -779,13 +838,15 @@ function describe(action: FailureAction, refusal: Refusal): string {
  * first, so two identical messages sent in a row still show as two.
  *
  * This decides only what is drawn for that moment. The send itself is settled by its answer.
+ *
+ * In a room (#877) someone else may write the same words: only the person's own message counts.
  */
-export function pendingToShow(transcript: Transcript, pending: readonly PendingSend[]): PendingSend[] {
+export function pendingToShow(transcript: Transcript, pending: readonly PendingSend[], principalId?: string): PendingSend[] {
   const claimed = new Set<string>()
   return pending.filter(p => {
     if (p.status !== 'sending' || p.sentAfterSeq === undefined) return true
     const arrived = transcript.entries.find(e =>
-      e.type === 'you' && e.seq > p.sentAfterSeq! && e.text === p.text
+      e.type === 'you' && (!e.from || e.from.id === principalId) && e.seq > p.sentAfterSeq! && e.text === p.text
       && e.attachments.length === p.files.length && !claimed.has(e.key))
     if (!arrived) return true
     claimed.add(arrived.key)

@@ -92,6 +92,15 @@
   background: var(--info);
 }
 
+/* Rooms (#877), above the agents. */
+.chat-rooms { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.chat-rooms-title { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 0 10px; min-height: 32px; }
+.chat-room > .icon { flex-shrink: 0; color: var(--text-3); }
+.chat-room-muted { display: inline-flex; flex-shrink: 0; color: var(--text-3); }
+.room-form { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.room-close { margin-right: auto; }
+.room-close-note { margin-right: auto; align-self: center; color: var(--text-2); font-size: var(--fs-s); }
+
 /* ── the thread ──────────────────────────────────────────────────────────── */
 
 .chat-thread {
@@ -217,6 +226,11 @@
 }
 .chat-row--you { align-self: flex-end; align-items: flex-end; }
 .chat-row--agent { align-self: flex-start; align-items: flex-start; max-width: min(760px, 94%); }
+/* Another person in a room: beside the agents, on the other side from the reader. */
+.chat-row--other { align-self: flex-start; align-items: flex-start; }
+.chat-row--other .chat-reply-btn { order: 1; }
+.chat-sender { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
+.chat-sender .pill { height: 17px; padding: 0 6px; font-size: var(--fs-2xs); font-weight: 500; }
 .chat-bubble {
   max-width: 100%;
   min-width: 0;
@@ -230,6 +244,12 @@
   border-bottom-right-radius: var(--r-xs);
   background: var(--accent);
   color: var(--on-accent);
+  white-space: pre-wrap;
+}
+.chat-bubble--other {
+  border-bottom-left-radius: var(--r-xs);
+  background: var(--surface-3);
+  color: var(--text);
   white-space: pre-wrap;
 }
 .chat-bubble--failed {
@@ -454,6 +474,8 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
 }
 .chat-turn .act-head:disabled { background: transparent; }
 .chat-turn .act-head:disabled .icon { visibility: hidden; }
+.chat-turn-count,
+.chat-turn-time { white-space: nowrap; }
 .chat-turn-count + .chat-turn-time::before { content: '· '; }
 .chat-turn-time { color: var(--text-3); font-variant-numeric: tabular-nums; }
 .chat-turn .act-body { padding: 4px 0 8px 10px; margin-left: 11px; border-left: 1px solid var(--border); }
@@ -476,6 +498,10 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
 @media (prefers-reduced-motion: reduce) {
   .chat-working-dots i { animation: none; opacity: 0.7; }
 }
+/* In a room: Stop beside the turn's line, and the steps under both. */
+.chat-turn .act-card:has(> .chat-turn-stop) { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+.chat-turn .act-card:has(> .chat-turn-stop) > .act-head { max-width: calc(100% - 100px); }
+.chat-turn .act-card:has(> .chat-turn-stop) > .act-body { flex-basis: 100%; }
 /* Back to the newest message, for a reader who scrolled up. */
 .chat-latest {
   position: absolute;
@@ -557,6 +583,20 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
 .chat-replying-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .chat-replying-who { color: var(--text-3); font-size: var(--fs-2xs); font-weight: 600; }
 .chat-replying-quote { overflow: hidden; font-size: var(--fs-xs); text-overflow: ellipsis; white-space: nowrap; }
+.chat-mentions {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-l);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+}
+.chat-mention { padding: 8px 10px; border-radius: var(--r-m); font-size: var(--fs-m); cursor: pointer; }
+.chat-mention:hover { background: var(--hover); }
+.chat-mention[aria-selected='true'] { background: var(--accent-soft); }
 .chat-input {
   flex: 1;
   min-width: 0;
@@ -776,6 +816,8 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
   .chat-view { flex-direction: column; }
   .chat-agents { width: auto; flex: 1; padding: 8px; border-right: none; }
   .chat-agents-title { display: none; }
+  .chat-rooms-title { display: flex; }
+  .chat-rooms ~ .chat-agents-title { display: block; }
   .chat-agent { min-height: 60px; padding: 10px 12px; }
   .chat-view--thread .chat-agents { display: none; }
   .chat-thread--none { display: none; }

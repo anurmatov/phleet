@@ -14,7 +14,16 @@ export const PIXEL = Buffer.from(
   'base64',
 )
 
+/** A room (#877) as the chat service keeps it. */
+export interface FakeRoom { title: string; agents: string[]; members: string[]; muted: boolean }
+
 export class FakeChat {
+  /** By conversation id. A room's events are in `events` under the same id. */
+  rooms: Record<string, FakeRoom> = {}
+  /** Who is at the page: the writer of what it sends to a room. */
+  me = { id: 'owner', name: 'Owner' }
+  /** Answers the next change of a room with this refusal instead. */
+  roomRefusal: { status: number; code: string } | null = null
   agents = [{ agentName: 'alpha', displayName: 'Alpha', replySupported: true }, { agentName: 'beta', displayName: 'Beta', replySupported: true }]
   /** By conversation id (`c-<agent>`), in seq order. */
   events: Record<string, Array<Record<string, unknown>>> = {}
@@ -43,17 +52,42 @@ export class FakeChat {
 
   /** Appends an event to a conversation and, when the page is attached to it, streams it. */
   push(agent: string, kind: string, submissionId: string, payload: Record<string, unknown> = {}, emittedAt = new Date().toISOString()) {
-    const id = `c-${agent}`
+    return this.append(`c-${agent}`, kind, submissionId, payload, emittedAt)
+  }
+
+  /** The same in a room, where every event says who wrote it: an agent by its name, or a person. */
+  pushRoom(id: string, by: string | { id: string; name: string }, kind: string, submissionId: string, payload: Record<string, unknown> = {}) {
+    const actor = typeof by === 'string' ? { kind: 'agent', id: by, name: by } : { kind: 'user', ...by }
+    return this.append(id, kind, submissionId, payload, new Date().toISOString(), actor)
+  }
+
+  /** Closes a room, or takes the person at the page out of it. */
+  async dropRoom(id: string) {
+    delete this.rooms[id]
+    await this.sockets[id]?.close({ code: 4403 })
+  }
+
+  private append(id: string, kind: string, submissionId: string, payload: Record<string, unknown>, emittedAt: string, actor?: unknown) {
     const list = (this.events[id] ??= [])
     const seq = list.length + 1
     const event = {
       protocol: PROTOCOL, eventId: `${id}-e${seq}`, seq, emittedAt, kind,
       identity: { principalId: 'owner', role: 'owner', channelId: 'client', conversationId: id, submissionId, attempt: 1 },
       payload,
+      ...(actor ? { actor } : {}),
     }
     list.push(event)
     this.sockets[id]?.send(JSON.stringify(event))
     return seq
+  }
+
+  private listed(id: string): Record<string, unknown> {
+    const list = this.events[id] ?? []
+    return {
+      conversationId: id, agent: '', externalRef: id, nextSeq: list.length + 1, retainedFloorSeq: 1,
+      lastActivityAt: (list[list.length - 1]?.emittedAt as string | undefined) ?? new Date().toISOString(),
+      kind: 'room', ...this.rooms[id],
+    }
   }
 
   async install(page: Page) {
@@ -88,7 +122,7 @@ export class FakeChat {
       }
       if (method === 'GET' && path === '/v1/conversations') {
         return json(200, {
-          conversations: Object.entries(this.events).map(([conversationId, list]) => {
+          conversations: Object.entries(this.events).filter(([id]) => id.startsWith('c-')).map(([conversationId, list]): Record<string, unknown> => {
             // The newest thing someone said, as the chat service finds it: not progress, not a notice.
             const said = [...list].reverse().find(e => ['submission.text', 'turn.final', 'turn.message'].includes(e.kind as string))
             return {
@@ -96,8 +130,25 @@ export class FakeChat {
               lastActivityAt: (list[list.length - 1]?.emittedAt as string | undefined) ?? new Date().toISOString(),
               ...(said ? { lastMessage: { from: said.kind === 'submission.text' ? 'user' : 'agent', text: (said.payload as { text: string }).text } } : {}),
             }
-          }),
+          }).concat(Object.keys(this.rooms).map(id => this.listed(id))),
         })
+      }
+      const roomPath = path.match(/^\/v1\/rooms(?:\/([^/]+))?(\/mute)?$/)
+      if (roomPath) {
+        const wanted = body as { title?: string; memberIds?: string[]; agentNames?: string[]; muted?: boolean } | null
+        const refusal = this.roomRefusal
+        this.roomRefusal = null
+        if (refusal) return json(refusal.status, { code: refusal.code })
+        const id = roomPath[1] ?? `R${Object.keys(this.rooms).length + 1}`
+        const held = this.rooms[id]
+        if (method !== 'POST' && !held) return json(404, { code: 'conversation_not_found' })
+        if (roomPath[2]) { held.muted = wanted?.muted === true; return route.fulfill({ status: 204 }) }
+        if (method === 'DELETE') { await this.dropRoom(id); return route.fulfill({ status: 204 }) }
+        this.rooms[id] = {
+          title: wanted?.title ?? held.title, agents: wanted?.agentNames ?? held.agents, members: wanted?.memberIds ?? held.members,
+          muted: held?.muted ?? false,
+        }
+        return json(method === 'POST' ? 201 : 200, { room: this.listed(id) })
       }
       if (method === 'POST' && path === '/v1/conversations') {
         const agent = (body as { agent: string }).agent
@@ -106,6 +157,7 @@ export class FakeChat {
       }
       let m = path.match(/^\/v1\/conversations\/([^/]+)\/events$/)
       if (method === 'GET' && m) {
+        if (!m[1].startsWith('c-') && !this.rooms[m[1]]) return json(404, { code: 'conversation_not_found' })
         const list = this.events[m[1]] ?? []
         // A window around one seq (#833): half the limit below it, the rest from it.
         if (url.searchParams.has('aroundSeq')) {
@@ -151,16 +203,20 @@ export class FakeChat {
           hasMore: found.length > page.length,
         })
       }
-      m = path.match(/^\/v1\/conversations\/c-([^/]+)\/submissions$/)
+      m = path.match(/^\/v1\/conversations\/([^/]+)\/submissions$/)
       if (method === 'POST' && m) {
         const sent = body as { submissionId: string; text: string; replyToEventId?: string; attachments?: Array<{ attachmentId: string }> }
         const attachments = (sent.attachments ?? []).map(a => ({ attachmentId: a.attachmentId, ...this.uploads[a.attachmentId] }))
-        const seq = this.push(m[1], 'submission.text', sent.submissionId, {
+        const payload = {
           text: sent.text, ...(attachments.length ? { attachments } : {}), ...(sent.replyToEventId ? { replyToEventId: sent.replyToEventId } : {}),
-        })
+        }
+        // In a room the event carries an id of the service's own, never the sender's.
+        const seq = this.rooms[m[1]]
+          ? this.pushRoom(m[1], this.me, 'submission.text', `msg-${(this.events[m[1]] ?? []).length + 1}`, payload)
+          : this.append(m[1], 'submission.text', sent.submissionId, payload, new Date().toISOString())
         return json(201, { submissionId: sent.submissionId, acceptedSeq: seq })
       }
-      m = path.match(/^\/v1\/conversations\/c-([^/]+):cancel$/)
+      m = path.match(/^\/v1\/conversations\/([^/]+):cancel$/)
       if (method === 'POST' && m) return json(200, {})
       m = path.match(/^\/v1\/conversations\/[^/]+\/attachments$/)
       if (method === 'POST' && m) {

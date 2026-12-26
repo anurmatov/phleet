@@ -116,9 +116,12 @@ export function submitBody(
   }
 }
 
-/** Stop: cancel the turn that is running in this conversation. */
-export function cancelBody() {
-  return { protocol: PROTOCOL, scope: 'current' }
+/**
+ * Stop: cancel the turn that is running in this conversation; in a room (#877), exactly the turn
+ * named, so a Stop that comes late does not stop that agent's next one.
+ */
+export function cancelBody(turn?: { agent: string; submissionId: string }) {
+  return { protocol: PROTOCOL, scope: 'current', ...(turn ? { agent: turn.agent, targetSubmissionId: turn.submissionId } : {}) }
 }
 
 export function conversationPath(conversationId: string): string {
@@ -254,6 +257,13 @@ export function readOpen(body: unknown): string | null {
   return typeof id === 'string' && id !== '' ? id : null
 }
 
+/** Who wrote an event of a room (#877): a person, by their user id, or an agent, by its name. */
+export interface Actor {
+  kind: 'user' | 'agent'
+  id: string
+  name: string
+}
+
 /** One event as the wire carries it. Unknown kinds and fields are kept and ignored, never fatal. */
 export interface WireEvent {
   eventId: string
@@ -261,8 +271,10 @@ export interface WireEvent {
   kind: string
   /** When the event was written, in epoch milliseconds, or null when it does not say. */
   emittedAt: number | null
-  identity: { submissionId: string }
+  identity: { submissionId: string; turnId?: string }
   payload: Record<string, unknown>
+  /** In a room only. */
+  actor?: Actor
 }
 
 export interface Gap {
@@ -281,6 +293,13 @@ export interface CatchUpPage {
   hasNewer: boolean | null
 }
 
+function readActor(value: unknown): Actor | null {
+  const fields = record(value)
+  const id = text(fields?.id)
+  if (!id || (fields?.kind !== 'user' && fields?.kind !== 'agent')) return null
+  return { kind: fields.kind, id, name: text(fields.name) || id }
+}
+
 /** One event, or null when it is not a sequenced event this page can place. */
 export function readEvent(value: unknown): WireEvent | null {
   const fields = record(value)
@@ -290,13 +309,17 @@ export function readEvent(value: unknown): WireEvent | null {
   const kind = text(fields.kind)
   if (seq === null || seq < 1 || !eventId || !kind) return null
   const emittedAt = Date.parse(text(fields.emittedAt))
+  const identity = record(fields.identity)
+  const turnId = text(identity?.turnId)
+  const actor = readActor(fields.actor)
   return {
     eventId,
     seq,
     kind,
     emittedAt: Number.isFinite(emittedAt) ? emittedAt : null,
-    identity: { submissionId: text(record(fields.identity)?.submissionId) },
+    identity: { submissionId: text(identity?.submissionId), ...(turnId ? { turnId } : {}) },
     payload: record(fields.payload) ?? {},
+    ...(actor ? { actor } : {}),
   }
 }
 
@@ -328,10 +351,34 @@ export function readAcceptedSeq(body: unknown): number | null {
   return seq !== null && seq > 0 ? seq : null
 }
 
+/** What a room is called and who is in it (#877). */
+export interface RoomInfo {
+  title: string
+  /** Agent names. */
+  agents: string[]
+  /** User ids, the owner's included. */
+  members: string[]
+  /** The person's own switch: the room sends them no notifications. */
+  muted: boolean
+}
+
+/** What a room goes by wherever a thread goes by its agent's name. No agent's name has a colon. */
+export function roomRef(conversationId: string): string {
+  return `room:${conversationId}`
+}
+
+/** The conversation id in a room's reference; null for an agent's name. */
+export function roomIdOf(ref: string): string | null {
+  return ref.startsWith('room:') ? ref.slice('room:'.length) : null
+}
+
 /** One of the person's conversations, as `GET /v1/conversations` lists it. */
 export interface ThreadSummary {
   conversationId: string
+  /** The agent it is with; for a room, its `roomRef`. */
   agent: string
+  /** Set for a room. */
+  room?: RoomInfo
   /** The seq the next event will take: one past the newest. */
   nextSeq: number
   /** When the thread last moved, in epoch milliseconds, or null. */
@@ -340,28 +387,48 @@ export interface ThreadSummary {
   lastMessage?: { fromUser: boolean; text: string }
 }
 
+function names(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string' && name !== '') : []
+}
+
 /**
- * The thread each agent has under the reference this page uses, by agent name. Conversations under
- * another reference are another client's and are left out. Null when the answer cannot be read.
+ * One conversation of the list, or null for one this page has no use for: another client's (a
+ * thread under another reference), or one it cannot read.
  */
+export function readThread(value: unknown): ThreadSummary | null {
+  const fields = record(value)
+  const conversationId = text(fields?.conversationId)
+  const nextSeq = count(fields?.nextSeq)
+  const isRoom = fields?.kind === 'room'
+  const agent = isRoom ? roomRef(conversationId) : text(fields?.agent)
+  if (!fields || !agent || !conversationId || nextSeq === null || (!isRoom && fields.externalRef !== THREAD_REF)) return null
+  const at = Date.parse(text(fields.lastActivityAt))
+  const last = record(fields.lastMessage)
+  return {
+    conversationId, agent, nextSeq, lastActivityAt: Number.isFinite(at) ? at : null,
+    ...(isRoom ? { room: {
+      title: text(fields.title) || 'Room', agents: names(fields.agents), members: names(fields.members), muted: fields.muted === true,
+    } } : {}),
+    ...(last && typeof last.text === 'string' ? { lastMessage: { fromUser: last.from === 'user', text: last.text } } : {}),
+  }
+}
+
+/** The person's threads by agent name, and their rooms by `roomRef`. Null when the answer cannot be read. */
 export function readThreads(body: unknown): Record<string, ThreadSummary> | null {
   const list = record(body)?.conversations
   if (!Array.isArray(list)) return null
   const threads: Record<string, ThreadSummary> = {}
   for (const value of list) {
-    const fields = record(value)
-    const agent = text(fields?.agent)
-    const conversationId = text(fields?.conversationId)
-    const nextSeq = count(fields?.nextSeq)
-    if (!agent || !conversationId || nextSeq === null || fields?.externalRef !== THREAD_REF) continue
-    const at = Date.parse(text(fields?.lastActivityAt))
-    const last = record(fields?.lastMessage)
-    threads[agent] = {
-      conversationId, agent, nextSeq, lastActivityAt: Number.isFinite(at) ? at : null,
-      ...(last && typeof last.text === 'string' ? { lastMessage: { fromUser: last.from === 'user', text: last.text } } : {}),
-    }
+    const thread = readThread(value)
+    if (thread) threads[thread.agent] = thread
   }
   return threads
+}
+
+/** The room that creating or changing one answered with, or null. */
+export function readRoom(body: unknown): ThreadSummary | null {
+  const room = readThread(record(body)?.room)
+  return room?.room ? room : null
 }
 
 // ── attachments ─────────────────────────────────────────────────────────────

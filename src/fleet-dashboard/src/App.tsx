@@ -41,7 +41,7 @@ import WorkflowDefinitionEditor from './components/WorkflowEditor/WorkflowDefini
 import AlertsView from './components/AlertsView'
 import ChatView from './components/ChatView'
 import { useChatActivity, useChatActivityRefresh } from './hooks/useChatActivity'
-import { unreadAgents } from './chatActivity'
+import { unreadAgents, unreadRooms } from './chatActivity'
 import LogViewer from './components/LogViewer'
 import SignalModal from './components/SignalModal'
 import CreateAgentModal from './components/CreateAgentModal'
@@ -101,7 +101,7 @@ function MemberApp({ session, onSignOut }: {
   }, [])
   useChatActivityRefresh(session.userId)
   const chatActivity = useChatActivity(session.userId)
-  const unreadChatCount = unreadAgents(chatActivity).length
+  const unreadChatCount = unreadAgents(chatActivity).length + unreadRooms(chatActivity).length
   const [baseTitle] = useState(() => document.title)
   useEffect(() => {
     document.title = unreadChatCount > 0 ? `(${unreadChatCount}) ${baseTitle}` : baseTitle
@@ -205,7 +205,7 @@ function OwnerApp({ session }: { session: ActiveSession }) {
   // in the tab's title while the dashboard is not in front at all.
   useChatActivityRefresh(principalId)
   const chatActivity = useChatActivity(principalId)
-  const unreadChatCount = unreadAgents(chatActivity).length
+  const unreadChatCount = unreadAgents(chatActivity).length + unreadRooms(chatActivity).length
   const chatAgentNames = useMemo(() => new Set(chatActivity.agents.map(a => a.agentName)), [chatActivity.agents])
   const [baseTitle] = useState(() => document.title)
   useEffect(() => {

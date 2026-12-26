@@ -5,10 +5,10 @@ import CopyButton from './CopyButton'
 import Icon from './Icon'
 import ImageLightbox, { type LightboxImage } from './ImageLightbox'
 import {
-  attachmentWords, cardId, dayKey, dayLabel, excerpt, foldSteps, linesOf, quotedBy, statusLabel, stepsLabel, timeLabel,
+  attachmentWords, cardId, dayKey, dayLabel, excerpt, foldSteps, linesIn, quotedBy, statusLabel, stepsLabel, timeLabel,
   type Entry, type Quoted, type SubmissionStatus, type TurnCard,
 } from '../chatTranscript'
-import { attachmentContentPath, attachmentViewer, type AttachmentRef } from '../chatProtocol'
+import { attachmentContentPath, attachmentViewer, type Actor, type AttachmentRef } from '../chatProtocol'
 import { sizeLabel } from '../chatFiles'
 import type { PendingSend } from '../chatConnection'
 import { IDLE, SpeechPlayer, type Playback } from '../chatSpeech'
@@ -172,9 +172,27 @@ function Attachment({ attachment, onOpenImage, reducedMotion = false }: {
   )
 }
 
+/** Whether the person at this page wrote it: every person's message in a direct thread, theirs in a room (#877). */
+function isMine(from: Actor | undefined, principalId: string): boolean {
+  return !from || (from.kind === 'user' && from.id === principalId)
+}
+
+/** Who wrote what a reply answers. */
+export function quotedName({ who, from }: Pick<Quoted, 'who' | 'from'>, agentLabel: string, principalId: string): string {
+  return who === 'you' && isMine(from, principalId) ? 'You' : from?.name ?? agentLabel
+}
+
+/** Who wrote a message in a room, above it. */
+function Sender({ from }: { from: Actor }) {
+  return (
+    <div className="chat-sender">
+      {from.name}{from.kind === 'agent' && <span className="pill">agent</span>}
+    </div>
+  )
+}
+
 /** What a message answers: who wrote it and how it starts. Pressing it goes to that message. */
-function Quote({ quoted, agentLabel, onGoTo }: { quoted: Quoted; agentLabel: string; onGoTo: (key: string) => void }) {
-  const label = quoted.who === 'you' ? 'You' : agentLabel
+function Quote({ quoted, label, onGoTo }: { quoted: Quoted; label: string; onGoTo: (key: string) => void }) {
   if (quoted.text === '') return <div className="chat-quote chat-quote--gone">In reply to an earlier message</div>
   return (
     <button type="button" className="chat-quote" title="Go to this message" onClick={() => onGoTo(quoted.key)}>
@@ -241,7 +259,7 @@ const isoTime = (at: number | null) => (at === null ? null : new Date(at).toISOS
  * What a turn did on the way to its answer (#876): the tools it used and what the agent said
  * between them. While the turn runs, its line says what the agent is doing.
  */
-const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open, onToggle, onReply, agentLabel }: {
+const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open, onToggle, onReply, agentLabel, stop = null, onStop }: {
   turn: TurnCard
   endedAt?: number | null
   live?: boolean
@@ -249,21 +267,30 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
   onToggle: (id: string, open: boolean) => void
   onReply?: (quoted: Quoted) => void
   agentLabel: string
+  /** In a room each running turn has its own Stop. */
+  stop?: StopState
+  onStop?: (turn: TurnCard) => void
 }) {
   const any = turn.steps.length > 0
+  const name = turn.agent?.name ?? agentLabel
   const from = isoTime(turn.startedAt)
   const to = isoTime(endedAt)
   return (
     <div className={`chat-turn${live ? ' chat-turn--live' : ''}`}>
-      <CardFrame label="Activity" open={open && any} onToggle={any ? () => onToggle(cardId(turn, live), !open) : undefined} head={
+      <CardFrame label={turn.agent ? `Activity of ${name}` : 'Activity'} open={open && any} onToggle={any ? () => onToggle(cardId(turn, live), !open) : undefined} head={
         <>
           {live && <span className="chat-working-dots" aria-hidden="true"><i /><i /><i /></span>}
-          {live && <span>{turn.tool ? `${agentLabel} is using ${turn.tool}…` : `${agentLabel} is working…`}</span>}
+          {live ? <span>{turn.tool ? `${name} is using ${turn.tool}…` : `${name} is working…`}</span> : turn.agent && <span>{name}</span>}
           {any && <span className="chat-turn-count">{stepsLabel(turn)}</span>}
           {/* The clock is for eyes: read aloud every second it would drown everything else. */}
           {from && (live || to) && <span className="chat-turn-time" aria-hidden={live || undefined}><Elapsed from={from} to={to} /></span>}
         </>
-      }>
+      } action={stop && (
+        <button type="button" className="btn btn-s chat-turn-stop" disabled={stop === 'sent'} onClick={() => onStop?.(turn)}
+          aria-label={stop === 'sent' ? `Stopping ${name}` : `Stop ${name}`}>
+          <Icon name="stop" size={14} />{stop === 'sent' ? 'Stopping…' : 'Stop'}
+        </button>
+      )}>
         <ol className="act-steps">
           {foldSteps(turn.steps).map(({ step, count }) => (step.type === 'tool'
             ? <Step key={step.seq} kind="tool" at={isoTime(step.at)}>{step.tool}{count > 1 && ` ×${count}`}</Step>
@@ -273,7 +300,7 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
                 <div className="chat-meta">
                   {step.note && <span>{step.note}</span>}
                   <CopyButton text={step.text} label="Copy message" />
-                  {onReply && <ReplyButton onReply={() => onReply({ key: step.key, who: 'agent', text: excerpt(step.text) })} />}
+                  {onReply && <ReplyButton onReply={() => onReply({ key: step.key, who: 'agent', text: excerpt(step.text), from: step.from })} />}
                 </div>
               </Step>
             )))}
@@ -283,13 +310,14 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
   )
 })
 
-const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo, agentLabel, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
+const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo, agentLabel, principalId, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
   entry: Exclude<Entry, { type: 'turn' }>
   label: string | null
   quoted: Quoted | null
   onReply?: (quoted: Quoted) => void
   onGoTo: (key: string) => void
   agentLabel: string
+  principalId: string
   onOpenImage: OpenImage
   /** Read a finished reply aloud. Absent where read-aloud is not offered. */
   onListen?: (key: string, text: string) => void
@@ -300,22 +328,24 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo,
 }) {
   if (entry.type === 'you') {
     const words = entry.text.trim() !== '' ? entry.text : attachmentWords(entry.attachments)
+    const mine = isMine(entry.from, principalId)
     return (
-      <div className="chat-row chat-row--you" id={entryElementId(entry.key)}>
-        {quoted && <Quote quoted={quoted} agentLabel={agentLabel} onGoTo={onGoTo} />}
+      <div className={`chat-row chat-row--${mine ? 'you' : 'other'}`} id={entryElementId(entry.key)}>
+        {entry.from && !mine && <Sender from={entry.from} />}
+        {quoted && <Quote quoted={quoted} label={quotedName(quoted, agentLabel, principalId)} onGoTo={onGoTo} />}
         {entry.attachments.length > 0 && (
           <div className="chat-attachments">
             {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} onOpenImage={onOpenImage} reducedMotion={reducedMotion} />)}
           </div>
         )}
         {entry.text !== '' && (
-          <div className="chat-bubble chat-bubble--you">
-            <span className="chat-sr-only">You: </span>{entry.text}
+          <div className={`chat-bubble chat-bubble--${mine ? 'you' : 'other'}`}>
+            {mine && <span className="chat-sr-only">You: </span>}{entry.text}
           </div>
         )}
         {(onReply || entry.at !== null || label) && (
           <div className="chat-meta">
-            {onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'you', text: excerpt(words) })} />}
+            {onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'you', text: excerpt(words), from: entry.from })} />}
             <Time at={entry.at} />{label && <span>{label}</span>}
           </div>
         )}
@@ -326,9 +356,10 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo,
     const empty = entry.text.trim() === ''
     return (
       <div className="chat-row chat-row--agent" id={entryElementId(entry.key)}>
+        {entry.from && <Sender from={entry.from} />}
         {!empty && (
           <div className={`chat-bubble chat-bubble--agent chat-markdown${entry.interim ? ' chat-bubble--interim' : ''}`}>
-            <span className="chat-sr-only">Agent: </span>
+            {!entry.from && <span className="chat-sr-only">Agent: </span>}
             <AgentMarkdown text={entry.text} copyCode />
           </div>
         )}
@@ -345,17 +376,18 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, onGoTo,
             {!empty && !entry.interim && onListen && (
               <ListenButton phase={listening} failed={listenFailed} onToggle={() => onListen(entry.key, entry.text)} />
             )}
-            {!empty && onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'agent', text: excerpt(entry.text) })} />}
+            {!empty && onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'agent', text: excerpt(entry.text), from: entry.from })} />}
           </div>
         )}
       </div>
     )
   }
-  return <div className={`chat-system chat-system--${entry.tone}`}>{entry.text}</div>
+  return <div className={`chat-system chat-system--${entry.tone}`}>{entry.from && `${entry.from.name}: `}{entry.text}</div>
 })
 
-const PendingRow = memo(function PendingRow({ pending, onRetry, onDiscard, onRemoveReply, onGoTo, agentLabel }: {
+const PendingRow = memo(function PendingRow({ pending, onRetry, onDiscard, onRemoveReply, onGoTo, agentLabel, principalId }: {
   agentLabel: string
+  principalId: string
   onGoTo: (key: string) => void
   pending: PendingSend
   onRetry: (submissionId: string) => void
@@ -365,7 +397,7 @@ const PendingRow = memo(function PendingRow({ pending, onRetry, onDiscard, onRem
   const uploading = pending.files.some(f => f.attachmentId === null)
   return (
     <div className="chat-row chat-row--you">
-      {pending.replyTo && <Quote quoted={pending.replyTo} agentLabel={agentLabel} onGoTo={onGoTo} />}
+      {pending.replyTo && <Quote quoted={pending.replyTo} label={quotedName(pending.replyTo, agentLabel, principalId)} onGoTo={onGoTo} />}
       {pending.files.length > 0 && (
         <div className="chat-attachments">
           {pending.files.map(f => (f.previewUrl
@@ -396,23 +428,26 @@ const PendingRow = memo(function PendingRow({ pending, onRetry, onDiscard, onRem
   )
 })
 
+/** Whether a running turn has a Stop: `sent` once it was pressed. */
+export type StopState = 'offer' | 'sent' | null
+
+const NO_TURNS: readonly TurnCard[] = []
 const NO_CARDS: ReadonlyMap<string, boolean> = new Map()
 const nothing = () => {}
 
 /**
  * The thread: what the conversation holds, in order, then what this page sent that the
- * conversation does not show yet, then the turn that has not ended. The person's own words are
- * plain text; only what the agent wrote is read as Markdown. A line names the day wherever the day
- * changes.
+ * conversation does not show yet, then the turns that have not ended. A person's words are plain
+ * text; only what an agent wrote is read as Markdown. A line names the day wherever the day changes.
  */
 export default function ChatTranscript({
-  entries, turn = null, live = false, cards = NO_CARDS, onToggleCard = nothing, onGoTo = nothing,
-  status, pending, onRetry, onDiscard, onRemoveReply, onReply, agentLabel = 'Agent', canListen = false, now = Date.now(), reducedMotion,
+  entries, turns = NO_TURNS, live = false, cards = NO_CARDS, onToggleCard = nothing, onGoTo = nothing,
+  status, pending, onRetry, onDiscard, onRemoveReply, onReply, agentLabel = 'Agent', principalId = '', stopOf, onStop, canListen = false, now = Date.now(), reducedMotion,
 }: {
   entries: Entry[]
-  /** The turn whose ending these entries do not hold. */
-  turn?: TurnCard | null
-  /** It is running now. Otherwise its ending is below the stretch shown. */
+  /** The turns whose ending these entries do not hold: one, or in a room one per agent. */
+  turns?: readonly TurnCard[]
+  /** They are running now. Otherwise their endings are below the stretch shown. */
   live?: boolean
   /** The turn cards the reader opened (true) or closed. Any other is open while its turn runs. */
   cards?: ReadonlyMap<string, boolean>
@@ -426,6 +461,11 @@ export default function ChatTranscript({
   onRemoveReply?: (submissionId: string) => void
   /** What the agent is called, for naming whose message a reply answers. */
   agentLabel?: string
+  /** The person at this page: in a room (#877), what tells their messages from other people's. */
+  principalId?: string
+  /** In a room: whether a running turn has a Stop, and pressing it. */
+  stopOf?: (turn: TurnCard) => StopState
+  onStop?: (turn: TurnCard) => void
   /** Start a reply to a message. Absent where replying is not offered. */
   onReply?: (quoted: Quoted) => void
   /** The chat service reads replies aloud: each finished reply has Listen. */
@@ -437,7 +477,7 @@ export default function ChatTranscript({
 }) {
   const prefersReducedMotion = usePrefersReducedMotion(reducedMotion)
   const { playback, toggle } = useListen(canListen)
-  const byKey = useMemo(() => new Map(linesOf({ entries, turn }).map(entry => [entry.key, entry])), [entries, turn])
+  const byKey = useMemo(() => new Map(linesIn(entries, turns).map(entry => [entry.key, entry])), [entries, turns])
   const thread = useRef<HTMLDivElement>(null)
   const [lightbox, setLightbox] = useState<{ images: LightboxImage[]; index: number; opener: HTMLButtonElement } | null>(null)
   const openImage = useCallback<OpenImage>((attachment, opener) => {
@@ -477,7 +517,7 @@ export default function ChatTranscript({
       continue
     }
     rows.push(
-      <EntryRow key={entry.key} entry={entry} quoted={quotedBy(entry, byKey)} onReply={onReply} onGoTo={onGoTo} agentLabel={agentLabel} onOpenImage={openImage}
+      <EntryRow key={entry.key} entry={entry} quoted={quotedBy(entry, byKey)} onReply={onReply} onGoTo={onGoTo} agentLabel={agentLabel} principalId={principalId} onOpenImage={openImage}
         label={entry.type === 'you' ? statusLabel(status[entry.submissionId]) : null}
         onListen={canListen && entry.type === 'agent' ? toggle : undefined}
         listening={playback.key === entry.key ? playback.phase : null} listenFailed={playback.failedKey === entry.key}
@@ -491,11 +531,12 @@ export default function ChatTranscript({
         opener={lightbox.opener} onClose={() => setLightbox(null)} />}
       {pending.map(p => (
         <PendingRow key={`pending:${p.submissionId}`} pending={p} onRetry={onRetry} onDiscard={onDiscard}
-          onRemoveReply={onRemoveReply} onGoTo={onGoTo} agentLabel={agentLabel} />
+          onRemoveReply={onRemoveReply} onGoTo={onGoTo} agentLabel={agentLabel} principalId={principalId} />
       ))}
-      {turn && (live || turn.steps.length > 0) && (
-        <TurnRow turn={live ? turn : { ...turn, partial: true }} live={live} open={cards.get(cardId(turn, live)) ?? live} onToggle={onToggleCard} onReply={onReply} agentLabel={agentLabel} />
-      )}
+      {turns.map(turn => (live || turn.steps.length > 0) && (
+        <TurnRow key={turn.agent?.id ?? ''} turn={live ? turn : { ...turn, partial: true }} live={live} open={cards.get(cardId(turn, live)) ?? live}
+          onToggle={onToggleCard} onReply={onReply} agentLabel={agentLabel} stop={live && stopOf ? stopOf(turn) : null} onStop={onStop} />
+      ))}
     </>
   )
 }

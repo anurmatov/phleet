@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { apiFetch, heartbeatAge } from '../utils'
+import { avatarPath, avatarSrc } from '../avatar'
 import {
   buildWebInviteUrl, deviceTitle, readDevices, readUsers,
   type DeviceRow, type UserSummary,
@@ -11,6 +12,7 @@ import {
 } from '../phoneSetup'
 import { qrMatrix } from '../qrMatrix'
 import { useTick } from '../hooks/useTick'
+import Avatar, { AvatarControls } from './Avatar'
 import Icon from './Icon'
 import QrCode from './QrCode'
 
@@ -384,6 +386,7 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
           <div className="device-list">
             {[...activeUsers, ...revokedUsers].map(user => (
               <div key={user.userId} className={`device-row${user.revokedAt ? ' device-row--revoked' : ''}`}>
+                <Avatar kind="user" id={user.userId} name={user.displayName} src={avatarSrc({ kind: 'user', id: user.userId }, user.avatarVersion)} size={36} />
                 <div className="device-row-main">
                   <div className="device-row-name">
                     {user.displayName}
@@ -397,6 +400,10 @@ export default function UsersView({ onToast }: { onToast?: (message: string, ok:
                     {user.revokedAt ? ` · revoked ${heartbeatAge(user.revokedAt)}` : ''}
                   </div>
                 </div>
+                {!user.revokedAt && (
+                  <AvatarControls path={avatarPath({ kind: 'user', id: user.userId })} name={user.displayName} version={user.avatarVersion}
+                    onChanged={avatarVersion => setUsers(held => held?.map(u => (u.userId === user.userId ? { ...u, avatarVersion } : u)) ?? null)} />
+                )}
                 {user.role === 'member' && !user.revokedAt && (
                   <div className="users-row-actions">
                     <button className="cred-action-btn" onClick={() => {

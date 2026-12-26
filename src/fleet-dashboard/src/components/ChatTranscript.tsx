@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import AgentMarkdown from './AgentMarkdown'
+import Avatar from './Avatar'
 import { CardFrame, Elapsed, Step } from './ActivityCard'
 import CopyButton from './CopyButton'
 import Icon from './Icon'
@@ -184,11 +185,12 @@ export function quotedName({ who, from }: Pick<Quoted, 'who' | 'from'>, agentLab
   return who === 'you' && isMine(from, principalId) ? 'You' : from?.name ?? agentLabel
 }
 
-/** Who wrote a message in a room, above it. */
-function Sender({ from }: { from: Actor }) {
+/** Who wrote a message, above it: in a room, and over an agent's messages in a thread of its own. */
+function Sender({ from, avatar, inRoom }: { from: Actor; avatar: string | null; inRoom: boolean }) {
   return (
     <div className="chat-sender">
-      {from.name}{from.kind === 'agent' && <span className="pill">agent</span>}
+      <Avatar kind={from.kind} id={from.id} name={from.name} src={avatar} size={22} />
+      {from.name}{inRoom && from.kind === 'agent' && <span className="pill">agent</span>}
     </div>
   )
 }
@@ -318,8 +320,12 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
   )
 })
 
-const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, reactions, onReact, onGoTo, agentLabel, principalId, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
+const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, label, quoted, onReply, reactions, onReact, onGoTo, agentLabel, principalId, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
   entry: Exclude<Entry, { type: 'turn' }>
+  /** Who to name above the message. Null where that is clear: the reader's own, or as the one before. */
+  sender?: Actor | null
+  /** Their picture, or null for none. */
+  avatar?: string | null
   label: string | null
   quoted: Quoted | null
   onReply?: (quoted: Quoted) => void
@@ -342,7 +348,7 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, reactio
     const mine = isMine(entry.from, principalId)
     return (
       <div className={`chat-row chat-row--${mine ? 'you' : 'other'}`} id={entryElementId(entry.key)}>
-        {entry.from && !mine && <Sender from={entry.from} />}
+        {sender && !mine && <Sender from={sender} avatar={avatar} inRoom />}
         {quoted && <Quote quoted={quoted} label={quotedName(quoted, agentLabel, principalId)} onGoTo={onGoTo} />}
         {entry.attachments.length > 0 && (
           <div className="chat-attachments">
@@ -369,7 +375,7 @@ const EntryRow = memo(function EntryRow({ entry, label, quoted, onReply, reactio
     const empty = entry.text.trim() === ''
     return (
       <div className="chat-row chat-row--agent" id={entryElementId(entry.key)}>
-        {entry.from && <Sender from={entry.from} />}
+        {sender && <Sender from={sender} avatar={avatar} inRoom={entry.from !== undefined} />}
         {!empty && (
           <div className={`chat-bubble chat-bubble--agent chat-markdown${entry.interim ? ' chat-bubble--interim' : ''}`}>
             {!entry.from && <span className="chat-sr-only">Agent: </span>}
@@ -449,6 +455,7 @@ export type StopState = 'offer' | 'sent' | null
 const NO_TURNS: readonly TurnCard[] = []
 const NO_CARDS: ReadonlyMap<string, boolean> = new Map()
 const nothing = () => {}
+const noAvatar = () => null
 
 /**
  * The thread: what the conversation holds, in order, then what this page sent that the
@@ -457,7 +464,7 @@ const nothing = () => {}
  */
 export default function ChatTranscript({
   entries, turns = NO_TURNS, live = false, cards = NO_CARDS, onToggleCard = nothing, onGoTo = nothing,
-  status, pending, onRetry, onDiscard, onRemoveReply, onReply, reactions = NO_REACTIONS, onReact, agentLabel = 'Agent', principalId = '', stopOf, onStop, canListen = false, now = Date.now(), reducedMotion,
+  status, pending, onRetry, onDiscard, onRemoveReply, onReply, reactions = NO_REACTIONS, onReact, agentLabel = 'Agent', agent, avatarOf = noAvatar, principalId = '', stopOf, onStop, canListen = false, now = Date.now(), reducedMotion,
 }: {
   entries: Entry[]
   /** The turns whose ending these entries do not hold: one, or in a room one per agent. */
@@ -476,6 +483,10 @@ export default function ChatTranscript({
   onRemoveReply?: (submissionId: string) => void
   /** What the agent is called, for naming whose message a reply answers. */
   agentLabel?: string
+  /** The agent a thread of its own is with: named once above each run of its messages. */
+  agent?: Actor
+  /** Where someone's picture is (#878), or null for none. */
+  avatarOf?: (who: Actor) => string | null
   /** The person at this page: in a room (#877), what tells their messages from other people's. */
   principalId?: string
   /** In a room: whether a running turn has a Stop, and pressing it. */
@@ -525,9 +536,12 @@ export default function ChatTranscript({
 
   const rows: ReactNode[] = []
   let day: number | null = null
+  // In a thread with one agent: its messages follow each other, so the next one is not named again.
+  let agentNamed = false
   for (const entry of entries) {
     if (entry.at !== null && dayKey(entry.at) !== day) {
       day = dayKey(entry.at)
+      agentNamed = false
       rows.push(<div key={`day:${entry.key}`} className="chat-day" role="separator"><span>{dayLabel(entry.at, now)}</span></div>)
     }
     if (entry.type === 'turn') {
@@ -535,8 +549,10 @@ export default function ChatTranscript({
         onToggle={onToggleCard} onReply={onReply} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} />)
       continue
     }
+    const sender = entry.from ?? (entry.type === 'agent' && !agentNamed ? agent : null) ?? null
+    agentNamed = entry.type === 'agent'
     rows.push(
-      <EntryRow key={entry.key} entry={entry} quoted={quotedBy(entry, byKey)} onReply={onReply} onGoTo={onGoTo} agentLabel={agentLabel} principalId={principalId} onOpenImage={openImage}
+      <EntryRow key={entry.key} entry={entry} sender={sender} avatar={sender && avatarOf(sender)} quoted={quotedBy(entry, byKey)} onReply={onReply} onGoTo={onGoTo} agentLabel={agentLabel} principalId={principalId} onOpenImage={openImage}
         reactions={reactionsOn(reactions, entry.key)} onReact={onReact}
         label={entry.type === 'you' ? statusLabel(status[entry.submissionId]) : null}
         onListen={canListen && entry.type === 'agent' ? toggle : undefined}

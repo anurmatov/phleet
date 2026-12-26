@@ -58,8 +58,11 @@ import UsersView from './components/UsersView'
 import MemoryView from './components/MemoryView'
 import { MemoryIdCacheProvider } from './context/MemoryIdCacheContext'
 import { useSession } from './context/SessionContext'
+import Avatar, { AvatarControls } from './components/Avatar'
 import BrandMark from './components/BrandMark'
+import Modal from './components/Modal'
 import Icon from './components/Icon'
+import { OWN_AVATAR_PATH, avatarSrc } from './avatar'
 import { applyTheme, nextTheme, readTheme, themeLabel, type ThemeChoice } from './theme'
 import type { ActiveSession } from './session'
 import SetupBanner from './components/SetupBanner'
@@ -95,6 +98,8 @@ function MemberApp({ session, onSignOut }: {
 }) {
   const [theme, setTheme] = useState<ThemeChoice>(() => readTheme(window.localStorage))
   const [signOutError, setSignOutError] = useState('')
+  const [avatarVersion, setAvatarVersion] = useState(session.avatarVersion)
+  const [avatarOpen, setAvatarOpen] = useState(false)
   const initialAgent = useMemo(() => {
     const parsed = parseViewHash(window.location.hash)
     return parsed?.view === 'chat' ? parsed.param : ''
@@ -119,6 +124,8 @@ function MemberApp({ session, onSignOut }: {
     if (!ok) setSignOutError('Could not sign out. Try again.')
   }
 
+  const name = session.displayName || session.userId
+  const picture = avatarSrc({ kind: 'user', id: session.userId }, avatarVersion)
   return (
     <div className="member-shell">
       <header className="app-header member-header">
@@ -128,7 +135,10 @@ function MemberApp({ session, onSignOut }: {
         </span>
         <div className="app-header-right">
           {signOutError && <span className="signin-error" role="alert">{signOutError}</span>}
-          <span className="pill">{session.displayName || session.userId}</span>
+          <button type="button" className="icon-btn" onClick={() => setAvatarOpen(true)} title="Your picture" aria-label="Your picture">
+            <Avatar kind="user" id={session.userId} name={name} src={picture} size={28} />
+          </button>
+          <span className="pill">{name}</span>
           <button className="icon-btn" onClick={cycleTheme} title={themeLabel(theme)} aria-label={themeLabel(theme)}>
             <Icon name={theme === 'system' ? 'system' : theme === 'light' ? 'sun' : 'moon'} />
           </button>
@@ -144,6 +154,14 @@ function MemberApp({ session, onSignOut }: {
           onOpenAgent={() => {}}
         />
       </main>
+      {avatarOpen && (
+        <Modal label="Your picture" overlayClassName="signal-modal-backdrop" className="signal-modal avatar-dialog" onClose={() => setAvatarOpen(false)}>
+          <Avatar kind="user" id={session.userId} name={name} src={picture} size={96} />
+          <AvatarControls path={OWN_AVATAR_PATH} name={name} version={avatarVersion} onChanged={setAvatarVersion} />
+          <p className="cred-note">The owner and the people in your rooms see it.</p>
+          <button type="button" className="btn" onClick={() => setAvatarOpen(false)}>Done</button>
+        </Modal>
+      )}
     </div>
   )
 }

@@ -218,6 +218,36 @@ code, pre, kbd, samp { font-family: var(--mono); }
 .dot-red { background: var(--danger); }
 .dot-grey { background: var(--text-3); }
 
+/* ── Pictures of people and agents (#878) ────────────────────────────────── */
+
+.avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 50%;
+  color: var(--on-avatar);
+  font-weight: 600;
+  line-height: 1;
+}
+.avatar[data-initials]::before { content: attr(data-initials); }
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.avatar-0 { background: var(--avatar-0); }
+.avatar-1 { background: var(--avatar-1); }
+.avatar-2 { background: var(--avatar-2); }
+.avatar-3 { background: var(--avatar-3); }
+.avatar-4 { background: var(--avatar-4); }
+.avatar-5 { background: var(--avatar-5); }
+.avatar-6 { background: var(--avatar-6); }
+.avatar-7 { background: var(--avatar-7); }
+/* An agent's picture with how it is doing on its edge. */
+.avatar-standing { position: relative; display: inline-flex; flex-shrink: 0; }
+.avatar-standing .dot { position: absolute; right: -2px; bottom: -2px; width: 11px; height: 11px; border: 2px solid var(--surface); }
+.avatar-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.avatar-problem { color: var(--danger); font-size: var(--fs-s); }
+.avatar-dialog { align-items: center; width: min(340px, 100%); }
+
 /* ── Lists ───────────────────────────────────────────────────────────────── */
 /* Rows in one bordered box, a hairline between them. */
 

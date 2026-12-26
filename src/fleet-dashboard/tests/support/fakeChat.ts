@@ -15,7 +15,11 @@ export const PIXEL = Buffer.from(
 )
 
 /** A room (#877) as the chat service keeps it. */
-export interface FakeRoom { title: string; agents: string[]; members: string[]; muted: boolean }
+export interface FakeRoom {
+  title: string; agents: string[]; members: string[]; muted: boolean
+  /** Who has a picture (#878). */
+  participants?: Array<{ kind: string; id: string; avatarVersion?: string }>
+}
 
 export class FakeChat {
   /** By conversation id. A room's events are in `events` under the same id. */
@@ -24,7 +28,7 @@ export class FakeChat {
   me = { id: 'owner', name: 'Owner' }
   /** Answers the next change of a room with this refusal instead. */
   roomRefusal: { status: number; code: string } | null = null
-  agents = [{ agentName: 'alpha', displayName: 'Alpha', replySupported: true }, { agentName: 'beta', displayName: 'Beta', replySupported: true }]
+  agents: Array<{ agentName: string; displayName: string; replySupported?: boolean; avatarVersion?: string }> = [{ agentName: 'alpha', displayName: 'Alpha', replySupported: true }, { agentName: 'beta', displayName: 'Beta', replySupported: true }]
   /** By conversation id (`c-<agent>`), in seq order. */
   events: Record<string, Array<Record<string, unknown>>> = {}
   calls: ChatCall[] = []

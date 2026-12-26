@@ -5148,3 +5148,188 @@ test('animated GIF stays hidden while paused under reduced motion when no still 
   await page.getByRole('button', { name: 'Pause wave2.gif' }).click()
   await expect(img).toBeHidden()
 })
+
+// ── pictures of people and agents (#878) ────────────────────────────────────
+
+const V1 = 'aaaaaaaaaaaa'
+const V2 = 'bbbbbbbbbbbb'
+const loaded = (img: Locator) => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0)
+
+/** The pictures the orchestrator holds, and what was asked of it: every request, and what a write carried. */
+async function fakeAvatars(page: Page, options: { gone?: string } = {}) {
+  const asked: string[] = []
+  const written: Array<{ method: string; path: string; header?: string; type?: string; body: Buffer | null }> = []
+  const refuse: { next: number | null } = { next: null }
+  await page.route('**/api/avatars/**', route => {
+    const request = route.request()
+    const url = new URL(request.url())
+    if (request.method() === 'GET') {
+      asked.push(url.pathname + url.search)
+      return url.pathname === options.gone ? route.fulfill({ status: 404, json: { error: 'avatar_not_found' } })
+        : route.fulfill({ contentType: 'image/png', body: PIXEL })
+    }
+    const headers = request.headers()
+    written.push({ method: request.method(), path: url.pathname, header: headers['x-fleet-request'], type: headers['content-type'], body: request.postDataBuffer() })
+    if (refuse.next !== null) {
+      const status = refuse.next
+      refuse.next = null
+      return route.fulfill({ status, json: { error: 'refused' } })
+    }
+    return request.method() === 'DELETE' ? route.fulfill({ status: 204 }) : route.fulfill({ json: { avatarVersion: V2 } })
+  })
+  return { asked, written, refuse }
+}
+
+/** A photo larger than any avatar: 600 by 300, drawn by the browser itself. */
+const photo = async (page: Page) => Buffer.from(await page.evaluate(() => {
+  const canvas = document.createElement('canvas')
+  canvas.width = 600
+  canvas.height = 300
+  canvas.getContext('2d')!.fillRect(0, 0, 600, 300)
+  return canvas.toDataURL('image/png').split(',')[1]
+}), 'base64')
+
+const sizeOf = (page: Page, jpeg: Buffer) => page.evaluate(async data => {
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/jpeg;base64,${data}`)).blob())
+  return [bitmap.width, bitmap.height]
+}, jpeg.toString('base64'))
+
+test('pictures: an agent’s is in the list, the header and over its messages; initials where there is none or it is gone', async ({ page }) => {
+  const chat = new FakeChat()
+  chat.agents = [
+    { agentName: 'alpha', displayName: 'Alpha', replySupported: true, avatarVersion: V1 },
+    { agentName: 'beta', displayName: 'Beta', replySupported: true },
+    { agentName: 'gone', displayName: 'Long Gone', replySupported: true, avatarVersion: V1 },
+  ]
+  exchange(chat, 'alpha', 's1', 'shipped?', 'It is out.')
+  exchange(chat, 'beta', 's2', 'and you?', 'Not yet.')
+  await new FakeFleet().install(page)
+  const { asked } = await fakeAvatars(page, { gone: '/api/avatars/agents/gone' })
+  await chat.install(page)
+  await page.goto('/#chat/alpha')
+  const src = `/api/avatars/agents/alpha?v=${V1}`
+  for (const place of [chatAgent(page, 'Alpha'), page.locator('.chat-thread-header'), page.locator('.chat-row--agent .chat-sender')]) {
+    await expect(place.locator('.avatar img')).toHaveAttribute('src', src)
+    await expect.poll(() => loaded(place.locator('.avatar img'))).toBe(true)
+  }
+  await expect(chatAgent(page, 'Alpha').locator('.dot')).toBeVisible()
+
+  // A picture that is gone gives way to the initials, and one that never was is not asked for.
+  await expect(chatAgent(page, 'Long Gone').locator('.avatar')).toHaveAttribute('data-initials', 'LG')
+  await expect(chatAgent(page, 'Beta').locator('.avatar')).toHaveAttribute('data-initials', 'B')
+  await chatAgent(page, 'Beta').click()
+  const header = page.locator('.chat-thread-header .avatar')
+  await expect(header).toHaveAttribute('data-initials', 'B')
+  const color = await header.evaluate(el => getComputedStyle(el).backgroundColor)
+  await expect(page.locator('.chat-row--agent .avatar')).toHaveCSS('background-color', color)
+  await expect(chatAgent(page, 'Beta').locator('.avatar')).toHaveCSS('background-color', color)
+  expect(asked.filter(path => path.includes('/beta'))).toEqual([])
+})
+
+test('pictures: in a room they come from the room, and a member sets and removes only their own', async ({ page }) => {
+  const fetched: string[] = []
+  const chat = await openRoomAsMember(page, c => {
+    c.rooms.R1 = { ...release(), participants: [
+      { kind: 'user', id: 'owner', avatarVersion: V1 }, { kind: 'user', id: 'u_m1' },
+      { kind: 'agent', id: 'alpha', avatarVersion: V2 }, { kind: 'agent', id: 'beta' },
+    ] }
+  })
+  const { asked, written, refuse } = await fakeAvatars(page)
+  await page.route('**/v1/conversations/R1/avatars/**', route => {
+    const url = new URL(route.request().url())
+    fetched.push(url.pathname + url.search)
+    return route.fulfill({ contentType: 'image/png', body: PIXEL })
+  })
+  chat.pushRoom('R1', { id: 'owner', name: 'Owner' }, 'submission.text', 'M1', { text: 'hello all' })
+  chat.pushRoom('R1', 'alpha', 'turn.final', 'M1', { text: 'hello', completion: 'completed' })
+  chat.pushRoom('R1', 'beta', 'turn.final', 'M1', { text: 'hi', completion: 'completed' })
+  const senders = page.locator('.chat-sender')
+  await expect(senders).toHaveCount(3)
+  await expect(senders.nth(0).locator('img')).toHaveAttribute('src', `/v1/conversations/R1/avatars/user/owner?v=${V1}`)
+  await expect(senders.nth(1).locator('img')).toHaveAttribute('src', `/v1/conversations/R1/avatars/agent/alpha?v=${V2}`)
+  await expect(senders.nth(2).locator('.avatar')).toHaveAttribute('data-initials', 'B')
+  await expect.poll(() => loaded(senders.nth(1).locator('img'))).toBe(true)
+  expect([...new Set(fetched)]).toHaveLength(2)
+  expect(asked).toEqual([])
+
+  await page.getByRole('button', { name: 'Your picture' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Your picture' })
+  await expect(dialog.locator('.avatar')).toHaveAttribute('data-initials', 'MO')
+  await expect(dialog.getByRole('button', { name: 'Remove picture of Member One' })).toHaveCount(0)
+  const file = dialog.locator('input[type=file]')
+
+  // What is not a picture is not sent at all, and a refusal leaves things as they were.
+  await file.setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: Buffer.from('<html></html>') })
+  await expect(dialog.getByRole('alert')).toHaveText('This browser cannot read that file as a picture.')
+  expect(written).toEqual([])
+  const picked = { name: 'photo.png', mimeType: 'image/png', buffer: await photo(page) }
+  refuse.next = 422
+  await file.setInputFiles(picked)
+  await expect(dialog.getByRole('alert')).toHaveText('This picture was not accepted. Pick another one.')
+  await expect(dialog.locator('.avatar')).toHaveAttribute('data-initials', 'MO')
+
+  // The same file again: drawn small, sent as a JPEG, and shown at once.
+  await file.setInputFiles(picked)
+  await expect(dialog.locator('.avatar img')).toHaveAttribute('src', `/api/avatars/users/u_m1?v=${V2}`)
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  await expect(page.locator('.member-header .avatar img')).toHaveAttribute('src', `/api/avatars/users/u_m1?v=${V2}`)
+  expect(written.map(w => [w.method, w.path, w.header, w.type])).toEqual(Array(2).fill(['PUT', '/api/avatars/me', '1', 'image/jpeg']))
+  expect([...written[1].body!.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff])
+  expect(await sizeOf(page, written[1].body!)).toEqual([256, 128])
+
+  await dialog.getByRole('button', { name: 'Remove picture of Member One' }).click()
+  await expect(dialog.locator('.avatar')).toHaveAttribute('data-initials', 'MO')
+  expect(written.slice(2).map(w => [w.method, w.path, w.header])).toEqual([['DELETE', '/api/avatars/me', '1']])
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+})
+
+test('pictures: on a phone a member’s long name gives way to their picture and Sign out', async ({ page }) => {
+  await openRoomAsMember(page)
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.route('**/api/auth/session', route => route.fulfill({ json: {
+    authRequired: true, signedIn: true, kind: 'browser', userId: 'u_m1', displayName: 'Member One With A Long Name', role: 'member', allowedAgents: [], deviceId: 'd2',
+  } }))
+  await page.reload()
+  for (const name of ['Your picture', 'Sign out']) await expect(page.getByRole('button', { name })).toBeInViewport({ ratio: 1 })
+  await expect(page.locator('.member-header .pill')).toBeInViewport({ ratio: 1 })
+})
+
+test('pictures: the owner sets and removes anyone’s on the Users page, and an agent’s on its row', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  const { written } = await fakeAvatars(page)
+  const user = (userId: string, displayName: string, role: string, over: object = {}) =>
+    ({ userId, displayName, role, createdAt: '2026-11-01T00:00:00Z', revokedAt: null, allowedAgents: [], activeDeviceCount: 1, ...over })
+  await page.route('**/api/auth/session', route => route.fulfill({ json: {
+    authRequired: true, signedIn: true, kind: 'browser', userId: 'owner', displayName: 'Owner', role: 'owner', allowedAgents: null, deviceId: 'd1',
+  } }))
+  await page.route('**/api/auth/users', route => route.fulfill({ json: { users: [
+    user('owner', 'Owner', 'owner'), user('u_m1', 'Member One', 'member', { avatarVersion: V1 }),
+    user('u_m2', 'Member Two', 'member', { revokedAt: '2026-11-02T00:00:00Z' }),
+  ] } }))
+  await page.goto('/#users')
+  const picked = { name: 'photo.png', mimeType: 'image/png', buffer: await photo(page) }
+  const row = (name: string) => page.locator('.device-row', { hasText: name })
+
+  await expect(row('Member One').locator('.avatar img')).toHaveAttribute('src', `/api/avatars/users/u_m1?v=${V1}`)
+  await row('Member One').getByRole('button', { name: 'Remove picture of Member One' }).click()
+  await expect(row('Member One').locator('.avatar')).toHaveAttribute('data-initials', 'MO')
+  await expect(row('Owner').locator('.avatar')).toHaveAttribute('data-initials', 'O')
+  await row('Owner').locator('input[type=file]').setInputFiles(picked)
+  await expect(row('Owner').locator('.avatar img')).toHaveAttribute('src', `/api/avatars/users/owner?v=${V2}`)
+  await expect(row('Member Two').locator('.avatar-controls')).toHaveCount(0)
+
+  await page.locator('.sidenav-item', { hasText: 'Agents' }).first().click()
+  const alpha = agentRow(page, 'alpha')
+  await expect(alpha.locator('.agent-row-summary .avatar')).toHaveAttribute('data-initials', 'A')
+  await alpha.locator('.agent-row-summary').click()
+  await alpha.locator('input[type=file]').setInputFiles(picked)
+  await expect.poll(() => written.map(w => `${w.method} ${w.path}`)).toEqual(
+    ['DELETE /api/avatars/users/u_m1', 'PUT /api/avatars/users/owner', 'PUT /api/avatars/agents/alpha'])
+  // The orchestrator says so over the socket, to every open page.
+  fleet.pushAgent('alpha', { avatarVersion: V2 })
+  await expect(alpha.locator('.agent-row-summary .avatar img')).toHaveAttribute('src', `/api/avatars/agents/alpha?v=${V2}`)
+  await expect(alpha.locator('.agent-row-dot .dot')).toBeVisible()
+  await expect(alpha.getByRole('button', { name: 'Remove picture of alpha' })).toBeVisible()
+})

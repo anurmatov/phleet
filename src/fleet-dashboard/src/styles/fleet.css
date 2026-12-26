@@ -34,7 +34,7 @@
 
 .agent-row-summary {
   display: grid;
-  grid-template-columns: 9px minmax(110px, 200px) minmax(0, 1fr) auto;
+  grid-template-columns: 32px minmax(110px, 200px) minmax(0, 1fr) auto;
   align-items: center;
   gap: 14px;
   flex: 1;
@@ -46,7 +46,6 @@
 }
 .agent-row-summary:hover .agent-row-name { color: var(--accent); }
 
-.agent-row-dot { display: inline-flex; }
 .agent-row.status-busy .dot,
 .agent-row.status-active .dot { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent); }
 
@@ -218,8 +217,8 @@
 @media (max-width: 899px) {
   .agent-row-main { padding-right: 4px; }
   .agent-row-summary {
-    grid-template-columns: 9px minmax(0, 1fr);
-    grid-template-areas: 'dot id' '. task' '. badges';
+    grid-template-columns: 32px minmax(0, 1fr);
+    grid-template-areas: 'dot id' 'dot task' '. badges';
     gap: 3px 12px;
     padding: 12px 4px 12px 14px;
   }

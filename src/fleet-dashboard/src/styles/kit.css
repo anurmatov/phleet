@@ -938,6 +938,10 @@ input[type='file']::file-selector-button {
 .member-shell { display: flex; flex-direction: column; height: 100dvh; background: var(--bg); }
 .member-header { position: static; justify-content: space-between; padding: 0 16px; }
 .member-brand { display: flex; align-items: center; gap: 10px; }
+/* On a phone the name gives way, not the buttons beside it. */
+.member-header .app-header-right { min-width: 0; }
+.member-header .pill { display: block; min-width: 0; overflow: hidden; line-height: 22px; text-overflow: ellipsis; }
+.member-header button { flex-shrink: 0; }
 .member-main { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .users-row-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .users-agent-checks { display: flex; flex-wrap: wrap; gap: 8px 14px; margin: 6px 0 8px; }

@@ -50,6 +50,8 @@ export interface AgentState {
   journal: JournalHeartbeat | null
   /** #817: the named credential profile the running agent reports; absent or null for the default login. */
   credentialProfile?: string | null
+  /** #878: the version of the agent's picture; absent or null for none. */
+  avatarVersion?: string | null
 }
 
 /**

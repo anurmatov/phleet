@@ -30,6 +30,17 @@
   --info: #6ea8ff;
   --purple: #b193ff;
 
+  /* Behind someone's initials (Avatar.tsx): the same in both themes, dark enough for --on-avatar. */
+  --on-avatar: #ffffff;
+  --avatar-0: #b42318;
+  --avatar-1: #b54708;
+  --avatar-2: #7c5e10;
+  --avatar-3: #18794e;
+  --avatar-4: #0f766e;
+  --avatar-5: #1d63c4;
+  --avatar-6: #6941c6;
+  --avatar-7: #b0246f;
+
   --scrim: rgba(0, 0, 0, 0.6);
   --shadow-1: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-2: 0 8px 28px rgba(0, 0, 0, 0.5);

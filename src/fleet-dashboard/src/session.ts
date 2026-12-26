@@ -23,6 +23,8 @@ export type SessionState =
       allowedAgents: string[] | null
       deviceId: string
       authRequired: boolean
+      /** The version of their picture (#878); null for none. */
+      avatarVersion: string | null
     }
   /** The orchestrator asks for sign-in and this browser has none. */
   | { status: 'signed-out' }
@@ -93,6 +95,7 @@ export function readSession(httpStatus: number, body: unknown): SessionState {
       allowedAgents,
       deviceId: text(fields.deviceId),
       authRequired: fields.authRequired !== false,
+      avatarVersion: text(fields.avatarVersion) || null,
     }
   }
   return fields.authRequired === false ? { status: 'open' } : { status: 'signed-out' }
@@ -139,6 +142,8 @@ export interface UserSummary {
   revokedAt: string | null
   allowedAgents: string[] | null
   activeDeviceCount: number
+  /** The version of their picture (#878); null for none. */
+  avatarVersion: string | null
 }
 
 export function readUsers(body: unknown): UserSummary[] {
@@ -162,6 +167,7 @@ export function readUsers(body: unknown): UserSummary[] {
       activeDeviceCount: typeof fields.activeDeviceCount === 'number' && Number.isFinite(fields.activeDeviceCount)
         ? fields.activeDeviceCount
         : 0,
+      avatarVersion: text(fields.avatarVersion) || null,
     })
   }
   return rows

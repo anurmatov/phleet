@@ -50,6 +50,16 @@ test('the list gives rooms beside the direct threads, each under its own referen
   assert.equal(readRoom({ room: { ...roomItem, kind: undefined } }), null)
 })
 
+test('a room says which participants have a picture; one that lists none has no pictures', () => {
+  const room = (participants: unknown) => readRoom({ room: { ...roomItem, participants } })?.room
+  assert.deepEqual(room([
+    { kind: 'user', id: 'owner', avatarVersion: 'aaaaaaaaaaaa' }, { kind: 'user', id: 'u_1' },
+    { kind: 'agent', id: 'owner', avatarVersion: 'bbbbbbbbbbbb' }, { kind: 'agent', id: 'agent1', avatarVersion: null },
+    { kind: 'robot', id: 'x', avatarVersion: 'cccccccccccc' }, { kind: 'user', avatarVersion: 'dddddddddddd' }, 'junk',
+  ])?.avatars, { 'user:owner': 'aaaaaaaaaaaa', 'agent:owner': 'bbbbbbbbbbbb' })
+  for (const none of [undefined, 'junk', [], [{ kind: 'user', id: 'owner' }]]) assert.equal('avatars' in room(none)!, false)
+})
+
 test('an event keeps who wrote it; an actor that cannot be read is none', () => {
   const frame = (actor: unknown) => parseFrame(JSON.stringify({ eventId: 'e1', seq: 1, kind: 'turn.started', identity: { submissionId: 'S' }, actor }))
   assert.deepEqual(frame({ kind: 'agent', id: 'agent1', name: 'agent1' }), {

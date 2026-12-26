@@ -191,6 +191,8 @@ export interface ChatAgent {
   agentName: string
   displayName: string
   replySupported?: boolean
+  /** The version of its picture (#878). Absent for none. */
+  avatarVersion?: string
 }
 
 export type ChatAgentsAnswer =
@@ -222,8 +224,9 @@ export function readChatAgents(httpStatus: number, body: unknown): ChatAgentsAns
     const agent = record(entry)
     const agentName = text(agent?.agentName)
     if (!agentName) continue
+    const avatarVersion = text(agent?.avatarVersion)
     agents.push({ agentName, displayName: text(agent?.displayName) || agentName,
-      ...(agent?.replySupported === true ? { replySupported: true } : {}) })
+      ...(agent?.replySupported === true ? { replySupported: true } : {}), ...(avatarVersion ? { avatarVersion } : {}) })
   }
   return { status: 'ok', available: fields.available === true, agents }
 }
@@ -409,6 +412,25 @@ export interface RoomInfo {
   members: string[]
   /** The person's own switch: the room sends them no notifications. */
   muted: boolean
+  /** The version of the picture of each participant who has one (#878), by {@link avatarKey}. */
+  avatars?: Readonly<Record<string, string>>
+}
+
+/** What a participant's picture goes by: a person and an agent can have the same name. */
+export function avatarKey({ kind, id }: Pick<Actor, 'kind' | 'id'>): string {
+  return `${kind}:${id}`
+}
+
+/** The pictures of a room's participants. An older chat service lists none. */
+function readAvatars(participants: unknown): Record<string, string> {
+  const avatars: Record<string, string> = {}
+  for (const value of Array.isArray(participants) ? participants : []) {
+    const fields = record(value)
+    const id = text(fields?.id)
+    const version = text(fields?.avatarVersion)
+    if ((fields?.kind === 'user' || fields?.kind === 'agent') && id && version) avatars[avatarKey({ kind: fields.kind, id })] = version
+  }
+  return avatars
 }
 
 /** What a room goes by wherever a thread goes by its agent's name. No agent's name has a colon. */
@@ -453,10 +475,12 @@ export function readThread(value: unknown): ThreadSummary | null {
   if (!fields || !agent || !conversationId || nextSeq === null || (!isRoom && fields.externalRef !== THREAD_REF)) return null
   const at = Date.parse(text(fields.lastActivityAt))
   const last = record(fields.lastMessage)
+  const avatars = readAvatars(fields.participants)
   return {
     conversationId, agent, nextSeq, lastActivityAt: Number.isFinite(at) ? at : null,
     ...(isRoom ? { room: {
       title: text(fields.title) || 'Room', agents: names(fields.agents), members: names(fields.members), muted: fields.muted === true,
+      ...(Object.keys(avatars).length > 0 ? { avatars } : {}),
     } } : {}),
     ...(last && typeof last.text === 'string' ? { lastMessage: { fromUser: last.from === 'user', text: last.text } } : {}),
   }

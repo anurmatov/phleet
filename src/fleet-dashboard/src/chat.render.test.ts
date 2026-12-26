@@ -150,8 +150,8 @@ test('a room says who wrote each message, and each running turn has its own card
       live: true, turns: [turn('agent1', 'Read'), turn('agent2', null)],
       stopOf: (t: { agent: { id: string } }) => (t.agent.id === 'agent1' ? 'offer' : null),
     })
-    const senders = [...html.matchAll(/<div class="chat-sender">(.*?)<\/div>/g)].map(m => m[1])
-    assert.deepEqual(senders, ['Owner', 'agent1<span class="pill">agent</span>'])
+    const senders = [...html.matchAll(/<div class="chat-sender"><span class="avatar[^>]*data-initials="(\w+)"[^>]*><\/span>(.*?)<\/div>/g)].map(m => [m[1], m[2]])
+    assert.deepEqual(senders, [['O', 'Owner'], ['A', 'agent1<span class="pill">agent</span>']])
     assert.match(html, /chat-bubble--you"><span class="chat-sr-only">You: <\/span>from me</)
     // Another person's words are plain text on the other side, and the reply says they answer mine.
     assert.match(html, /chat-row--other".*?<span class="chat-quote-who">You<\/span>.*?chat-bubble--other">from \*\*them\*\*</)
@@ -167,6 +167,39 @@ test('a room says who wrote each message, and each running turn has its own card
     assert.doesNotMatch(direct, /chat-sender|chat-row--other|chat-turn-stop|agent2: /)
     assert.equal((direct.match(/chat-bubble--you/g) ?? []).length, 2)
     assert.ok(direct.includes('Agent 1 is using Read…') && direct.includes('aria-label="Activity"'))
+  } finally { await server.close() }
+})
+
+test('pictures: the writer’s where they have one, initials where not; in a direct thread once above each run of the agent’s messages', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: ChatTranscript } = await server.ssrLoadModule('/src/components/ChatTranscript.tsx')
+    const { default: Avatar } = await server.ssrLoadModule('/src/components/Avatar.tsx')
+    const agent = { kind: 'agent' as const, id: 'agent1', name: 'Agent One' }
+    const other = { kind: 'user' as const, id: 'owner', name: 'Owner' }
+    const day = 24 * 60 * 60 * 1000
+    const says = (key: string, at: number, from?: typeof agent): Entry => ({ type: 'agent', key, seq: 1, at, note: null, text: `says ${key}`, ...(from ? { from } : {}) })
+    const asks = (key: string, at: number, from?: typeof other): Entry =>
+      ({ type: 'you', key, seq: 1, at, attachments: [], submissionId: key, text: `asks ${key}`, ...(from ? { from } : {}) })
+    const render = (entries: Entry[], props: object) => renderToStaticMarkup(createElement(ChatTranscript, {
+      entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, now: 20 * day,
+      avatarOf: (who: { id: string }) => (who.id === 'agent1' ? '/pictures/agent1' : null), ...props,
+    }))
+    /** Each picture with the message it stands over. */
+    const named = (html: string) => [...html.matchAll(/id="chat-e-(\w+)"><div class="chat-sender"><span class="avatar[^>]*>(?:<img src="([^"]*)" alt=""\/>)?<\/span>([^<]*)/g)]
+      .map(m => [m[1], m[2], m[3]])
+
+    const direct = render([asks('a1', day), says('b1', day), says('b2', day), says('b3', 3 * day), asks('a2', 3 * day), says('b4', 3 * day)], { agent })
+    assert.deepEqual(named(direct), ['b1', 'b3', 'b4'].map(key => [key, '/pictures/agent1', 'Agent One']), direct)
+    assert.doesNotMatch(direct, /class="pill"/)
+
+    const room = render([asks('a1', day, other), says('b1', day, agent)], { principalId: 'u_1' })
+    assert.deepEqual(named(room), [['a1', undefined, 'Owner'], ['b1', '/pictures/agent1', 'Agent One']], room)
+
+    // The name is beside it, so it is silent, and there is nothing to load without a picture.
+    const bare = renderToStaticMarkup(createElement(Avatar, { kind: 'user', id: 'u_1', name: 'Member One', src: null }))
+    assert.match(bare, /^<span class="avatar avatar-\d" aria-hidden="true" data-initials="MO" style="[^"]*"><\/span>$/)
   } finally { await server.close() }
 })
 

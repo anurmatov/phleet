@@ -109,14 +109,14 @@ test('the agent list: available, names, and the display name falling back to the
   assert.deepEqual(readChatAgents(200, {
     available: true,
     agents: [
-      { agentName: 'cto', displayName: 'CTO' },
-      { agentName: 'dev', displayName: '' },
+      { agentName: 'cto', displayName: 'CTO', avatarVersion: '0123456789ab' },
+      { agentName: 'dev', displayName: '', avatarVersion: null },
       { displayName: 'no name' },
       'junk',
     ],
   }), {
     status: 'ok', available: true,
-    agents: [{ agentName: 'cto', displayName: 'CTO' }, { agentName: 'dev', displayName: 'dev' }],
+    agents: [{ agentName: 'cto', displayName: 'CTO', avatarVersion: '0123456789ab' }, { agentName: 'dev', displayName: 'dev' }],
   })
 })
 

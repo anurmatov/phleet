@@ -22,6 +22,13 @@ export function roomsOf(threads: Readonly<Record<string, ThreadSummary>>): RoomT
     .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0) || a.room.title.localeCompare(b.room.title))
 }
 
+/** Composer placeholder: reminds the writer how to wake agents in a multi-agent room (#902). */
+export function composerPlaceholder(displayName: string, room?: Pick<RoomInfo, 'agents'>): string {
+  return room && room.agents.length >= 2
+    ? `Message ${displayName} — @name or @all to wake agents`
+    : `Message ${displayName}`
+}
+
 /** Who is in a room, in a line: `agent1, agent2 · 3 people`. */
 export function roomParticipants(room: RoomInfo): string {
   const people = room.members.length === 1 ? '1 person' : `${room.members.length} people`

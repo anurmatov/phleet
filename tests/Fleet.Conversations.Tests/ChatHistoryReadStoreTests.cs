@@ -189,4 +189,100 @@ public sealed class ChatHistoryReadStoreTests(MySqlFixture fixture)
         Assert.Equal(ids.Order(StringComparer.Ordinal), seen.Order(StringComparer.Ordinal));
         Assert.Equal(seen.Distinct(StringComparer.Ordinal).Count(), seen.Count);
     }
+
+    /// <summary>
+    /// Issue #902: an agent reads open rooms it currently belongs to alongside its direct chats,
+    /// with room title and sender metadata, and loses access when not in, removed from, or after
+    /// closing the room.
+    /// </summary>
+    [Fact]
+    public async Task An_agent_reads_its_open_rooms_with_sender_context_and_never_rooms_it_is_out_of()
+    {
+        var agentA = "agent-a-" + Ulid.NewUlid().ToLowerInvariant();
+        var agentB = "agent-b-" + Ulid.NewUlid().ToLowerInvariant();
+        var outsider = "agent-c-" + Ulid.NewUlid().ToLowerInvariant();
+
+        var dmA = await OpenAsync(agentA);
+        var roomId = await _store.CreateRoomAsync(new CreateRoomRequest
+        {
+            ChannelId = "client",
+            Title = "Release",
+            Members = [Owner],
+            Agents = [agentA, agentB],
+        });
+        var closedRoomId = await _store.CreateRoomAsync(new CreateRoomRequest
+        {
+            ChannelId = "client",
+            Title = "Archived",
+            Members = [Owner],
+            Agents = [agentA],
+        });
+
+        var dmMsg = await WriteAsync(dmA, ConversationEventKind.SubmissionText, "dm note", 1);
+        var roomUserMsg = await WriteRoomAsync(roomId, ConversationEventKind.SubmissionText, "deploy ready?", 2, "user", Owner, "Owner");
+        var roomOtherAgentMsg = await WriteRoomAsync(roomId, ConversationEventKind.TurnFinal, "checks are green", 3, "agent", agentB, agentB);
+        var closedRoomMsg = await WriteRoomAsync(closedRoomId, ConversationEventKind.SubmissionText, "closed note", 4, "user", Owner, "Owner");
+        Assert.True(await _store.CloseRoomAsync(closedRoomId));
+
+        // Agent A sees its DM and the open room's messages (from both human and co-agent), not the closed room.
+        var page = await _history.SearchAsync(agentA, All());
+        Assert.Equal([roomOtherAgentMsg, roomUserMsg, dmMsg], page.Items.Select(m => m.EventId));
+
+        var otherAgentItem = page.Items[0];
+        Assert.Equal("Release", otherAgentItem.RoomTitle);
+        Assert.Equal("agent", otherAgentItem.SenderKind);
+        Assert.Equal(agentB, otherAgentItem.SenderName);
+        Assert.False(otherAgentItem.FromUser);
+
+        var userItem = page.Items[1];
+        Assert.Equal("Release", userItem.RoomTitle);
+        Assert.Equal("user", userItem.SenderKind);
+        Assert.Equal("Owner", userItem.SenderName);
+        Assert.True(userItem.FromUser);
+
+        var dmItem = page.Items[2];
+        Assert.Null(dmItem.RoomTitle);
+        Assert.Null(dmItem.SenderKind);
+        Assert.Null(dmItem.SenderName);
+
+        // FromUser filter applies across both DMs and rooms.
+        Assert.Equal([roomUserMsg, dmMsg],
+            (await _history.SearchAsync(agentA, All() with { FromUser = true })).Items.Select(m => m.EventId));
+        Assert.Equal([roomOtherAgentMsg],
+            (await _history.SearchAsync(agentA, All() with { FromUser = false })).Items.Select(m => m.EventId));
+
+        // GetAsync returns full room message with metadata for a member, and null for closed rooms or outsiders.
+        var fetched = await _history.GetAsync(agentA, roomUserMsg);
+        Assert.NotNull(fetched);
+        Assert.Equal("Release", fetched.RoomTitle);
+        Assert.Equal("Owner", fetched.SenderName);
+        Assert.Null(await _history.GetAsync(agentA, closedRoomMsg));
+        Assert.Empty((await _history.SearchAsync(outsider, All())).Items);
+        Assert.Null(await _history.GetAsync(outsider, roomUserMsg));
+
+        // Removing agent A from the room revokes both search and get immediately.
+        Assert.NotNull(await _store.UpdateRoomAsync(new UpdateRoomRequest { RoomId = roomId, Agents = [agentB] }));
+        Assert.Equal([dmMsg], (await _history.SearchAsync(agentA, All())).Items.Select(m => m.EventId));
+        Assert.Null(await _history.GetAsync(agentA, roomUserMsg));
+        Assert.Null(await _history.GetAsync(agentA, roomOtherAgentMsg));
+        Assert.Equal([roomOtherAgentMsg, roomUserMsg],
+            (await _history.SearchAsync(agentB, All())).Items.Select(m => m.EventId));
+    }
+
+    private async Task<string> WriteRoomAsync(
+        string roomId, string kind, string text, int minute, string actorKind, string actorId, string actorName)
+    {
+        var id = Ulid.NewUlid();
+        var payload = text.Replace("\\", "\\\\").Replace("'", "''");
+        await fixture.ExecuteAsync(
+            $"""
+             INSERT INTO conversation_events
+               (conversation_id, seq, event_id, kind, payload_json, emitted_at, actor_kind, actor_id, actor_name)
+             SELECT '{roomId}', next_seq, '{id}', '{kind}', JSON_OBJECT('text', '{payload}'),
+                    TIMESTAMP('2026-11-14 09:{minute:D2}:00'), '{actorKind}', '{actorId}', '{actorName}'
+               FROM conversations WHERE id = '{roomId}';
+             UPDATE conversations SET next_seq = next_seq + 1 WHERE id = '{roomId}';
+             """);
+        return id;
+    }
 }

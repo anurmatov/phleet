@@ -43,4 +43,31 @@ public sealed class RoomRoutingTests
         Assert.Equal(["agent1"], RoomRouting.Route("hello", ["agent1"], replyTo: null));
         Assert.Empty(RoomRouting.Route("hello @agent1", [], replyTo: null));
     }
+
+    [Theory]
+    [InlineData("@all please check", "agent1,agent2")]
+    [InlineData("hey @ALL, status?", "agent1,agent2")]
+    [InlineData("(@All)", "agent1,agent2")]
+    [InlineData("@all- look here", "agent1,agent2")]
+    [InlineData("@agent2 and @all please", "agent1,agent2")]
+    [InlineData("@all @agent1 @ALL", "agent1,agent2")]
+    [InlineData("```\n@all\n```\n@all run", "agent1,agent2")]
+    [InlineData("say `@all` to call everyone", "")]
+    [InlineData("```\n@all\n```", "")]
+    [InlineData("~~~\n@all never closed", "")]
+    [InlineData("write to someone@all or a.b@all.example", "")]
+    [InlineData("@all@example.com is an address", "")]
+    [InlineData("path/@all is a path", "")]
+    [InlineData("@all2 or @all-stars or @all_agents", "")]
+    public void AtAll_routes_to_every_room_agent_in_order_and_respects_code_and_word_boundaries(string text, string expected) =>
+        Assert.Equal(expected, string.Join(',', RoomRouting.Route(text, Two, replyTo: null)));
+
+    [Fact]
+    public void AtAll_deduplicates_room_agents_overrides_reply_and_handles_empty_or_single_rooms()
+    {
+        Assert.Equal(["agent1", "agent2"], RoomRouting.Route("@all check", ["agent1", "agent2", "agent1"], replyTo: null));
+        Assert.Equal(["agent1", "agent2"], RoomRouting.Route("@all check", Two, EventActor.ForAgent("agent2")));
+        Assert.Equal(["agent1"], RoomRouting.Route("@all check", ["agent1"], replyTo: null));
+        Assert.Empty(RoomRouting.Route("@all check", [], replyTo: null));
+    }
 }

@@ -4,7 +4,7 @@ import { ChatActivityStore, unreadAgents, unreadRooms } from './chatActivity.ts'
 import { PROTOCOL, cancelBody, parseFrame, readRoom, readThreads, roomIdOf, roomRef } from './chatProtocol.ts'
 import type { Actor, RoomInfo, WireEvent } from './chatProtocol'
 import {
-  mayStop, mentionAt, mentionMatches, roomChange, roomParticipants, roomProblem, roomsOf,
+  composerPlaceholder, mayStop, mentionAt, mentionMatches, roomChange, roomParticipants, roomProblem, roomsOf,
 } from './chatRooms.ts'
 import {
   applyEvents, cardHolding, cardId, emptyTranscript, linesOf, openTurns, prependEvents, quotedBy, runningTurns, tailTranscript,
@@ -248,6 +248,16 @@ test('the @name being typed, up to the caret', () => {
   // Typed in full: Enter sends the message instead of completing it. Unless there is a longer name.
   assert.deepEqual(mentionMatches('agent1', ['agent1', 'writer']), [])
   assert.deepEqual(mentionMatches('agent1', ['agent1', 'agent10']), ['agent1', 'agent10'])
+})
+
+test('composer placeholder hints @name/@all only in multi-agent rooms (#902)', () => {
+  assert.equal(composerPlaceholder('agent1'), 'Message agent1')
+  assert.equal(composerPlaceholder('Notes', { agents: [] }), 'Message Notes')
+  assert.equal(composerPlaceholder('Solo', { agents: ['agent1'] }), 'Message Solo')
+  assert.equal(
+    composerPlaceholder('Release', { agents: ['agent1', 'agent2'] }),
+    'Message Release — @name or @all to wake agents',
+  )
 })
 
 test('Stop: the owner on any turn, a member on one the chat service says answers only them (#887)', () => {

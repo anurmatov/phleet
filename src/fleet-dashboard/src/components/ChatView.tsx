@@ -8,7 +8,7 @@ import {
   MAX_ATTACHMENTS, PROTOCOL, avatarKey, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, roomIdOf, shouldSendOnKey, sizeNote,
   utf8Bytes, wsBaseFor, type Actor, type ChatAgent, type SearchMatch,
 } from '../chatProtocol'
-import { mayStop, mentionAt, mentionMatches, roomParticipants, roomsOf, type RoomThread } from '../chatRooms'
+import { composerPlaceholder, mayStop, mentionAt, mentionMatches, roomParticipants, roomsOf, type RoomThread } from '../chatRooms'
 import { ChatConnection, pendingToShow, type ChatDeps, type ChatState, type OutgoingFile } from '../chatConnection'
 import {
   agoLabel, cardHolding, cardId, isTurnRunning, linesOf, openTurns, runningTurns, waitingAgents, type Quoted, type TurnCard,
@@ -1100,7 +1100,7 @@ function ChatThread({
                 </button>
               ))}
           <textarea ref={input} id="chat-input" className="chat-input" rows={1} value={draft}
-            placeholder={canSend ? `Message ${agent.displayName}` : ''} aria-label={`Message ${agent.displayName}`}
+            placeholder={canSend ? composerPlaceholder(agent.displayName, room?.room) : ''} aria-label={`Message ${agent.displayName}`}
             disabled={!canSend} onKeyDown={onKeyDown} onPaste={onPaste}
             onChange={e => {
               const { value, selectionStart } = e.target

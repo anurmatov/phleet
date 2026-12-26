@@ -120,6 +120,45 @@ public class ProjectContextProvisioningTests
             .Deserialize<Fleet.Contracts.UserDirectoryEntry[]>(atCreate!)!.Select(u => u.DisplayName));
     }
 
+    /// <summary>The agent finds its own avatar at its first start, and a disk error syncing it does not abort provisioning (#899).</summary>
+    [Fact]
+    public async Task TheAgentAvatar_IsSyncedBeforeContainerCreation_AndFailuresAreNonFatal()
+    {
+        await using var h = ProvisioningHarness.Create();
+        var png = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A };
+        await h.SeedAsync(db =>
+        {
+            ProjectContextGoldenTests.SeedScenario(db, "claude");
+            db.Avatars.Add(new Avatar
+            {
+                OwnerKind = Fleet.Shared.Avatars.Agent,
+                OwnerId = AgentName,
+                ContentType = "image/png",
+                Sha256 = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(png)),
+                Data = png,
+            });
+        });
+
+        var avatarFile = Path.Combine(h.BaseDir, "agent-skills", Container, "avatar.png");
+        byte[]? atCreate = null;
+        h.OnDockerRequest = async request =>
+        {
+            if (request.Contains("/containers/create", StringComparison.Ordinal))
+                atCreate = await File.ReadAllBytesAsync(avatarFile);
+        };
+
+        var result = await h.Service.ProvisionAsync(AgentName);
+        Assert.True(result.Success, result.Message);
+        Assert.Equal(png, atCreate);
+
+        // If avatar.png is blocked by a directory, reprovisioning logs and still succeeds.
+        File.Delete(avatarFile);
+        Directory.CreateDirectory(avatarFile);
+        h.OnDockerRequest = null;
+        var reprovision = await h.Service.ReprovisionAsync(AgentName);
+        Assert.True(reprovision.Success, reprovision.Message);
+    }
+
     [Fact]
     public async Task CanonicalIsTheCurrentVersion_ElseTheLatest()
     {

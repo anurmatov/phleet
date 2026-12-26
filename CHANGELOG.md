@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Agents see their own avatar file:** The orchestrator syncs each agent's own avatar (`avatar.png`, `avatar.jpg`, or `avatar.webp`) into its read-only `/app/skills/` mount on avatar upload/delete, agent provisioning, and orchestrator startup, removing stale extensions on format switch or delete and never exposing user or other agents' avatars. When present or changed, `Fleet.Agent` adds a single-line path hint (`Your avatar image is at /app/skills/avatar.<ext>.`) on the next turn (and a short removal notice if deleted) without restarting the agent, omitting it when absent or unchanged. Upgrade the orchestrator and agent image; no migration.
+
 - **Link previews in web chat:** DMs and rooms show compact preview cards for the first link outside code. Comms fetches and caches public page metadata behind the authenticated `GET /v1/link-preview` endpoint, with an X/Twitter fallback. Upgrade Comms and the dashboard; no migration.
 
 - **Redacted tool previews in Fleet Activity:** Non-chat turns (workflows, relays, consultations, Telegram and check-ins) now show `<tool>: <redacted-preview>` (up to 300 characters) in **Fleet → Activity** steps, **Live stream**, and the **Working now** strip. First-party chat turns and private messaging/reaction tools (`send_to_owner`, `send_to_user`, `send_to_room`, `set_reaction`, `send_message`, `send_to_ceo`, `send_attachment`) still report the tool name only; common secret patterns are scrubbed in memory and tool outputs are never emitted. Also fixes **Live stream** CSS clamping so 3-line folding only applies to expandable tool rows. Upgrade agents and the dashboard; no migration.

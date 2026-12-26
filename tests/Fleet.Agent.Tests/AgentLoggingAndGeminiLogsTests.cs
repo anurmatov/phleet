@@ -359,6 +359,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
 
     [Theory]
     [InlineData("send_to_owner")]
+    [InlineData("send_to_room")]
     [InlineData("send_to_user")]
     public void CodexExecutor_NeverLogsTheTextOfAMessageToAPerson(string tool)
     {
@@ -386,6 +387,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
 
     [Theory]
     [InlineData("send_to_owner")]
+    [InlineData("send_to_room")]
     [InlineData("send_to_user")]
     public void ClaudeExecutor_NeverLogsTheTextOfAMessageToAPerson(string tool)
     {
@@ -408,6 +410,7 @@ public sealed class AgentLoggingAndGeminiLogsTests : IDisposable
     /// <summary>Under its own name, through the CLI's <c>call_mcp_tool</c>, and named only by a title.</summary>
     [Theory]
     [InlineData("send_to_owner")]
+    [InlineData("send_to_room")]
     [InlineData("send_to_user")]
     public async Task GeminiExecutor_NeverLogsTheTextOfAMessageToAPerson(string tool)
     {

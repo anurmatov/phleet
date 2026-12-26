@@ -173,8 +173,8 @@ public sealed class ConversationStoreTests(MySqlFixture fixture)
         var two = await SendAsync(principal, "from two", "agent-two");
 
         Assert.NotEqual(one.ConversationId, two.ConversationId);
-        Assert.Equal("agent-one", await _store.FindAgentAsync(AgentTargetKind.Conversation, one.ConversationId));
-        Assert.Equal("agent-two", await _store.FindAgentAsync(AgentTargetKind.Conversation, two.ConversationId));
+        Assert.True(await _store.BelongsToAgentAsync(AgentTargetKind.Conversation, one.ConversationId, "agent-one"));
+        Assert.True(await _store.BelongsToAgentAsync(AgentTargetKind.Conversation, two.ConversationId, "agent-two"));
     }
 
     // ───────────────────────────────────────────────────────── a conversation's agent (#530 D9)
@@ -284,13 +284,13 @@ public sealed class ConversationStoreTests(MySqlFixture fixture)
         var accept = await AcceptAsync(conversation.ConversationId);
         var messageId = await MessageIdForAsync(accept.SubmissionId!);
 
-        Assert.Equal(SouthTestHost.Agent, await _store.FindAgentAsync(AgentTargetKind.Conversation, conversation.ConversationId));
-        Assert.Equal(SouthTestHost.Agent, await _store.FindAgentAsync(AgentTargetKind.Message, messageId));
-        Assert.Equal(SouthTestHost.Agent, await _store.FindAgentAsync(AgentTargetKind.Submission, accept.SubmissionId!));
+        Assert.True(await _store.BelongsToAgentAsync(AgentTargetKind.Conversation, conversation.ConversationId, SouthTestHost.Agent));
+        Assert.True(await _store.BelongsToAgentAsync(AgentTargetKind.Message, messageId, SouthTestHost.Agent));
+        Assert.True(await _store.BelongsToAgentAsync(AgentTargetKind.Submission, accept.SubmissionId!, SouthTestHost.Agent));
 
-        Assert.Null(await _store.FindAgentAsync(AgentTargetKind.Conversation, Ulid.NewUlid()));
-        Assert.Null(await _store.FindAgentAsync(AgentTargetKind.Attempt, Ulid.NewUlid()));
-        Assert.Null(await _store.FindAgentAsync(AgentTargetKind.Attachment, Ulid.NewUlid()));
+        Assert.Null(await _store.BelongsToAgentAsync(AgentTargetKind.Conversation, Ulid.NewUlid(), SouthTestHost.Agent));
+        Assert.Null(await _store.BelongsToAgentAsync(AgentTargetKind.Attempt, Ulid.NewUlid(), SouthTestHost.Agent));
+        Assert.Null(await _store.BelongsToAgentAsync(AgentTargetKind.Attachment, Ulid.NewUlid(), SouthTestHost.Agent));
     }
 
     /// <summary>

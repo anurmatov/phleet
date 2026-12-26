@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Fleet.Protocol;
 
 namespace Fleet.Conversations.Contracts;
@@ -120,6 +121,9 @@ public sealed record ConversationSummary
     /// nothing has been said or everything said has aged out.
     /// </summary>
     public ConversationLastMessage? LastMessage { get; init; }
+
+    /// <summary>Set on a room (#877), whose <see cref="AgentName"/> is empty; null on a direct conversation.</summary>
+    public RoomInfo? Room { get; init; }
 }
 
 /// <summary>
@@ -288,6 +292,12 @@ public enum AcceptOutcome
 
     /// <summary>Same key, different fingerprint. The client sees <c>409</c> and nothing changes.</summary>
     Conflict,
+
+    /// <summary>
+    /// The room message (#877) answers something that is not a message of the room. Nothing changes.
+    /// A direct submission's target is looked up by the route, before this call.
+    /// </summary>
+    ReplyTargetNotFound,
 }
 
 public sealed record AcceptSubmissionResult
@@ -517,6 +527,13 @@ public sealed record AppendBatchRequest
     public required string ConversationId { get; init; }
     public required string Epoch { get; init; }
     public required IReadOnlyList<StagedEvent> Events { get; init; }
+
+    /// <summary>
+    /// Which agent is appending, from its token and never from the body. A room (#877) keeps one
+    /// append fence per agent, and its events say whose they are.
+    /// </summary>
+    [JsonIgnore]
+    public string? AgentName { get; init; }
 }
 
 public sealed record StagedEvent
@@ -655,6 +672,9 @@ public sealed record SearchMatch
 
     /// <summary>The message's whole text; the route cuts the snippet from it.</summary>
     public required string Text { get; init; }
+
+    /// <summary>Who wrote it, in a room (#877).</summary>
+    public EventActor? Actor { get; init; }
 }
 
 public sealed record StoredEvent
@@ -679,6 +699,9 @@ public sealed record StoredEvent
 
     /// <summary>The attempt this event was emitted under, when it was emitted under one.</summary>
     public string? AttemptId { get; init; }
+
+    /// <summary>Who said or did it, in a room (#877). Null in a direct conversation.</summary>
+    public EventActor? Actor { get; init; }
 }
 
 public sealed record AckCursorRequest
@@ -733,6 +756,9 @@ public sealed record ReplyTarget
 
     /// <summary>The message's text, whole. Empty for a message that was pictures only.</summary>
     public required string Text { get; init; }
+
+    /// <summary>Who wrote it, in a room (#877).</summary>
+    public EventActor? Actor { get; init; }
 
     /// <summary>The kinds a reply may point at.</summary>
     public static readonly IReadOnlySet<string> Kinds = new HashSet<string>(StringComparer.Ordinal)

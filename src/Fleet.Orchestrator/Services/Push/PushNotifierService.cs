@@ -122,6 +122,8 @@ public sealed class PushNotifierService(
 /// entry per event and device at most, and each ends when that device accepts, when the event is no
 /// longer current (the gate decided, the agent back), when the device is removed, or after
 /// <see cref="MaxAttempts"/> sends. A device that accepted is never sent the same event again.
+/// A room message (#877) is sent once and never owed: the chat service checked who may be told just
+/// before it was queued, and someone removed from the room or who muted it since must not be told.
 /// </remarks>
 public sealed class PushDelivery(IServiceScopeFactory scopes, IApnsClient client, ILogger logger)
 {
@@ -133,6 +135,8 @@ public sealed class PushDelivery(IServiceScopeFactory scopes, IApnsClient client
 
     private readonly Dictionary<(string Key, string DeviceId), (PushMessage Message, int Attempts)> _owed = [];
 
+    private static bool IsSentOnce(PushMessage message) => message.Kind == PushMessages.RoomKind;
+
     /// <summary>Notifications a device has not accepted yet and will be sent again.</summary>
     public int Owed => _owed.Count;
 
@@ -143,7 +147,9 @@ public sealed class PushDelivery(IServiceScopeFactory scopes, IApnsClient client
     public async Task DeliverAsync(
         IReadOnlyList<PushMessage> messages, Func<string, bool> isCurrent, CancellationToken ct, int? badge = null)
     {
-        foreach (var stale in _owed.Keys.Where(k => !isCurrent(k.Key)).ToList()) _owed.Remove(stale);
+        // A room message still here was left by a pass that broke off.
+        foreach (var stale in _owed.Where(o => !isCurrent(o.Key.Key) || IsSentOnce(o.Value.Message)).Select(o => o.Key).ToList())
+            _owed.Remove(stale);
         if (messages.Count == 0 && _owed.Count == 0) return;
 
         await using var scope = scopes.CreateAsyncScope();
@@ -252,7 +258,7 @@ public sealed class PushDelivery(IServiceScopeFactory scopes, IApnsClient client
                     forget.Add(device);
                     break;
                 default:
-                    if (attempts + 1 < MaxAttempts)
+                    if (attempts + 1 < MaxAttempts && !IsSentOnce(message))
                     {
                         _owed[key] = (message, attempts + 1);
                         logger.LogWarning("Push not sent: {Kind} ({Reason}); will try again", message.Kind, result.Reason);
@@ -260,7 +266,7 @@ public sealed class PushDelivery(IServiceScopeFactory scopes, IApnsClient client
                     else
                     {
                         _owed.Remove(key);
-                        logger.LogWarning("Push not sent: {Kind} ({Reason}); given up after {Attempts} attempts", message.Kind, result.Reason, MaxAttempts);
+                        logger.LogWarning("Push not sent: {Kind} ({Reason}); given up after {Attempts} attempts", message.Kind, result.Reason, attempts + 1);
                     }
                     break;
             }

@@ -46,7 +46,7 @@ public sealed partial class MySqlConversationStore
             return new StartTurnResult { Seq = recorded ?? 0, Replayed = true };
         }
 
-        var conversation = await LockConversationAsync(connection, transaction, attempt.ConversationId, ct)
+        var conversation = await LockConversationAsync(connection, transaction, attempt.ConversationId, ct, attempt.TargetAgent)
             ?? throw new ConversationNotFoundException();
 
         int affected;
@@ -214,7 +214,7 @@ public sealed partial class MySqlConversationStore
             return new CommitTerminalResult { Seq = existing ?? 0, Replayed = true, RecoveredAnswer = false };
         }
 
-        var conversation = await LockConversationAsync(connection, transaction, attempt.ConversationId, ct)
+        var conversation = await LockConversationAsync(connection, transaction, attempt.ConversationId, ct, attempt.TargetAgent)
             ?? throw new ConversationNotFoundException();
 
         // The late-terminal branch. The reconciler already abandoned this attempt and appended its
@@ -323,7 +323,7 @@ public sealed partial class MySqlConversationStore
         await using var connection = await OpenAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
 
-        var conversation = await LockConversationAsync(connection, transaction, request.ConversationId, ct)
+        var conversation = await LockConversationAsync(connection, transaction, request.ConversationId, ct, request.AgentName)
             ?? throw new ConversationNotFoundException();
 
         var seqs = new List<ulong?>(request.Events.Count);
@@ -346,7 +346,7 @@ public sealed partial class MySqlConversationStore
             seqs.Add(seq);
 
             // next_seq and last_ordinal moved; re-read so the next append in the batch sees them.
-            conversation = await LockConversationAsync(connection, transaction, request.ConversationId, ct)
+            conversation = await LockConversationAsync(connection, transaction, request.ConversationId, ct, request.AgentName)
                 ?? throw new ConversationNotFoundException();
         }
 
@@ -442,11 +442,9 @@ public sealed partial class MySqlConversationStore
                     ConversationId = conversationId,
                     AfterSeq = cursor,
                     Limit = _options.DefaultReadLimit,
-
-                    // The tail is server-side and already past the route's authorization check.
-                    PrincipalId = await ReadConversationPrincipalAsync(conversationId, ct),
+                    PrincipalId = string.Empty,
                 },
-                ct);
+                authorized: true, ct);
 
             foreach (var stored in batch.Events)
             {
@@ -459,28 +457,18 @@ public sealed partial class MySqlConversationStore
         }
     }
 
-    private async Task<string> ReadConversationPrincipalAsync(string conversationId, CancellationToken ct)
-    {
-        await using var connection = await OpenAsync(ct);
-        await using var command = Command(
-            "SELECT principal_id FROM conversations WHERE id = @id", connection);
-        command.Parameters.AddWithValue("@id", conversationId);
-
-        return await command.ExecuteScalarAsync(ct) as string
-            ?? throw new ConversationNotFoundException();
-    }
-
     // ────────────────────────────────────────────────────────────── helpers
 
     private sealed record AttemptRow(
-        string Id, string SubmissionId, string ConversationId, string State, string? TurnId, string? LeaseOwner);
+        string Id, string SubmissionId, string ConversationId, string State, string? TurnId, string? LeaseOwner,
+        string TargetAgent);
 
     private static async Task<AttemptRow?> ReadAttemptAsync(
         MySqlConnection connection, MySqlTransaction transaction, string attemptId, CancellationToken ct)
     {
         await using var command = Command(
             """
-            SELECT a.id, a.submission_id, s.conversation_id, a.state, a.turn_id, a.lease_owner
+            SELECT a.id, a.submission_id, s.conversation_id, a.state, a.turn_id, a.lease_owner, s.target_agent
               FROM execution_attempts a
               JOIN submissions s ON s.id = a.submission_id
              WHERE a.id = @id
@@ -494,7 +482,8 @@ public sealed partial class MySqlConversationStore
         return new AttemptRow(
             reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3),
             reader.IsDBNull(4) ? null : reader.GetString(4),
-            reader.IsDBNull(5) ? null : reader.GetString(5));
+            reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.GetString(6));
     }
 
     private static async Task<ulong?> ReadTurnStartedSeqAsync(

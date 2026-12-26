@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Endpoints;
@@ -155,6 +156,79 @@ public sealed class ChatReplyPushTests : IAsyncLifetime
         Assert.Empty(Replies.Take());
     }
 
+    // ── a room (#877) ────────────────────────────────────────────────────────
+
+    private static object InRoom(object? recipients, string roomId = ConversationId, string? title = "Release", string? actor = "Ann") =>
+        new { conversationId = ConversationId, seq = 12, roomId, roomTitle = title, actorName = actor, recipientPrincipalIds = recipients };
+
+    /// <summary>
+    /// Each person is told once, whether or not they may chat with an agent of their own: being in
+    /// the room is what counts, and the chat service has checked that. Someone revoked is not told.
+    /// </summary>
+    [Fact]
+    public async Task A_room_message_is_queued_for_each_person_who_is_not_revoked()
+    {
+        await using (var scope = _app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.AuthUsers.Add(new AuthUser { UserId = "owner", DisplayName = "Owner", Role = UserRole.Owner });
+            db.AuthUsers.Add(new AuthUser { UserId = "u_ann", DisplayName = "Ann", Role = UserRole.Member });
+            db.AuthUsers.Add(new AuthUser { UserId = "u_gone", DisplayName = "Gone", Role = UserRole.Member, RevokedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync();
+        }
+
+        var response = await PostAsync(InRoom(new[] { "owner", "u_ann", "u_gone", "u_nobody", "OWNER" }), Token());
+
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        var queued = Replies.Take();
+        Assert.Equal(["owner", "u_ann"], queued.Select(m => m.PrincipalId).Order());
+        Assert.All(queued, message => Assert.Equal(
+            ("room", "Release", "Ann sent a message"), (message.Kind, message.Title, message.Body)));
+
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(InRoom(new[] { "u_gone" }), Token())).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(InRoom(Array.Empty<string>()), Token())).StatusCode);
+        Assert.Empty(Replies.Take());
+    }
+
+    [Fact]
+    public async Task A_room_message_that_does_not_say_which_room_who_and_whom_is_refused()
+    {
+        foreach (var body in new[]
+                 {
+                     InRoom(null), InRoom(Enumerable.Repeat("owner", PushEndpoints.MaxRoomRecipients + 1)),
+                     InRoom(new[] { "owner" }, roomId: "01JCHATREPXY0000000000000B"),
+                     InRoom(new[] { "owner" }, title: " "), InRoom(new[] { "owner" }, actor: null),
+                 })
+            Assert.Equal(HttpStatusCode.BadRequest, (await PostAsync(body, Token())).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden,
+            (await PostAsync(InRoom(new[] { "owner" }), Token(purpose: SignIn.CheckTokenPurpose))).StatusCode);
+        Assert.Empty(Replies.Take());
+    }
+
+    /// <summary>
+    /// The target is the conversation alone: the push relay refuses any other key, and the app reads
+    /// the kind beside it. A long or unprintable title or name still passes the relay's own check.
+    /// </summary>
+    [Fact]
+    public void A_room_notification_is_the_same_directly_and_through_the_push_relay()
+    {
+        var message = PushMessages.RoomMessage(ConversationId, new string('t', 200), "Ann\u0007 " + new string('n', 200), 12, "owner");
+        Assert.Equal(new Dictionary<string, string> { ["conversationId"] = ConversationId }, message.Target);
+
+        var request = Fleet.Shared.Push.PushRelayContract.FromPushMessage(new string('a', 64), message);
+        Assert.True(Fleet.Shared.Push.PushRelayContract.TryValidateAndBuild(request, out _, out var relayed, out var error), error);
+        Assert.Equal(message.Body, relayed!.Body);
+
+        foreach (var sent in new[] { message, relayed })
+        {
+            using var json = JsonDocument.Parse(sent.ToPayload());
+            Assert.Equal("""{"conversationId":"01JCHATREPXY0000000000000A","kind":"room"}""", json.RootElement.GetProperty("phleet").GetRawText());
+        }
+
+        Assert.NotEqual(message.Key, PushMessages.RoomMessage(ConversationId, "t", "Ann", 13, "owner").Key);
+        Assert.Equal(PushMessages.RoomMessage(ConversationId, "t", "Ann", 12, "owner").CollapseId, relayed!.CollapseId);
+    }
+
     [Fact]
     public async Task With_push_off_nothing_is_queued()
     {
@@ -224,7 +298,66 @@ public sealed class ChatReplyPushTests : IAsyncLifetime
         Assert.Equal(2, apns.Kinds.Count);
     }
 
+    /// <summary>
+    /// Who may be told of a room message is checked before it is queued. Someone removed from the
+    /// room or who muted it after that must not be told on a later pass, whether the first send
+    /// failed or the pass never got to it. A reply is sent again, as before.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_room_message_that_did_not_go_out_is_not_sent_on_a_later_pass(bool passBreaks)
+    {
+        await using (var scope = _app.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
+            db.PushDevices.Add(new PushDevice { DeviceId = "device-0001", Token = new string('a', 64) });
+            await db.SaveChangesAsync();
+        }
+
+        var apns = new RecordingApns { Down = true, Breaks = passBreaks };
+        var delivery = new PushDelivery(_app.Services.GetRequiredService<IServiceScopeFactory>(), apns, NullLogger.Instance);
+        var detector = new PushEventDetector(TimeSpan.FromMinutes(5), new OperatorStops());
+        Task PassAsync() => PushNotifierService.PassAsync(
+            detector, delivery, [], [], [], DateTimeOffset.UtcNow, CancellationToken.None, Replies);
+
+        Replies.Enqueue(PushMessages.ChatReply("builder", "Builder", ConversationId, 3));
+        Replies.Enqueue(PushMessages.RoomMessage(ConversationId, "Release", "Ann", 4, "owner"));
+        if (passBreaks) await Assert.ThrowsAsync<InvalidOperationException>(PassAsync);
+        else await PassAsync();
+        Assert.Equal(passBreaks ? ["chat"] : ["chat", "room"], apns.Kinds);
+
+        apns.Kinds.Clear();
+        apns.Down = false;
+        await PassAsync();
+        await PassAsync();
+
+        Assert.Equal(["chat"], apns.Kinds);
+        Assert.Equal(0, delivery.Owed);
+    }
+
     // ── the queue ────────────────────────────────────────────────────────────
+
+    /// <summary>A pass that cannot run leaves the queue as it is, for as long as that lasts.</summary>
+    [Fact]
+    public void A_room_message_that_waited_too_long_is_dropped_and_a_reply_is_not()
+    {
+        var time = new ManualTime();
+        var replies = new ChatReplyPushes(time);
+        void Enqueue()
+        {
+            replies.Enqueue(PushMessages.ChatReply("builder", "Builder", ConversationId, 3));
+            replies.Enqueue(PushMessages.RoomMessage(ConversationId, "Release", "Ann", 4, "owner"));
+        }
+
+        Enqueue();
+        time.Now += TimeSpan.FromSeconds(29);
+        Assert.Equal(["chat", "room"], replies.Take().Select(m => m.Kind));
+
+        Enqueue();
+        time.Now += TimeSpan.FromSeconds(30);
+        Assert.Equal(["chat"], replies.Take().Select(m => m.Kind));
+    }
 
     [Fact]
     public async Task A_queued_reply_wakes_the_notifier_before_its_interval()
@@ -268,10 +401,17 @@ public sealed class ChatReplyPushTests : IAsyncLifetime
     {
         public List<string> Kinds { get; } = [];
 
+        /// <summary>Nothing is accepted.</summary>
+        public bool Down { get; set; }
+
+        /// <summary>While down, a send throws instead of answering.</summary>
+        public bool Breaks { get; init; }
+
         public Task<ApnsResult> SendAsync(string deviceToken, PushMessage message, CancellationToken ct)
         {
             Kinds.Add(message.Kind);
-            return Task.FromResult(new ApnsResult(ApnsOutcome.Accepted));
+            if (Down && Breaks) throw new InvalidOperationException("synthetic");
+            return Task.FromResult(Down ? new ApnsResult(ApnsOutcome.Failed, "ServiceUnavailable") : new ApnsResult(ApnsOutcome.Accepted));
         }
     }
 

@@ -494,6 +494,11 @@ public sealed class SouthSurfaceTests(MySqlFixture fixture)
         public List<(string Agent, string ConversationId, ulong Seq, string? PrincipalId)> Calls { get; } = [];
         public void Replied(string agent, string conversationId, ulong seq, string? principalId = null) =>
             Calls.Add((agent, conversationId, seq, principalId));
+
+        public List<(string RoomId, ulong Seq, string Title, string ActorName, IReadOnlyList<string> Recipients)> Rooms { get; } = [];
+
+        public void RoomMessage(string roomId, ulong seq, string title, string actorName, IReadOnlyList<string> recipients) =>
+            Rooms.Add((roomId, seq, title, actorName, recipients));
     }
 
     /// <summary>Claim, run and start one turn, ready for its terminal.</summary>

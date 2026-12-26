@@ -257,7 +257,7 @@ public static class AttachmentEndpoints
         // bound rows have bytes worth talking about. Members must also still be assigned the agent.
         if (row is null
             || row.State is not (AttachmentState.Sealed or AttachmentState.Bound)
-            || (!caller.IsOwner && !caller.CanAccessAgent(row.AgentName)))
+            || (!caller.IsOwner && !row.InRoom && !caller.CanAccessAgent(row.AgentName)))
         {
             ConversationMetrics.AttachmentFetch.Add(
                 1, new KeyValuePair<string, object?>("result", "not_found"));

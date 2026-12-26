@@ -199,6 +199,12 @@ public enum ProtocolErrorCode
 
     /// <summary>The current runtime cannot consume a quoted reply; ordinary chat is unchanged.</summary>
     ReplyUnavailable,
+
+    /// <summary>
+    /// A room (#877) named a person who cannot be in it: unknown, or their access was revoked. An
+    /// agent that cannot be is <see cref="AgentUnavailable"/>. Appended, never inserted.
+    /// </summary>
+    MemberUnavailable,
 }
 
 /// <summary>Coarse attachment classification (D14). Metadata only — no bytes, no URL.</summary>

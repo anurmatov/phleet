@@ -77,7 +77,8 @@ internal sealed class ConversationHarness
         string provider = "claude",
         string channelId = LoopbackChannelAdapter.DefaultChannelId,
         long ownerUserId = 4242L,
-        string ownerToken = "harness-owner-token")
+        string ownerToken = "harness-owner-token",
+        string primaryHuman = "")
     {
         var registry = new ConversationRegistry();
         var counters = new ConversationEventCounters();
@@ -119,7 +120,8 @@ internal sealed class ConversationHarness
                 NullLogger<GroupBehavior>.Instance);
             var binder = new PrincipalBinder(clientOptions, agentOptions, allowlist);
             return new ConversationIntake(
-                registry, binder, manager, groupBehavior, bus, NullLogger<ConversationIntake>.Instance);
+                registry, binder, manager, groupBehavior, bus, NullLogger<ConversationIntake>.Instance,
+                Options.Create(new ConversationsOptions { PrimaryHumanPrincipalId = primaryHuman }));
         });
 
         return new ConversationHarness(manager, bus, registry, counters, sink, adapter, pump, intake);

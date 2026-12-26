@@ -92,11 +92,11 @@ public sealed class Reconciler(
         // `pending` and `running` only. A `merged` attempt belongs to its host turn and a
         // `committed` one is finished; abandoning either would append a terminal for work that
         // already has one.
-        var expired = new List<(string AttemptId, string SubmissionId, string ConversationId)>();
+        var expired = new List<(string AttemptId, string SubmissionId, string ConversationId, string TargetAgent)>();
 
         await using (var select = new MySqlCommand(
             """
-            SELECT a.id, a.submission_id, s.conversation_id
+            SELECT a.id, a.submission_id, s.conversation_id, s.target_agent
               FROM execution_attempts a
               JOIN submissions s ON s.id = a.submission_id
              WHERE a.state IN ('pending','running')
@@ -110,14 +110,14 @@ public sealed class Reconciler(
             await using var reader = await select.ExecuteReaderAsync(ct);
 
             while (await reader.ReadAsync(ct))
-                expired.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+                expired.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
         }
 
         var abandoned = 0;
 
-        foreach (var (attemptId, submissionId, conversationId) in expired)
+        foreach (var (attemptId, submissionId, conversationId, targetAgent) in expired)
         {
-            if (await AbandonAsync(connection, attemptId, submissionId, conversationId, ct))
+            if (await AbandonAsync(connection, attemptId, submissionId, conversationId, targetAgent, ct))
             {
                 abandoned++;
 
@@ -173,7 +173,7 @@ public sealed class Reconciler(
     /// </remarks>
     private async Task<bool> AbandonAsync(
         MySqlConnection connection, string attemptId, string submissionId, string conversationId,
-        CancellationToken ct)
+        string targetAgent, CancellationToken ct)
     {
         await using var transaction = await connection.BeginTransactionAsync(ct);
 
@@ -222,10 +222,10 @@ public sealed class Reconciler(
                 """
                 INSERT INTO conversation_events
                   (conversation_id, seq, event_id, kind, submission_id, attempt_id,
-                   payload_json, emitted_at, is_terminal, retention_class)
+                   payload_json, emitted_at, is_terminal, retention_class, actor_kind, actor_id, actor_name)
                 VALUES
                   (@conv, @seq, @event, @kind, @sub, @attempt,
-                   @payload, UTC_TIMESTAMP(6), 1, 'durable')
+                   @payload, UTC_TIMESTAMP(6), 1, 'durable', @actorKind, @actor, @actor)
                 """, connection, transaction))
             {
                 append.Parameters.AddWithValue("@conv", conversationId);
@@ -235,6 +235,10 @@ public sealed class Reconciler(
                 append.Parameters.AddWithValue("@sub", submissionId);
                 append.Parameters.AddWithValue("@attempt", attemptId);
                 append.Parameters.AddWithValue("@payload", payload);
+
+                // In a room (#877) the event says whose turn it was. Empty in a direct conversation.
+                append.Parameters.AddWithValue("@actorKind", targetAgent.Length > 0 ? EventActor.Agent : DBNull.Value);
+                append.Parameters.AddWithValue("@actor", targetAgent.Length > 0 ? targetAgent : DBNull.Value);
                 await append.ExecuteNonQueryAsync(ct);
             }
 

@@ -13,7 +13,8 @@ namespace Fleet.Conversations;
 /// <para>
 /// <b>Lock order is fixed</b>: <c>conversations</c> → <c>submissions</c> →
 /// <c>execution_attempts</c> → <c>conversation_events</c> → <c>event_outbox</c>. Any other order is
-/// a deadlock waiting for load.
+/// a deadlock waiting for load. A room's <c>conversation_agents</c> row is taken straight after its
+/// <c>conversations</c> row.
 /// </para>
 /// <para>
 /// Isolation is MySQL's default <c>REPEATABLE READ</c>, but correctness does not rest on it: every
@@ -177,9 +178,10 @@ public sealed partial class MySqlConversationStore : IConversationStore
         };
     }
 
+    /// <param name="AppenderEpoch">The fence of <paramref name="Room"/>'s agent in a room, else the conversation's.</param>
     private sealed record ConversationRow(
         string Id, string PrincipalId, ulong NextSeq, ulong RetainedFloorSeq,
-        string? AppenderEpoch, ulong LastOrdinal);
+        string? AppenderEpoch, ulong LastOrdinal, RoomRow? Room = null);
 
     private static async Task<ConversationRow?> ReadConversationByIdentityAsync(
         MySqlConnection connection, MySqlTransaction transaction,
@@ -224,31 +226,69 @@ public sealed partial class MySqlConversationStore : IConversationStore
         await using var connection = await OpenAsync(ct);
         await using var command = new MySqlCommand(
             """
-            SELECT id, principal_id, agent_name, external_ref, next_seq, retained_floor_seq, last_activity_at
+            SELECT id, principal_id, agent_name, external_ref, next_seq, retained_floor_seq, last_activity_at, kind
             FROM conversations WHERE id = @id
             """, connection);
         command.Parameters.AddWithValue("@id", conversationId);
 
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct)) return null;
+        ConversationSummary summary;
+        await using (var reader = await command.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct)) return null;
+            summary = ReadSummary(reader);
 
-        // Someone else's conversation is the same answer as none at all.
-        return string.Equals(reader.GetString(1), principalId, StringComparison.Ordinal)
-            ? ReadSummary(reader)
-            : null;
+            // Someone else's conversation is the same answer as none at all.
+            if (reader.GetString(7) != RoomKind)
+                return string.Equals(reader.GetString(1), principalId, StringComparison.Ordinal) ? summary : null;
+        }
+
+        var rooms = await ReadRoomsAsync(connection, principalId, [conversationId], ct);
+        return rooms.TryGetValue(conversationId, out var room) ? summary with { Room = room } : null;
     }
 
     public async Task<IReadOnlyList<ConversationSummary>> ListConversationsAsync(
         string channelId, string principalId, int limit, CancellationToken ct = default)
     {
         await using var connection = await OpenAsync(ct);
+
+        var direct = await ListAsync(
+            connection, "conversations c", "c.principal_id = @principal AND c.agent_name <> ''",
+            channelId, principalId, limit, ct);
+        var rooms = await ListAsync(
+            connection, "conversation_members cm JOIN conversations c ON c.id = cm.conversation_id",
+            "cm.principal_id = @principal AND c.kind = 'room' AND c.state = 'open'",
+            channelId, principalId, limit, ct);
+        // The principal column compares without regard to case and a principal id does not.
+        var summaries = direct
+            .Where(row => string.Equals(row.PrincipalId, principalId, StringComparison.Ordinal))
+            .Select(row => row.Summary);
+        if (rooms.Count == 0) return summaries.ToList();
+
+        var info = await ReadRoomsAsync(
+            connection, principalId, rooms.Select(row => row.Summary.ConversationId).ToList(), ct);
+        return summaries
+            // One they left between the two reads is not theirs to see any more.
+            .Concat(rooms.Where(row => info.ContainsKey(row.Summary.ConversationId))
+                .Select(row => row.Summary with { Room = info[row.Summary.ConversationId] }))
+            .OrderByDescending(row => row.LastActivityAt)
+            .ThenByDescending(row => row.ConversationId, StringComparer.Ordinal)
+            .Take(Math.Max(1, limit))
+            .ToList();
+    }
+
+    /// <param name="from">A fixed table expression that names <c>conversations c</c>, never caller input.</param>
+    /// <param name="where">A fixed condition on it, never caller input.</param>
+    private static async Task<List<(string PrincipalId, ConversationSummary Summary)>> ListAsync(
+        MySqlConnection connection, string from, string where,
+        string channelId, string principalId, int limit, CancellationToken ct)
+    {
         await using var command = new MySqlCommand(
-            """
+            $"""
             SELECT c.id, c.principal_id, c.agent_name, c.external_ref, c.next_seq, c.retained_floor_seq,
                    c.last_activity_at, m.kind,
                    LEFT(JSON_UNQUOTE(JSON_EXTRACT(m.payload_json, '$.text')), @preview),
                    CHAR_LENGTH(JSON_UNQUOTE(JSON_EXTRACT(m.payload_json, '$.text')))
-            FROM conversations c
+            FROM {from}
             -- The newest message of each conversation, found by walking its events back from the
             -- end along the primary key and stopping at the first one that is a message. What
             -- lies between the end and a message is a turn's progress, which is pruned after a
@@ -262,7 +302,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
                         WHERE x.conversation_id = c.id AND x.kind IN (@k0, @k1, @k2, @k3)
                         ORDER BY x.seq DESC
                         LIMIT 1)
-            WHERE c.principal_id = @principal AND c.channel_id = @channel AND c.agent_name <> ''
+            WHERE {where} AND c.channel_id = @channel
             ORDER BY c.last_activity_at DESC, c.id DESC
             LIMIT @limit
             """, connection);
@@ -275,13 +315,10 @@ public sealed partial class MySqlConversationStore : IConversationStore
         for (var i = 0; i < 4; i++)
             command.Parameters.AddWithValue($"@k{i}", kinds[i]);
 
-        var result = new List<ConversationSummary>();
+        var result = new List<(string, ConversationSummary)>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
-            if (!string.Equals(reader.GetString(1), principalId, StringComparison.Ordinal))
-                continue;
-
             var summary = ReadSummary(reader);
             if (!reader.IsDBNull(7))
             {
@@ -299,7 +336,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
                 };
             }
 
-            result.Add(summary);
+            result.Add((reader.GetString(1), summary));
         }
 
         return result;
@@ -317,75 +354,118 @@ public sealed partial class MySqlConversationStore : IConversationStore
 
     // ────────────────────────────────────────────────────────────── whose is it
 
-    public Task<string?> FindAgentAsync(AgentTargetKind kind, string id, CancellationToken ct = default) =>
-        FindOwnerColumnAsync(kind, id, "c.agent_name", ct);
-
-    public Task<string?> FindConversationIdAsync(AgentTargetKind kind, string id, CancellationToken ct = default) =>
-        FindOwnerColumnAsync(kind, id, "c.id", ct);
-
-    /// <param name="column">A fixed column of <c>conversations c</c>, never caller input.</param>
-    private async Task<string?> FindOwnerColumnAsync(
-        AgentTargetKind kind, string id, string column, CancellationToken ct)
+    public async Task<bool?> BelongsToAgentAsync(
+        AgentTargetKind kind, string id, string agent, CancellationToken ct = default)
     {
-        // One indexed lookup each. The relation these read never changes — a command, a submission,
-        // an attempt and an attachment belong to one conversation for life, and a conversation to
-        // one agent — so answering before the caller acts is sound, not a race.
-        var from = kind switch
+        // A room (#877) belongs to every agent in it, and so do its attachments. What was sent to
+        // one of them belongs to that one, whoever else is in the room, and still does after it has
+        // left: the end of a turn it was running can be stored.
+        const string Member = """
+            IF(c.kind = 'room',
+               EXISTS(SELECT 1 FROM conversation_agents x WHERE x.conversation_id = c.id AND x.agent_name = @agent),
+               c.agent_name = @agent)
+            """;
+
+        var owns = kind switch
         {
-            AgentTargetKind.Conversation =>
-                "FROM conversations c WHERE c.id = @id",
-            AgentTargetKind.Message =>
-                """
-                FROM command_outbox o
-                  JOIN conversations c ON c.id = o.conversation_id
-                 WHERE o.message_id = @id
-                """,
-            AgentTargetKind.Submission =>
-                """
-                FROM submissions s
-                  JOIN conversations c ON c.id = s.conversation_id
-                 WHERE s.id = @id
-                """,
-            AgentTargetKind.Attempt =>
-                """
-                FROM execution_attempts a
-                  JOIN submissions s ON s.id = a.submission_id
-                  JOIN conversations c ON c.id = s.conversation_id
-                 WHERE a.id = @id
-                """,
-            AgentTargetKind.Attachment =>
-                """
-                FROM conversation_attachments t
-                  JOIN conversations c ON c.id = t.conversation_id
-                 WHERE t.id = @id
-                """,
-            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+            AgentTargetKind.Conversation or AgentTargetKind.Attachment => Member,
+            AgentTargetKind.Message => "COALESCE(o.target_agent, c.agent_name) = @agent",
+            _ => "IF(s.target_agent <> '', s.target_agent, c.agent_name) = @agent",
         };
 
         await using var connection = await OpenAsync(ct);
-        await using var command = new MySqlCommand($"SELECT {column} {from}", connection);
+        await using var command = new MySqlCommand($"SELECT {owns} {OwnerSource(kind)}", connection);
+        command.Parameters.AddWithValue("@id", id);
+        command.Parameters.AddWithValue("@agent", agent);
+        return await command.ExecuteScalarAsync(ct) is { } value and not DBNull ? Convert.ToBoolean(value) : null;
+    }
+
+    public async Task<string?> FindConversationIdAsync(AgentTargetKind kind, string id, CancellationToken ct = default)
+    {
+        await using var connection = await OpenAsync(ct);
+        await using var command = new MySqlCommand($"SELECT c.id {OwnerSource(kind)}", connection);
         command.Parameters.AddWithValue("@id", id);
         return await command.ExecuteScalarAsync(ct) as string;
     }
 
-    private static async Task<ConversationRow?> LockConversationAsync(
-        MySqlConnection connection, MySqlTransaction transaction, string conversationId, CancellationToken ct)
+    /// <summary>The conversation <c>@id</c> belongs to, by one indexed lookup.</summary>
+    /// <remarks>
+    /// The relation these read never changes — a command, a submission, an attempt and an attachment
+    /// belong to one conversation for life, and a direct conversation to one agent — so answering
+    /// before the caller acts is sound, not a race. Who is in a room does change; what is queued for
+    /// an agent that left is ended by the claim, inside its transaction.
+    /// </remarks>
+    private static string OwnerSource(AgentTargetKind kind) => kind switch
     {
-        await using var command = Command(
+        AgentTargetKind.Conversation =>
+            "FROM conversations c WHERE c.id = @id",
+        AgentTargetKind.Message =>
             """
-            SELECT id, principal_id, next_seq, retained_floor_seq, appender_epoch, last_ordinal
+            FROM command_outbox o
+              JOIN conversations c ON c.id = o.conversation_id
+             WHERE o.message_id = @id
+            """,
+        AgentTargetKind.Submission =>
+            """
+            FROM submissions s
+              JOIN conversations c ON c.id = s.conversation_id
+             WHERE s.id = @id
+            """,
+        AgentTargetKind.Attempt =>
+            """
+            FROM execution_attempts a
+              JOIN submissions s ON s.id = a.submission_id
+              JOIN conversations c ON c.id = s.conversation_id
+             WHERE a.id = @id
+            """,
+        AgentTargetKind.Attachment =>
+            """
+            FROM conversation_attachments t
+              JOIN conversations c ON c.id = t.conversation_id
+             WHERE t.id = @id
+            """,
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    /// <param name="roomAgent">
+    /// Which agent the caller appends for. In a room (#877) the row then carries that agent's own
+    /// fence; in a direct conversation, which has one agent and one fence, it changes nothing.
+    /// </param>
+    private static async Task<ConversationRow?> LockConversationAsync(
+        MySqlConnection connection, MySqlTransaction transaction, string conversationId, CancellationToken ct,
+        string? roomAgent = null)
+    {
+        ConversationRow row;
+
+        await using (var command = Command(
+            """
+            SELECT id, principal_id, next_seq, retained_floor_seq, appender_epoch, last_ordinal,
+                   kind, title, state
             FROM conversations WHERE id = @id FOR UPDATE
-            """, connection, transaction);
-        command.Parameters.AddWithValue("@id", conversationId);
+            """, connection, transaction))
+        {
+            command.Parameters.AddWithValue("@id", conversationId);
 
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct)) return null;
+            await using var reader = await command.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct)) return null;
 
-        return new ConversationRow(
-            reader.GetString(0), reader.GetString(1),
-            reader.GetUInt64(2), reader.GetUInt64(3),
-            reader.IsDBNull(4) ? null : reader.GetString(4),
-            reader.GetUInt64(5));
+            row = new ConversationRow(
+                reader.GetString(0), reader.GetString(1),
+                reader.GetUInt64(2), reader.GetUInt64(3),
+                reader.IsDBNull(4) ? null : reader.GetString(4),
+                reader.GetUInt64(5));
+
+            if (reader.GetString(6) != RoomKind) return row;
+
+            row = row with
+            {
+                Room = new RoomRow(
+                    reader.IsDBNull(7) ? string.Empty : reader.GetString(7),
+                    IsOpen: reader.GetString(8) == "open", roomAgent),
+            };
+        }
+
+        return roomAgent is null ? row : await WithRoomAgentFenceAsync(connection, transaction, row, ct);
     }
 
     // ────────────────────────────────────────────────────────────── accept (TX1a)
@@ -460,38 +540,10 @@ public sealed partial class MySqlConversationStore : IConversationStore
 
         try
         {
-            await using (var insert = Command(
-                """
-                INSERT INTO submissions
-                  (id, conversation_id, external_ref, idempotency_key, payload_fingerprint, accept_floor_seq)
-                VALUES (@id, @conv, @ref, @key, @fingerprint, @floor)
-                """, connection, transaction))
-            {
-                insert.Parameters.AddWithValue("@id", submissionId);
-                insert.Parameters.AddWithValue("@conv", request.ConversationId);
-                insert.Parameters.AddWithValue("@ref", request.ExternalSubmissionId);
-                insert.Parameters.AddWithValue("@key", (object?)request.IdempotencyKey ?? DBNull.Value);
-                insert.Parameters.AddWithValue("@fingerprint", PayloadFingerprint.ForColumn(request.PayloadFingerprint));
-                insert.Parameters.AddWithValue("@floor", acceptFloorSeq);
-                await insert.ExecuteNonQueryAsync(ct);
-            }
-
-            // The attempt is inserted ALREADY LEASED to this service, so the reconciler's predicate
-            // never reads a NULL lease. Ownership transfers to the agent at the disposition — not at
-            // turn start, which only starts a turn.
-            await using (var attempt = Command(
-                """
-                INSERT INTO execution_attempts
-                  (id, submission_id, attempt, lease_owner, lease_expires_at)
-                VALUES (@id, @sub, 1, @owner, UTC_TIMESTAMP(6) + INTERVAL @lease SECOND)
-                """, connection, transaction))
-            {
-                attempt.Parameters.AddWithValue("@id", attemptId);
-                attempt.Parameters.AddWithValue("@sub", submissionId);
-                attempt.Parameters.AddWithValue("@owner", _serviceOwner);
-                attempt.Parameters.AddWithValue("@lease", (int)_options.LeaseDuration.TotalSeconds);
-                await attempt.ExecuteNonQueryAsync(ct);
-            }
+            await InsertSubmissionAsync(
+                connection, transaction, submissionId, attemptId, request.ConversationId,
+                request.ExternalSubmissionId, request.IdempotencyKey, request.PayloadFingerprint,
+                acceptFloorSeq, targetAgent: string.Empty, authorPrincipalId: null, ct);
         }
         catch (MySqlException e) when (e.Number == DuplicateKeyError)
         {
@@ -560,6 +612,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
                 retentionClass: EventRetentionClass.Durable,
                 isTerminal: false,
                 ordinal: null,
+                actor: null,
                 ct);
 
             // The floor was read from the same locked row a few statements ago, so this cannot
@@ -578,6 +631,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
             submissionId: submissionId,
             kind: request.CommandKind,
             payloadJson: request.CommandPayloadJson,
+            targetAgent: null,
             ct);
 
         await transaction.CommitAsync(ct);
@@ -589,6 +643,55 @@ public sealed partial class MySqlConversationStore : IConversationStore
             ExternalSubmissionId = request.ExternalSubmissionId,
             AcceptedSeq = acceptFloorSeq,
         };
+    }
+
+    /// <summary>The submission row and its first attempt.</summary>
+    /// <param name="targetAgent">The room's agent it is for (#877). Empty in a direct conversation.</param>
+    /// <param name="authorPrincipalId">
+    /// Who wrote it, in a room. Null in a direct conversation, and for a room's cancel, which nobody
+    /// may cancel in turn.
+    /// </param>
+    private async Task InsertSubmissionAsync(
+        MySqlConnection connection, MySqlTransaction transaction,
+        string submissionId, string attemptId, string conversationId, string externalRef,
+        string? idempotencyKey, string payloadFingerprint, ulong acceptFloorSeq,
+        string targetAgent, string? authorPrincipalId, CancellationToken ct)
+    {
+        await using (var insert = Command(
+            """
+            INSERT INTO submissions
+              (id, conversation_id, external_ref, idempotency_key, payload_fingerprint, accept_floor_seq,
+               target_agent, author_principal_id)
+            VALUES (@id, @conv, @ref, @key, @fingerprint, @floor, @agent, @author)
+            """, connection, transaction))
+        {
+            insert.Parameters.AddWithValue("@id", submissionId);
+            insert.Parameters.AddWithValue("@conv", conversationId);
+            insert.Parameters.AddWithValue("@ref", externalRef);
+            insert.Parameters.AddWithValue("@key", (object?)idempotencyKey ?? DBNull.Value);
+            insert.Parameters.AddWithValue("@fingerprint", PayloadFingerprint.ForColumn(payloadFingerprint));
+            insert.Parameters.AddWithValue("@floor", acceptFloorSeq);
+            insert.Parameters.AddWithValue("@agent", targetAgent);
+            insert.Parameters.AddWithValue("@author", (object?)authorPrincipalId ?? DBNull.Value);
+            await insert.ExecuteNonQueryAsync(ct);
+        }
+
+        // The attempt is inserted ALREADY LEASED to this service, so the reconciler's predicate
+        // never reads a NULL lease. Ownership transfers to the agent at the disposition — not at
+        // turn start, which only starts a turn.
+        await using (var attempt = Command(
+            """
+            INSERT INTO execution_attempts
+              (id, submission_id, attempt, lease_owner, lease_expires_at)
+            VALUES (@id, @sub, 1, @owner, UTC_TIMESTAMP(6) + INTERVAL @lease SECOND)
+            """, connection, transaction))
+        {
+            attempt.Parameters.AddWithValue("@id", attemptId);
+            attempt.Parameters.AddWithValue("@sub", submissionId);
+            attempt.Parameters.AddWithValue("@owner", _serviceOwner);
+            attempt.Parameters.AddWithValue("@lease", (int)_options.LeaseDuration.TotalSeconds);
+            await attempt.ExecuteNonQueryAsync(ct);
+        }
     }
 
     private sealed record SubmissionRow(
@@ -657,14 +760,21 @@ public sealed partial class MySqlConversationStore : IConversationStore
         string conversationId, string eventId, CancellationToken ct = default)
     {
         await using var connection = await OpenAsync(ct);
+        return await ReadReplyTargetAsync(connection, transaction: null, conversationId, eventId, ct);
+    }
+
+    private static async Task<ReplyTarget?> ReadReplyTargetAsync(
+        MySqlConnection connection, MySqlTransaction? transaction,
+        string conversationId, string eventId, CancellationToken ct)
+    {
         // By event id (unique), and by conversation in the same statement: an id that exists in
         // another conversation is the same answer as one that exists nowhere.
-        await using var command = new MySqlCommand(
+        await using var command = Command(
             """
-            SELECT kind, JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.text'))
+            SELECT kind, JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.text')), actor_kind, actor_id, actor_name
             FROM conversation_events
             WHERE event_id = @event AND conversation_id = @conversation
-            """, connection);
+            """, connection, transaction);
         command.Parameters.AddWithValue("@event", eventId);
         command.Parameters.AddWithValue("@conversation", conversationId);
 
@@ -674,11 +784,23 @@ public sealed partial class MySqlConversationStore : IConversationStore
         var kind = reader.GetString(0);
         if (!ReplyTarget.Kinds.Contains(kind)) return null;
 
-        return new ReplyTarget { Kind = kind, Text = reader.IsDBNull(1) ? string.Empty : reader.GetString(1) };
+        return new ReplyTarget
+        {
+            Kind = kind,
+            Text = reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+            Actor = ReadActor(reader, 2),
+        };
     }
 
-    public async Task<ReadConversationResult> ReadAsync(
-        ReadConversationRequest request, CancellationToken ct = default)
+    public Task<ReadConversationResult> ReadAsync(
+        ReadConversationRequest request, CancellationToken ct = default) =>
+        ReadAsync(request, authorized: false, ct);
+
+    /// <param name="authorized">
+    /// True only for <see cref="TailAsync"/>, which reads behind a check the route has made.
+    /// </param>
+    private async Task<ReadConversationResult> ReadAsync(
+        ReadConversationRequest request, bool authorized, CancellationToken ct)
     {
         if (request.Limit < 1 || request.Limit > _options.MaxReadLimit)
             throw new InvalidCursorException($"limit must be between 1 and {_options.MaxReadLimit}");
@@ -689,8 +811,8 @@ public sealed partial class MySqlConversationStore : IConversationStore
         var conversation = await LockConversationAsync(connection, transaction, request.ConversationId, ct)
             ?? throw new ConversationNotFoundException();
 
-        if (!string.Equals(conversation.PrincipalId, request.PrincipalId, StringComparison.Ordinal))
-            throw new ConversationNotFoundException();
+        if (!authorized)
+            await RequireParticipantAsync(connection, transaction, conversation, request.PrincipalId, ct);
 
         if (request.BeforeSeq is { } beforeSeq)
             return await ReadBackwardAsync(connection, transaction, request, conversation, beforeSeq, ct);
@@ -724,7 +846,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
         await using (var command = Command(
             """
             SELECT seq, event_id, kind, emitted_at, payload_json, is_terminal, retention_class,
-                   submission_id, attempt_id
+                   submission_id, attempt_id, actor_kind, actor_id, actor_name
             FROM conversation_events
             WHERE conversation_id = @conv AND seq >= @from
             ORDER BY seq
@@ -792,7 +914,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
         await using (var command = Command(
             """
             SELECT seq, event_id, kind, emitted_at, payload_json, is_terminal, retention_class,
-                   submission_id, attempt_id
+                   submission_id, attempt_id, actor_kind, actor_id, actor_name
             FROM conversation_events
             WHERE conversation_id = @conv AND seq < @before AND seq >= @floor
             ORDER BY seq DESC
@@ -847,7 +969,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
         await using (var command = Command(
             """
             SELECT seq, event_id, kind, emitted_at, payload_json, is_terminal, retention_class,
-                   submission_id, attempt_id
+                   submission_id, attempt_id, actor_kind, actor_id, actor_name
             FROM conversation_events
             WHERE conversation_id = @conv AND seq < @around AND seq >= @floor
             ORDER BY seq DESC
@@ -865,7 +987,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
         await using (var command = Command(
             """
             SELECT seq, event_id, kind, emitted_at, payload_json, is_terminal, retention_class,
-                   submission_id, attempt_id
+                   submission_id, attempt_id, actor_kind, actor_id, actor_name
             FROM conversation_events
             WHERE conversation_id = @conv AND seq >= @around AND seq >= @floor
             ORDER BY seq
@@ -924,8 +1046,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
 
         var conversation = await LockConversationAsync(connection, transaction, request.ConversationId, ct)
             ?? throw new ConversationNotFoundException();
-        if (!string.Equals(conversation.PrincipalId, request.PrincipalId, StringComparison.Ordinal))
-            throw new ConversationNotFoundException();
+        await RequireParticipantAsync(connection, transaction, conversation, request.PrincipalId, ct);
 
         if (request.BeforeSeq is { } before && (before < 1 || before > conversation.NextSeq))
             throw new InvalidCursorException("beforeSeq is outside this conversation");
@@ -933,7 +1054,8 @@ public sealed partial class MySqlConversationStore : IConversationStore
         var matches = new List<SearchMatch>(request.Limit + 1);
         await using (var command = Command(
             $"""
-             SELECT e.seq, e.event_id, e.kind, e.emitted_at, {MySqlChatHistoryReadStore.TextExpression}
+             SELECT e.seq, e.event_id, e.kind, e.emitted_at, {MySqlChatHistoryReadStore.TextExpression},
+                    e.actor_kind, e.actor_id, e.actor_name
                FROM conversation_events e
               WHERE e.conversation_id = @conv
                 AND e.seq >= @floor
@@ -963,6 +1085,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
                     Kind = reader.GetString(2),
                     EmittedAt = new DateTimeOffset(reader.GetDateTime(3), TimeSpan.Zero),
                     Text = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+                    Actor = ReadActor(reader, 5),
                 });
             }
         }
@@ -990,9 +1113,16 @@ public sealed partial class MySqlConversationStore : IConversationStore
                 RetentionClass = ParseRetention(reader.GetString(6)),
                 SubmissionId = reader.IsDBNull(7) ? null : reader.GetString(7),
                 AttemptId = reader.IsDBNull(8) ? null : reader.GetString(8),
+                Actor = ReadActor(reader, 9),
             });
         }
     }
+
+    /// <summary>The three actor columns from <paramref name="ordinal"/> on. NULL in a direct conversation.</summary>
+    private static EventActor? ReadActor(MySqlDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal)
+            ? null
+            : new EventActor(reader.GetString(ordinal), reader.GetString(ordinal + 1), reader.GetString(ordinal + 2));
 
     private static EventRetentionClass ParseRetention(string value) =>
         value switch

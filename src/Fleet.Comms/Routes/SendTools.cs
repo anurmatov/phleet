@@ -11,8 +11,8 @@ using ModelContextProtocol.Server;
 namespace Fleet.Comms.Routes;
 
 /// <summary>
-/// The two tools an agent messages people first with, <c>send_to_owner</c> and <c>send_to_user</c>
-/// (#868), as a stateless MCP endpoint on the SOUTH listener.
+/// The tools an agent messages people first with, <c>send_to_owner</c> and <c>send_to_user</c>
+/// (#868) and <c>send_to_room</c> (#877), as a stateless MCP endpoint on the SOUTH listener.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -28,7 +28,7 @@ namespace Fleet.Comms.Routes;
 [McpServerToolType]
 public sealed class SendTools(
     IConversationStore store, ISendTargetCheck targets, IHttpContextAccessor http, ILogger<SendTools> logger,
-    IChatReplyNotifier? replies = null)
+    ILoggerFactory loggers, IChatReplyNotifier? replies = null)
 {
     public const string Path = "/mcp";
 
@@ -106,8 +106,53 @@ public sealed class SendTools(
         // no sign that it was seen.
         replies?.Replied(agent, sent.ConversationId, sent.Seq, principalId);
 
-        return Result(new { conversation_id = sent.ConversationId, message_id = sent.EventId });
+        return Sent(sent);
     }
+
+    [McpServerTool(Name = SignIn.SendToRoomTool, ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
+    [Description(
+        "Send a message to a room you are in, in the dashboard and the phone app, without waiting to be asked. Everyone in "
+        + "the room can read it, and they get a notification. It never starts another agent, even one it names. Do not use "
+        + "it to answer a message you are replying to now: your reply is already sent. Returns {conversation_id, "
+        + "message_id}, or an error: not_granted, chat_unavailable, room_not_reachable (no such room, it is closed, or you "
+        + "are not in it), invalid_text or unavailable.")]
+    public async Task<CallToolResult> SendToRoomAsync(
+        [Description("The room's id, exactly as shown after room= in a message from that room. Not its title.")]
+        string room_id,
+        [Description("The message, in Markdown, up to 65536 characters. Longer text is refused, not cut.")]
+        string text,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(text) || text.Length > ProtocolLimits.MaxFinalTextChars)
+            return Refuse("invalid_text");
+
+        var agent = (string)http.HttpContext!.Items[SouthEndpoints.AgentItem]!;
+
+        // The orchestrator says whether the tool is granted. Whether the agent is in the room is the
+        // store's to say, in the transaction that writes the message.
+        var target = await targets.CheckAsync(agent, SignIn.SendToRoomTool, userId: null, cancellationToken);
+        if (target.PrincipalId is null) return Refuse(target.Refusal ?? "unavailable");
+
+        AppendAgentMessageResult? sent;
+        try
+        {
+            sent = await store.AppendRoomAgentMessageAsync(room_id ?? "", agent, text, cancellationToken);
+        }
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("agent message could not be stored: {Error}", e.GetType().Name);
+            return Refuse("unavailable");
+        }
+
+        if (sent is null) return Refuse("room_not_reachable");
+
+        await RoomNotices.NotifyAsync(
+            replies, store, loggers, sent.ConversationId, sent.Seq, EventActor.ForAgent(agent), proactive: true, cancellationToken);
+        return Sent(sent);
+    }
+
+    private static CallToolResult Sent(AppendAgentMessageResult sent) =>
+        Result(new { conversation_id = sent.ConversationId, message_id = sent.EventId });
 
     private static CallToolResult Refuse(string code) => Result(new { error = code }, isError: true);
 

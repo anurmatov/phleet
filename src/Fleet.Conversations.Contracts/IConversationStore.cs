@@ -17,7 +17,7 @@ namespace Fleet.Conversations.Contracts;
 /// passed.
 /// </para>
 /// </remarks>
-public interface IConversationStore
+public interface IConversationStore : IRoomStore
 {
     /// <summary>
     /// <b>awaited</b> — upsert a conversation and bind its principal.
@@ -26,29 +26,32 @@ public interface IConversationStore
         OpenConversationRequest request, CancellationToken ct = default);
 
     /// <summary>
-    /// One conversation, for its owner. Null when it does not exist OR belongs to someone else —
-    /// the two are deliberately one answer, so there is no oracle for another person's conversation.
+    /// One conversation, for its owner; an open room (#877), for anyone in it. Null when it does
+    /// not exist OR is not theirs — the two are deliberately one answer, so there is no oracle for
+    /// another person's conversation.
     /// </summary>
     Task<ConversationSummary?> FindConversationAsync(
         string conversationId, string principalId, CancellationToken ct = default);
 
     /// <summary>
-    /// A person's conversations on one channel, most recently active first. Conversations from
-    /// before a conversation named its agent have none and are not listed: nothing can route them.
+    /// A person's conversations on one channel and the open rooms they are in, most recently active
+    /// first. Conversations from before a conversation named its agent have none and are not
+    /// listed: nothing can route them.
     /// </summary>
     Task<IReadOnlyList<ConversationSummary>> ListConversationsAsync(
         string channelId, string principalId, int limit, CancellationToken ct = default);
 
     /// <summary>
-    /// The agent of the conversation that <paramref name="id"/> belongs to, or null when there is
-    /// no such thing. The agent-facing surface asks this BEFORE it acts, and refuses a caller whose
-    /// token names a different agent.
+    /// Whether <paramref name="id"/> is <paramref name="agent"/>'s to act on, or null when there is
+    /// no such thing. In a direct conversation that is the conversation's agent. In a room (#877) a
+    /// command, submission or attempt belongs to the agent it was sent to, and the room itself and
+    /// its attachments to every agent in it. The agent-facing surface asks this BEFORE it acts.
     /// </summary>
-    Task<string?> FindAgentAsync(AgentTargetKind kind, string id, CancellationToken ct = default);
+    Task<bool?> BelongsToAgentAsync(AgentTargetKind kind, string id, string agent, CancellationToken ct = default);
 
     /// <summary>
     /// The id of the conversation that <paramref name="id"/> belongs to, or null when there is no
-    /// such thing. Read by the same lookup as <see cref="FindAgentAsync"/>.
+    /// such thing.
     /// </summary>
     Task<string?> FindConversationIdAsync(AgentTargetKind kind, string id, CancellationToken ct = default);
 

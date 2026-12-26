@@ -92,6 +92,7 @@ the thing:
 - a failure: the same subject and the workflow type
 - an agent: its name
 - a chat message from an agent: the agent's display name and "New message"
+- a message in a [room](first-party-api.md#rooms-877): the room's title and "<name> sent a message"
 
 It never carries task text, a comment, a failure message, a reply's text or any output. Alongside the
 visible text it carries the identifiers the app needs to open the right screen: namespace, workflow
@@ -109,6 +110,11 @@ client is attached, or an agent [sends a message first](comms-deployment.md#mess
 Fleet.Comms calls `POST /internal/push/chat-reply` with its own
 `cj1.chat-push.fleet-comms` token. The route is internal, never proxied, and does nothing while push
 is off. The notification goes out at once rather than on the next 30-second pass.
+
+For a room message the same call carries the room, its title, who wrote, and whom to tell: the chat
+service leaves out the author, whoever muted the room and whoever has it open. The orchestrator leaves
+out anyone revoked and queues one notification per person. Its target is the conversation identifier
+only, and `phleet.kind` is `room`.
 
 ## Rules it follows
 
@@ -155,6 +161,8 @@ is off. The notification goes out at once rather than on the next 30-second pass
   to ten sends in all: about five minutes at the default interval. A device that accepted is not
   sent it again, and a gate decided in the meantime is not announced late. What is owed is held in
   memory, so a restart owes nothing. If the failure query is unavailable, that pass is skipped.
+- **A room message is sent once.** It is not tried again, and it is dropped if it waited more than 30
+  seconds for a pass: someone removed from the room, or who muted it, must not be told late.
 - **The key signs for your whole Apple team.** It lives only in `.env` and the orchestrator's
   environment. No endpoint returns it and it is never logged. Do not give it to an agent as an Env
   Ref.

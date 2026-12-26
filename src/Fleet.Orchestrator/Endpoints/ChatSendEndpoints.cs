@@ -8,8 +8,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Fleet.Orchestrator.Endpoints;
 
 /// <summary>
-/// The chat service's question before it writes a message an agent sends first (#868): may this
-/// agent send with this tool now, and to whom?
+/// What the chat service asks before it writes: may this agent send with this tool now, and to
+/// whom (#868), and may these people and agents be put in a room (#877)?
 /// </summary>
 /// <remarks>
 /// Internal, never proxied, and carries the chat service's own token. Read from the database on
@@ -17,20 +17,24 @@ namespace Fleet.Orchestrator.Endpoints;
 /// </remarks>
 public static class ChatSendEndpoints
 {
-    /// <param name="UserId">Whom <c>send_to_user</c> names. Not read for <c>send_to_owner</c>.</param>
+    /// <param name="UserId">Whom <c>send_to_user</c> names. Not read for the other tools.</param>
     public sealed record SendTargetBody(string? Agent, string? Tool, string? UserId);
+
+    public sealed record RoomParticipantsBody(IReadOnlyList<string>? MemberIds, IReadOnlyList<string>? AgentNames);
+
+    /// <summary>More names than any room holds is not a question about a room.</summary>
+    public const int MaxParticipants = 100;
 
     public static IEndpointRouteBuilder MapChatSendEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapPost(SignIn.SendTargetPath, async (HttpContext http, [FromBody] SendTargetBody? body,
             [FromServices] JournalTokenService tokens, [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
         {
-            var presented = CallerAuthenticator.BearerOf(http.Request.Headers.Authorization.FirstOrDefault());
-            if (!tokens.TryVerify(presented, SignIn.CheckTokenPurpose, out var subject)
-                || !string.Equals(subject, SignIn.CheckTokenSubject, StringComparison.Ordinal))
+            if (!IsChatService(http, tokens))
                 return Results.Json(new { error = "check_token_invalid" }, statusCode: StatusCodes.Status403Forbidden);
 
-            if (body?.Agent is not { } name || body.Tool is not (SignIn.SendToOwnerTool or SignIn.SendToUserTool))
+            if (body?.Agent is not { } name
+                || body.Tool is not (SignIn.SendToOwnerTool or SignIn.SendToUserTool or SignIn.SendToRoomTool))
                 return Results.BadRequest(new { error = "body_invalid" });
 
             await using var scope = scopes.CreateAsyncScope();
@@ -50,6 +54,9 @@ public static class ChatSendEndpoints
             if (!ChatAgents.IsEffective(agent, tokens))
                 return Refuse(SignIn.SendChatUnavailable);
 
+            // A room belongs to the owner, and the chat service knows which agents are in it.
+            if (body.Tool == SignIn.SendToRoomTool) return Results.Ok(new { principalId = UserRecord.OwnerId });
+
             // Only the tool decides that the owner is meant. A send_to_user that names nobody
             // reaches nobody.
             var principalId = body.Tool == SignIn.SendToOwnerTool ? UserRecord.OwnerId : body.UserId;
@@ -59,8 +66,44 @@ public static class ChatSendEndpoints
                 : Refuse(SignIn.SendUserNotReachable);
         });
 
+        app.MapPost(SignIn.RoomParticipantsPath, async (HttpContext http, [FromBody] RoomParticipantsBody? body,
+            [FromServices] JournalTokenService tokens, [FromServices] IServiceScopeFactory scopes, CancellationToken ct) =>
+        {
+            if (!IsChatService(http, tokens))
+                return Results.Json(new { error = "check_token_invalid" }, statusCode: StatusCodes.Status403Forbidden);
+
+            if (body is not { MemberIds: { Count: <= MaxParticipants } memberIds, AgentNames: { Count: <= MaxParticipants } agentNames }
+                || memberIds.Concat(agentNames).Any(string.IsNullOrEmpty))
+                return Results.BadRequest(new { error = "body_invalid" });
+
+            await using var scope = scopes.CreateAsyncScope();
+            if (scope.ServiceProvider.GetService<OrchestratorDbContext>() is not { } db)
+                return Results.Json(new { error = "database_unavailable" }, statusCode: StatusCodes.Status503ServiceUnavailable);
+
+            // Ordinal after each query: the database compares without regard to case.
+            var active = (await db.AuthUsers.AsNoTracking()
+                    .Where(u => memberIds.Contains(u.UserId) && u.RevokedAt == null)
+                    .Select(u => u.UserId)
+                    .ToListAsync(ct))
+                .ToHashSet(StringComparer.Ordinal);
+            var effective = (await db.Agents.AsNoTracking()
+                    .Where(a => agentNames.Contains(a.Name))
+                    .ToListAsync(ct))
+                .Where(a => ChatAgents.IsEffective(a, tokens))
+                .Select(a => a.Name)
+                .ToHashSet(StringComparer.Ordinal);
+
+            return Results.Ok(new { members = memberIds.All(active.Contains), agents = agentNames.All(effective.Contains) });
+        });
+
         return app;
     }
+
+    /// <summary>Whether the request carries the chat service's own token.</summary>
+    private static bool IsChatService(HttpContext http, JournalTokenService tokens) =>
+        tokens.TryVerify(
+            CallerAuthenticator.BearerOf(http.Request.Headers.Authorization.FirstOrDefault()), SignIn.CheckTokenPurpose, out var subject)
+        && string.Equals(subject, SignIn.CheckTokenSubject, StringComparison.Ordinal);
 
     private static IResult Refuse(string refusal) => Results.Ok(new { refusal });
 }

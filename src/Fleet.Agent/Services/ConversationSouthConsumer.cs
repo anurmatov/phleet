@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Serialization;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Models;
+using Fleet.Agent.Services.Dispatch;
 using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
 using Microsoft.Extensions.Hosting;
@@ -352,9 +353,7 @@ public sealed class ConversationSouthConsumer : BackgroundService
     private async Task CancelAsync(
         ConversationState state, OwnedDelivery owned, CommandEnvelope envelope, CancellationToken ct)
     {
-        var open = _intake.OpenAuthorized(
-            ConversationSouthAdapter.ClientChannel, owned.ConversationId, envelope.PrincipalId ?? "",
-            envelope.PrincipalDisplayName, envelope.PrincipalRole);
+        var open = Open(owned, envelope);
 
         if (open.Success)
         {
@@ -368,7 +367,15 @@ public sealed class ConversationSouthConsumer : BackgroundService
                 ? CancelScope.All
                 : CancelScope.Current;
 
-            await _intake.CancelAsync(open.RuntimeKey, scope);
+            // A room cancel (#877) always says who asks. One that does not is nobody's.
+            var bound = envelope.Room is null
+                ? null
+                : new BoundCancel(
+                    envelope.Payload?.RequesterPrincipalId ?? "",
+                    string.Equals(envelope.Payload?.RequesterRole, "owner", StringComparison.Ordinal),
+                    envelope.Payload?.TargetSubmissionId, envelope.Payload?.TargetAttemptId);
+
+            await _intake.CancelAsync(open.RuntimeKey, scope, bound);
         }
 
         if (await CompleteDeliveryAsync(state, owned, SubmissionDisposition.Dropped, senderHeld: false, ct))
@@ -378,6 +385,29 @@ public sealed class ConversationSouthConsumer : BackgroundService
             await AckAsync(owned.DeliveryTag);
         }
     }
+
+    /// <summary>
+    /// The conversation a command is for: a room, which everyone in it shares, or one person's own.
+    /// </summary>
+    private ConversationOpenResult Open(OwnedDelivery owned, CommandEnvelope envelope) =>
+        envelope.Room is { } room
+            ? _intake.OpenRoom(ConversationSouthAdapter.ClientChannel, owned.ConversationId, room.Title)
+            : _intake.OpenAuthorized(
+                ConversationSouthAdapter.ClientChannel, owned.ConversationId, envelope.PrincipalId ?? "",
+                envelope.PrincipalDisplayName, envelope.PrincipalRole);
+
+    /// <summary>
+    /// Who wrote a room message and what came before it. Null when the command names no verified
+    /// author, and such a message is refused: in a room nothing else says whose it is.
+    /// </summary>
+    private static ConversationIntake.RoomMessage? RoomMessageOf(CommandEnvelope envelope) =>
+        envelope is { PrincipalId: { Length: > 0 } author, PrincipalRole: "owner" or "member" }
+            ? new ConversationIntake.RoomMessage(
+                new SubmissionAuthor(author, envelope.PrincipalDisplayName ?? "", envelope.PrincipalRole),
+                [.. (envelope.RecentMessages ?? []).Select(message => new ConversationIntake.RecentMessage(
+                    string.Equals(message.ActorKind, EventActor.User, StringComparison.Ordinal),
+                    message.ActorName ?? "", message.Text ?? ""))])
+            : null;
 
     /// <summary>
     /// The two kinds that become a turn. A cancel is run by <see cref="CancelAsync"/>; anything else
@@ -433,11 +463,10 @@ public sealed class ConversationSouthConsumer : BackgroundService
 
         try
         {
-            var open = _intake.OpenAuthorized(
-                ConversationSouthAdapter.ClientChannel, owned.ConversationId, envelope.PrincipalId ?? "",
-                envelope.PrincipalDisplayName, envelope.PrincipalRole);
+            var open = Open(owned, envelope);
+            var room = envelope.Room is null ? null : RoomMessageOf(envelope);
 
-            if (!open.Success)
+            if (!open.Success || (envelope.Room is not null && room is null))
             {
                 terminateReason = ConversationSouthCounters.DispositionIntakeRejected;
             }
@@ -472,9 +501,12 @@ public sealed class ConversationSouthConsumer : BackgroundService
                         ? new ConversationIntake.ReplyQuote(
                             FromUser: string.Equals(quoted.From, "user", StringComparison.Ordinal),
                             Text: quoted.Text ?? string.Empty,
-                            Truncated: quoted.Truncated == true)
+                            Truncated: quoted.Truncated == true,
+                            Name: quoted.Name)
                         : null,
-                    transcribed: envelope.Payload?.Transcribed == true);
+                    transcribed: envelope.Payload?.Transcribed == true,
+                    room: room,
+                    attemptId: owned.AttemptId);
 
                 // A notice, not a failure, and emitted through the intake — which already owns the
                 // event publisher and the identity plumbing. A second publish path here would be a
@@ -1141,6 +1173,24 @@ public sealed class ConversationSouthConsumer : BackgroundService
         [JsonPropertyName("conversationId")] public string? ConversationId { get; init; }
         [JsonPropertyName("submissionId")] public string? SubmissionId { get; init; }
         [JsonPropertyName("payload")] public CommandPayload? Payload { get; init; }
+
+        /// <summary>The room the conversation is (#877). Absent for a person's own conversation.</summary>
+        [JsonPropertyName("room")] public CommandRoom? Room { get; init; }
+
+        /// <summary>What was said in the room before this message, oldest first. Absent when nothing was.</summary>
+        [JsonPropertyName("recentMessages")] public IReadOnlyList<CommandRecentMessage>? RecentMessages { get; init; }
+    }
+
+    internal sealed record CommandRoom
+    {
+        [JsonPropertyName("title")] public string? Title { get; init; }
+    }
+
+    internal sealed record CommandRecentMessage
+    {
+        [JsonPropertyName("actorKind")] public string? ActorKind { get; init; }
+        [JsonPropertyName("actorName")] public string? ActorName { get; init; }
+        [JsonPropertyName("text")] public string? Text { get; init; }
     }
 
     internal sealed record CommandPayload
@@ -1163,6 +1213,12 @@ public sealed class ConversationSouthConsumer : BackgroundService
         /// <summary>A cancel's scope: <c>current</c> or <c>all</c>. Anything else is <c>current</c>.</summary>
         [JsonPropertyName("scope")] public string? Scope { get; init; }
 
+        /// <summary>A room cancel's exact target (#877), and who asks. Absent on every other command.</summary>
+        [JsonPropertyName("targetSubmissionId")] public string? TargetSubmissionId { get; init; }
+        [JsonPropertyName("targetAttemptId")] public string? TargetAttemptId { get; init; }
+        [JsonPropertyName("requesterPrincipalId")] public string? RequesterPrincipalId { get; init; }
+        [JsonPropertyName("requesterRole")] public string? RequesterRole { get; init; }
+
         /// <summary>
         /// What the message answers, as the chat service found it when it accepted the message:
         /// who wrote it and how it starts. Absent on a message that answers nothing and on every
@@ -1177,6 +1233,9 @@ public sealed class ConversationSouthConsumer : BackgroundService
         [JsonPropertyName("from")] public string? From { get; init; }
         [JsonPropertyName("text")] public string? Text { get; init; }
         [JsonPropertyName("truncated")] public bool? Truncated { get; init; }
+
+        /// <summary>In a room (#877), the name of whoever wrote it. Absent elsewhere.</summary>
+        [JsonPropertyName("name")] public string? Name { get; init; }
     }
 
     /// <summary>One claimed delivery this process owns until its terminal is committed.</summary>

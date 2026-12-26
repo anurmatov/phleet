@@ -228,6 +228,9 @@ public class NorthSerializationTests
                 // conversation's.
                 ProtocolErrorCode.ReplyTargetNotFound,
                 ProtocolErrorCode.ReplyUnavailable,
+
+                // Appended for rooms (#877).
+                ProtocolErrorCode.MemberUnavailable,
             ],
             Enum.GetValues<ProtocolErrorCode>());
     }

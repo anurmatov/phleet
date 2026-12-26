@@ -28,6 +28,12 @@ public sealed record ConversationEvent
     public required ConversationIdentity Identity { get; init; }
 
     /// <summary>
+    /// Who said or did this, in a room (#877). Absent in a direct conversation, whose two sides are
+    /// known, so a direct event is the bytes it always was.
+    /// </summary>
+    public EventActor? Actor { get; init; }
+
+    /// <summary>
     /// The kind-specific payload. Typed as <see cref="JsonNode"/> so the envelope itself stays
     /// one shape on the wire while each kind keeps a sealed payload record (D12: enforcement is
     /// structural — a denied field cannot be attached without editing the contract).
@@ -78,4 +84,16 @@ public sealed record ConversationEvent
     /// <summary>Deserialize the payload as a typed record, or null when absent/incompatible.</summary>
     public TPayload? PayloadAs<TPayload>() where TPayload : class =>
         Payload is null ? null : Payload.Deserialize<TPayload>(FleetProtocolJson.Options);
+}
+
+/// <summary>A person or an agent in a room (#877). Set by the service, never by a client.</summary>
+/// <param name="Kind"><see cref="User"/> or <see cref="Agent"/>.</param>
+/// <param name="Id">A person's principal id, or an agent's name.</param>
+/// <param name="Name">What to show.</param>
+public sealed record EventActor(string Kind, string Id, string Name)
+{
+    public const string User = "user";
+    public const string Agent = "agent";
+
+    public static EventActor ForAgent(string agentName) => new(Agent, agentName, agentName);
 }

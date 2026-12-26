@@ -139,6 +139,9 @@ public sealed class QueuedMessage
     public IReadOnlyList<string> MergedSubmissionIds =>
         [.. _parts.Select(p => p.Identity?.SubmissionId).Where(id => !string.IsNullOrEmpty(id)).Select(id => id!)];
 
+    /// <summary>Who wrote the parts of this entry (#877), each once.</summary>
+    public IReadOnlyList<string> Authors => [.. _parts.Select(p => RunningTask.AuthorOf(p.Identity)).Distinct(StringComparer.Ordinal)];
+
     /// <param name="startedAt">When the turn that takes this entry begins.</param>
     /// <param name="processCold">
     /// True when the provider process holds no conversation at that moment. The entry's first part
@@ -158,7 +161,8 @@ public sealed class QueuedMessage
             Documents: _parts.SelectMany(part => part.Documents ?? []).ToList(),
             UserId: UserId,
             Identity: Identity,
-            MergedSubmissionIds: MergedSubmissionIds);
+            MergedSubmissionIds: MergedSubmissionIds,
+            Authors: Authors);
 
     private string BuildCombinedTask(DateTimeOffset startedAt, bool processCold)
     {
@@ -209,4 +213,5 @@ public sealed record QueuedMessagePayload(
     IReadOnlyList<MessageDocument>? Documents,
     long UserId,
     ConversationIdentity? Identity = null,
-    IReadOnlyList<string>? MergedSubmissionIds = null);
+    IReadOnlyList<string>? MergedSubmissionIds = null,
+    IReadOnlyList<string>? Authors = null);

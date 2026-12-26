@@ -88,6 +88,16 @@ export default function ActivityStream({ state, avatarOf, onLoadOlder, onAtEnd, 
           if (step.kind === 'phase') {
             return <p key={key} data-step className="act-stream-phase">{time} {step.title ?? 'Workflow'} · {step.text}</p>
           }
+          if (step.kind === 'result' && (step.origin === 'chat' || step.origin === 'telegram')) {
+            return (
+              <p key={key} data-step className="act-stream-private">
+                {time}
+                <span className="act-stream-private-label">{step.text}</span>
+                {step.status !== 'done' && <span className={`pill ${STATUS_PILL[step.status]}`}>{step.status}</span>}
+                {step.agent && <button type="button" className="chat-link-btn" onClick={() => onViewLogs(step.agent!)}>Logs</button>}
+              </p>
+            )
+          }
           const name = step.agent ?? 'Workflow'
           // The tools of one turn in a row are said to be the agent's once.
           const named = step.kind === 'result' || steps[i - 1]?.itemId !== step.itemId

@@ -27,6 +27,7 @@ Each agent turn and each workflow run is one card, updated in place. What is run
 
 - A tool call is a small block under its agent. A long one shows three lines; press it for the rest.
 - An answer is a bubble with the agent's picture, name and time. **Run** opens its workflow run's history and **Logs** the agent's container log.
+- A completed private chat turn (web/phone chat or Telegram) is one quiet `<agent> → <recipient>` line with its time and **Logs** link, and no message bubble or text.
 - A workflow's phase is one quiet line.
 
 Requests and what an agent says on the way are only in the cards. The same filters and the same choice of agent apply. The stream follows its end; scroll up to stop that, and press **Jump to latest** to go back. **Load older** reads further back, as far as cards are kept.
@@ -39,10 +40,11 @@ This card reads the events of the open conversation and nothing else: a chat pag
 
 ## What is kept
 
-- On **non-chat** turns (workflows, relays, consultations, Telegram and check-ins), a tool call carries `<tool>: <redacted-preview>` (at most 300 characters), formatted in memory at tool-start time with secret-shaped values scrubbed (`MYSQL_PWD=`, `PASSWORD=`, `TOKEN=`, `SECRET=`, `KEY=`, `Authorization: Bearer …`, `-p<pwd>`, URL credentials, and private key headers). Tool **outputs** never leave the agent.
+- On **non-chat** turns (workflows, relays, consultations, Telegram and check-ins), a tool call carries `<tool>: <redacted-preview>` (at most 300 characters), formatted in memory at tool-start time with secret-shaped values scrubbed (`MYSQL_PWD=`, `PASSWORD=`, `TOKEN=`, `SECRET=`, `KEY=`, `Authorization: Bearer …`, `-p<pwd>`, URL credentials, and private key headers). Non-private `call_mcp_tool` invocations format cleanly as `<server>/<tool>: <redacted-args>` (or `<server>/<tool>` when arguments are empty). Tool **outputs** never leave the agent.
 - Private messaging and reaction tools (`send_to_owner`, `send_to_user`, `send_to_room`, `set_reaction`, `send_message`, `send_to_ceo`, `send_attachment`) report only the **tool's name**, never message bodies or chat IDs.
-- A **web or phone chat** turn has a card with its tool names only (never arguments), times and status, and no title or text. The conversation stays in the chat service, under its own access rules.
-- Requests, messages and answers of relays, workflow tasks, consultations and Telegram turns are kept, at most 4,000 characters each. Treat them as private, like the container logs.
+- A **web or phone chat** turn has a card with its tool names only (never arguments), times, status, and a quiet `<agent> → <recipient>` completion line — no title or message text. The conversation stays in the chat service, under its own access rules.
+- A **Telegram** turn likewise omits its title, prompt, narration, notices, and reply text (showing only redacted non-private tool previews and a quiet `<agent> → <recipient>` completion line).
+- Requests, messages and answers of relays, workflow tasks, consultations and check-ins are kept, at most 4,000 characters each. Treat them as private, like the container logs.
 - A card keeps its first 500 steps and its answer; the count goes on. Cards are deleted 14 days after they ended. A card that is still open is never deleted.
 
 The feed is best effort. It never delays a turn or a heartbeat: when the broker or the database is away for long, steps are dropped first and counted, and the card shows how many are missing.
@@ -80,7 +82,7 @@ The socket replays nothing: after a lost connection a client opens it, holds the
 
 **MUST NOT**
 
-- Put a tool's output, an unredacted secret, arguments of a first-party chat turn or private messaging/reaction tool, or the text of a first-party chat turn in an event, a row or a frame, or a title or step text in a log line.
+- Put a tool's output, an unredacted secret, arguments of a first-party chat turn or private messaging/reaction tool, or the text of a first-party chat or Telegram turn in an event, a row or a frame, or a title or step text in a log line.
 - Rely on the shared request gate alone for the owner check: it lets reads from the internal network through without a credential. All routes and the socket check the caller themselves (401 without a credential, 403 for a member).
 - Let activity block, delay or fail a turn or a heartbeat.
 - Join a turn to a run by workflow id alone. It repeats across namespaces and runs.

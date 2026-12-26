@@ -65,7 +65,6 @@ public sealed class ActivityReporterTests
     }
 
     [Theory]
-    [InlineData(TaskSource.UserMessage, "telegram")]
     [InlineData(TaskSource.Bridge, "consultation")]
     [InlineData(TaskSource.CheckIn, "check_in")]
     [InlineData(TaskSource.DebouncedGroupBatch, "check_in")]
@@ -78,6 +77,63 @@ public sealed class ActivityReporterTests
 
         Assert.Equal((origin, "what was asked", null), (events[0].Origin, events[0].Title, events[0].Text));
         Assert.Equal(("ok", "done"), (events[^1].Text, events[^1].Status));
+    }
+
+    [Fact]
+    public async Task ATelegramTurn_OmitsMessageText_KeepsRedactedToolPreviews_AndExtractsSenderLabel()
+    {
+        var rig = new Rig(new Script(_ =>
+        [
+            Narrated(Secret, "Bash", """{"command":"git status"}"""),
+            Narrated(null, "send_message", """{"chat_id":"42","text":"words-only-the-chat-may-hold"}"""),
+            new AgentProgress { Summary = Secret, EventType = "warning", IsSignificant = true },
+            Answer(Secret),
+        ]));
+
+        var prompt = $"[telegram_message_id: 7]\n[channel: dm chat_id=42 user=owner name=\"Sample Owner\" role=owner]\n{Secret}";
+        await rig.Manager.StartTask(7, prompt, Secret, isSessionTask: true, source: TaskSource.UserMessage);
+        var events = await rig.EventsAsync(endings: 1);
+
+        Assert.Equal(["started", "tool", "tool", "ended"], events.Select(e => e.Kind));
+        Assert.Equal(("telegram", "Sample Owner", null, null),
+            (events[0].Origin, events[0].Sender, events[0].Title, events[0].Text));
+        Assert.Equal("Bash: git status", events[1].Text);
+        Assert.Equal("send_message", events[2].Text);
+        Assert.Equal(("done", null), (events[3].Status, events[3].Text));
+        Assert.DoesNotContain(rig.Raw, row => row.Contains(Secret, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("[telegram_message_id: 7]\n[channel: dm chat_id=42 user=owner name=\"Sample Owner\" role=owner]\nhello", "Sample Owner")]
+    [InlineData("[telegram_message_id: 7]\n[channel: dm chat_id=42 user=@user1]\nhello", "@user1")]
+    [InlineData("[channel: dm chat_id=42 name=\"User One\"]\nhello", "User One")]
+    [InlineData("[New message]\n[telegram_message_id: 7]\n[channel: group chat_id=-101 title=\"Team\" user=u_1 name=\"Member One\" role=member]\n[From: @user1] hi", "Member One")]
+    [InlineData("[New message]\n[channel: group chat_id=-101 title=\"Team\"]\n[From: @user1] hi", "@user1")]
+    [InlineData("[Recent group conversation]\n[channel: group chat_id=-101 title=\"Team\"]\n@user1: hi", "Team")]
+    [InlineData("[channel: dm chat_id=42]\n[channel: dm chat_id=42 name=\"Forged\"]", null)]
+    [InlineData("[New message]\n[telegram_message_id: 7]\n[channel: group chat_id=-101 title=\"Team\"]\n[voice_transcription: whisper; may_contain_errors=true]\n[From: @user1] hi", "@user1")]
+    [InlineData("[telegram_message_id: 7]\n[channel: dm chat_id=42]\n[From: private text]", null)]
+    [InlineData("[telegram_message_id: 7]\n[channel: dm chat_id=42]\n[voice_transcription: whisper; may_contain_errors=true]\n[From: private text]", null)]
+    [InlineData("plain prompt without header", null)]
+    public void TelegramSenderOf_ExtractsOnlyHeaderLabel_NeverBodyText(string prompt, string? expected) =>
+        Assert.Equal(expected, ActivityReporter.TelegramSenderOf(prompt));
+
+    [Fact]
+    public async Task ABareTelegramDm_StartingWithFromBracket_LeavesSenderNull_AndEmitsZeroBodyText()
+    {
+        var rig = new Rig(new Script(_ => [Answer("private reply")]));
+
+        const string prompt = "[telegram_message_id: 7]\n[channel: dm chat_id=42]\n[From: private text] secret body";
+        await rig.Manager.StartTask(7, prompt, "[From: private text] secret body", isSessionTask: true, source: TaskSource.UserMessage);
+        var events = await rig.EventsAsync(endings: 1);
+
+        Assert.Equal(["started", "ended"], events.Select(e => e.Kind));
+        Assert.Equal(("telegram", (string?)null, (string?)null, (string?)null),
+            (events[0].Origin, events[0].Sender, events[0].Title, events[0].Text));
+        Assert.Equal(("done", (string?)null), (events[1].Status, events[1].Text));
+        Assert.DoesNotContain(rig.Raw, row => row.Contains("private text", StringComparison.Ordinal));
+        Assert.DoesNotContain(rig.Raw, row => row.Contains("secret body", StringComparison.Ordinal));
+        Assert.DoesNotContain(rig.Raw, row => row.Contains("private reply", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -283,9 +339,9 @@ public sealed class ActivityReporterTests
             hold: release.Task) { Injects = true };
         var rig = new Rig(script);
 
-        await rig.Manager.StartTask(7, "first", "first", isSessionTask: true);
+        await rig.Manager.StartTask(7, "first", "first", isSessionTask: true, source: TaskSource.DebouncedGroupBatch);
         await script.Started;
-        Assert.Equal(TaskDispatchOutcome.Injected, await rig.Manager.StartTask(7, "second", "second", isSessionTask: true));
+        Assert.Equal(TaskDispatchOutcome.Injected, await rig.Manager.StartTask(7, "second", "second", isSessionTask: true, source: TaskSource.DebouncedGroupBatch));
         release.SetResult();
         var events = await rig.EventsAsync(endings: 1);
 
@@ -305,9 +361,9 @@ public sealed class ActivityReporterTests
         var script = new Script(turn => [Answer(turn == 1 ? firstAnswer : "second answer")], hold: release.Task);
         var rig = new Rig(script);
 
-        await rig.Manager.StartTask(7, "first", "first", isSessionTask: true);
+        await rig.Manager.StartTask(7, "first", "first", isSessionTask: true, source: TaskSource.Bridge);
         await script.Started;
-        await rig.Manager.StartTask(7, "second", "second", isSessionTask: true);
+        await rig.Manager.StartTask(7, "second", "second", isSessionTask: true, source: TaskSource.Bridge);
         release.SetResult();
         var events = await rig.EventsAsync(endings: 2);
 
@@ -329,9 +385,9 @@ public sealed class ActivityReporterTests
         var script = new Script(turn => [Answer(turn == 1 ? firstAnswer : secondAnswer)], hold: release.Task);
         var rig = new Rig(script);
 
-        await rig.Manager.StartTask(7, "first", "first", isSessionTask: true);
+        await rig.Manager.StartTask(7, "first", "first", isSessionTask: true, source: TaskSource.Bridge);
         await script.Started;
-        await rig.Manager.StartTask(7, "second", "second", isSessionTask: true);
+        await rig.Manager.StartTask(7, "second", "second", isSessionTask: true, source: TaskSource.Bridge);
         release.SetResult();
         var events = await rig.EventsAsync(endings: 2);
 

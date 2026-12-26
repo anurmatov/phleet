@@ -60,6 +60,9 @@ public sealed class ActivityReporter
         public string? FailureReason;
 
         public bool IsChat => Card.Origin == AgentActivityOrigin.Chat;
+
+        /// <summary>First-party chat and Telegram turns omit prompt, narration, notice and reply text (#904).</summary>
+        public bool IsPrivateChat => Card.Origin is AgentActivityOrigin.Chat or AgentActivityOrigin.Telegram;
     }
 
     private readonly Channel<byte[]> _queue = Channel.CreateBounded<byte[]>(
@@ -102,6 +105,7 @@ public sealed class ActivityReporter
         var origin = OriginOf(identity, source, relaySender);
         var relayed = origin is AgentActivityOrigin.Workflow or AgentActivityOrigin.Relay;
         var request = relayed ? PromptAssembler.RelayRequestOf(task) : null;
+        var isPrivateChat = origin is AgentActivityOrigin.Chat or AgentActivityOrigin.Telegram;
         _open = new OpenCard(new AgentActivityEvent(_agent, turnId, 0, AgentActivityKind.Started, default,
             Origin: origin,
             Sender: origin switch
@@ -109,9 +113,10 @@ public sealed class ActivityReporter
                 AgentActivityOrigin.Relay => relaySender,
                 // In a room the principal is the room, and its author is who asked.
                 AgentActivityOrigin.Chat => (identity.Author?.PrincipalId ?? identity.PrincipalId) is { Length: > 0 } user ? user : null,
+                AgentActivityOrigin.Telegram => TelegramSenderOf(task),
                 _ => null,
             },
-            Title: origin == AgentActivityOrigin.Chat ? null : TitleOf(request ?? displayText),
+            Title: isPrivateChat ? null : TitleOf(request ?? displayText),
             Namespace: run?.Namespace, WorkflowId: run?.WorkflowId, RunId: run?.RunId), turnId);
         Emit(AgentActivityKind.Started, request);
     });
@@ -170,11 +175,11 @@ public sealed class ActivityReporter
             case TurnProgressPayload { ToolName: { Length: > 0 } tool }:
                 Emit(AgentActivityKind.Tool, tool);
                 break;
-            // A chat turn's narration, notices and answer stay in the chat service.
-            case TurnMessagePayload message when !_open.IsChat:
+            // Private chat (first-party chat and Telegram) narration, notices and answers stay out of Activity.
+            case TurnMessagePayload message when !_open.IsPrivateChat:
                 Emit(AgentActivityKind.Message, message.Text, message.Truncated);
                 break;
-            case TurnNoticePayload notice when !_open.IsChat:
+            case TurnNoticePayload notice when !_open.IsPrivateChat:
                 Emit(AgentActivityKind.Notice, notice.Text, notice.Truncated);
                 break;
             case TurnFinalPayload final:
@@ -225,8 +230,115 @@ public sealed class ActivityReporter
     {
         if (_open is not { } open) return;
         if (open.FailureReason is { } reason) text = $"Task failed: {reason}\n{text}";
-        Emit(AgentActivityKind.Ended, open.IsChat ? null : text, truncated, status);
+        Emit(AgentActivityKind.Ended, open.IsPrivateChat ? null : text, truncated, status);
         _open = null;
+    }
+
+    /// <summary>
+    /// Extracts a short, non-sensitive display label (linked user display name, @handle, DM name,
+    /// or group sender/title) from the fleet-stamped prompt header lines above a Telegram message.
+    /// Never reads message body text and falls back to null when unavailable.
+    /// </summary>
+    internal static string? TelegramSenderOf(string task)
+    {
+        if (string.IsNullOrEmpty(task)) return null;
+
+        string? groupTitle = null;
+        var inGroupHeader = false;
+        var inHistory = false;
+        var lineCount = 0;
+
+        foreach (var raw in task.Split('\n'))
+        {
+            var line = raw.TrimEnd('\r');
+            if (line.Length == 0 || line[0] != '[') break;
+            if (++lineCount > 8) break;
+
+            if (!inGroupHeader)
+            {
+                if (line == "[Recent group conversation]")
+                {
+                    inHistory = true;
+                    continue;
+                }
+
+                if (line.StartsWith("[channel: dm ", StringComparison.Ordinal))
+                {
+                    if (ExtractQuotedField(line, "name=\"") is { Length: > 0 } dmName)
+                        return CleanSenderLabel(dmName);
+                    if (ExtractTokenField(line, "user=") is { Length: > 0 } dmUser)
+                        return CleanSenderLabel(dmUser);
+                    // Stop at the stamped DM header: never inspect any line of the message body.
+                    return null;
+                }
+
+                if (line.StartsWith("[channel: group ", StringComparison.Ordinal))
+                {
+                    inGroupHeader = true;
+                    if (ExtractQuotedField(line, "name=\"") is { Length: > 0 } displayName)
+                        return CleanSenderLabel(displayName);
+                    if (ExtractTokenField(line, "user=") is { Length: > 0 } user)
+                        return CleanSenderLabel(user);
+                    if (ExtractQuotedField(line, "title=\"") is { Length: > 0 } title)
+                        groupTitle = title;
+                    if (inHistory) break;
+                    continue;
+                }
+
+                continue;
+            }
+
+            if (line == PromptAssembler.VoiceTranscriptionMarker) continue;
+
+            if (line.StartsWith("[From: ", StringComparison.Ordinal))
+            {
+                var close = line.IndexOf(']', 7);
+                if (close > 7 && CleanSenderLabel(line[7..close]) is { } from)
+                    return from;
+            }
+            break;
+        }
+
+        return groupTitle is { Length: > 0 } ? CleanSenderLabel(groupTitle) : null;
+    }
+
+    private static string? ExtractQuotedField(string line, string marker)
+    {
+        var start = line.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0 || (start > 0 && line[start - 1] != ' ')) return null;
+        start += marker.Length;
+        var sb = new System.Text.StringBuilder();
+        for (var i = start; i < line.Length; i++)
+        {
+            if (line[i] == '\\' && i + 1 < line.Length)
+            {
+                sb.Append(line[++i]);
+                continue;
+            }
+            if (line[i] == '"') return sb.ToString();
+            sb.Append(line[i]);
+        }
+        return null;
+    }
+
+    private static string? ExtractTokenField(string line, string marker)
+    {
+        var start = line.IndexOf(marker, StringComparison.Ordinal);
+        if (start < 0 || (start > 0 && line[start - 1] != ' ')) return null;
+        start += marker.Length;
+        var end = start;
+        while (end < line.Length && line[end] is not (' ' or ']')) end++;
+        return end > start ? line[start..end] : null;
+    }
+
+    private static string? CleanSenderLabel(string raw)
+    {
+        var cleaned = ActivityToolPreview.ScrubSecrets(raw)
+            .ReplaceLineEndings(" ")
+            .Replace('\t', ' ')
+            .Trim();
+        if (cleaned.Length == 0) return null;
+        return cleaned.Length <= 64 ? cleaned : cleaned[..TextTruncation.SafeCutIndex(cleaned, 64)];
     }
 
     private void Emit(string kind, string? text, bool? truncated = null, string? status = null)

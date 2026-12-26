@@ -52,7 +52,10 @@ export function CardFrame({ label, open, onToggle, head, action, children }: {
 export default function ActivityCard({ card, details, onToggle, onOpenRun, onViewLogs }: ActivityCardProps) {
   const detail = details.get(card.id)
   const active = isActive(card)
-  const who = card.kind === 'run' ? 'Workflow' : card.origin === 'relay' && card.sender ? `${card.sender} → ${card.agent}` : card.agent
+  const who = card.kind === 'run' ? 'Workflow'
+    : card.origin === 'relay' && card.sender ? `${card.sender} → ${card.agent}`
+    : (card.origin === 'chat' || card.origin === 'telegram') && card.sender ? `${card.agent} → ${card.sender}`
+    : card.agent
 
   return (
     <CardFrame label={`${who}: ${card.status}`} open={Boolean(detail)} onToggle={() => onToggle(card.id)} head={

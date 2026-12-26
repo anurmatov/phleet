@@ -205,6 +205,24 @@ public enum ProtocolErrorCode
     /// agent that cannot be is <see cref="AgentUnavailable"/>. Appended, never inserted.
     /// </summary>
     MemberUnavailable,
+
+    /// <summary>
+    /// The room is closed: its messages take no more reactions (#878). Only someone who was in it is
+    /// told; to anyone else it is <see cref="ConversationNotFound"/>. Appended, never inserted.
+    /// </summary>
+    ConversationClosed,
+
+    /// <summary>
+    /// A reaction (#878) named an event that is not a message of its conversation: unknown, aged out,
+    /// in another conversation, or not something anyone said. One code for all of them.
+    /// </summary>
+    ReactionTargetNotFound,
+
+    /// <summary>A reaction (#878) that is not one emoji.</summary>
+    InvalidEmoji,
+
+    /// <summary>The message already has as many different reactions as it may have (#878).</summary>
+    ReactionLimit,
 }
 
 /// <summary>Coarse attachment classification (D14). Metadata only — no bytes, no URL.</summary>

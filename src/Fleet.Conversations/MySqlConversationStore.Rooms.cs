@@ -466,13 +466,14 @@ public sealed partial class MySqlConversationStore
         // The message's own id. It names no `submissions` row, because it may be for no agent or for
         // several; the pictures are bound to it and to the event, not to anyone's copy.
         var messageId = Ulid.NewUlid();
+        var eventId = Ulid.NewUlid();
         IReadOnlyList<AttachmentDescriptor>? attachments = request.AttachmentIds is { Count: > 0 } attachmentIds
             ? Describe(await BindAttachmentsAsync(connection, transaction, room.Id, messageId, seq, attachmentIds, ct))
             : null;
 
         await WriteEventAsync(
             connection, transaction, room,
-            eventId: Ulid.NewUlid(),
+            eventId: eventId,
             kind: ConversationEventKind.SubmissionText,
             payloadJson: FleetProtocolJson.Serialize(new SubmissionTextPayload
             {
@@ -500,7 +501,7 @@ public sealed partial class MySqlConversationStore
                     connection, transaction, room.Id, agent, request.Author.Id, seq,
                     request.PayloadFingerprint, request.CommandKind,
                     externalRef => request.CommandPayloadJson(
-                        new RoomDispatch(agent, externalRef, room.Room!.Title, replyTo, recent)), ct);
+                        new RoomDispatch(agent, externalRef, eventId, room.Room!.Title, replyTo, recent)), ct);
             }
         }
 

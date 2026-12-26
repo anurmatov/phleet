@@ -218,6 +218,12 @@ public sealed record AcceptSubmissionRequest
     public string? TranscriptText { get; init; }
 
     /// <summary>
+    /// The id the transcript entry takes, when the command names it to the agent (#878), which is
+    /// serialized before this call. Null lets the store make one.
+    /// </summary>
+    public string? TranscriptEventId { get; init; }
+
+    /// <summary>
     /// The event this message answers, already confirmed by <c>FindReplyTargetAsync</c> to be a
     /// message of this conversation. Written on the transcript entry and nowhere else; null for a
     /// message that answers nothing, and for a cancel.
@@ -635,6 +641,13 @@ public sealed record ReadConversationResult
 
     /// <summary>A window read (#833): events remain after its last event.</summary>
     public bool HasNewer { get; init; }
+
+    /// <summary>
+    /// The reactions on the page's messages by event id (#878), as they are at <see cref="NextSeq"/>
+    /// minus one: read in the same transaction, so every message on the page that is not here has
+    /// none at that seq. Null for the stream's reads, which carry no snapshot.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<MessageReaction>>? Reactions { get; init; }
 }
 
 /// <summary>In-conversation search (#833): the caller's own messages and the agent's answers.</summary>

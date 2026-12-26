@@ -146,6 +146,10 @@ public sealed partial class MySqlConversationStore
     /// <para>
     /// <paramref name="actor"/> is null in a direct conversation and never in a room (#877).
     /// </para>
+    /// <para>
+    /// <paramref name="isActivity"/> is false only for a reaction (#878), which must not move the
+    /// conversation up a list sorted by when something was last said.
+    /// </para>
     /// </remarks>
     private static async Task<ulong> WriteEventAsync(
         MySqlConnection connection,
@@ -160,7 +164,8 @@ public sealed partial class MySqlConversationStore
         bool isTerminal,
         ulong? ordinal,
         EventActor? actor,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool isActivity = true)
     {
         var allocated = conversation.NextSeq;
 
@@ -180,7 +185,8 @@ public sealed partial class MySqlConversationStore
             ordinal is null
                 ? """
                   UPDATE conversations
-                     SET next_seq = next_seq + 1, last_activity_at = UTC_TIMESTAMP(6)
+                     SET next_seq = next_seq + 1,
+                         last_activity_at = IF(@activity, UTC_TIMESTAMP(6), last_activity_at)
                    WHERE id = @id
                   """
                 : """
@@ -191,6 +197,7 @@ public sealed partial class MySqlConversationStore
                   """, connection, transaction))
         {
             if (ordinal is { } value) bump.Parameters.AddWithValue("@ordinal", value);
+            else bump.Parameters.AddWithValue("@activity", isActivity);
             bump.Parameters.AddWithValue("@id", conversation.Id);
             await bump.ExecuteNonQueryAsync(ct);
         }

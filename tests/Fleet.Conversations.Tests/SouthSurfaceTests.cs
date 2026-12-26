@@ -577,6 +577,37 @@ public sealed class SouthSurfaceTests(MySqlFixture fixture)
         Assert.Empty(replies.Calls);
     }
 
+    /// <summary>A turn that only reacted (#878) is quiet. The flag beside an answer changes nothing.</summary>
+    [Theory]
+    [InlineData("", true, 0)]
+    [InlineData("", null, 1)]
+    [InlineData("done", true, 1)]
+    public async Task A_turn_that_only_reacted_notifies_nothing(string text, bool? reactionOnly, int notices)
+    {
+        var replies = new RecordingReplies();
+        await using var host = await SouthTestHost.StartAsync(_store, replies);
+        var (conversationId, attemptId, epoch) = await RunningTurnAsync(host);
+
+        var request = Terminal(attemptId, epoch, ConversationEventKind.TurnFinal) with
+        {
+            TerminalEvent = new EventDescriptor
+            {
+                Kind = ConversationEventKind.TurnFinal, EventId = Ulid.NewUlid(),
+                PayloadJson = FleetProtocolJson.Serialize(new TurnFinalPayload
+                {
+                    Text = text, Completion = TurnCompletion.Idle, IsPartial = false, Truncated = false,
+                    MergedSubmissionIds = [], ReactionOnly = reactionOnly,
+                }),
+            },
+        };
+
+        Assert.Equal(HttpStatusCode.OK, (await host.PostAsync("/turns:commit", request)).StatusCode);
+        Assert.Equal(notices, replies.Calls.Count);
+
+        // OutboxPublisherTests reads one batch of the schema both classes use, and wants its own rows in it.
+        await fixture.ExecuteAsync($"UPDATE event_outbox SET state = 'published' WHERE conversation_id = '{conversationId}'");
+    }
+
     // ── one agent's token acts on that agent's conversations only (#530 MUST NOT 5) ──
 
     [Fact]

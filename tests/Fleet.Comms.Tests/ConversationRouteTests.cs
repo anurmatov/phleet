@@ -78,6 +78,7 @@ public class ConversationRouteTests
             .ToList();
 
         var expected = NorthEndpoints.Routes.Concat(ConversationEndpoints.Routes).Concat(RoomEndpoints.Routes)
+            .Concat(ReactionEndpoints.Routes)
             .OrderBy(x => x, StringComparer.Ordinal)
             .ToList();
 

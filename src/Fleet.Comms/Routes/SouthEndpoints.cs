@@ -161,9 +161,10 @@ public static class SouthEndpoints
 
             // An answer, committed for the first time, that nobody is watching: tell the phone
             // (#530 step 9). A replay was already announced; an error, a cancel or an unknown
-            // outcome is not a reply.
+            // outcome is not a reply, and neither is a turn that only reacted (#878).
             if (replies is not null && !result.Replayed
                 && request.TerminalEvent.Kind == ConversationEventKind.TurnFinal
+                && !IsReactionOnly(request)
                 && await store.FindConversationIdAsync(AgentTargetKind.Attempt, request.AttemptId, ct) is { } conversationId)
             {
                 var agent = (string)http.Items[AgentItem]!;
@@ -444,6 +445,26 @@ public static class SouthEndpoints
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether the turn answered with a reaction and nothing else (#878). Text or a file beside the
+    /// flag makes it an ordinary answer, which is announced.
+    /// </summary>
+    private static bool IsReactionOnly(CommitTerminalRequest request)
+    {
+        if (request.AttachmentIds is { Count: > 0 } || request.TerminalEvent.PayloadJson is not { } json) return false;
+
+        // The turn is already stored: a payload of some other shape is an ordinary answer, not an error.
+        try
+        {
+            return FleetProtocolJson.Deserialize<TurnFinalPayload>(json) is { ReactionOnly: true } final
+                && string.IsNullOrWhiteSpace(final.Text);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
     }
 
     private static IResult Error(ProtocolErrorCode code, int status) =>

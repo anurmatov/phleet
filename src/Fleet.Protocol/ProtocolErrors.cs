@@ -34,6 +34,10 @@ public static class ProtocolErrors
     public const string ReplyTargetNotFound = "The message being replied to is not available.";
     public const string ReplyUnavailable = "Reply is unavailable for the current runtime. Remove the reply to send a new message.";
     public const string MemberUnavailable = "A person in this list cannot be added.";
+    public const string ConversationClosed = "This room is closed.";
+    public const string ReactionTargetNotFound = "The message being reacted to is not available.";
+    public const string InvalidEmoji = "A reaction is exactly one emoji.";
+    public const string ReactionLimit = "This message has too many different reactions.";
 
     /// <summary>Look up the fixed message for a code. Never returns runtime-derived text.</summary>
     public static string MessageFor(ProtocolErrorCode code) => code switch
@@ -60,6 +64,10 @@ public static class ProtocolErrors
         ProtocolErrorCode.ReplyTargetNotFound => ReplyTargetNotFound,
         ProtocolErrorCode.ReplyUnavailable => ReplyUnavailable,
         ProtocolErrorCode.MemberUnavailable => MemberUnavailable,
+        ProtocolErrorCode.ConversationClosed => ConversationClosed,
+        ProtocolErrorCode.ReactionTargetNotFound => ReactionTargetNotFound,
+        ProtocolErrorCode.InvalidEmoji => InvalidEmoji,
+        ProtocolErrorCode.ReactionLimit => ReactionLimit,
         _ => Internal,
     };
 }
@@ -100,6 +108,17 @@ public static class ProtocolLimits
     /// </summary>
     public const int MaxRoomRecentMessages = 15;
     public const int MaxRoomRecentBytes = 8 * 1024;
+
+    // ── Reactions (#878) ─────────────────────────────────────────────────────────────
+
+    /// <summary>One emoji, in UTF-8 bytes.</summary>
+    public const int MaxReactionEmojiBytes = 32;
+
+    /// <summary>Different emojis one person or agent may put on one message.</summary>
+    public const int MaxReactionsPerActor = 12;
+
+    /// <summary>Different emojis on one message, from everyone.</summary>
+    public const int MaxReactionsPerMessage = 32;
 
     /// <summary>Outbound tool name. Exceeding it truncates silently.</summary>
     public const int MaxToolNameChars = 64;

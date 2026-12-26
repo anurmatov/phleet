@@ -1,3 +1,4 @@
+using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
 
 namespace Fleet.Comms.Contracts;
@@ -114,6 +115,35 @@ public sealed record CatchUpResponse
 
     /// <summary>An <c>aroundSeq</c> window only (#833): events remain below it.</summary>
     public bool? HasNewer { get; init; }
+
+    /// <summary>
+    /// The reactions on this page's messages (#878), by event id, as they are at
+    /// <see cref="ReactionsAsOfSeq"/>. Always written: a message of the page that is not in it has
+    /// none at that seq, which is how a client learns that the last one was taken off.
+    /// </summary>
+    public required IReadOnlyDictionary<string, IReadOnlyList<MessageReaction>> Reactions { get; init; }
+
+    /// <summary>
+    /// The conversation's last seq when the page was read. A <c>reaction.updated</c> at or below it
+    /// is already in <see cref="Reactions"/>; one above it is newer.
+    /// </summary>
+    public required ulong ReactionsAsOfSeq { get; init; }
+}
+
+/// <summary>`PUT /v1/conversations/{id}/events/{eventId}/reactions` request (#878).</summary>
+public sealed record ReactionBody
+{
+    public string? Protocol { get; init; }
+    public string? Emoji { get; init; }
+}
+
+/// <summary>One message's reactions after a change to them, in the terms a page gives them.</summary>
+public sealed record ReactionsResponse
+{
+    public string Protocol { get; init; } = ProtocolVersion.Current;
+    public required string EventId { get; init; }
+    public required IReadOnlyList<MessageReaction> Reactions { get; init; }
+    public required ulong ReactionsAsOfSeq { get; init; }
 }
 
 /// <summary>`GET /v1/conversations/{id}/search` response (#833): newest match first.</summary>

@@ -330,7 +330,7 @@ public sealed class JournalStoreTests(MySqlFixture fixture)
 
         var applied = await new MigrationRunner(scratch.ConnectionString).MigrateAsync();
 
-        Assert.Equal([4, 5, 6, 7, 8, 9], applied);
+        Assert.Equal([4, 5, 6, 7, 8, 9, 10], applied);
         Assert.Equal(before, await RowCountsAsync(scratch.ConnectionString, tables));
         Assert.True((await new MigrationRunner(scratch.ConnectionString).GetStatusAsync()).Matches);
 

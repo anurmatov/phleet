@@ -2,6 +2,8 @@
 
 Open **Fleet → Activity** in the web dashboard to see what every agent and workflow is doing now, and what they did in the last 14 days. Only the owner can read it.
 
+**Working now**, at the top, lists every agent at work: its picture, the tool it uses now, and for how long its turn has run. An agent that reports no turns yet is listed while its heartbeat says it is busy, with its task and no time. Press an agent to see only what it does, and press it again to see everyone. Below it, choose **Cards** or **Live stream**; the browser remembers which.
+
 ## Read a card
 
 Each agent turn and each workflow run is one card, updated in place. What is running or waiting for you is on top, what has ended is below it, newest first.
@@ -18,6 +20,16 @@ Each agent turn and each workflow run is one card, updated in place. What is run
 | `done`, `failed`, `canceled` | How it ended. An answer that opens with `[TASK_FAILED: reason]` is `failed`. |
 | `unknown` | The ending never arrived: the agent stopped, has been idle for a minute, or was silent for five. It is replaced if the turn turns out to be running or its ending arrives late. A workflow run that Temporal lists neither as open nor as closed becomes `unknown` after ten minutes. |
 | `idle` | A check-in that had nothing to say. |
+
+## Follow the live stream
+
+**Live stream** shows the steps of all cards in order of time, newest at the bottom, like a chat:
+
+- A tool call is a small block under its agent. A long one shows three lines; press it for the rest.
+- An answer is a bubble with the agent's picture, name and time. **Run** opens its workflow run's history and **Logs** the agent's container log.
+- A workflow's phase is one quiet line.
+
+Requests and what an agent says on the way are only in the cards. The same filters and the same choice of agent apply. The stream follows its end; scroll up to stop that, and press **Jump to latest** to go back. **Load older** reads further back, as far as cards are kept.
 
 ## In a chat
 
@@ -56,13 +68,18 @@ Temporal poller, closed-run query ───────────────�
 |---|---|
 | `GET /api/activity?filter=all\|active\|workflows\|relays\|errors&agent=&before={id}&limit=50` | `{ items, nextBefore }`, newest first, at most 100 |
 | `GET /api/activity/{id}/steps?after={seq}&limit=200` | `{ item, steps, turns, nextAfter }`; `turns` for a workflow run |
-| `WS /ws/activity` | `{ "type": "item", "item": card }` for each change |
+| `GET /api/activity/stream?filter=&agent=&before={cursor}&limit=100` | `{ entries, nextBefore }`: the `tool`, `result` and `phase` steps of the same cards, newest first, at most 200 |
+| `WS /ws/activity` | `{ "type": "item", "item": card }` for each change of a card, and `{ "type": "step", "step": entry }` for each new step that the stream lists |
 
-A new card and a change of status are sent at once, anything else at most once a second per card. Frames never carry a step's text. The socket replays nothing: after a lost connection a client opens it, holds the frames, reads the active cards and the feed again in place of what it had, and then applies the frames with a higher `rev`.
+An entry of the stream is one step with what a client needs of its card: `itemId`, `seq`, `kind`, `text`, `truncated`, `at`, `agent` (null for a run), `itemKind`, `origin`, `status`, `title`, `namespace`, `workflowId` and `runId`. `itemId` and `seq` together are unique. `nextBefore` is an opaque cursor: hand it back as `before`. Steps of one instant are neither repeated nor skipped between pages, and nothing that arrives meanwhile moves them.
+
+A new card and a change of status are sent at once, anything else about a card at most once a second. A step is sent as soon as it is stored, after its card. An `item` frame never carries a step's text, and no frame carries a request or what the agent said on the way. A client must ignore a `type` it does not know.
+
+The socket replays nothing: after a lost connection a client opens it, holds the frames, reads the active cards and the feed again in place of what it had, and then applies the frames with a higher `rev`. For the stream it reads the stream again and then adds the steps it does not have yet, by `itemId` and `seq`. A step is filtered by the status its card has now, so when an `item` frame says that a card no longer fits the filter, its steps go with it.
 
 **MUST NOT**
 
 - Put a tool's arguments or output, or the text of a first-party chat turn, in an event, a row or a frame, or a title or step text in a log line.
-- Rely on the shared request gate alone for the owner check: it lets reads from the internal network through without a credential. Both routes and the socket check the caller themselves (401 without a credential, 403 for a member).
+- Rely on the shared request gate alone for the owner check: it lets reads from the internal network through without a credential. All routes and the socket check the caller themselves (401 without a credential, 403 for a member).
 - Let activity block, delay or fail a turn or a heartbeat.
 - Join a turn to a run by workflow id alone. It repeats across namespaces and runs.

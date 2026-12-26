@@ -388,7 +388,7 @@ public sealed class ActivityFeedServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task AFrame_CarriesNoStepText()
+    public async Task ACardsFrame_CarriesNoStepText()
     {
         var page = _rig.Feed.Subscribe();
 
@@ -399,6 +399,57 @@ public sealed class ActivityFeedServiceTests : IAsyncLifetime
         var json = Encoding.UTF8.GetString(frame);
         Assert.DoesNotContain("-text", json);
         Assert.DoesNotContain("itemKey", json);
+    }
+
+    [Fact]
+    public async Task EachToolResultAndPhase_IsAFrameOnce_AfterItsCard_AndARequestOrAMessageIsNone()
+    {
+        var page = _rig.Feed.Subscribe();
+        AgentActivityEvent[] batch =
+        [
+            _rig.Event("t1", 0, "started", "request-text"), _rig.Event("t1", 1, "message", "message-text"),
+            _rig.Event("t1", 2, "tool", "Read"), _rig.Event("t1", 3, "tool", "Bash"),
+        ];
+        await _rig.ApplyAsync(batch);
+
+        var frames = ActivityRig.AllFrames(page);
+        Assert.IsType<ActivityCard>(frames[0]);
+        Assert.Equal([(2, "tool", "Read", "running"), (3, "tool", "Bash", "running")],
+            frames.Skip(1).Cast<ActivityStreamEntry>().Select(s => (s.Seq, s.Kind, s.Text, s.Status)));
+
+        // Stored again, as after a commit nobody confirmed: nothing new was written, so nothing is said.
+        await _rig.ApplyAsync(batch);
+        Assert.Empty(ActivityRig.AllFrames(page).OfType<ActivityStreamEntry>());
+
+        await _rig.ApplyAsync(_rig.Event("t1", 4, "ended", "the result", "done"));
+        await _rig.PollAsync(_rig.Run("run-1", phase: "Review"));
+        var steps = ActivityRig.AllFrames(page).OfType<ActivityStreamEntry>().ToList();
+        Assert.Equal([("turn", "result", "the result", "done", "agent1"), ("run", "phase", "Review", "running", null)],
+            steps.Select(s => (s.ItemKind, s.Kind, s.Text, s.Status, s.Agent)));
+        Assert.Equal((ActivityRig.Namespace, "wf-1", "run-1"), (steps[1].Namespace, steps[1].WorkflowId, steps[1].RunId));
+    }
+
+    [Fact]
+    public async Task AStepThatWasNotStored_IsNoFrame()
+    {
+        await _rig.ApplyAsync(_rig.Event("t1", 0, "started"));
+        var page = _rig.Feed.Subscribe();
+        _rig.FailSave = _ => true;
+
+        await Assert.ThrowsAnyAsync<Exception>(() => _rig.ApplyAsync(_rig.Event("t1", 1, "tool", "Read")));
+
+        Assert.Empty(ActivityRig.AllFrames(page));
+    }
+
+    [Fact]
+    public async Task APageThatStoppedReadingSteps_IsLetGo()
+    {
+        var stuck = _rig.Feed.Subscribe();
+        for (var i = 0; i < ActivityFeedService.SubscriberCapacity / 400 + 1; i++)
+            await _rig.ApplyAsync([.. Enumerable.Range(1, 400).Select(n => _rig.Event($"t{i}", n, "tool", "Read"))]);
+
+        ActivityRig.AllFrames(stuck);
+        Assert.True(stuck.Reader.Completion.IsCompleted);
     }
 
     [Fact]

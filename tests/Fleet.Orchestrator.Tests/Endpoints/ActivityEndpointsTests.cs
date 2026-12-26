@@ -16,6 +16,7 @@ namespace Fleet.Orchestrator.Tests.Endpoints;
 public class ActivityEndpointsTests
 {
     private const string Feed = "/api/activity";
+    private const string Stream = "/api/activity/stream";
     private const string Socket = "/ws/activity";
 
     private static Task<SignInHost> StartAsync(string? serviceToken = SignInHost.ServiceToken, bool feed = true) =>
@@ -42,7 +43,7 @@ public class ActivityEndpointsTests
         await using var host = await StartAsync();
         await SeedAsync(host, Turn("agent1"));
 
-        foreach (var path in new[] { Feed, $"{Feed}/1/steps", Socket })
+        foreach (var path in new[] { Feed, Stream, $"{Feed}/1/steps", Socket })
             Assert.Equal(HttpStatusCode.Unauthorized, (await host.SendAsync(HttpMethod.Get, path, edge: edge)).StatusCode);
 
         // The control: the shared gate does let other reads through from there.
@@ -58,7 +59,7 @@ public class ActivityEndpointsTests
         await using var host = await StartAsync();
         var cookie = await MemberCookieAsync(host);
 
-        foreach (var path in new[] { Feed, $"{Feed}/1/steps", Socket })
+        foreach (var path in new[] { Feed, Stream, $"{Feed}/1/steps", Socket })
             Assert.Equal(HttpStatusCode.Forbidden, (await host.SendAsync(HttpMethod.Get, path, cookie: cookie, edge: edge)).StatusCode);
     }
 
@@ -73,6 +74,7 @@ public class ActivityEndpointsTests
         {
             Assert.Single(Ids(await GetAsync(host, Feed, bearer, cookie)));
             Assert.Equal("agent1", (await GetAsync(host, $"{Feed}/1/steps", bearer, cookie)).GetProperty("item").GetProperty("agent").GetString());
+            Assert.Empty(Entries(await GetAsync(host, Stream, bearer, cookie)));
         }
     }
 
@@ -85,12 +87,14 @@ public class ActivityEndpointsTests
         Assert.Single(Ids(await SignInHost.JsonAsync(await host.SendAsync(HttpMethod.Get, Feed))));
     }
 
-    [Fact]
-    public async Task WithoutADatabase_TheFeedSaysItIsUnavailable()
+    [Theory]
+    [InlineData(Feed)]
+    [InlineData(Stream)]
+    public async Task WithoutADatabase_TheFeedSaysItIsUnavailable(string path)
     {
         await using var host = await StartAsync(feed: false);
 
-        var response = await host.SendAsync(HttpMethod.Get, Feed, bearer: SignInHost.ServiceToken);
+        var response = await host.SendAsync(HttpMethod.Get, path, bearer: SignInHost.ServiceToken);
 
         Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
         Assert.Equal("activity_unavailable", (await SignInHost.JsonAsync(response)).GetProperty("error").GetString());
@@ -146,6 +150,91 @@ public class ActivityEndpointsTests
         Assert.Equal(JsonValueKind.Null, third.GetProperty("nextBefore").ValueKind);
     }
 
+    // ── the stream ───────────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("", "waiting,unknown,failed,done,running")]
+    [InlineData("?filter=active", "waiting,running")]
+    [InlineData("?filter=workflows", "waiting,running")]
+    [InlineData("?filter=relays", "failed")]
+    [InlineData("?filter=errors", "unknown,failed")]
+    [InlineData("?agent=agent2", "idle,done")]
+    [InlineData("?filter=active&agent=agent2", "")]
+    public async Task TheStream_TakesTheFeedsFilters(string query, string statuses)
+    {
+        await using var host = await StartAsync();
+        await SeedAsync(host,
+            WithSteps(Turn("agent1", ActivityStatus.Running, AgentActivityOrigin.Workflow), (1, "tool", 0)),
+            WithSteps(Turn("agent2", ActivityStatus.Done, AgentActivityOrigin.Telegram), (1, "result", 1)),
+            WithSteps(Turn("agent1", ActivityStatus.Failed, AgentActivityOrigin.Relay), (1, "result", 2)),
+            WithSteps(Turn("agent1", ActivityStatus.Unknown, AgentActivityOrigin.Chat), (1, "tool", 3)),
+            WithSteps(Turn("agent2", ActivityStatus.Idle, AgentActivityOrigin.CheckIn), (1, "tool", 4)),
+            WithSteps(Run("default", "run-1", ActivityStatus.Waiting), (1, "phase", 5)));
+
+        Assert.Equal(statuses, string.Join(',', Entries(await GetAsync(host, Stream + query)).Select(e => e.GetProperty("status").GetString())));
+    }
+
+    [Fact]
+    public async Task AStreamEntry_IsAToolAResultOrAPhase_WithWhatItsCardIs()
+    {
+        await using var host = await StartAsync();
+        var card = WithSteps(Turn("agent1", ActivityStatus.Done, AgentActivityOrigin.Workflow, ns: "default", run: "run-1"),
+            (0, "request", 0), (1, "tool", 1), (2, "message", 2), (3, "notice", 3), (4, "result", 4));
+        card.Steps[^1].Truncated = true;
+        await SeedAsync(host, card, WithSteps(Run("default", "run-1"), (1, "phase", 5)));
+
+        var entries = Entries(await GetAsync(host, Stream));
+
+        Assert.Equal(["phase", "result", "tool"], entries.Select(e => e.GetProperty("kind").GetString()));
+        Assert.Equal(
+            """{"itemId":1,"seq":4,"kind":"result","text":"result 4","truncated":true,"at":"2026-01-01T00:00:04+00:00","agent":"agent1","itemKind":"turn","origin":"workflow","status":"done","title":"done","namespace":"default","workflowId":"wf-1","runId":"run-1"}""",
+            entries[1].GetRawText());
+        Assert.Equal(("run", JsonValueKind.Null), (entries[0].GetProperty("itemKind").GetString(), entries[0].GetProperty("agent").ValueKind));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("&agent=agent1")]
+    public async Task StreamPages_JoinWithoutGapOrRepeat_AcrossStepsOfOneInstant_WhileOthersArrive(string filter)
+    {
+        await using var host = await StartAsync();
+        // Cards whose steps share their times, so a page ends inside every kind of tie.
+        for (var card = 0; card < 4; card++)
+            await SeedAsync(host, WithSteps(Turn("agent1"), (1, "tool", 0), (2, "tool", 0), (3, "tool", 1), (4, "result", 1)));
+
+        foreach (var limit in new[] { 1, 3, 16 })
+        {
+            var read = new List<(long, int)>();
+            string? before = null;
+            do
+            {
+                var page = await GetAsync(host, $"{Stream}?limit={limit}{filter}" + (before is null ? "" : $"&before={before}"));
+                read.AddRange(Entries(page).Select(e => (e.GetProperty("itemId").GetInt64(), e.GetProperty("seq").GetInt32())));
+                before = page.GetProperty("nextBefore").GetString();
+                await SeedAsync(host, WithSteps(Turn("agent1"), (1, "tool", 60)));
+            } while (before is not null);
+
+            Assert.Equal(
+                from second in new[] { 1, 0 } from card in new long[] { 4, 3, 2, 1 } from seq in new[] { 2, 1 } select (card, second * 2 + seq),
+                read.Where(e => e.Item1 <= 4));
+            Assert.Equal(read.Count, read.Distinct().Count());
+        }
+    }
+
+    [Theory]
+    [InlineData("filter=everything")]
+    [InlineData("before=")]
+    [InlineData("before=12")]
+    [InlineData("before=1.2.x")]
+    [InlineData("before=-1.2.3")]
+    [InlineData("before=9223372036854775807.1.1")]
+    public async Task AStreamQueryThatMeansNothing_IsRefused(string query)
+    {
+        await using var host = await StartAsync();
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await host.SendAsync(HttpMethod.Get, $"{Stream}?{query}", bearer: SignInHost.ServiceToken)).StatusCode);
+    }
+
     // ── one card ─────────────────────────────────────────────────────────────
 
     [Fact]
@@ -198,7 +287,7 @@ public class ActivityEndpointsTests
     // ── the socket ───────────────────────────────────────────────────────────
 
     [Fact]
-    public async Task TheSocket_SendsACardWhenItChanges_AndNeverAStepsText()
+    public async Task TheSocket_SendsACardWhenItChanges_ThenTheStepsOfTheStream()
     {
         await using var host = await StartAsync();
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -210,18 +299,25 @@ public class ActivityEndpointsTests
                 Title: "a title", Text: "the whole request"),
             new AgentActivityEvent("agent1", "card-1", 1, AgentActivityKind.Message, host.Time.GetUtcNow(), AgentActivityOrigin.Relay,
                 Text: "what the agent said"),
+            new AgentActivityEvent("agent1", "card-1", 2, AgentActivityKind.Tool, host.Time.GetUtcNow(), AgentActivityOrigin.Relay,
+                Text: "Read"),
         ], deadline.Token);
 
         var buffer = new byte[4096];
-        var received = await socket.ReceiveAsync(buffer, deadline.Token);
-        var text = Encoding.UTF8.GetString(buffer, 0, received.Count);
+        async Task<string> NextAsync() => Encoding.UTF8.GetString(buffer, 0, (await socket.ReceiveAsync(buffer, deadline.Token)).Count);
+        var text = await NextAsync();
         using var frame = JsonDocument.Parse(text);
         Assert.Equal("item", frame.RootElement.GetProperty("type").GetString());
         var item = frame.RootElement.GetProperty("item");
-        Assert.Equal((1L, "agent1", "running", 1), (item.GetProperty("id").GetInt64(), item.GetProperty("agent").GetString(),
+        Assert.Equal((1L, "agent1", "running", 2), (item.GetProperty("id").GetInt64(), item.GetProperty("agent").GetString(),
             item.GetProperty("status").GetString(), item.GetProperty("stepCount").GetInt32()));
         Assert.DoesNotContain("the whole request", text);
         Assert.DoesNotContain("what the agent said", text);
+
+        // The step a frame carries is the one the stream lists.
+        using var next = JsonDocument.Parse(await NextAsync());
+        Assert.Equal("step", next.RootElement.GetProperty("type").GetString());
+        Assert.Equal(Assert.Single(Entries(await GetAsync(host, Stream))).GetRawText(), next.RootElement.GetProperty("step").GetRawText());
         socket.Abort();
     }
 
@@ -259,6 +355,13 @@ public class ActivityEndpointsTests
         ItemKey = $"run:{ns}:{run}", Kind = ActivityFeedService.RunKind, Origin = AgentActivityOrigin.Workflow,
         Title = status, Status = status, StartedAt = At, UpdatedAt = At, Namespace = ns, WorkflowId = "wf-1", RunId = run,
     };
+
+    /// <summary>The card with steps, each given as its number, its kind and the second it was taken in.</summary>
+    private static ActivityItem WithSteps(ActivityItem card, params (int Seq, string Kind, int Second)[] steps)
+    {
+        card.Steps.AddRange(steps.Select(s => new ActivityStep { Seq = s.Seq, Kind = s.Kind, Text = $"{s.Kind} {s.Seq}", At = At.AddSeconds(s.Second) }));
+        return card;
+    }
 
     /// <summary>One save per card, so ids follow the order they are given in.</summary>
     private static async Task SeedAsync(SignInHost host, params ActivityItem[] cards)
@@ -303,6 +406,8 @@ public class ActivityEndpointsTests
     }
 
     private static List<long> Ids(JsonElement page) => [.. page.GetProperty("items").EnumerateArray().Select(i => i.GetProperty("id").GetInt64())];
+
+    private static List<JsonElement> Entries(JsonElement page) => [.. page.GetProperty("entries").EnumerateArray()];
 
     private static List<int> Seqs(JsonElement page) => [.. page.GetProperty("steps").EnumerateArray().Select(s => s.GetProperty("seq").GetInt32())];
 }

@@ -282,7 +282,7 @@ function OwnerApp({ session }: { session: ActiveSession }) {
   // Replaces the list with what the server lists now (see reconcileAgents). On failure the rows
   // held so far stay.
   const refreshAgents = useCallback(() => {
-    apiGet<AgentState[]>('/api/agents')
+    return apiGet<AgentState[]>('/api/agents')
       .then(list => {
         setAgents(prev => reconcileAgents(prev, list))
         setAgentsLoaded(true)

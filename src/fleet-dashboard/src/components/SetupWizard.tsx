@@ -9,6 +9,7 @@ import {
   firstAgentProjects,
   isCtoTemplate,
   launchFirstAgent,
+  pollFirstAgent,
   providerAuthOf,
   validateProviderSelection,
   type CtoTemplateShape,
@@ -29,7 +30,7 @@ interface SetupWizardProps {
   status: SetupStatus | null
   agents: Record<string, AgentState>
   onRefreshStatus: () => void
-  onRefreshAgents: () => void
+  onRefreshAgents: () => Promise<unknown>
   onSkip: () => void
   onComplete: (agentName: string, openChat: boolean) => void
 }
@@ -120,17 +121,17 @@ export default function SetupWizard({
     }
   }, [status, userPickedProvider])
 
-  // Poll agents while waiting for the first container to report healthy.
+  // Heartbeat changes that are not ready must not restart an in-flight poll.
+  const agentStatus = launchedAgent ? agents[launchedAgent]?.effectiveStatus : undefined
+  const agentReady = agentStatus === 'idle' || agentStatus === 'busy'
   useEffect(() => {
     if (!launchedAgent || bootStage !== 'starting') return
-    const current = agents[launchedAgent]
-    if (current && (current.effectiveStatus === 'idle' || current.effectiveStatus === 'busy')) {
+    if (agentReady) {
       setBootStage('ready')
       return
     }
-    const id = setInterval(onRefreshAgents, 2000)
-    return () => clearInterval(id)
-  }, [launchedAgent, bootStage, agents, onRefreshAgents])
+    return pollFirstAgent(onRefreshAgents)
+  }, [launchedAgent, bootStage, agentReady, onRefreshAgents])
 
   useEffect(() => () => {
     if (copyTimer.current) clearTimeout(copyTimer.current)
@@ -193,11 +194,10 @@ export default function SetupWizard({
         setSavedWithBootError(true)
         setBootStage('error')
         setBootError(answer.bootError)
-        onRefreshAgents()
+        void onRefreshAgents()
         return
       }
       setBootStage('starting')
-      onRefreshAgents()
     } catch (e) {
       setBootStage('error')
       setBootError(errorMessage(e))

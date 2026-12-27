@@ -45,6 +45,7 @@ export interface SetupStatus {
   gitHub: { configured: boolean }
   chatAvailable?: boolean
   usageEnabled?: boolean
+  playwrightAvailable?: boolean
   providers?: ProvidersStatus | null
 }
 
@@ -82,6 +83,23 @@ export const WIZARD_DISMISSED_KEY = 'fleet.setup.wizardDismissed'
 
 export const WELCOME_GREETING_PROMPT =
   'Hi! I just finished setting up Phleet. Briefly introduce yourself and let me know what you can help me with.'
+
+/** Refresh immediately, then leave two seconds between a settled request and the next poll. */
+export function pollFirstAgent(refresh: () => Promise<unknown>): () => void {
+  let stopped = false
+  let timer = setTimeout(poll, 0)
+
+  async function poll() {
+    try { await refresh() }
+    catch { /* A transient failure should not stop the next poll. */ }
+    if (!stopped) timer = setTimeout(poll, 2000)
+  }
+
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+  }
+}
 
 export function providerAuthOf(status: SetupStatus | null, provider: CloudProvider): ProviderAuthStatus {
   return status?.providers?.[provider] ?? { connected: false, expired: false, expiresAt: null }
@@ -278,15 +296,13 @@ export function buildFirstAgentRequest(input: FirstAgentInput): FirstAgentBuild 
   }
 
   const telegramOk = input.setupStatus?.telegram.configured === true
-  const rawTools = t.tools.filter(x => x.isEnabled !== false).map(x => x.toolName)
-  const tools = telegramOk
-    ? rawTools
-    : rawTools.filter(name => !name.startsWith('mcp__fleet-telegram__'))
-
-  const rawMcps = t.mcpEndpoints
-  const mcpEndpoints = (telegramOk
-    ? rawMcps
-    : rawMcps.filter(e => e.mcpName !== 'fleet-telegram')
+  const playwrightOk = input.setupStatus?.playwrightAvailable === true
+  const tools = t.tools.filter(({ toolName, isEnabled }) => isEnabled !== false &&
+    (telegramOk || !toolName.startsWith('mcp__fleet-telegram__')) &&
+    (playwrightOk || !toolName.startsWith('mcp__fleet-playwright__'))
+  ).map(x => x.toolName)
+  const mcpEndpoints = t.mcpEndpoints.filter(({ mcpName }) =>
+    (telegramOk || mcpName !== 'fleet-telegram') && (playwrightOk || mcpName !== 'fleet-playwright')
   ).map(e => ({ mcpName: e.mcpName, url: e.url, transportType: e.transportType }))
 
   const rawEnvRefs = t?.envRefs ?? []

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Text;
@@ -24,6 +25,7 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
 
     /// <summary>fleet-telegram, as every agent's MCP configuration names it.</summary>
     internal const string TelegramServiceUrl = "http://fleet-telegram:3800";
+    internal const string PlaywrightServiceUrl = "http://fleet-playwright:3200";
 
     // Known-weak default values that count as "not configured"
     private static readonly HashSet<string> WeakDefaults = new(StringComparer.OrdinalIgnoreCase)
@@ -102,16 +104,29 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
             providers, _usageReadiness.Enabled);
     }
 
-    /// <summary>
-    /// <see cref="GetStatus"/>, plus whether fleet-telegram itself runs once its tokens are saved
-    /// (#804): with the profile off, the wizard says to enable it instead of only "Connected".
-    /// </summary>
+    /// <summary>Setup status plus reachability for optional services.</summary>
     public async Task<SetupStatusDto> GetStatusAsync(CancellationToken ct)
     {
         var status = GetStatus();
-        return status.Telegram.Configured
-            ? status with { Telegram = status.Telegram with { ServiceRunning = await IsTelegramServiceRunningAsync(ct) } }
-            : status;
+        var telegram = status.Telegram.Configured ? IsTelegramServiceRunningAsync(ct) : Task.FromResult(false);
+        var playwright = IsPlaywrightAvailableAsync(ct);
+        await Task.WhenAll(telegram, playwright);
+        return status with
+        {
+            Telegram = status.Telegram with { ServiceRunning = status.Telegram.Configured ? await telegram : null },
+            PlaywrightAvailable = await playwright,
+        };
+    }
+
+    internal Func<HttpMessageHandler> PlaywrightProbeHandler { get; set; } =
+        () => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false };
+
+    private async Task<bool> IsPlaywrightAvailableAsync(CancellationToken ct)
+    {
+        using var http = new HttpClient(PlaywrightProbeHandler()) { Timeout = TimeSpan.FromSeconds(2) };
+        // The bundled Playwright MCP responds 400 "Invalid request" on /health without a session.
+        // Like its Compose port check, this probes reachability without opening a browser.
+        return await ProbeHealthAsync(http, PlaywrightServiceUrl, ct, HttpStatusCode.BadRequest);
     }
 
     /// <summary>The handler the fleet-telegram probe sends through; tests replace it.</summary>
@@ -124,13 +139,13 @@ public sealed class SetupService : Fleet.Orchestrator.Application.ITelegramSetup
         return await ProbeHealthAsync(http, TelegramServiceUrl, ct);
     }
 
-    /// <summary>A 2xx from <c>/health</c>; any failure or timeout is "not running".</summary>
-    internal static async Task<bool> ProbeHealthAsync(HttpClient http, string baseUrl, CancellationToken ct)
+    /// <summary>A 2xx or the service's known reachability status from <c>/health</c>.</summary>
+    internal static async Task<bool> ProbeHealthAsync(HttpClient http, string baseUrl, CancellationToken ct, HttpStatusCode? reachableStatus = null)
     {
         try
         {
             using var response = await http.GetAsync(baseUrl.TrimEnd('/') + "/health", ct);
-            return response.IsSuccessStatusCode;
+            return response.IsSuccessStatusCode || response.StatusCode == reachableStatus;
         }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or OperationCanceledException)
         {
@@ -519,7 +534,8 @@ public sealed record SetupStatusDto(
     GitHubStatusDto GitHub,
     bool ChatAvailable = false,
     ProvidersStatusDto? Providers = null,
-    bool UsageEnabled = false);
+    bool UsageEnabled = false,
+    bool PlaywrightAvailable = false);
 /// <param name="ServiceRunning">Whether fleet-telegram answers; only reported once its tokens are saved (#804).</param>
 public sealed record TelegramStatusDto(bool Configured, bool GroupChatEnabled, bool? ServiceRunning = null);
 public sealed record GitHubStatusDto(bool Configured);

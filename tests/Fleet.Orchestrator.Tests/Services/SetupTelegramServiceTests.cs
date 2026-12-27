@@ -20,18 +20,20 @@ public sealed class SetupTelegramServiceTests : IDisposable
 
     public void Dispose() => Directory.Delete(_dir, recursive: true);
 
-    private sealed class Stub(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    private sealed class Stub(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> answer) : HttpMessageHandler
     {
+        public Stub(Func<HttpRequestMessage, HttpResponseMessage> answer) : this((request, _) => Task.FromResult(answer(request))) { }
+
         public List<Uri> Requests { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Requests.Add(request.RequestUri!);
-            return Task.FromResult(answer(request));
+            return answer(request, ct);
         }
     }
 
-    private SetupService Setup(string env, Stub stub)
+    private SetupService Setup(string env, Stub stub, Stub? playwright = null)
     {
         var envPath = Path.Combine(_dir, ".env");
         File.WriteAllText(envPath, env);
@@ -44,6 +46,7 @@ public sealed class SetupTelegramServiceTests : IDisposable
             Substitute.For<ICredentialsReader>(), new UsageReadiness(config))
         {
             TelegramProbeHandler = () => stub,
+            PlaywrightProbeHandler = () => playwright ?? new Stub(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)),
         };
     }
 
@@ -70,7 +73,7 @@ public sealed class SetupTelegramServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_saved_tokens_nothing_is_probed()
+    public async Task Without_saved_tokens_telegram_is_not_probed()
     {
         var stub = new Stub(_ => new HttpResponseMessage(HttpStatusCode.OK));
         var status = await Setup("FLEET_PROFILES=\n", stub).GetStatusAsync(CancellationToken.None);
@@ -78,5 +81,55 @@ public sealed class SetupTelegramServiceTests : IDisposable
         Assert.False(status.Telegram.Configured);
         Assert.Null(status.Telegram.ServiceRunning);
         Assert.Empty(stub.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, true)]
+    [InlineData(HttpStatusCode.BadRequest, true)] // Bundled Playwright MCP answers this on /health.
+    [InlineData(HttpStatusCode.ServiceUnavailable, false)]
+    public async Task Playwright_is_probed_without_telegram_tokens(HttpStatusCode health, bool available)
+    {
+        var telegram = new Stub(_ => throw new InvalidOperationException("Telegram should not be probed"));
+        var playwright = new Stub(_ => new HttpResponseMessage(health));
+
+        var status = await Setup("", telegram, playwright).GetStatusAsync(CancellationToken.None);
+
+        Assert.Equal(available, status.PlaywrightAvailable);
+        Assert.Equal(new Uri("http://fleet-playwright:3200/health"), Assert.Single(playwright.Requests));
+    }
+
+    [Fact]
+    public async Task Unreachable_playwright_is_not_available()
+    {
+        var playwright = new Stub(_ => throw new HttpRequestException("Name or service not known"));
+
+        var status = await Setup("", new Stub(_ => new(HttpStatusCode.OK)), playwright)
+            .GetStatusAsync(CancellationToken.None);
+
+        Assert.False(status.PlaywrightAvailable);
+    }
+
+    [Fact]
+    public async Task Both_probes_start_before_either_finishes()
+    {
+        var telegramStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var playwrightStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var telegram = new Stub(async (_, ct) =>
+        {
+            telegramStarted.SetResult();
+            await playwrightStarted.Task.WaitAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        var playwright = new Stub(async (_, ct) =>
+        {
+            playwrightStarted.SetResult();
+            await telegramStarted.Task.WaitAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        var status = await Setup(Tokens, telegram, playwright).GetStatusAsync(CancellationToken.None);
+
+        Assert.True(status.Telegram.ServiceRunning);
+        Assert.True(status.PlaywrightAvailable);
     }
 }

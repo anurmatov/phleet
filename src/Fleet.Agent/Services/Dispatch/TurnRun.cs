@@ -446,13 +446,14 @@ internal sealed class TurnRun(
                     if (pending.Priority == TaskPriority.PrimaryHuman && pending.TelegramMessageId > 0)
                         _primaryDedup.Dispatched(chatId, pending.TelegramMessageId);
 
-                var continuationImages = _turnImages;
                 PreserveReactionReplyFiles();
+                var (continuationText, continuationTruncated, continuationFiles) =
+                    await PrepareFinalReplyAsync(_lastResult ?? "", _turnImages);
+                var idle = ShouldEndIdle(continuationText, continuationFiles);
                 // Deliver the completed turn's result before starting the next merged turn.
-                if (_lastResult is not null && !_errorResult
-                    && !_lastResult.Trim().Equals("IDLE", StringComparison.OrdinalIgnoreCase))
+                if (_lastResult is not null && !_errorResult && !idle)
                 {
-                    await SendWithStatsAsync($"{Prefix()}{_lastResult}", isReply: true, images: continuationImages);
+                    await SendWithStatsAsync($"{Prefix()}{_lastResult}", isReply: true, images: _turnImages);
                 }
                 _turnImages = null;
                 // ...then any injected message Claude answered in a turn of its own, so the
@@ -465,10 +466,8 @@ internal sealed class TurnRun(
                 // really did answer its submissions; without this the client sees
                 // submission.accepted for them and then nothing, because the next terminal
                 // event belongs to a different turn and lists a different submission set.
-                if (!ProtocolSanitizer.IsIdleMarker(_lastResult))
+                if (!idle)
                 {
-                    var (continuationText, continuationTruncated, continuationFiles) =
-                        await PrepareFinalReplyAsync(_lastResult ?? "", continuationImages);
                     deps.Activity?.ObserveAnswer(_lastResult ?? "");
                     PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                         new TurnFinalPayload
@@ -561,6 +560,12 @@ internal sealed class TurnRun(
 
     private bool IsSilentReaction => (_reacted || _identity.IsInboundReaction) && !_errorResult;
 
+    // Decide before sending to chat: a marker-only answer can carry files or a refusal notice.
+    private bool ShouldEndIdle(string text, IReadOnlyList<ReplyMedia>? files) =>
+        ProtocolSanitizer.IsIdleMarker(_lastResult)
+        || (IsSilentReaction && _lastError is null && string.IsNullOrWhiteSpace(text)
+            && files is null && _turnImages is not { Count: > 0 });
+
     // IDLE with files is not a no-op: publish the files but never the literal marker.
     private void PreserveReactionReplyFiles()
     {
@@ -573,11 +578,10 @@ internal sealed class TurnRun(
     private async Task DeliverOutcomeAsync()
     {
         PreserveReactionReplyFiles();
-        // IDLE is an internal contract marker — never deliver it to chat,
-        // regardless of which task source emitted it.
-        if (_lastResult is not null && _lastResult.Trim().Equals("IDLE", StringComparison.OrdinalIgnoreCase))
+        var (finalText, finalTruncated, replyFiles) = await PrepareFinalReplyAsync(_lastResult ?? "", _turnImages);
+        if (ShouldEndIdle(finalText, replyFiles))
         {
-            _logger.LogInformation("Result is IDLE-only, suppressing output for chat {ChatId} (source={Source})", chatId, source);
+            _logger.LogInformation("Turn is idle, suppressing output for chat {ChatId} (source={Source})", chatId, source);
             await DiscardSteeringTurnAnswersAsync();
             // Relay/bridge callers have a delegate step waiting — fire OnTaskCompleted with
             // CompletionKind.Idle so the workflow can advance instead of hanging to retry exhaustion.
@@ -637,7 +641,6 @@ internal sealed class TurnRun(
             // reply path delivers. The concatenated all-texts form above stays exclusive to
             // the relay callback — the two genuinely differ, and collapsing them into one
             // canonical string would silently change one of the two consumers.
-            var (finalText, finalTruncated, replyFiles) = await PrepareFinalReplyAsync(_lastResult, finalImages);
             deps.Activity?.ObserveAnswer(_lastResult);
             PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                 new TurnFinalPayload

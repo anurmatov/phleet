@@ -53,6 +53,11 @@ public sealed class TelegramNotifierTests
         await notifier.MirrorAsync(123, "local", null, "message", CancellationToken.None);
         Assert.Single(telegram.Sent);
         Assert.StartsWith("/bot123456:sample-token/", Assert.Single(telegram.Paths));
+
+        // Removing the token stops mirroring.
+        await client.OnChanged!(new([], []));
+        await notifier.MirrorAsync(123, "local", null, "message", CancellationToken.None);
+        Assert.Single(telegram.Sent);
     }
 
     private sealed class TelegramStub : HttpMessageHandler

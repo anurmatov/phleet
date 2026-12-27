@@ -58,6 +58,35 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
         )
         """;
 
+    /// <summary>
+    /// Who wrote a message. A room's events carry their author; a direct conversation's do not
+    /// (<c>actor_*</c> is NULL there), so its author is the conversation's own agent or person.
+    /// </summary>
+    /// <remarks>
+    /// A person's name is stored only with what they said in rooms. The last branch finds the ids a
+    /// name goes with, in the rooms this agent reads (<see cref="ScopePredicate"/> again), so a name
+    /// finds that person's direct messages too and not their room messages alone. <c>agent_name</c>
+    /// is an ascii column, which MySQL refuses to compare with a name in another script unconverted.
+    /// </remarks>
+    private const string SenderPredicate =
+        $"""
+         (
+           LOWER(e.actor_name) = @sender
+           OR LOWER(e.actor_id) = @sender
+           OR (c.kind = 'direct' AND e.kind <> @userKind AND LOWER(CONVERT(c.agent_name USING utf8mb4)) = @sender)
+           OR (c.kind = 'direct' AND e.kind = @userKind AND (
+                LOWER(c.principal_id) = @sender
+                OR c.principal_id IN (
+                  SELECT e.actor_id
+                    FROM conversation_events e
+                    JOIN conversations c ON c.id = e.conversation_id
+                   WHERE {ScopePredicate}
+                     AND e.actor_kind = 'user' AND LOWER(e.actor_name) = @sender
+                )
+              ))
+         )
+         """;
+
     public async Task<ChatHistoryPage> SearchAsync(string agentName, ChatHistoryQuery query, CancellationToken ct = default)
     {
         // The scope is in the statement: the agent's own direct conversations and open rooms on
@@ -78,8 +107,10 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
         if (query.Until is not null) sql.Append(" AND e.emitted_at < @until");
         if (query.Before is not null)
             sql.Append(" AND (e.emitted_at < @beforeAt OR (e.emitted_at = @beforeAt AND e.event_id < @beforeId))");
-        if (query.Contains is not null)
-            sql.Append($" AND LOWER({TextExpression}) LIKE @pattern ESCAPE '!'");
+        if (query.ConversationId is not null) sql.Append(" AND e.conversation_id = @conversationId");
+        if (query.Sender is not null) sql.Append(" AND ").Append(SenderPredicate);
+        for (var i = 0; i < query.Terms.Count; i++)
+            sql.Append($" AND LOWER({TextExpression}) LIKE @term_{i} ESCAPE '!'");
 
         sql.Append(" ORDER BY e.emitted_at DESC, e.event_id DESC LIMIT @take");
 
@@ -99,8 +130,12 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
                 command.Parameters.AddWithValue("@beforeAt", before.At.UtcDateTime);
                 command.Parameters.AddWithValue("@beforeId", before.EventId);
             }
-            if (query.Contains is { } contains)
-                command.Parameters.AddWithValue("@pattern", "%" + EscapeLike(contains.ToLowerInvariant()) + "%");
+            if (query.ConversationId is { } conversationId)
+                command.Parameters.AddWithValue("@conversationId", conversationId);
+            if (query.Sender is { } sender)
+                command.Parameters.AddWithValue("@sender", sender.ToLowerInvariant());
+            for (var i = 0; i < query.Terms.Count; i++)
+                command.Parameters.AddWithValue($"@term_{i}", "%" + EscapeLike(query.Terms[i].ToLowerInvariant()) + "%");
 
             // One more than asked for, to know whether there is a next page without counting.
             command.Parameters.AddWithValue("@take", query.Limit + 1);

@@ -104,19 +104,143 @@ public sealed class ChatHistoryReadStoreTests(MySqlFixture fixture)
 
         Assert.Equal(
             ["The minimum width is 720px.", "Is the Minimum Width fixed?"],
-            await Texts(All() with { Contains = "MINIMUM width" }));
+            await Texts(All() with { Terms = ["MINIMUM", "width"] }));
 
-        Assert.Equal(["Is the Minimum Width fixed?"], await Texts(All() with { Contains = "minimum width", FromUser = true }));
-        Assert.Equal(["The minimum width is 720px."], await Texts(All() with { Contains = "minimum width", FromUser = false }));
+        Assert.Equal(["Is the Minimum Width fixed?"], await Texts(All() with { Terms = ["minimum", "width"], FromUser = true }));
+        Assert.Equal(["The minimum width is 720px."], await Texts(All() with { Terms = ["minimum", "width"], FromUser = false }));
 
         // `%` and `_` are what they look like, not wildcards.
-        Assert.Equal(["100% of rows? what about a_b"], await Texts(All() with { Contains = "100%" }));
-        Assert.Equal(["100% of rows? what about a_b"], await Texts(All() with { Contains = "a_b" }));
+        Assert.Equal(["100% of rows? what about a_b"], await Texts(All() with { Terms = ["100%"] }));
+        Assert.Equal(["100% of rows? what about a_b"], await Texts(All() with { Terms = ["a_b"] }));
 
         var noon = new DateTimeOffset(2026, 11, 14, 9, 2, 0, TimeSpan.Zero);
         Assert.Equal(3, (await Texts(All() with { Since = noon })).Length);
         Assert.Equal(["Is the Minimum Width fixed?"], await Texts(All() with { Until = noon }));
     }
+
+    /// <summary>Every word has to be there, wherever it stands; each is a literal, symbols included.</summary>
+    [Fact]
+    public async Task Every_word_must_be_in_the_message_in_any_order()
+    {
+        var agent = "agent-" + Ulid.NewUlid().ToLowerInvariant();
+        var conversation = await OpenAsync(agent);
+
+        await WriteAsync(conversation, ConversationEventKind.SubmissionText, "The release notes are ready for review", 1);
+        await WriteAsync(conversation, ConversationEventKind.TurnFinal, "The release is out", 2);
+        await WriteAsync(conversation, ConversationEventKind.SubmissionText, "Привет, Мир! Да, отчёт готов", 3);
+        await WriteAsync(conversation, ConversationEventKind.SubmissionText, "+1 from me, @all please look!", 4);
+        await WriteAsync(conversation, ConversationEventKind.SubmissionText, "1 from me, all please look", 5);
+
+        async Task<string[]> Texts(params string[] terms) =>
+            (await _history.SearchAsync(agent, All() with { Terms = terms })).Items.Select(m => m.Text).ToArray();
+
+        Assert.Equal(["The release notes are ready for review"], await Texts("REVIEW", "release"));
+        Assert.Empty(await Texts("review", "out"));
+        Assert.Equal(["Привет, Мир! Да, отчёт готов"], await Texts("ОТЧЁТ", "да", "привет"));
+        Assert.Equal(["+1 from me, @all please look!"], await Texts("@all", "+1"));
+        Assert.Equal(["+1 from me, @all please look!"], await Texts("look!", "me"));
+    }
+
+    /// <summary>A dictated message is stored by the real accept path as text, so it is found like a typed one.</summary>
+    [Fact]
+    public async Task A_dictated_message_is_found_by_its_words()
+    {
+        var agent = "agent-" + Ulid.NewUlid().ToLowerInvariant();
+        var conversation = await OpenAsync(agent);
+        await _store.AcceptSubmissionAsync(new AcceptSubmissionRequest
+        {
+            ConversationId = conversation, ExternalSubmissionId = Ulid.NewUlid(), PayloadFingerprint = new string('a', 64),
+            CommandKind = ConversationEventKind.SubmissionText, CommandPayloadJson = "{}",
+            TranscriptText = "remind me about the dentist tomorrow", Transcribed = true,
+        });
+
+        var found = Assert.Single((await _history.SearchAsync(agent, All() with { Terms = ["tomorrow", "dentist"] })).Items);
+
+        Assert.Equal("remind me about the dentist tomorrow", found.Text);
+        Assert.Equal("true", await fixture.ScalarRowAsync(
+            $"SELECT JSON_EXTRACT(payload_json, '$.transcribed') FROM conversation_events WHERE event_id = '{found.EventId}'"));
+    }
+
+    /// <summary>A conversation the agent may not read and one that does not exist are the same nothing.</summary>
+    [Fact]
+    public async Task A_conversation_id_narrows_the_callers_scope_and_never_leaves_it()
+    {
+        var agent = "agent-" + Ulid.NewUlid().ToLowerInvariant();
+        var other = "agent-" + Ulid.NewUlid().ToLowerInvariant();
+        var first = await OpenAsync(agent);
+        var second = await OpenAsync(agent);
+        var foreign = await OpenAsync(other);
+        var foreignRoom = await RoomAsync(other);
+
+        var wanted = await WriteAsync(first, ConversationEventKind.SubmissionText, "note one", 1);
+        await WriteAsync(second, ConversationEventKind.SubmissionText, "note two", 2);
+        await WriteAsync(foreign, ConversationEventKind.SubmissionText, "note three", 3);
+        await WriteRoomAsync(foreignRoom, ConversationEventKind.SubmissionText, "note four", 4, "user", Owner, "Owner");
+
+        async Task<ChatHistoryPage> In(string conversationId) =>
+            await _history.SearchAsync(agent, All() with { ConversationId = conversationId, Terms = ["note"] });
+
+        Assert.Equal([wanted], (await In(first)).Items.Select(m => m.EventId));
+        foreach (var hidden in new[] { foreign, foreignRoom, Ulid.NewUlid() })
+        {
+            var page = await In(hidden);
+            Assert.Empty(page.Items);
+            Assert.Null(page.Next);
+        }
+    }
+
+    /// <summary>
+    /// A direct conversation's events carry no author, so its author is the conversation's agent or
+    /// person; a person's name, stored only in rooms, finds their direct messages as well.
+    /// </summary>
+    [Fact]
+    public async Task A_sender_is_found_by_name_or_id_in_rooms_and_direct_chats()
+    {
+        var agentA = "agent-a-" + Ulid.NewUlid().ToLowerInvariant();
+        var agentB = "agent-b-" + Ulid.NewUlid().ToLowerInvariant();
+        var direct = await OpenAsync(agentA);
+        var room = await RoomAsync(agentA, agentB);
+
+        var dmUser = await WriteAsync(direct, ConversationEventKind.SubmissionText, "direct question", 1);
+        var dmAgent = await WriteAsync(direct, ConversationEventKind.TurnFinal, "direct answer", 2);
+        var roomUser = await WriteRoomAsync(room, ConversationEventKind.SubmissionText, "room question", 3, "user", Owner, "Анна Example");
+        var roomMember = await WriteRoomAsync(room, ConversationEventKind.SubmissionText, "me too", 4, "user", "p_member", "Member");
+        var roomA = await WriteRoomAsync(room, ConversationEventKind.TurnFinal, "room answer", 5, "agent", agentA, agentA);
+        var roomB = await WriteRoomAsync(room, ConversationEventKind.TurnMessage, "another answer", 6, "agent", agentB, agentB);
+
+        async Task<string[]> By(string reader, string sender) =>
+            (await _history.SearchAsync(reader, All() with { Sender = sender })).Items.Select(m => m.EventId).ToArray();
+
+        Assert.Equal([roomA, dmAgent], await By(agentA, agentA.ToUpperInvariant()));
+        Assert.Equal([roomB], await By(agentA, agentB));
+        Assert.Equal([roomUser, dmUser], await By(agentA, "P_OWNER"));
+        Assert.Equal([roomUser, dmUser], await By(agentA, "анна example"));
+        Assert.Equal([roomMember], await By(agentA, "member"));
+        Assert.Empty(await By(agentA, "Анна"));
+        Assert.Empty(await By(agentA, "nobody"));
+
+        // The sender narrows what the reader may see: agent B is not in agent A's direct chat.
+        Assert.Equal([roomUser], await By(agentB, Owner));
+        Assert.Equal([roomA], await By(agentB, agentA));
+    }
+
+    /// <summary>A name used only in a room the agent is not in says nothing about the person it talks to.</summary>
+    [Fact]
+    public async Task A_name_from_a_room_the_agent_cannot_read_finds_nothing()
+    {
+        var agent = "agent-" + Ulid.NewUlid().ToLowerInvariant();
+        var other = "agent-" + Ulid.NewUlid().ToLowerInvariant();
+        var direct = await OpenAsync(agent);
+        var hiddenRoom = await RoomAsync(other);
+        var message = await WriteAsync(direct, ConversationEventKind.SubmissionText, "hello", 1);
+        await WriteRoomAsync(hiddenRoom, ConversationEventKind.SubmissionText, "elsewhere", 2, "user", Owner, "Private Alias");
+
+        Assert.Empty((await _history.SearchAsync(agent, All() with { Sender = "Private Alias" })).Items);
+        Assert.Equal([message], (await _history.SearchAsync(agent, All() with { Sender = Owner })).Items.Select(m => m.EventId));
+    }
+
+    private Task<string> RoomAsync(params string[] agents) =>
+        _store.CreateRoomAsync(new CreateRoomRequest { ChannelId = "client", Title = "Room", Members = [Owner], Agents = agents });
 
     // ── the list of threads ───────────────────────────────────────────────────
 

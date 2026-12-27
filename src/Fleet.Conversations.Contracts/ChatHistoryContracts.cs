@@ -40,8 +40,20 @@ public interface IChatHistoryReadStore
 /// <summary>A search, already validated by the caller.</summary>
 public sealed record ChatHistoryQuery
 {
-    /// <summary>Text the message must contain, compared without regard to case. Null for any.</summary>
-    public string? Contains { get; init; }
+    /// <summary>
+    /// Words the message must contain, every one of them and in any order, each compared as a
+    /// literal substring without regard to case. Empty for any message.
+    /// </summary>
+    public IReadOnlyList<string> Terms { get; init; } = [];
+
+    /// <summary>Only messages of this conversation. One the agent may not read has none. Null for all.</summary>
+    public string? ConversationId { get; init; }
+
+    /// <summary>
+    /// Only what this author wrote, by name or id, compared without regard to case. In a direct
+    /// conversation the author is its agent or its person. Null for anyone.
+    /// </summary>
+    public string? Sender { get; init; }
 
     /// <summary>Only what the person wrote (true) or only what the agent wrote (false). Null for both.</summary>
     public bool? FromUser { get; init; }
@@ -88,6 +100,12 @@ public static class ChatHistoryLimits
     /// <summary>Longest <c>query</c>, in characters, and the shortest that is a search at all.</summary>
     public const int QueryMaxChars = 256;
     public const int QueryMinChars = 2;
+
+    /// <summary>Most distinct words in one <c>query</c>.</summary>
+    public const int QueryMaxTerms = 16;
+
+    /// <summary>Longest <c>sender</c>: the width of the stored actor name and id.</summary>
+    public const int SenderMaxChars = 128;
 
     /// <summary>How much of a message a search result shows. The whole of it is one more call away.</summary>
     public const int PreviewChars = 600;

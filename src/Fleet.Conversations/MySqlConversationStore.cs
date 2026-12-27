@@ -1039,8 +1039,8 @@ public sealed partial class MySqlConversationStore : IConversationStore
     /// <inheritdoc/>
     /// <remarks>
     /// <para>
-    /// The same match the agents' chat history tools use (<see cref="MySqlChatHistoryReadStore"/>):
-    /// a case-insensitive, literal substring of the text of the four message kinds, with no new
+    /// The whole query as one case-insensitive, literal substring (the agents' chat history tools,
+    /// <see cref="MySqlChatHistoryReadStore"/>, match each word) of the text of the four message kinds, with no new
     /// index and no second copy of anything. One conversation and its retained history bound the
     /// scan; newest first by seq, paged by seq.
     /// </para>

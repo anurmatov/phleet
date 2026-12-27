@@ -20,6 +20,16 @@ public class MediaGroupBufferTests
             await Task.Delay(25);
     }
 
+    /// <summary>
+    /// Waits for the debounced flush, then a little longer so a wrong second flush is caught too.
+    /// The extra wait cannot fail a good run: a late runner only makes it longer.
+    /// </summary>
+    private static async Task WaitForSingleFlushAsync(IReadOnlyCollection<IncomingMessage> received)
+    {
+        await WaitForCountAsync(received, 1);
+        await Task.Delay(600);
+    }
+
     private static IncomingMessage MakeTemplate(long chatId = 1) => new()
     {
         ChatId = chatId,
@@ -116,7 +126,7 @@ public class MediaGroupBufferTests
     {
         // Arrange — very short maxTotalMs so the test stays fast
         var buffer = new MediaGroupBuffer(maxTotalMs: 5000);
-        var received = new List<IncomingMessage>();
+        var received = new ConcurrentBag<IncomingMessage>();
 
         // Act
         await buffer.AddPhotoAsync("g1", MakeImage(), MakeTemplate(), m =>
@@ -125,12 +135,11 @@ public class MediaGroupBufferTests
             return Task.CompletedTask;
         });
 
-        // Wait for the 1500 ms debounce + slack
-        await Task.Delay(1700);
+        await WaitForSingleFlushAsync(received);
 
         // Assert
-        Assert.Single(received);
-        Assert.Single(received[0].Images);
+        var message = Assert.Single(received);
+        Assert.Single(message.Images);
     }
 
     [Fact]
@@ -138,7 +147,7 @@ public class MediaGroupBufferTests
     {
         // Photos arrive 200 ms apart — all within the 1500 ms debounce window.
         var buffer = new MediaGroupBuffer(maxTotalMs: 10_000);
-        var received = new List<IncomingMessage>();
+        var received = new ConcurrentBag<IncomingMessage>();
 
         Func<IncomingMessage, Task> flush = m => { received.Add(m); return Task.CompletedTask; };
 
@@ -148,12 +157,11 @@ public class MediaGroupBufferTests
         await Task.Delay(200);
         await buffer.AddPhotoAsync("g2", MakeImage(3), MakeTemplate(), flush);
 
-        // Wait for debounce to fire
-        await Task.Delay(1700);
+        await WaitForSingleFlushAsync(received);
 
         // All three photos in a single flush
-        Assert.Single(received);
-        Assert.Equal(3, received[0].Images.Count);
+        var message = Assert.Single(received);
+        Assert.Equal(3, message.Images.Count);
     }
 
     [Fact]
@@ -211,7 +219,7 @@ public class MediaGroupBufferTests
     public async Task GetImageCount_ReturnsCorrectCount()
     {
         var buffer = new MediaGroupBuffer(maxTotalMs: 10_000);
-        var received = new List<IncomingMessage>();
+        var received = new ConcurrentBag<IncomingMessage>();
 
         await buffer.AddPhotoAsync("cnt", MakeImage(1), MakeTemplate(), m =>
         {
@@ -226,8 +234,7 @@ public class MediaGroupBufferTests
 
         Assert.Equal(2, buffer.GetImageCount("cnt"));
 
-        // Wait for flush
-        await Task.Delay(1700);
+        await WaitForCountAsync(received, 1);
         // After flush the entry is removed
         Assert.Equal(0, buffer.GetImageCount("cnt"));
     }
@@ -245,7 +252,7 @@ public class MediaGroupBufferTests
     public async Task NullImage_DoesNotInflateCount_ButResetsDebounce()
     {
         var buffer = new MediaGroupBuffer(maxTotalMs: 10_000);
-        var received = new List<IncomingMessage>();
+        var received = new ConcurrentBag<IncomingMessage>();
 
         Func<IncomingMessage, Task> flush = m => { received.Add(m); return Task.CompletedTask; };
 
@@ -255,11 +262,11 @@ public class MediaGroupBufferTests
 
         Assert.Equal(1, buffer.GetImageCount("g4"));
 
-        await Task.Delay(1700);
+        await WaitForSingleFlushAsync(received);
 
         // Only the 1 non-null image in the result
-        Assert.Single(received);
-        Assert.Single(received[0].Images);
+        var message = Assert.Single(received);
+        Assert.Single(message.Images);
     }
 
     // ── template (metadata from first update) ───────────────────────────────
@@ -268,7 +275,7 @@ public class MediaGroupBufferTests
     public async Task FlushedMessage_UsesFirstUpdateMetadata()
     {
         var buffer = new MediaGroupBuffer(maxTotalMs: 10_000);
-        var received = new List<IncomingMessage>();
+        var received = new ConcurrentBag<IncomingMessage>();
 
         var firstTemplate = MakeTemplate(chatId: 42);
         var secondTemplate = MakeTemplate(chatId: 99); // different chatId — must be ignored
@@ -278,10 +285,10 @@ public class MediaGroupBufferTests
         await buffer.AddPhotoAsync("g5", MakeImage(1), firstTemplate, flush);
         await buffer.AddPhotoAsync("g5", MakeImage(2), secondTemplate, flush);
 
-        await Task.Delay(1700);
+        await WaitForSingleFlushAsync(received);
 
-        Assert.Single(received);
-        Assert.Equal(42L, received[0].ChatId); // first template wins
+        var message = Assert.Single(received);
+        Assert.Equal(42L, message.ChatId); // first template wins
     }
 
     // ── caption concatenation (AC#MEDIUM) ───────────────────────────────────
@@ -290,7 +297,7 @@ public class MediaGroupBufferTests
     public async Task Captions_FromMultiplePhotos_AreConcatenatedAndDeduped()
     {
         var buffer = new MediaGroupBuffer(maxTotalMs: 10_000);
-        var received = new List<IncomingMessage>();
+        var received = new ConcurrentBag<IncomingMessage>();
 
         static IncomingMessage Captioned(string caption) => new()
         {
@@ -305,28 +312,28 @@ public class MediaGroupBufferTests
         // duplicate of first — should appear only once
         await buffer.AddPhotoAsync("cap1", MakeImage(3), Captioned("photo one"), flush);
 
-        await Task.Delay(1700);
+        await WaitForSingleFlushAsync(received);
 
-        Assert.Single(received);
+        var message = Assert.Single(received);
         // "photo one" and "photo two" joined; "photo one" deduped
-        Assert.Equal("photo one photo two", received[0].StrippedText);
+        Assert.Equal("photo one photo two", message.StrippedText);
     }
 
     [Fact]
     public async Task Captions_EmptyCaption_NotIncluded()
     {
         var buffer = new MediaGroupBuffer(maxTotalMs: 10_000);
-        var received = new List<IncomingMessage>();
+        var received = new ConcurrentBag<IncomingMessage>();
 
         Func<IncomingMessage, Task> flush = m => { received.Add(m); return Task.CompletedTask; };
 
         await buffer.AddPhotoAsync("cap2", MakeImage(1), MakeTemplate(), flush);
         await buffer.AddPhotoAsync("cap2", MakeImage(2), MakeTemplate(), flush);
 
-        await Task.Delay(1700);
+        await WaitForSingleFlushAsync(received);
 
-        Assert.Single(received);
-        Assert.Equal("", received[0].StrippedText); // no captions → empty string
+        var message = Assert.Single(received);
+        Assert.Equal("", message.StrippedText); // no captions → empty string
     }
 
     // ── AC#6: count cap (TryAddPhotoWithCapAsync returns false) ─────────────
@@ -335,7 +342,7 @@ public class MediaGroupBufferTests
     public async Task TryAddPhotoWithCap_RejectsWhenAtCap()
     {
         var buffer = new MediaGroupBuffer(maxTotalMs: 10_000);
-        var received = new List<IncomingMessage>();
+        var received = new ConcurrentBag<IncomingMessage>();
         Func<IncomingMessage, Task> flush = m => { received.Add(m); return Task.CompletedTask; };
 
         const int cap = 2;
@@ -344,11 +351,11 @@ public class MediaGroupBufferTests
         // cap reached — third photo rejected
         Assert.False(await buffer.TryAddPhotoWithCapAsync("g6", MakeImage(3), MakeTemplate(), cap, flush));
 
-        await Task.Delay(1700);
+        await WaitForSingleFlushAsync(received);
 
         // Only the two accepted photos in the flush
-        Assert.Single(received);
-        Assert.Equal(2, received[0].Images.Count);
+        var message = Assert.Single(received);
+        Assert.Equal(2, message.Images.Count);
     }
 
     [Fact]
@@ -357,16 +364,16 @@ public class MediaGroupBufferTests
         // A null image (skipped download) still counts as an "accepted" slot
         // so the debounce timer resets — but it must not inflate the image count.
         var buffer = new MediaGroupBuffer(maxTotalMs: 10_000);
-        var received = new List<IncomingMessage>();
+        var received = new ConcurrentBag<IncomingMessage>();
         Func<IncomingMessage, Task> flush = m => { received.Add(m); return Task.CompletedTask; };
 
         Assert.True(await buffer.TryAddPhotoWithCapAsync("g7", MakeImage(1), MakeTemplate(), 5, flush));
         Assert.True(await buffer.TryAddPhotoWithCapAsync("g7", null,         MakeTemplate(), 5, flush));
 
-        await Task.Delay(1700);
+        await WaitForSingleFlushAsync(received);
 
-        Assert.Single(received);
+        var message = Assert.Single(received);
         // null photo skipped — only 1 real image
-        Assert.Single(received[0].Images);
+        Assert.Single(message.Images);
     }
 }

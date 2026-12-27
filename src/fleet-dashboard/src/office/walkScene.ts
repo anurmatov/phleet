@@ -241,6 +241,25 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       })
     } else if (a.mode === 'lounge') {
       relax(lounge, a)
+      if (lounge.pose === 'nap') {
+        // The sleeper's head is on the negative local X end of the sofa.
+        const headZ = lounge.z + Math.sin(lounge.yaw) * 0.82
+        for (let i = 0; i < 3; i++) {
+          const { ctx, mesh } = surface(lounge.x, 0, headZ, 0, 0.24, 0.24, 64)
+          ctx.font = 'bold 54px sans-serif'
+          ctx.fillStyle = '#c3eaff'
+          ctx.fillText(i ? 'z' : 'Z', 12, 51)
+          mesh.material.transparent = true
+          mesh.material.depthWrite = false
+          tags.push(mesh)
+          animate.push(time => {
+            const age = (time * 0.23 + i / 3) % 1
+            mesh.position.y = 1.19 + age * 0.85
+            mesh.position.z = headZ + 0.12 * Math.sin(age * 6)
+            mesh.material.opacity = 1 - age
+          })
+        }
+      }
       tags.push(sign(name, lounge.x, lounge.pose === 'nap' ? 1.5 : 2.06, lounge.z, 0, 1.12, 0.25, color))
     }
     sign(name, x, 2.12, z, yaw, 1.76, 0.42, color, [a.agent.role, a.agent.model].filter(Boolean).join(' / '))

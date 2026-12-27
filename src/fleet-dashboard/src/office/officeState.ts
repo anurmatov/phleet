@@ -1,7 +1,11 @@
 import type { ActivityItem, AgentState, WorkflowSummary } from '../types'
 
-type Agent = Pick<AgentState, 'agentName' | 'displayName' | 'model' | 'role' | 'currentTaskId' | 'effectiveStatus'> & { credentialProvider?: string | null }
-export type Turn = Pick<ActivityItem, 'id' | 'kind' | 'agent' | 'sender' | 'status' | 'origin' | 'lastStep' | 'namespace' | 'runId'>
+type Agent = Pick<AgentState, 'agentName' | 'displayName' | 'model' | 'role' | 'currentTaskId' | 'effectiveStatus'> & {
+  credentialProvider?: string | null
+  registeredAt?: string | null
+  containerStartedAt?: string | null
+}
+export type Turn = Pick<ActivityItem, 'id' | 'kind' | 'agent' | 'sender' | 'status' | 'origin' | 'lastStep' | 'namespace' | 'runId'> & { endedAt?: string | null }
 export type Gate = Pick<WorkflowSummary, 'workflowId' | 'runId' | 'namespace'>
 export const palette = ['#60d5ac', '#f5b77d', '#a6a0ee', '#77beda', '#ef8ca6', '#bad17b']
 
@@ -23,11 +27,12 @@ export function agentAccent(name: string): number {
   return seed
 }
 
-export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], gates: readonly Gate[], showOffline = false) {
+export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], gates: readonly Gate[], showOffline = false, now = Date.now()) {
   const provisioned = agents.filter(a => a.effectiveStatus.toLowerCase() !== 'not_provisioned')
   const ordered = (showOffline ? [...agents] : provisioned).sort((a, b) => a.agentName < b.agentName ? -1 : a.agentName === b.agentName ? 0 : 1)
   const newest = [...turns].filter(turn => turn.kind === 'turn' && turn.agent).sort((a, b) => b.id - a.id)
   const active = new Map<string, Turn>()
+  const completed = new Map<string, number>()
   const trails = new Map<string, string[]>()
   const seen = new Set<number>()
   for (const turn of newest) {
@@ -35,6 +40,10 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
     if (seen.has(turn.id)) continue
     seen.add(turn.id)
     const name = turn.agent!.toLowerCase()
+    if (turn.endedAt && turn.status !== 'running' && turn.status !== 'waiting') {
+      const end = Date.parse(turn.endedAt)
+      if (Number.isFinite(end) && end > (completed.get(name) ?? 0)) completed.set(name, end)
+    }
     if (turn.status === 'running' && !active.has(name)) {
       active.set(name, turn)
       continue
@@ -64,11 +73,15 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
       const turn = active.get(key)
       const status = agent.effectiveStatus.toLowerCase()
       const mode = status !== 'idle' && status !== 'busy' ? 'away' : turn || status === 'busy' ? 'work' : 'lounge'
+      const since = completed.get(key) ?? (Date.parse(agent.registeredAt ?? '') || Date.parse(agent.containerStartedAt ?? ''))
+      const minutes = mode === 'lounge' && Number.isFinite(since) ? Math.max(0, Math.floor((now - since) / 60_000)) : null
       const provider = agent.credentialProvider || agent.model || ''
       const seed = agentAccent(agent.agentName)
       const color = palette[agentAccent(provider + ':' + agent.role) % palette.length]
       return {
         agent, mode, gate, seed, color,
+        idleMinutes: minutes,
+        idleLabel: minutes === null ? '' : 'Idle · ' + (minutes < 60 ? minutes + 'm' : Math.floor(minutes / 60) + 'h'),
         trail: trails.get(key) ?? [],
         task: mode === 'work' ? activityLabel(turn) : mode === 'away' ? 'Away from desk' : 'In the Coffee Lounge',
       } as const

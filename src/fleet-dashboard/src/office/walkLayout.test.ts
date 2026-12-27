@@ -87,3 +87,37 @@ test('large lounges have distinct stable seats and inspectable agents in every p
   roster[0].effectiveStatus = 'busy'
   assert.deepEqual(walkLayout(officeLayout(roster.reverse(), [], []).agents).desks.map(d => d.lounge), seats)
 })
+
+const now = Date.parse('2026-01-01T12:00:00Z')
+const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString()
+
+test('the latest completion, not turn ID or startup time, drives each relaxation threshold', () => {
+  const agent = { ...agents[0], registeredAt: ago(400) }
+  const done = {
+    id: 1, agent: agent.agentName, kind: 'turn', origin: 'workflow', status: 'done',
+    namespace: null, runId: null, lastStep: null, sender: null,
+  } as const
+  for (const [minutes, pose] of [[0, 'bar'], [9, 'bar'], [10, 'cafe'], [44, 'cafe'], [45, 'smoke'], [179, 'smoke'], [180, 'nap']] as const) {
+    const turns = [{ ...done, endedAt: ago(minutes) }, { ...done, id: 2, endedAt: ago(360) }]
+    const room = officeLayout([agent], turns, [], false, now)
+    assert.equal(room.agents[0].idleMinutes, minutes)
+    assert.equal(walkLayout(room.agents).desks[0].lounge.pose, pose)
+  }
+})
+
+test('overflow uses a free seat without displacing agents with a matching tier', () => {
+  const roster = [1, 2, 3, 12, 45, 200, 210, 220].map((minutes, i) =>
+    ({ ...agents[0], agentName: 'guest-' + i, registeredAt: ago(minutes) }))
+  const { desks } = walkLayout(officeLayout(roster, [], [], false, now).agents)
+  assert.deepEqual(desks.map(d => d.lounge.pose), ['bar', 'bar', 'cafe', 'cafe', 'smoke', 'nap', 'nap', 'sit'])
+  assert.equal(new Set(desks.map(d => d.lounge)).size, desks.length)
+})
+
+test('missing timestamps use container startup or a stable seat without inventing an idle time', () => {
+  const roster = [agents[0], { ...agents[0], agentName: 'second', registeredAt: 'bad', containerStartedAt: ago(42) }]
+  const room = officeLayout(roster, [], [], false, now)
+  assert.equal(room.agents[0].idleMinutes, null)
+  assert.equal(room.agents[0].idleLabel, '')
+  assert.equal(room.agents[1].idleLabel, 'Idle · 42m')
+  assert.deepEqual(walkLayout(room.agents).desks, walkLayout(officeLayout(roster.reverse(), [], [], false, now).agents).desks)
+})

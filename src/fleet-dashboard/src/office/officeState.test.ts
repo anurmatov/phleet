@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { drawOffice } from './drawOffice.ts'
 import { parseViewHash } from '../activeViews.ts'
 import { activityLabel, delegationPulses, hitTest, officeLayout, type Turn } from './officeState.ts'
 
@@ -75,4 +76,42 @@ test('paper planes only show on newly observed turns linked to another active ag
   assert.deepEqual(delegationPulses([source], [source, target]), [{ from: 'green', to: 'blue' }])
   assert.deepEqual(delegationPulses([source, target], [source, target]), [])
   assert.deepEqual(delegationPulses([source], [source, turn({ runId: 'other' })]), [])
+})
+
+test('24 idle sprites and a lower-row approval stay independently clickable throughout the bounce', () => {
+  const agents = Array.from({ length: 24 }, (_, i) => agent(`agent-${String(i + 1).padStart(2, '0')}`))
+  const gate = { namespace: 'example', runId: 'run-a', workflowId: 'workflow-a' }
+  const office = officeLayout(agents, [turn({ agent: 'agent-09', status: 'done' })], [gate])
+  const ctx = { fillRect() {}, fillText() {} } as unknown as CanvasRenderingContext2D
+  for (const time of [0, 90 * Math.PI, 270 * Math.PI]) {
+    const hits = drawOffice(ctx, office, new Map(), null, time, [])
+    const badges = hits.filter(hit => hit.gate)
+    assert.equal(badges.length, 1)
+    assert.equal(badges[0].name, 'agent-09')
+    assert.equal(badges[0].gate, gate)
+    for (const a of office.agents) {
+      const sprite = hitTest(hits, a.lounge)
+      assert.equal(sprite?.name, a.agent.agentName)
+      assert.equal(sprite?.gate, undefined)
+    }
+    for (const hit of hits) {
+      for (let y = hit.y; y < hit.y + hit.height; y++) {
+        for (let x = hit.x; x < hit.x + hit.width; x++) {
+          assert.equal(hitTest(hits, { x, y }), hit, `overlap at ${x},${y}`)
+        }
+      }
+    }
+  }
+})
+
+test('an exact namespace and run beat a different agent reporting the same workflow ID', () => {
+  const gate = { namespace: 'example', runId: 'run-a', workflowId: 'workflow-a' }
+  const agents = [agent('blue', 'idle', 'workflow-a/approval'), agent('green')]
+  const wrongNamespace = turn({ id: 4, namespace: 'other', status: 'done' })
+  const wrongRun = turn({ id: 5, runId: 'older-run', status: 'done' })
+  const exact = turn({ agent: 'green', status: 'done' })
+  const [blue, green] = officeLayout(agents, [wrongNamespace, wrongRun, exact], [gate]).agents
+  assert.equal(blue.gate, undefined)
+  assert.equal(green.gate, gate)
+  assert.equal(officeLayout(agents, [wrongNamespace, wrongRun], [gate]).agents[0].gate, gate)
 })

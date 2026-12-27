@@ -1,4 +1,4 @@
-import { shortLabel, type Office, type OfficeAgent, type OfficeHit, type Point } from './officeState'
+import { shortLabel, type Office, type OfficeAgent, type OfficeHit, type Point } from './officeState.ts'
 
 const ink = '#071413'
 const trim = '#36594c'
@@ -130,7 +130,7 @@ export function drawOffice(ctx: CanvasRenderingContext2D, office: Office, positi
   }
   for (const {a,p:{x,y}} of drawn) {
     if (!a.gate) continue
-    const top = Math.round(y-(a.mode === "work" ? 47 : 31) - 2*Math.sin(time/180))
+    const top = Math.round(y-(a.mode === 'work' ? 47 : 35) - 2*Math.sin(time/180))
     rect(x-6,top+1,12,11,amber); rect(x-5,top,10,13,amber)
     rect(x-1,top+3,2,5,ink); rect(x-1,top+9,2,1,ink)
     hits.push({x:x-8,y:top-2,width:16,height:17,name:a.agent.agentName,gate:a.gate})

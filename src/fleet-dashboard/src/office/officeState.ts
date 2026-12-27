@@ -6,6 +6,8 @@ export type Turn = Pick<ActivityItem, 'id' | 'kind' | 'agent' | 'sender' | 'stat
 export type Gate = Pick<WorkflowSummary, 'workflowId' | 'runId' | 'namespace'>
 export const OFFICE_WIDTH = 288
 export const DESK_COLUMNS = 4
+// Leave room for a full sprite and an approval badge at the top of its bounce.
+const LOUNGE_ROW_GAP = 52
 export const palette = ['#60d5ac', '#f5b77d', '#a6a0ee', '#77beda', '#ef8ca6', '#bad17b']
 
 export function shortLabel(text: string, max: number): string {
@@ -29,7 +31,7 @@ export function agentAccent(name: string): number {
 export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], gates: readonly Gate[]) {
   const ordered = [...agents].sort((a, b) => a.agentName < b.agentName ? -1 : a.agentName === b.agentName ? 0 : 1)
   const loungeRows = Math.max(1, Math.ceil(ordered.length / 8))
-  const deskTop = 133 + 18 * (loungeRows - 1)
+  const deskTop = 133 + LOUNGE_ROW_GAP * (loungeRows - 1)
   const newest = [...turns].filter(turn => turn.kind === 'turn' && turn.agent).sort((a, b) => b.id - a.id)
   const active = new Map<string, Turn>()
   for (const turn of newest) {
@@ -42,8 +44,8 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
     const related = newest.filter(turn => turn.runId === gate.runId && turn.namespace === gate.namespace)
     const sender = related.find(turn => turn.sender && known.has(turn.sender.toLowerCase()))?.sender
     const owner = sender
-      || ordered.find(agent => agent.currentTaskId === gate.workflowId || agent.currentTaskId?.startsWith(gate.workflowId + '/'))?.agentName
       || related.find(turn => known.has(turn.agent!.toLowerCase()))?.agent
+      || ordered.find(agent => agent.currentTaskId === gate.workflowId || agent.currentTaskId?.startsWith(gate.workflowId + '/'))?.agentName
     if (owner && !approvals.has(owner.toLowerCase())) approvals.set(owner.toLowerCase(), gate)
   }
   return {
@@ -57,7 +59,7 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
       const status = agent.effectiveStatus.toLowerCase()
       const mode = status !== 'idle' && status !== 'busy' ? 'away' : turn || status === 'busy' ? 'work' : 'lounge'
       const desk = { x: 36 + index % DESK_COLUMNS * 72, y: deskTop + Math.floor(index / DESK_COLUMNS) * 68 }
-      const lounge = { x: 29 + index % 8 * 23, y: 92 + Math.floor(index / 8) * 18 }
+      const lounge = { x: 29 + index % 8 * 23, y: 92 + Math.floor(index / 8) * LOUNGE_ROW_GAP }
       const seed = agentAccent(agent.agentName)
       return {
         agent, mode, gate, desk, lounge, seed, color: palette[seed % palette.length],

@@ -37,6 +37,7 @@ type mockRunner struct {
 	composeVolumes  string
 	volumeInspect   string
 	failRunContains string
+	df              string // answers the disk probe; empty means free space cannot be read
 }
 
 func (m *mockRunner) Output(_ string, args ...string) (string, error) {
@@ -91,6 +92,8 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 			return m.qdrantVer, nil
 		}
 		return "", errors.New("no such container")
+	case strings.Contains(cmd, "--entrypoint df "):
+		return m.df, nil
 	case strings.HasPrefix(cmd, "run --rm --pull=never "):
 		return ".qdrant-initialized\n", nil
 	case strings.Contains(cmd, "config --services"):
@@ -180,6 +183,40 @@ func TestInitStartsCorePlusCommsAndRunsMigrations(t *testing.T) {
 	}
 	if !strings.Contains(string(envBytes), "FLEET_SHARE_STORE=seaweedfs") || !strings.Contains(string(envBytes), "FLEET_SHARE_SEAWEEDFS_SIGNING_KEY=") {
 		t.Fatalf("expected SeaweedFS share store recorded in .env:\n%s", string(envBytes))
+	}
+}
+
+// #914: a full Docker disk is reported before anything is pulled or started.
+func TestInitChecksDockerDiskSpaceBeforeStarting(t *testing.T) {
+	const df = "Filesystem 1024-blocks Used Available Capacity Mounted on\noverlay 60000000 1 %d 1%% /\n"
+	for _, tt := range []struct {
+		name               string
+		freeKiB            int
+		args               []string
+		wantCode           int
+		wantStderr         string
+		wantProbe, wantRun bool
+	}{
+		{"critical", 1 << 20, []string{"init"}, 1, "Docker storage is nearly full (1.0 GiB free", true, false},
+		{"low", 3 << 20, []string{"init"}, 0, "Warning: Docker storage is low on space (3.0 GiB free)", true, true},
+		{"healthy", 50 << 20, []string{"init"}, 0, "", true, true},
+		{"no start", 1 << 20, []string{"init", "--no-start"}, 0, "", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &mockRunner{df: fmt.Sprintf(df, tt.freeKiB)}
+			a, _, errBuf := newTestApp(t, r)
+			if code := a.Run(tt.args); code != tt.wantCode {
+				t.Fatalf("exit %d, stderr: %s", code, errBuf.String())
+			}
+			if !strings.Contains(errBuf.String(), tt.wantStderr) || (tt.wantStderr == "" && errBuf.Len() > 0) {
+				t.Fatalf("stderr = %q, want %q", errBuf.String(), tt.wantStderr)
+			}
+			calls := strings.Join(r.calls, "\n")
+			if strings.Contains(calls, "--entrypoint df ") != tt.wantProbe ||
+				strings.Contains(calls, "pull ghcr.io/") != tt.wantRun || strings.Contains(calls, " up -d ") != tt.wantRun {
+				t.Fatalf("unexpected calls:\n%s", calls)
+			}
+		})
 	}
 }
 
@@ -662,12 +699,12 @@ func TestOpenUsesPublishedDashboardPortAndNeedsReadiness(t *testing.T) {
 // publishes; a stopped stack never fails the login and receives no authenticated request.
 func TestAuthSendsFreshCredentialsToRunningAgents(t *testing.T) {
 	var started []map[string]any
-	schedules := 0
+	schedules, scheduleStatus := 0, http.StatusCreated
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /api/schedules":
 			schedules++
-			w.WriteHeader(http.StatusCreated)
+			w.WriteHeader(scheduleStatus)
 		case "POST /api/workflows/start":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -714,13 +751,29 @@ func TestAuthSendsFreshCredentialsToRunningAgents(t *testing.T) {
 		t.Fatalf("stdout:\n%s", out.String())
 	}
 
+	// The stack runs but refuses the schedule (#914): the note must not say to start Phleet. A 4xx,
+	// because it is not retried.
+	scheduleStatus = http.StatusBadRequest
+	out.Reset()
+	if code := a.Run([]string{"auth", "claude", "--from-host"}); code != 0 {
+		t.Fatalf("auth must not fail when the schedule is refused: %s", errBuf.String())
+	}
+	for _, want := range []string{"credentials were saved", "HTTP 400", "Temporal may still be starting up", "run `phleet auth claude` again", "Schedules"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("note lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "start Phleet") || schedules != 2 || len(started) != 2 {
+		t.Fatalf("schedules=%d starts=%d stdout:\n%s", schedules, len(started), out.String())
+	}
+
 	// The stack is stopped: no binding, no request anywhere, and the login still succeeds.
 	r.ports = nil
 	out.Reset()
 	if code := a.Run([]string{"auth", "claude", "--from-host"}); code != 0 {
 		t.Fatalf("auth must not fail when the stack is down: %s", errBuf.String())
 	}
-	if schedules != 1 || len(started) != 1 || unrelated != 0 {
+	if schedules != 2 || len(started) != 2 || unrelated != 0 {
 		t.Fatalf("a stopped stack received requests: schedules=%d starts=%d unrelated=%d", schedules, len(started), unrelated)
 	}
 	if !strings.Contains(out.String(), "Phleet is not running") {

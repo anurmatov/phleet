@@ -7,6 +7,7 @@ import {
   connectedCloudProviders,
   defaultWizardProvider,
   launchFirstAgent,
+  pollFirstAgent,
   shouldShowSetupWizard,
   validateProviderSelection,
   type CtoTemplateShape,
@@ -164,6 +165,63 @@ test('buildFirstAgentRequest keeps Telegram and GitHub refs when configured and 
   assert.equal(built.body.contextWindow, 131072)
   assert.deepEqual(built.body.envRefs, ['TELEGRAM_CTO_BOT_TOKEN'])
   assert.equal((built.body.mcpEndpoints as unknown[]).length, 2)
+})
+
+test('first agent gets Playwright endpoints and tools only when the service is available', () => {
+  for (const playwrightAvailable of [undefined, false, true]) {
+    const playwrightTool = 'mcp__fleet-playwright__browser_snapshot'
+    const playwright = { mcpName: 'fleet-playwright', url: 'http://fleet-playwright:3200/mcp', transportType: 'http' }
+    const built = buildFirstAgentRequest({
+      name: 'cto', displayName: '', model: 'sonnet', providerSelection: baseSelection,
+      setupStatus: { ...disconnected, playwrightAvailable },
+      template: {
+        ...sampleTemplate,
+        tools: [...sampleTemplate.tools!, { toolName: playwrightTool }],
+        mcpEndpoints: [...sampleTemplate.mcpEndpoints!, playwright],
+      },
+    })
+    assert.ok(built.ok)
+    assert.deepEqual(built.body.tools, ['Read', 'mcp__fleet-memory__memory_search', ...(playwrightAvailable ? [playwrightTool] : [])])
+    assert.deepEqual(built.body.mcpEndpoints, [sampleTemplate.mcpEndpoints![0], ...(playwrightAvailable ? [playwright] : [])])
+  }
+})
+
+test('first-agent polling waits for slow or failed refreshes and stops on cleanup', async ({ mock }) => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  let rejectFirst!: (reason: Error) => void
+  const first = new Promise<void>((_, reject) => { rejectFirst = reject })
+  let resolveSecond!: () => void
+  const second = new Promise<void>(resolve => { resolveSecond = resolve })
+  let calls = 0
+  const stop = pollFirstAgent(() => ++calls === 1 ? first : second)
+  try {
+    mock.timers.tick(0)
+    assert.equal(calls, 1)
+    mock.timers.tick(10_000)
+    assert.equal(calls, 1, 'a slow refresh must not overlap another')
+    rejectFirst(new Error('unavailable'))
+    await Promise.resolve()
+    mock.timers.tick(1999)
+    assert.equal(calls, 1)
+    mock.timers.tick(1)
+    assert.equal(calls, 2, 'retry two seconds after the failed refresh settles')
+    stop()
+    resolveSecond()
+    await Promise.resolve()
+    mock.timers.tick(10_000)
+    assert.equal(calls, 2, 'cleanup must prevent a pending refresh from rescheduling')
+  } finally {
+    stop()
+  }
+})
+
+test('first-agent polling cleanup cancels a scheduled poll', ({ mock }) => {
+  mock.timers.enable({ apis: ['setTimeout'] })
+  const refresh = mock.fn(async () => {})
+  const stop = pollFirstAgent(refresh)
+  stop()
+  mock.timers.tick(10_000)
+  assert.equal(refresh.mock.callCount(), 0)
 })
 
 test('launch requires the Co-CTO template and sends instructions with create', async () => {

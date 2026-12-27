@@ -5,6 +5,7 @@ using System.Threading.Channels;
 using Fleet.Agent.Configuration;
 using Fleet.Agent.Models;
 using Fleet.Agent.Services;
+using Fleet.Agent.Tests.Harness;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -177,68 +178,55 @@ public class ClaudeExecutorMidTurnInjectionTests
         // at the sink (the yielded events a caller observes) that no recovered_answer
         // surfaces. Removing _preservedDrainedAnswerText = null from SendCommandAsync
         // makes this test fail: ExecuteAsync would then yield recovered_answer.
-        var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        using var standIn = new StandInProcess();
+        var stdin = new ProviderFrameReplay.SignalingTextWriter();
+        var executor = BuildExecutor();
+        executor.SetProcessForTests(standIn.Process);
+        executor.SetStdinForTests(stdin);
+
+        var channel = Channel.CreateUnbounded<ClaudeStreamEvent>();
+        executor.SetEventChannelForTests(channel);
+
+        // Simulate the previous turn's final-answer event arriving late into the channel.
+        channel.Writer.TryWrite(TextOnlyAssistantEvent("stale text from /run path"));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        // --- /run turn ---
+        var sendTask = Task.Run(async () =>
         {
-            FileName = "/bin/cat",
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            UseShellExecute = false,
-        })!;
-        try
+            var events = new List<AgentProgress>();
+            await foreach (var p in executor.SendCommandAsync("/run echo hello", cts.Token))
+                events.Add(p);
+            return events;
+        });
+
+        // SendCommandAsync synchronously drains the stale event, clears
+        // _preservedDrainedAnswerText, writes to stdin, then blocks on ReadAsync.
+        // Wait for that write: a result sent before the drain would be consumed as stale.
+        await stdin.WaitForWriteAsync(cts.Token);
+        channel.Writer.TryWrite(new ClaudeStreamEvent { Type = "result", Result = "run done" });
+        await sendTask;
+
+        // --- normal ExecuteAsync turn ---
+        var executeTask = Task.Run(async () =>
         {
-            var executor = BuildExecutor();
-            executor.SetProcessForTests(process);
-            executor.SetStdinForTests(process.StandardInput);
+            var events = new List<AgentProgress>();
+            await foreach (var p in executor.ExecuteAsync("next task", ct: cts.Token))
+                events.Add(p);
+            return events;
+        });
 
-            var channel = Channel.CreateUnbounded<ClaudeStreamEvent>();
-            executor.SetEventChannelForTests(channel);
+        // ExecuteAsync drains (empty channel), finds _preservedDrainedAnswerText null,
+        // writes to stdin, then blocks on ReadAsync.
+        await stdin.WaitForWriteAsync(cts.Token);
+        channel.Writer.TryWrite(new ClaudeStreamEvent { Type = "result", Result = "real answer" });
+        var executeEvents = await executeTask;
 
-            // Simulate the previous turn's final-answer event arriving late into the channel.
-            channel.Writer.TryWrite(TextOnlyAssistantEvent("stale text from /run path"));
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-
-            // --- /run turn ---
-            var sendTask = Task.Run(async () =>
-            {
-                var events = new List<AgentProgress>();
-                await foreach (var p in executor.SendCommandAsync("/run echo hello", cts.Token))
-                    events.Add(p);
-                return events;
-            });
-
-            // SendCommandAsync synchronously drains the stale event, clears
-            // _preservedDrainedAnswerText, writes to stdin, then blocks on ReadAsync.
-            // A brief delay is enough — the drain and stdin write are microsecond operations.
-            await Task.Delay(100, cts.Token);
-            channel.Writer.TryWrite(new ClaudeStreamEvent { Type = "result", Result = "run done" });
-            await sendTask;
-
-            // --- normal ExecuteAsync turn ---
-            var executeTask = Task.Run(async () =>
-            {
-                var events = new List<AgentProgress>();
-                await foreach (var p in executor.ExecuteAsync("next task", ct: cts.Token))
-                    events.Add(p);
-                return events;
-            });
-
-            // ExecuteAsync drains (empty channel), finds _preservedDrainedAnswerText null,
-            // writes to stdin, then blocks on ReadAsync.
-            await Task.Delay(100, cts.Token);
-            channel.Writer.TryWrite(new ClaudeStreamEvent { Type = "result", Result = "real answer" });
-            var executeEvents = await executeTask;
-
-            // Stale text from the /run drain MUST NOT surface in this conversational turn.
-            Assert.DoesNotContain(executeEvents, p => p.EventType == "recovered_answer");
-            // The real response from the new turn must arrive at the sink.
-            Assert.Contains(executeEvents, p => p.FinalResult == "real answer");
-        }
-        finally
-        {
-            process.Kill();
-            process.Dispose();
-        }
+        // Stale text from the /run drain MUST NOT surface in this conversational turn.
+        Assert.DoesNotContain(executeEvents, p => p.EventType == "recovered_answer");
+        // The real response from the new turn must arrive at the sink.
+        Assert.Contains(executeEvents, p => p.FinalResult == "real answer");
     }
 
     [Fact]
@@ -307,73 +295,60 @@ public class ClaudeExecutorMidTurnInjectionTests
         // recovered_answer a second time.  The test catches that re-delivery.
         //
         // It asserts at the sink (the IAsyncEnumerable a caller iterates) — no private
-        // field inspection.  Uses /bin/cat as the live process so stdin writes succeed.
-        var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        // field inspection.
+        using var standIn = new StandInProcess();
+        var stdin = new ProviderFrameReplay.SignalingTextWriter();
+        var executor = BuildExecutor();
+        executor.SetProcessForTests(standIn.Process);
+        executor.SetStdinForTests(stdin);
+
+        var channel = Channel.CreateUnbounded<ClaudeStreamEvent>();
+        executor.SetEventChannelForTests(channel);
+
+        // Plant a stale answer from a previous turn.  DrainStaleTurnEvents (called at
+        // the top of ExecuteAsync's turn loop) will consume it and store the text in
+        // _preservedDrainedAnswerText without calling ParseAssistantEvent, so the
+        // injection gate is not tripped.
+        channel.Writer.TryWrite(TextOnlyAssistantEvent("recovered stale answer"));
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        // ── Turn 1 ──────────────────────────────────────────────────────────────
+        var turn1Events = new List<AgentProgress>();
+        var turn1 = Task.Run(async () =>
         {
-            FileName = "/bin/cat",
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            UseShellExecute = false,
-        })!;
-        try
+            await foreach (var p in executor.ExecuteAsync("task 1", ct: cts.Token))
+                turn1Events.Add(p);
+        });
+
+        // The stdin write follows the drain and the recovered_answer yield. Wait for it, or
+        // the drain could consume the result that terminates turn 1 as stale.
+        await stdin.WaitForWriteAsync(cts.Token);
+        channel.Writer.TryWrite(new ClaudeStreamEvent { Type = "result", Result = "turn 1 answer" });
+        await turn1;
+
+        // The recovered answer must surface exactly once in turn 1.
+        var recoveredInTurn1 = turn1Events.Where(p => p.EventType == "recovered_answer").ToList();
+        Assert.Single(recoveredInTurn1);
+        Assert.Equal("recovered stale answer", recoveredInTurn1[0].Summary);
+        Assert.Contains(turn1Events, p => p.FinalResult == "turn 1 answer");
+
+        // ── Turn 2 ──────────────────────────────────────────────────────────────
+        var turn2Events = new List<AgentProgress>();
+        var turn2 = Task.Run(async () =>
         {
-            var executor = BuildExecutor();
-            executor.SetProcessForTests(process);
-            executor.SetStdinForTests(process.StandardInput);
+            await foreach (var p in executor.ExecuteAsync("task 2", ct: cts.Token))
+                turn2Events.Add(p);
+        });
 
-            var channel = Channel.CreateUnbounded<ClaudeStreamEvent>();
-            executor.SetEventChannelForTests(channel);
+        await stdin.WaitForWriteAsync(cts.Token);
+        channel.Writer.TryWrite(new ClaudeStreamEvent { Type = "result", Result = "turn 2 answer" });
+        await turn2;
 
-            // Plant a stale answer from a previous turn.  DrainStaleTurnEvents (called at
-            // the top of ExecuteAsync's turn loop) will consume it and store the text in
-            // _preservedDrainedAnswerText without calling ParseAssistantEvent, so the
-            // injection gate is not tripped.
-            channel.Writer.TryWrite(TextOnlyAssistantEvent("recovered stale answer"));
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-
-            // ── Turn 1 ──────────────────────────────────────────────────────────────
-            var turn1Events = new List<AgentProgress>();
-            var turn1 = Task.Run(async () =>
-            {
-                await foreach (var p in executor.ExecuteAsync("task 1", ct: cts.Token))
-                    turn1Events.Add(p);
-            });
-
-            // Drain + recovered_answer yield + stdin write are sub-millisecond; 150 ms
-            // is ample before we inject the result that terminates turn 1.
-            await Task.Delay(150, cts.Token);
-            channel.Writer.TryWrite(new ClaudeStreamEvent { Type = "result", Result = "turn 1 answer" });
-            await turn1;
-
-            // The recovered answer must surface exactly once in turn 1.
-            var recoveredInTurn1 = turn1Events.Where(p => p.EventType == "recovered_answer").ToList();
-            Assert.Single(recoveredInTurn1);
-            Assert.Equal("recovered stale answer", recoveredInTurn1[0].Summary);
-            Assert.Contains(turn1Events, p => p.FinalResult == "turn 1 answer");
-
-            // ── Turn 2 ──────────────────────────────────────────────────────────────
-            var turn2Events = new List<AgentProgress>();
-            var turn2 = Task.Run(async () =>
-            {
-                await foreach (var p in executor.ExecuteAsync("task 2", ct: cts.Token))
-                    turn2Events.Add(p);
-            });
-
-            await Task.Delay(150, cts.Token);
-            channel.Writer.TryWrite(new ClaudeStreamEvent { Type = "result", Result = "turn 2 answer" });
-            await turn2;
-
-            // _preservedDrainedAnswerText must have been cleared in turn 1 (line ~157).
-            // Turn 2's drain finds nothing; the if-block must not fire.
-            Assert.DoesNotContain(turn2Events, p => p.EventType == "recovered_answer");
-            Assert.Contains(turn2Events, p => p.FinalResult == "turn 2 answer");
-        }
-        finally
-        {
-            process.Kill();
-            process.Dispose();
-        }
+        // _preservedDrainedAnswerText must have been cleared in turn 1 (line ~157).
+        // Turn 2's drain finds nothing; the if-block must not fire.
+        Assert.DoesNotContain(turn2Events, p => p.EventType == "recovered_answer");
+        Assert.Contains(turn2Events, p => p.FinalResult == "turn 2 answer");
     }
 
     // --- #429: the final-answer gate during foreground tool calls ---

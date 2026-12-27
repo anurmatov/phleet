@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "lint": "eslint . --max-warnings 0",
-    "test": "node --test src/*.test.ts && npm run test:link-preview",
+    "test": "node --test src/*.test.ts src/office/*.test.ts && npm run test:link-preview",
     "test:human-input-browser": "playwright test --config playwright.human-input.config.ts",
     "test:views-browser": "playwright test --config playwright.views.config.ts",
     "test:tour": "playwright test --config playwright.tour.config.ts",

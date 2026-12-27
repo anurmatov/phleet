@@ -53,6 +53,8 @@ export type Entry = { from?: Actor } & (
       type: 'agent'; key: string; seq: number; at: number | null; text: string; note: string | null; interim?: true
       /** Files the agent sent with its answer, when it sent any. */
       attachments?: AttachmentRef[]
+      /** The `key` of the message this one quotes, when it quotes one (#934). */
+      replyTo?: string
     }
   /** A line that is neither: a notice, a failed or stopped turn, history that expired. */
   | { type: 'system'; key: string; at: number | null; tone: 'info' | 'warn' | 'error'; text: string }
@@ -263,6 +265,12 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+/** The message an entry answers or quotes; absent when it names none. */
+function replyTarget(payload: Record<string, unknown>): { replyTo?: string } {
+  const replyTo = text(payload.replyToEventId)
+  return replyTo ? { replyTo } : {}
+}
+
 /** The files an answer carries, read as a message's are; absent when it carries none. */
 function agentFiles(payload: Record<string, unknown>): { attachments?: AttachmentRef[] } {
   const attachments = readAttachments(payload)
@@ -295,7 +303,7 @@ function apply(t: Transcript, event: WireEvent): void {
       t.entries.push({
         type: 'you', ...from, key: event.eventId, seq: event.seq, at: event.emittedAt, submissionId,
         text: text(payload.text), attachments: readAttachments(payload),
-        ...(text(payload.replyToEventId) ? { replyTo: text(payload.replyToEventId) } : {}),
+        ...replyTarget(payload),
       })
       return
 
@@ -371,7 +379,7 @@ function apply(t: Transcript, event: WireEvent): void {
         // A message the agent sent first (#868) is recovered from nothing.
         note: payload.proactive === true ? null
           : payload.truncated === true ? 'Recovered from an earlier turn, and shortened.' : 'Recovered from an earlier turn.',
-        ...agentFiles(payload),
+        ...agentFiles(payload), ...replyTarget(payload),
       })
       return
 
@@ -381,7 +389,7 @@ function apply(t: Transcript, event: WireEvent): void {
       if (payload.reactionOnly === true && text(payload.text).trim() === '' && readAttachments(payload).length === 0) return
       t.entries.push({
         type: 'agent', ...from, key: event.eventId, seq: event.seq, at: event.emittedAt, text: text(payload.text), note: replyNote(payload),
-        ...agentFiles(payload),
+        ...agentFiles(payload), ...replyTarget(payload),
       })
       return
 
@@ -626,7 +634,7 @@ export interface Quoted {
  * empty text, so the reply still says it was one.
  */
 export function quotedBy(entry: Entry, byKey: ReadonlyMap<string, Entry>): Quoted | null {
-  if (entry.type !== 'you' || !entry.replyTo) return null
+  if ((entry.type !== 'you' && entry.type !== 'agent') || !entry.replyTo) return null
   const target = byKey.get(entry.replyTo)
   if (!target || target.type === 'system' || target.type === 'turn') return { key: entry.replyTo, who: 'agent', text: '' }
   const words = target.text.trim() !== '' ? target.text

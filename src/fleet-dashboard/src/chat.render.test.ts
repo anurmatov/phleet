@@ -170,6 +170,39 @@ test('a room says who wrote each message, and each running turn has its own card
   } finally { await server.close() }
 })
 
+test('an answer shows the message it quotes, in a room and in a direct thread (#934)', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: ChatTranscript } = await server.ssrLoadModule('/src/components/ChatTranscript.tsx')
+    const owner = { kind: 'user' as const, id: 'owner', name: 'Owner' }
+    const agent = { kind: 'agent' as const, id: 'agent1', name: 'agent1' }
+    const entries: Entry[] = [
+      { type: 'you', key: 'e1', seq: 1, at: null, attachments: [], submissionId: 'M1', text: 'is it ready?', from: owner },
+      { type: 'agent', key: 'e2', seq: 2, at: null, note: null, text: 'It is.', from: agent, replyTo: 'e1' },
+      { type: 'agent', key: 'e3', seq: 3, at: null, note: null, text: 'Gone.', from: agent, replyTo: 'e0' },
+      { type: 'agent', key: 'e4', seq: 4, at: null, note: null, text: 'Plain.', from: agent },
+    ]
+    /** What each answer's row holds, by its key. */
+    const rows = (list: Entry[], props: object) => {
+      const html = renderToStaticMarkup(createElement(ChatTranscript, {
+        entries: list, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, ...props,
+      }))
+      return new Map(html.split('id="chat-e-').slice(1).map(row => [row.slice(0, 2), row]))
+    }
+    const card = (who: string) => new RegExp(`<button[^>]*class="chat-quote"[^>]*><span class="chat-quote-who">${who}</span><span class="chat-quote-text">is it ready\\?</span></button>.*It is\\.`)
+
+    for (const [html, who] of [
+      [rows(entries, { principalId: 'u_1' }), 'Owner'],
+      [rows(entries.map(({ from: _from, ...entry }) => entry as Entry), { agentLabel: 'Agent 1' }), 'You'],
+    ] as const) {
+      assert.match(html.get('e2')!, card(who))
+      assert.match(html.get('e3')!, /chat-quote--gone">In reply to an earlier message</)
+      assert.doesNotMatch(html.get('e4')!, /chat-quote/)
+    }
+  } finally { await server.close() }
+})
+
 test('pictures: the writer’s where they have one, initials where not; in a direct thread once above each run of the agent’s messages', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })

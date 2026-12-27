@@ -185,7 +185,6 @@ async function copyInstall() {
         </figure>
         <div class="ph-center-link">
           <a :href="withBase('/docs/first-workflow.html')">Walk through a coding workflow →</a>
-          <a href="https://youtu.be/DIx7Y3GfmGc">Watch a real PR · 5 min →</a>
         </div>
       </div>
     </section>

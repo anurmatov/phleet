@@ -148,7 +148,7 @@ public sealed class RoomStoreTests(MySqlFixture fixture) : IAsyncLifetime
             ],
         });
 
-    private Task<CommitTerminalResult> CommitAsync(Turn turn, string text) =>
+    private Task<CommitTerminalResult> CommitAsync(Turn turn, string text, string? replyTo = null) =>
         _store.CommitTerminalAsync(new CommitTerminalRequest
         {
             AttemptId = turn.AttemptId, Epoch = turn.Epoch, Ordinal = ++turn.Ordinal,
@@ -158,7 +158,7 @@ public sealed class RoomStoreTests(MySqlFixture fixture) : IAsyncLifetime
                 PayloadJson = FleetProtocolJson.Serialize(new TurnFinalPayload
                 {
                     Text = text, Completion = TurnCompletion.Completed, IsPartial = false, Truncated = false,
-                    MergedSubmissionIds = [],
+                    MergedSubmissionIds = [], ReplyToEventId = replyTo,
                 }),
             },
         });
@@ -443,6 +443,86 @@ public sealed class RoomStoreTests(MySqlFixture fixture) : IAsyncLifetime
         Assert.Equal(new EventActor("agent", "agent1", "agent1"), first.Actor);
         Assert.Equal(ConversationEventKind.TurnFinal, Assert.Single(events, e => e.IsTerminal).Kind);
         Assert.True(events[^1].IsTerminal);
+    }
+
+    // ───────────────────────────────────────────────────────── what an answer quotes (#934)
+
+    /// <summary>
+    /// An answer keeps its reference to a message of its own conversation, by anyone in it. A reference
+    /// to anything else is dropped and the answer is stored, on time or after its turn was given up on.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task An_answer_quotes_only_a_message_of_its_own_conversation(bool inRoom, bool late)
+    {
+        const string Agent = "agent1";
+        var elsewhere = await CreateAsync();
+        await SayAsync(elsewhere, "said in another room");
+        var foreign = Assert.Single(await EventsAsync(elsewhere)).EventId;
+
+        var conversation = inRoom
+            ? await CreateAsync()
+            : (await _store.OpenConversationAsync(new OpenConversationRequest
+            {
+                ChannelId = "client", ExternalRef = "conv-" + Ulid.NewUlid(), PrincipalId = Owner, AgentName = Agent,
+            })).ConversationId;
+
+        async Task<StoredEvent> AnswerAsync(string text, string? replyTo)
+        {
+            var turn = inRoom ? await RoomTurnAsync() : await DirectTurnAsync();
+            if (late) await fixture.ExecuteAsync($"UPDATE execution_attempts SET state = 'abandoned' WHERE id = '{turn.AttemptId}'");
+            var committed = await CommitAsync(turn, text, replyTo);
+            Assert.Equal(late, committed.RecoveredAnswer);
+            var stored = (await EventsAsync(conversation)).Single(e => e.Seq == committed.Seq);
+            Assert.Equal(late ? ConversationEventKind.TurnRecoveredAnswer : ConversationEventKind.TurnFinal, stored.Kind);
+            Assert.Equal(text, JsonNode.Parse(stored.PayloadJson!)!["text"]!.GetValue<string>());
+            return stored;
+        }
+
+        async Task<Turn> RoomTurnAsync()
+        {
+            await SayAsync(conversation, "@agent1 and?");
+            return await RunAsync(conversation, Agent);
+        }
+
+        async Task<Turn> DirectTurnAsync()
+        {
+            var accepted = await _store.AcceptSubmissionAsync(new AcceptSubmissionRequest
+            {
+                ConversationId = conversation, ExternalSubmissionId = Ulid.NewUlid(), PayloadFingerprint = new string('a', 64),
+                CommandKind = ConversationEventKind.SubmissionCreate, CommandPayloadJson = "{}", TranscriptText = "and?",
+            });
+            var messageId = await fixture.ScalarRowAsync($"SELECT message_id FROM command_outbox WHERE submission_id = '{accepted.SubmissionId}'");
+            await fixture.ExecuteAsync($"UPDATE command_outbox SET state = 'published' WHERE message_id = '{messageId}'");
+            var claim = await _store.ClaimDeliveryAsync(new ClaimDeliveryRequest { MessageId = messageId, Owner = Agent });
+            var turn = new Turn(conversation, Agent, messageId, claim.SubmissionId!, claim.AttemptId!, Ulid.NewUlid());
+            await DisposeAsync(turn, SubmissionDisposition.Ran);
+            await StartAsync(turn);
+            return turn;
+        }
+
+        static string? Quoted(StoredEvent stored) => JsonNode.Parse(stored.PayloadJson!)!["replyToEventId"]?.GetValue<string>();
+
+        var first = await AnswerAsync("quotes nothing", null);
+        Assert.Null(Quoted(first));
+
+        var events = await EventsAsync(conversation);
+        var question = events.First(e => e.Kind == ConversationEventKind.SubmissionText).EventId;
+        var started = events.First(e => e.Kind == ConversationEventKind.TurnStarted).EventId;
+        Assert.Equal(question, Quoted(await AnswerAsync("quotes the person", question)));
+        Assert.Equal(first.EventId, Quoted(await AnswerAsync("quotes an answer", first.EventId)));
+
+        // Another conversation's, nobody's, not a message, and not an id: the last would fail the comparison itself.
+        foreach (var wrong in new[] { foreign, Ulid.NewUlid(), started, "", "сообщение, которого здесь нет" })
+        {
+            var stored = await AnswerAsync($"kept without {wrong}", wrong);
+            Assert.DoesNotContain("replyToEventId", stored.PayloadJson!, StringComparison.Ordinal);
+        }
+
+        if (!inRoom) await fixture.ExecuteAsync($"UPDATE event_outbox SET state = 'published' WHERE conversation_id = '{conversation}'");
     }
 
     // ───────────────────────────────────────────────────────── work nobody will do

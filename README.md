@@ -73,7 +73,7 @@ Run `phleet open` to reopen the dashboard, `phleet doctor` to check the installa
   </picture>
 </p>
 
-Chat with one agent directly or have several work together. [Follow a weekend trip from request to itinerary](https://phleet.org/#collaboration) or [explore the services behind Phleet](docs/architecture.md).
+Chat with one agent directly or have several work together. [Explore the services behind Phleet](docs/architecture.md).
 
 Each agent runs in its own container with a persistent provider session and [tools you grant](docs/agent-identity.md). RabbitMQ delivers tasks. Temporal keeps the workflow state across restarts, including decisions waiting for you. Agents can share [searchable memory](docs/memory-search.md) across sessions.
 

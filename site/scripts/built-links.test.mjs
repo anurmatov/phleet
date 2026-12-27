@@ -19,9 +19,6 @@ test('visitors can reach the walkthrough from the README and site', () => {
   const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
   const home = read('index.html')
   const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
-  for (const page of [readme, home, read('docs/index.html'), read('docs/first-workflow.html')]) {
-    assert.doesNotMatch(page, /#demo\b|id="demo"/)
-  }
   assert.ok(home.includes('href="/docs/agents.html#give-an-agent-a-role"'))
   assert.ok(read('docs/agents.html').includes('id="give-an-agent-a-role"'))
   assert.ok(home.includes('href="#quickstart"') && home.includes('id="quickstart"'))
@@ -158,7 +155,7 @@ test('both footer layouts link to the builder with a decorative icon', () => {
   }
 })
 
-test('the README and homepage use responsive role diagrams and link to the trip example', () => {
+test('the README and homepage keep responsive role diagrams without the retired demos', () => {
   const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
   const home = read('index.html')
   const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
@@ -168,10 +165,12 @@ test('the README and homepage use responsive role diagrams and link to the trip 
     assert.ok(home.includes(`/media/${name}`))
     assert.match(read('media/' + name), /<title[^>]*>Meet your fleet<\/title>/)
   }
-  assert.ok(home.includes('id="collaboration"'))
-  assert.ok(readme.includes('https://phleet.org/#collaboration'))
-  for (const page of ['architecture', 'workflows']) {
-    assert.ok(read(`docs/${page}.html`).includes('href="/#collaboration"'))
+  for (const page of [readme, home, ...['index', 'first-workflow', 'architecture', 'workflows'].map(page => read(`docs/${page}.html`))]) {
+    assert.doesNotMatch(page, /#(?:demo|collaboration)\b|id="(?:demo|collaboration)"/)
+  }
+  for (const component of ['AgentExamples', 'TripWorkflow']) {
+    assert.ok(!fs.existsSync(path.join(SITE_DIR, '.vitepress/theme/components', `${component}.vue`)))
+    assert.ok(!home.includes(component))
   }
 })
 

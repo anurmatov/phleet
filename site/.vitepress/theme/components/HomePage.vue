@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { withBase } from 'vitepress'
-import TripWorkflow from './TripWorkflow.vue'
 
 const installSnippet =
   'curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash\nphleet init'
@@ -157,16 +156,6 @@ async function copyInstall() {
         <div class="ph-center-link">
           <a :href="withBase('/docs/architecture.html')">Explore the system architecture →</a>
         </div>
-
-        <div id="collaboration" class="ph-section-head">
-          <span class="ph-eyebrow">Interactive example</span>
-          <h2 class="ph-h2">One trip, three agents.</h2>
-          <p class="ph-section-sub">
-            Each agent builds on the previous result. Change the group budget to see how the
-            plan changes. The sample prices are fictional.
-          </p>
-        </div>
-        <TripWorkflow />
       </div>
     </section>
 
@@ -581,8 +570,6 @@ async function copyInstall() {
   font-size: 18px;
   font-weight: 650;
 }
-
-#collaboration { margin-top: 64px; scroll-margin-top: 90px; }
 
 .ph-diagram-frame {
   border-radius: 14px;

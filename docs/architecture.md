@@ -1,6 +1,6 @@
 # Architecture
 
-You can talk to a single agent directly. When a task needs more than one agent, a workflow can coordinate their work. [Try planning a weekend trip](https://phleet.org/#collaboration) or follow the messages in [the delegation diagram](#how-a-task-flows).
+You can talk to a single agent directly. When a task needs more than one agent, a workflow can coordinate their work. Follow the messages in [the delegation diagram](#how-a-task-flows).
 
 <p align="center">
   <picture>

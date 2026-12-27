@@ -2,7 +2,7 @@
 
 Phleet runs durable multi-agent workflows on **Temporal** via `fleet-temporal-bridge`. Workflows survive container restarts, track parent-child execution trees, coordinate parallel consensus reviews, and pause cleanly at human approval gates.
 
-[Follow three agents planning a trip](https://phleet.org/#collaboration) to see how one agent’s result becomes the next agent’s input. For a coding example, [walk through a pull request](first-workflow.md) to review a design, request a change and approve a commit.
+For a coding example, [walk through a pull request](first-workflow.md) to review a design, request a change and approve a commit.
 
 ## Universal Workflow Engine (UWE)
 

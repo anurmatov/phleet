@@ -184,7 +184,7 @@ test('skills: agent config assigns and removes live without saving agent config'
 
 const VIEWS: { hash: string; shows: (page: Page) => Locator }[] = [
   { hash: 'agents', shows: p => agentRow(p, 'alpha') },
-  { hash: 'activity', shows: p => p.getByRole('region', { name: 'Earlier' }).getByText('Card 1') },
+  { hash: 'activity', shows: p => p.getByRole('button', { name: 'Live stream', pressed: true }) },
   { hash: 'workflows', shows: p => p.locator('.attention-card', { hasText: 'ReviewWorkflow' }) },
   { hash: 'chat', shows: p => p.locator('.app-main--chat') },
   { hash: 'instructions', shows: p => rowByName(p, 'base') },
@@ -699,13 +699,18 @@ test('agents: the log viewer follows the agent\'s stream and closes', async ({ p
 
 // ── Activity (#876) ─────────────────────────────────────────────────────────────────────────────
 
+async function openCards(page: Page, prepare?: (fleet: FakeFleet) => void) {
+  await page.addInitScript(() => localStorage.setItem('fleet.activity.layout', 'cards'))
+  return open(page, 'activity', prepare)
+}
+
 const activityRow = (page: Page, title: string): Locator =>
   page.locator('.act-card', { has: page.locator('.act-title', { hasText: new RegExp(`^${title}$`) }) })
 const step = (seq: number, kind: 'request' | 'tool' | 'message' | 'result', text: string) =>
   ({ seq, kind, text, truncated: false, at: '2026-11-12T12:00:05Z' })
 
 test('activity: a turn is followed from its start to its result, step by step', async ({ page }) => {
-  const fleet = await open(page, 'activity')
+  const fleet = await openCards(page)
   await expect(activityRow(page, 'Card 1')).toContainText('beta → alpha')
   await expect(activityRow(page, 'Card 1')).toContainText('2:10')
 
@@ -729,7 +734,7 @@ test('activity: a turn is followed from its start to its result, step by step', 
 
 test('activity: a run shows its turns, opens its history, and a turn opens its agent\'s logs', async ({ page }) => {
   const run = { origin: 'workflow', namespace: 'fleet', workflowId: 'wf-review-1', runId: 'run-wf-review-1', sender: null } as const
-  const fleet = await open(page, 'activity', f => {
+  const fleet = await openCards(page, f => {
     f.activity = [
       activityCard(1, { ...run, kind: 'run', agent: null, title: 'Review of a change', status: 'waiting', endedAt: null }),
       activityCard(2, { ...run, title: 'Its turn' }),
@@ -754,7 +759,7 @@ test('activity: a run shows its turns, opens its history, and a turn opens its a
 })
 
 test('activity: the filters and the agent decide what is listed, live cards included', async ({ page }) => {
-  const fleet = await open(page, 'activity', f => {
+  const fleet = await openCards(page, f => {
     f.activity = [
       activityCard(1, { origin: 'telegram', title: 'A message' }),
       activityCard(2, { status: 'failed', title: 'A failure' }),
@@ -777,7 +782,7 @@ test('activity: the filters and the agent decide what is listed, live cards incl
 })
 
 test('activity: after a lost connection a card that ended meanwhile is no longer active (AC8)', async ({ page }) => {
-  const fleet = await open(page, 'activity', f => {
+  const fleet = await openCards(page, f => {
     f.activity = [activityCard(1, { title: 'The long one', status: 'running', endedAt: null }),
       ...Array.from({ length: 150 }, (_, i) => activityCard(i + 2))]
     f.activitySteps[1] = [step(0, 'request', 'Do the long one')]
@@ -811,7 +816,7 @@ const taken = (seq: number, kind: 'tool' | 'result' | 'phase', text: string, sec
 const atEnd = (page: Page) => stream(page).evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight < 2)
 
 test('activity: every agent at work is in the strip, and pressing one shows only what it does', async ({ page }) => {
-  const fleet = await open(page, 'activity', f => {
+  const fleet = await openCards(page, f => {
     f.activity = [
       activityCard(1, { title: 'Of alpha', status: 'running', endedAt: null, lastStep: 'Read', startedAt: new Date(Date.now() - 65_000).toISOString() }),
       activityCard(2, { title: 'Of beta', agent: 'beta' }),
@@ -933,7 +938,7 @@ test('office: fits a desktop without scrolling and toggles unprovisioned desks',
   await expect(page.locator('.office-page')).toHaveCSS('position','relative')
 })
 
-test('activity: the live stream shows tools, results and phases in order, and is remembered', async ({ page }) => {
+test('activity: live stream is first and selected by default, shows ordered steps and remembers layout changes', async ({ page }) => {
   const run = { origin: 'workflow', namespace: 'fleet', workflowId: 'wf-review-1', runId: 'run-wf-review-1', sender: null } as const
   const long = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join('\n')
   const fleet = await open(page, 'activity', f => {
@@ -948,8 +953,9 @@ test('activity: the live stream shows tools, results and phases in order, and is
       3: [taken(4, 'result', 'It **broke**', 4)],
     }
   })
-  await expect(page.getByRole('button', { name: 'Cards' })).toHaveAttribute('aria-pressed', 'true')
-  await page.getByRole('button', { name: 'Live stream' }).click()
+  const layouts = page.getByRole('group', { name: 'View as' }).getByRole('button')
+  await expect(layouts).toHaveText(['Live stream', 'Cards'])
+  await expect(layouts.first()).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.act-card')).toHaveCount(0)
 
   const rows = stream(page).locator('[data-step]')
@@ -986,11 +992,16 @@ test('activity: the live stream shows tools, results and phases in order, and is
   await workers(page).filter({ hasText: 'alpha' }).click()
   await expect(rows).toHaveCount(3)
 
+  await page.getByRole('button', { name: 'Cards' }).click()
+  await expect(page.locator('.act-card')).toHaveCount(1)
+  await page.reload()
+  await expect(page.getByRole('button', { name: 'Cards', pressed: true })).toBeVisible()
+  await expect(page.locator('.act-card')).toHaveCount(3)
+  await page.getByRole('button', { name: 'Live stream' }).click()
+  expect(await page.evaluate(() => localStorage.getItem('fleet.activity.layout'))).toBe('stream')
   await page.reload()
   await expect(page.getByRole('button', { name: 'Live stream' })).toHaveAttribute('aria-pressed', 'true')
   await expect(rows).toHaveCount(5)
-  await page.getByRole('button', { name: 'Cards' }).click()
-  await expect(page.locator('.act-card')).toHaveCount(3)
 })
 
 for (const phone of [false, true]) {
@@ -1000,7 +1011,6 @@ for (const phone of [false, true]) {
       f.activitySteps[1] = Array.from({ length: 150 }, (_, i) => taken(i, 'tool', `Tool ${i}`, i))
     })
     if (phone) await page.setViewportSize({ width: 360, height: 740 })
-    await page.getByRole('button', { name: 'Live stream' }).click()
     const rows = stream(page).locator('[data-step]')
     const row = (n: number) => rows.filter({ hasText: new RegExp(`Tool ${n}$`) })
     await expect(rows).toHaveCount(100)
@@ -1033,7 +1043,6 @@ test('activity: after a lost connection the live stream has every step once', as
     f.activity = [activityCard(1, { status: 'running', endedAt: null })]
     f.activitySteps[1] = [taken(1, 'tool', 'Read', 1)]
   })
-  await page.getByRole('button', { name: 'Live stream' }).click()
   const rows = stream(page).locator('[data-step] .act-tool, [data-step] .chat-bubble')
   await expect(rows).toHaveText(['Read'])
 

@@ -25,9 +25,18 @@ test('visitors can reach the walkthrough from the README and site', () => {
   assert.ok(home.includes('href="/docs/first-workflow.html"'))
   assert.ok(readme.includes('docs/first-workflow.md'))
   assert.ok(read('llms.txt').includes('https://phleet.org/docs/first-workflow.html'))
-  const video = 'https://youtu.be/DIx7Y3GfmGc'
-  assert.ok(!readme.includes(video))
-  assert.ok(home.includes(`href="${video}"`))
+})
+
+test('the 80-second intro is the only YouTube video on the site and in the README', () => {
+  const dist = path.join(SITE_DIR, 'dist')
+  const pages = fs.readdirSync(dist, { recursive: true }).filter(file => /\.(?:html|js|txt)$/.test(file))
+  const published = pages.map(file => fs.readFileSync(path.join(dist, file), 'utf8')).join('\n')
+  const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+  for (const content of [published, readme]) {
+    const ids = Array.from(
+      content.matchAll(/(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:embed\/|watch\?v=))([\w-]{11})/g), m => m[1])
+    assert.deepEqual([...new Set(ids)], ['hH6Pya5ltv4'])
+  }
 })
 
 test('the intro uses a self-hosted poster and does not embed YouTube before play', () => {

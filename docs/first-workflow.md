@@ -2,7 +2,7 @@
 
 Suppose an orders table shows 25 rows at a time. You ask for a CSV export. A reviewer tries a filter that matches 83 orders and finds only 25 in the file. Who fixes it, and how do you know which version you’re approving?
 
-[Watch a real PR go through Phleet on YouTube](https://youtu.be/DIx7Y3GfmGc). The CSV scenario is illustrative. The steps below use the design-to-PR workflow included with a fresh install.
+The CSV scenario is illustrative. The steps below use the design-to-PR workflow included with a fresh install.
 
 ## Try the task with one agent
 

@@ -8,7 +8,7 @@ Phleet runs a team of AI agents in Docker. Give each one a role and a model. Cha
 2. [**Install Phleet**](/docs/setup) — Launch the stack and send your first message. GitHub and Telegram are optional for chat.
 3. [**Give an agent a role**](/docs/agents#give-an-agent-a-role) — Try a budget helper or a quiz host, then write instructions for your own agent.
 
-[Watch the 80-second intro](/#video) before installing. For a coding workflow, [follow a pull request](/docs/first-workflow) or [watch the demo](https://youtu.be/DIx7Y3GfmGc).
+[Watch the 80-second intro](/#video) before installing. For a coding workflow, [follow a pull request](/docs/first-workflow).
 
 ## Running Phleet
 

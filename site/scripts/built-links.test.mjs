@@ -15,15 +15,15 @@ test('homepage docs links resolve on a plain static host', () => {
   }
 })
 
-test('visitors can reach the example and walkthrough from the README and site', () => {
+test('visitors can reach the walkthrough from the README and site', () => {
   const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
   const home = read('index.html')
   const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
-  assert.ok(readme.includes('https://phleet.org/#demo'))
-  assert.ok(home.includes('id="demo"'))
+  for (const page of [readme, home, read('docs/index.html'), read('docs/first-workflow.html')]) {
+    assert.doesNotMatch(page, /#demo\b|id="demo"/)
+  }
   assert.ok(home.includes('href="/docs/agents.html#give-an-agent-a-role"'))
   assert.ok(read('docs/agents.html').includes('id="give-an-agent-a-role"'))
-  assert.ok(read('docs/first-workflow.html').includes('href="/#demo"'))
   assert.ok(home.includes('href="#quickstart"') && home.includes('id="quickstart"'))
   assert.ok(home.includes('href="/docs/first-workflow.html"'))
   assert.ok(readme.includes('docs/first-workflow.md'))
@@ -38,14 +38,17 @@ test('the intro uses a self-hosted poster and does not embed YouTube before play
   const home = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
   const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
   const poster = fs.readFileSync(new URL('../../.github/assets/phleet-intro-poster.jpg', import.meta.url))
-  const video = home.match(/<section id="video"[^>]*>([\s\S]*?)<\/section>/)?.[1]
-  assert.ok(video)
-  assert.match(home, /href="#video"[^>]*>Watch 80s intro →/)
+  const hero = home.match(/<section class="ph-hero"[^>]*>([\s\S]*?)<\/section>/)?.[1]
+  assert.ok(hero, 'missing hero')
+  assert.match(hero, /href="https:\/\/github\.com\/anurmatov\/phleet"[^>]*>View on GitHub/)
+  assert.equal((home.match(/\bid="video"/g) ?? []).length, 1)
   assert.ok(home.indexOf('id="video"') < home.indexOf('id="quickstart"'))
+  const video = hero.split('id="video"')[1]
+  assert.ok(video, 'intro video must be in the hero')
   assert.match(video, /<button\b[^>]*type="button"[^>]*aria-label="Play 80-second Phleet intro video"/)
   assert.match(video, /src="\/phleet-intro-poster\.jpg"/)
   assert.match(video, /href="https:\/\/youtu\.be\/hH6Pya5ltv4" target="_blank" rel="noopener noreferrer"/)
-  assert.doesNotMatch(home, /<iframe\b|youtube-nocookie\.com|ytimg\.com/)
+  assert.doesNotMatch(home, /<iframe\b|youtube-nocookie\.com|ytimg\.com|<script\b[^>]*\bsrc="https?:\/\//)
   assert.deepEqual(fs.readFileSync(path.join(dist, 'phleet-intro-poster.jpg')), poster)
   assert.match(readme, /<a href="https:\/\/youtu\.be\/hH6Pya5ltv4">\s*<img src="\.github\/assets\/phleet-intro-poster\.jpg"[^>]*width="900">\s*<br>\s*<strong>Watch the 80-second Phleet intro on YouTube<\/strong>/)
 })

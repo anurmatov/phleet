@@ -446,7 +446,6 @@ internal sealed class TurnRun(
                     if (pending.Priority == TaskPriority.PrimaryHuman && pending.TelegramMessageId > 0)
                         _primaryDedup.Dispatched(chatId, pending.TelegramMessageId);
 
-                PreserveReactionReplyFiles();
                 var (continuationText, continuationTruncated, continuationFiles, continuationReplyTo) =
                     await PrepareFinalReplyAsync(_lastResult ?? "", _turnImages);
                 var idle = ShouldEndIdle(continuationText, continuationFiles);
@@ -561,25 +560,20 @@ internal sealed class TurnRun(
 
     private bool IsSilentReaction => (_reacted || _identity.IsInboundReaction) && !_errorResult;
 
-    // Decide before sending to chat: a marker-only answer can carry files or a refusal notice.
+    // Decided before anything is sent. First-party chat gets the prepared text and the files its markers
+    // name, never an image a tool returned and the answer left out. Any other channel is sent the raw
+    // text, where a marker alone can still be a file or a failure.
     private bool ShouldEndIdle(string text, IReadOnlyList<ReplyMedia>? files) =>
         ProtocolSanitizer.IsIdleMarker(_lastResult)
-        || (IsSilentReaction && _lastError is null && string.IsNullOrWhiteSpace(text)
-            && files is null && _turnImages is not { Count: > 0 });
-
-    // IDLE with files is not a no-op: publish the files but never the literal marker.
-    private void PreserveReactionReplyFiles()
-    {
-        if (_identity.IsInboundReaction && _turnImages is { Count: > 0 }
-            && ProtocolSanitizer.IsIdleMarker(_lastResult))
-            _lastResult = string.Empty;
-    }
+        || (IsSilentReaction && _lastError is null && files is not { Count: > 0 }
+            && string.IsNullOrWhiteSpace(_identity.ChannelId == ConversationSouthAdapter.ClientChannel ? text : _lastResult));
 
     /// <summary>The closed turn's result: the chat reply, the relay callback and the terminal event, in that order.</summary>
     private async Task DeliverOutcomeAsync()
     {
-        PreserveReactionReplyFiles();
         var (finalText, finalTruncated, replyFiles, replyTo) = await PrepareFinalReplyAsync(_lastResult ?? "", _turnImages);
+        // IDLE is an internal contract marker — never deliver it to chat,
+        // regardless of which task source emitted it.
         if (ShouldEndIdle(finalText, replyFiles))
         {
             _logger.LogInformation("Turn is idle, suppressing output for chat {ChatId} (source={Source})", chatId, source);

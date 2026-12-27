@@ -59,8 +59,8 @@ public sealed class ToolSendReceiptConsumer : BackgroundService
     /// <param name="ownBotId">
     /// This agent's own bot id, or null while it is unknown. The transport derives it from
     /// <c>Telegram:BotToken</c> when it is constructed, before any hosted service starts, so a
-    /// receipt queued across a restart meets a known id. A receipt from any other bot — the
-    /// notifier fallback bot included — is dropped.
+    /// receipt queued across a restart meets a known id. A receipt from any other bot is
+    /// dropped.
     /// </param>
     public ToolSendReceiptConsumer(
         IOptions<AgentOptions> agent,

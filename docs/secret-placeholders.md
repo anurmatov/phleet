@@ -334,7 +334,7 @@ USER_ID=<the owner's numeric Telegram id>
 | Line | Meaning |
 |---|---|
 | `ENABLED` | `true` to offer codes. Also needs dashboard sign-in and `SecretIntake:PublicOrigin`. |
-| `BOT_TOKEN` | A bot used for nothing else. Not the notifier bot: agents can use that one. |
+| `BOT_TOKEN` | A bot used for nothing else. Not an agent's bot, such as the CTO bot. |
 | `USER_ID` | The owner's numeric Telegram id, the one Telegram setup uses. Start a chat with the bot first. |
 
 No configuration key or environment variable is read for these. Compose hands the shared `.env`,

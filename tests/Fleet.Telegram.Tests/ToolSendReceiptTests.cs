@@ -211,32 +211,31 @@ public sealed class ToolSendReceiptTests
 
     // ── what is never reported (AC6, MUST NOT 3) ─────────────────────────────
 
-    /// <summary>The notifier bot is not in the agent's conversation: its send publishes nothing.</summary>
+    /// <summary>There is no shared bot to fall back to (#920): every tool says so and sends nothing.</summary>
     [Fact]
-    public async Task A_fallback_bot_send_publishes_no_receipt()
+    public async Task An_agent_without_its_own_bot_gets_a_clear_error_from_every_tool()
     {
-        var notifier = new FakeBotClient(req => Accepted((SendMessageRequest)req, 55, GroupChatId, ChatType.Supergroup));
-        await using var rig = new Rig(
-            new FakeBotClient(_ => throw new ApiRequestException("Forbidden: bot was kicked from the group chat", 403)),
-            notifier, start: false);
+        var requests = 0;
+        await using var rig = new Rig(new FakeBotClient(_ =>
+        {
+            requests++;
+            return true;
+        }), agentHasOwnBot: false, start: false);
 
-        var json = await rig.SendMessage().SendAsync(GroupChatId.ToString(), "plain message");
+        string[] answers =
+        [
+            await rig.SendMessage().SendAsync(DmChatId.ToString(), "hello"),
+            await rig.SendToCeo(DmChatId).SendAsync("hello"),
+            await rig.SetReaction().SetReactionAsync(DmChatId.ToString(), 1, "👍"),
+            await rig.GetChatInfo().GetInfoAsync(DmChatId),
+        ];
 
-        Assert.True(Ok(json));
-        Assert.True(Json(json).GetProperty("fallback").GetBoolean());
-        Assert.Equal(0, rig.Publisher.Pending);
-        Assert.Equal(0, rig.Publisher.Counters.Dropped);
-    }
-
-    [Fact]
-    public async Task An_agent_without_its_own_bot_sends_through_the_notifier_and_publishes_no_receipt()
-    {
-        var notifier = new FakeBotClient(req => Accepted((SendMessageRequest)req, 56, DmChatId, ChatType.Private));
-        await using var rig = new Rig(new FakeBotClient(), notifier, agentHasOwnBot: false, start: false);
-
-        Assert.True(Ok(await rig.SendMessage().SendAsync(DmChatId.ToString(), "hello")));
-        Assert.True(Ok(await rig.SendToCeo(DmChatId).SendAsync("hello")));
-
+        Assert.All(answers, json =>
+        {
+            Assert.False(Ok(json));
+            Assert.Equal(BotClientFactory.NoBotConfigured, Json(json).GetProperty("error").GetString());
+        });
+        Assert.Equal(0, requests);
         Assert.Equal(0, rig.Publisher.Pending);
     }
 
@@ -453,18 +452,11 @@ public sealed class ToolSendReceiptTests
         return services;
     }
 
-    private static BotClientFactory AgentFactory(FakeBotClient agentBot, FakeBotClient? notifier = null, bool agentHasOwnBot = true)
+    private static BotClientFactory AgentFactory(FakeBotClient agentBot, bool agentHasOwnBot = true)
     {
         var factory = new BotClientFactory(NullLogger<BotClientFactory>.Instance, _ => agentBot);
         if (agentHasOwnBot)
             factory.ApplyAgentTokens(new Dictionary<string, string> { [AgentName] = "tok:agent" });
-
-        if (notifier is not null)
-        {
-            typeof(BotClientFactory)
-                .GetField("_notifierClient", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-                .SetValue(factory, notifier);
-        }
 
         return factory;
     }
@@ -514,7 +506,7 @@ public sealed class ToolSendReceiptTests
         private readonly bool _started;
 
         public Rig(
-            FakeBotClient agentBot, FakeBotClient? notifier = null, bool agentHasOwnBot = true,
+            FakeBotClient agentBot, bool agentHasOwnBot = true,
             string? formattingMode = null, RecordingTransport? transport = null, bool start = true,
             ManualClock? clock = null)
         {
@@ -522,7 +514,7 @@ public sealed class ToolSendReceiptTests
             Transport = transport ?? new RecordingTransport();
             Publisher = new ToolSendReceiptPublisher(Transport, NullLogger<ToolSendReceiptPublisher>.Instance, clock);
             _sender = new TelegramSender(Publisher, clock);
-            _factory = AgentFactory(agentBot, notifier, agentHasOwnBot);
+            _factory = AgentFactory(agentBot, agentHasOwnBot);
             _accessor = Accessor(formattingMode);
 
             if (start)
@@ -549,6 +541,10 @@ public sealed class ToolSendReceiptTests
             ceo.Apply(ceoChatId.ToString());
             return new SendToCeoTool(_factory, _accessor, ceo, _sender, NullLogger<SendToCeoTool>.Instance);
         }
+
+        public SetReactionTool SetReaction() => new(_factory, _accessor, NullLogger<SetReactionTool>.Instance);
+
+        public GetChatInfoTool GetChatInfo() => new(_factory, _accessor, NullLogger<GetChatInfoTool>.Instance);
 
         public async Task AssertNothingElsePublishedAsync()
         {

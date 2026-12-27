@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Telegram setup needs one bot; the activity group and shared notifier bot are gone:** `FLEET_GROUP_CHAT_ID` and `TELEGRAM_NOTIFIER_BOT_TOKEN` are retired. Telegram counts as configured once `TELEGRAM_CTO_BOT_TOKEN` is set, consultation notices use that bot, workflow directives no longer carry a group chat, and new agents get no bot token by default. **Before upgrading:** an agent without its own `TELEGRAM_<SHORTNAME>_BOT_TOKEN` (or the CTO token) in its Env Refs can no longer send Telegram messages, and its Telegram tools return an error saying so. An agent whose Env Refs still name `TELEGRAM_NOTIFIER_BOT_TOKEN` keeps that bot while the key stays in `.env`; otherwise leftover values are ignored. The old group is no longer left out of the text journal automatically: to keep it out, add its ID to `FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS`. Upgrade `orchestrator`, `temporal-bridge`, `telegram`, `consultation`, `dashboard` and the CLI (`cli`), and refresh `docker-compose.yml`; no DB migration.
+
 - **Setup wizard:** First-agent heartbeat polling no longer overlaps, and the first Co-CTO only receives browser tools when Playwright is reachable.
 
 - **Connect a phone over plain HTTP:** When the dashboard is opened over `http://`, the **Address the phone will use** field now starts blank with a Tailscale HTTPS hint and copyable `tailscale serve --bg 3700` command; strict HTTPS-only pairing validation is unchanged. Upgrade the dashboard; no migration.

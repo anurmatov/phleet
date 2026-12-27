@@ -168,7 +168,7 @@ export const routes: Record<string, unknown> = {
   '/api/workflows/failures': completed.filter(w => w.status === 'Failed'),
   '/api/signals': signals,
   '/api/namespaces': ['fleet', 'research'],
-  '/api/setup/status': { telegram: { configured: true, groupChatEnabled: true }, gitHub: { configured: true } },
+  '/api/setup/status': { telegram: { configured: true }, gitHub: { configured: true } },
   '/api/instructions': instructions,
   '/api/project-contexts': projectContexts,
   '/api/output-styles': outputStyles,
@@ -188,8 +188,8 @@ export const routes: Record<string, unknown> = {
       mounts: [{ id: 1, agentName: 'agent2', mountPath: '/root/.ssh/id_ed25519', mode: '0400' }] },
   ],
   '/api/credentials/connections': {
-    telegram: { configured: true, groupChatEnabled: true, maskedCtoBotToken: '7•••••••Qx', maskedNotifierBotToken: null,
-      groupChatId: '-100200300', userId: '1001', lastValidatedUtc: minutesAgo(300) },
+    telegram: { configured: true, maskedCtoBotToken: '7•••••••Qx',
+      userId: '1001', lastValidatedUtc: minutesAgo(300) },
     gitHub: { configured: false, maskedAppId: null, maskedPrivateKey: null, lastValidatedUtc: null },
   },
   '/api/config/all': { TELEGRAM_BOT_TOKEN: '••••', GITHUB_APP_ID: '12345' },
@@ -414,7 +414,7 @@ export const scenes = [
   { name: 'sign-in', hash: 'agents', override: { '/api/auth/session': { authRequired: true, signedIn: false } } },
   { name: 'first-run', hash: 'agents', override: {
     '/api/agents': [], '/api/workflows': [],
-    '/api/setup/status': { telegram: { configured: false, groupChatEnabled: false }, gitHub: { configured: false } },
+    '/api/setup/status': { telegram: { configured: false }, gitHub: { configured: false } },
     '/api/agent-templates': [
       { name: 'coordinator', displayName: 'Coordinator', description: 'Plans the work, reviews it and provisions specialists.', defaultModel: 'claude-opus-5-5', toolCount: 24, mcpCount: 5 },
       { name: 'developer', displayName: 'Developer', description: 'Implements issues as pull requests.', defaultModel: 'claude-sonnet-5-5', toolCount: 18, mcpCount: 3 },

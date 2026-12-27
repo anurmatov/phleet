@@ -16,7 +16,7 @@ public sealed class GetChatInfoTool(BotClientFactory factory, IHttpContextAccess
     [Description("Get basic info (title, type) for a Telegram chat ID. Useful for verifying chat IDs before use. Returns {\"ok\":true,\"chat_id\":N,\"title\":\"...\",\"type\":\"...\"} or {\"ok\":false,\"error\":\"...\"}")]
     public async Task<string> GetInfoAsync(
         [Description("Telegram chat ID to look up")] long chat_id,
-        [Description("Ignored when the call is made as an agent: that agent's own bot is used. Otherwise the agent whose bot to query with (falls back to the notifier bot if unknown).")] string agent_name = "",
+        [Description("Ignored when the call is made as an agent: that agent's own bot is used. Otherwise the agent whose bot to query with.")] string agent_name = "",
         CancellationToken cancellationToken = default)
     {
         // Whose bot is used is who called. The argument once won over that, which let a model pick
@@ -25,10 +25,7 @@ public sealed class GetChatInfoTool(BotClientFactory factory, IHttpContextAccess
 
         var client = factory.GetClient(agent_name);
         if (client is null)
-        {
-            const string err = "No bot client available — notifier bot token not configured";
-            return JsonSerializer.Serialize(new { ok = false, error = err });
-        }
+            return JsonSerializer.Serialize(new { ok = false, error = BotClientFactory.NoBotConfigured });
 
         try
         {

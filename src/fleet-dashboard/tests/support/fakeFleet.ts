@@ -237,7 +237,7 @@ export class FakeFleet {
       '/api/signals': this.signals,
       '/api/workflow-types': [{ name: 'ReviewWorkflow', description: 'Reviews a change', namespace: 'fleet', taskQueue: 'fleet', inputSchema: null }],
       '/api/namespaces': ['fleet', 'ops'],
-      '/api/setup/status': { telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true } },
+      '/api/setup/status': { telegram: { configured: true }, gitHub: { configured: true } },
       '/api/prompt-size-policy': { unit: 'utf8Bytes', instruction: { limitBytes: 10000, limitKey: 'PromptSizeWarnings__InstructionBytes' }, projectContext: { limitBytes: 10000, limitKey: 'PromptSizeWarnings__ProjectContextBytes' } },
       '/api/output-styles': [{ name: 'terse', description: 'Short answers', body: '---\nname: terse\n---\n', agents: [] }],
       '/api/instructions': this.summaries(this.instructions),
@@ -253,7 +253,7 @@ export class FakeFleet {
       '/api/comms/journal/status': { status: 'disabled' },
       '/api/consultation/tokens': { tokens: [], agents: [] },
       '/api/credentials/connections': {
-        telegram: { configured: true, groupChatEnabled: true, maskedCtoBotToken: '•••abcd', maskedNotifierBotToken: '•••efgh', groupChatId: '-1234', userId: '1002', lastValidatedUtc: null, ctoAgent: 'alpha' },
+        telegram: { configured: true, maskedCtoBotToken: '•••abcd', userId: '1002', lastValidatedUtc: null, ctoAgent: 'alpha' },
         gitHub: { configured: true, maskedAppId: '12…', maskedPrivateKey: '--…', lastValidatedUtc: null },
       },
       '/api/config/all': { FLEET_CTO_AGENT: 'alpha' },

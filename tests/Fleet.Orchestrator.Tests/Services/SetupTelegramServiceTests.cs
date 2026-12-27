@@ -12,9 +12,7 @@ namespace Fleet.Orchestrator.Tests.Services;
 /// </summary>
 public sealed class SetupTelegramServiceTests : IDisposable
 {
-    private const string Tokens =
-        "TELEGRAM_CTO_BOT_TOKEN=100000001:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n" +
-        "TELEGRAM_NOTIFIER_BOT_TOKEN=100000002:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\n";
+    private const string Tokens = "TELEGRAM_CTO_BOT_TOKEN=100000001:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n";
 
     private readonly string _dir = Directory.CreateTempSubdirectory("setup-telegram-").FullName;
 

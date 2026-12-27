@@ -77,24 +77,25 @@ public sealed class JournalConfigurationTests : IDisposable
     }
 
     /// <summary>
-    /// The compose default is <c>${FLEET_GROUP_CHAT_ID:-},${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}</c>,
-    /// so with neither set it is a lone comma, and with only the group set it has an empty tail.
-    /// <c>0</c> is the legacy value for an unconfigured group.
+    /// The compose default is <c>${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}</c>. Older compose files put
+    /// <c>${FLEET_GROUP_CHAT_ID:-},</c> in front of it, so a lone comma, an empty head or tail and the
+    /// "no group" value <c>0</c> stay valid for an install that is being upgraded.
     /// </summary>
     [Theory]
-    [InlineData("", "")]
-    [InlineData("0", "")]
-    [InlineData("0", "-100111")]
-    [InlineData("-1009876543210", "")]
-    [InlineData("-1009876543210", "-100111,-100222")]
-    [InlineData("", "-100111")]
-    public void The_compose_default_resolution_is_valid(string group, string extra)
+    [InlineData("")]
+    [InlineData("-100111,-100222")]
+    [InlineData(",")]
+    [InlineData("0,")]
+    [InlineData("0,-100111")]
+    [InlineData("-1009876543210,")]
+    [InlineData("-1009876543210,-100111,-100222")]
+    [InlineData(",-100111")]
+    public void The_compose_default_and_older_resolutions_are_valid(string resolved)
     {
         var compose = File.ReadAllText(Path.Combine(RepositoryRoot(), "docker-compose.example.yml"));
-        const string line = "Comms__Journal__ExcludedChatIds=${FLEET_GROUP_CHAT_ID:-},${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}";
+        const string line = "Comms__Journal__ExcludedChatIds=${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}";
         Assert.Contains(line, compose, StringComparison.Ordinal);
 
-        var resolved = $"{group},{extra}";
         var options = EnabledOptions(Key, excluded: resolved);
 
         options.ValidateJournal();

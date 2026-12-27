@@ -67,9 +67,8 @@ public sealed class SetReactionTool(BotClientFactory factory, IHttpContextAccess
         var client = factory.GetClient(agent_name);
         if (client is null)
         {
-            const string err = "No bot client available — notifier bot token not configured";
-            logger.LogError(err);
-            return JsonSerializer.Serialize(new { ok = false, error = err });
+            logger.LogError("{Error}", BotClientFactory.NoBotConfigured);
+            return JsonSerializer.Serialize(new { ok = false, error = BotClientFactory.NoBotConfigured });
         }
 
         try

@@ -34,7 +34,6 @@ public sealed class SendMessageFileTests
     private static SendMessageTool CreateTool(
         FakeBotClient bot,
         MinioFileFetcher minio,
-        FakeBotClient? fallbackBot = null,
         ITelegramToolAccess? access = null,
         bool passNullAccess = false,
         bool agentHasOwnBot = true,
@@ -47,13 +46,6 @@ public sealed class SendMessageFileTests
             _ => bot);
         if (agentHasOwnBot)
             factory.ApplyAgentTokens(new Dictionary<string, string> { ["testagent"] = agentToken });
-
-        if (fallbackBot is not null)
-        {
-            typeof(BotClientFactory)
-                .GetField("_notifierClient", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
-                .SetValue(factory, fallbackBot);
-        }
 
         var httpContext = new DefaultHttpContext();
         AgentCallerHttp.Set(httpContext, new AgentCaller("testagent", callerKind));
@@ -411,28 +403,13 @@ public sealed class SendMessageFileTests
     {
         var requests = new List<object>();
         var bot = RecordingBot(requests);
-        var tool = CreateTool(bot, SmallFile(), fallbackBot: bot, access: new ScriptedAccess(_ => verdict));
+        var tool = CreateTool(bot, SmallFile(), access: new ScriptedAccess(_ => verdict));
 
         var doc = JsonDocument.Parse(await tool.SendAsync("123", "caption", file_url: "share/agent1/clip.mp4")).RootElement;
 
         Assert.False(doc.GetProperty("ok").GetBoolean());
         Assert.Equal(expectedError, doc.GetProperty("error").GetString());
         Assert.Empty(requests);
-    }
-
-    [Fact]
-    public async Task FallbackBotVideo_IsStreamable()
-    {
-        var requests = new List<object>();
-        var sender = new TelegramSender(new ToolSendReceiptPublisher(null, NullLogger<ToolSendReceiptPublisher>.Instance));
-
-        await sender.SendVideoUnrecordedAsync(RecordingBot(requests), 123,
-            InputFile.FromStream(new MemoryStream([1, 2, 3]), "clip.mp4"), "caption", ParseMode.Html, CancellationToken.None);
-
-        var video = Assert.IsType<SendVideoRequest>(Assert.Single(requests));
-        Assert.True(video.SupportsStreaming);
-        Assert.Equal("caption", video.Caption);
-        Assert.Equal(ParseMode.Html, video.ParseMode);
     }
 
     private static FakeBotClient RecordingBot(List<object> requests) => new(req =>
@@ -452,7 +429,6 @@ public sealed class SendMessageFileTests
     public async Task AllowedAttachment_RealTelegramClientAgainstStubBotApi_SendsOnceWithOwnBot()
     {
         const string ownToken = "111111:OWN_BOT_TOKEN";
-        const string notifierToken = "999999:NOTIFIER_TOKEN";
         var botPaths = new List<string>();
         using var stubBotHttp = new HttpClient(new StubHttpHandler(req =>
         {
@@ -467,7 +443,6 @@ public sealed class SendMessageFileTests
 
         var factory = new BotClientFactory(NullLogger<BotClientFactory>.Instance, "http://stub-telegram.invalid", stubBotHttp);
         factory.ApplyAgentTokens(new Dictionary<string, string> { ["testagent"] = ownToken });
-        factory.ApplyNotifierToken(notifierToken);
 
         var httpContext = new DefaultHttpContext();
         AgentCallerHttp.Set(httpContext, new AgentCaller("testagent", AgentCallerKind.Agent));
@@ -537,23 +512,20 @@ public sealed class SendMessageFileTests
         TelegramToolAccessVerdict verdict, string expectedError)
     {
         var ownRequests = 0;
-        var notifierRequests = 0;
         var ownBot = new FakeBotClient(_ => { ownRequests++; return new Message { Id = 1, Chat = new Chat { Id = 123 } }; });
-        var notifier = new FakeBotClient(_ => { notifierRequests++; return new Message { Id = 2, Chat = new Chat { Id = 123 } }; });
         var minio = CreateFetcher(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new ByteArrayContent([0x89, 0x50, 0x4E, 0x47]),
         });
 
         var access = new ScriptedAccess(_ => verdict);
-        var tool = CreateTool(ownBot, minio, notifier, access: access);
+        var tool = CreateTool(ownBot, minio, access: access);
 
         var doc = JsonDocument.Parse(await tool.SendAsync("123", "caption", file_url: "share/testagent/chart.png")).RootElement;
 
         Assert.False(doc.GetProperty("ok").GetBoolean());
         Assert.Equal(expectedError, doc.GetProperty("error").GetString());
         Assert.Equal(0, ownRequests);
-        Assert.Equal(0, notifierRequests);
         Assert.Single(access.Calls);
     }
 
@@ -576,13 +548,11 @@ public sealed class SendMessageFileTests
     }
 
     [Fact]
-    public async Task UnavailableOwnBot_NeverFallsBackToNotifierAndProducesNoRequests()
+    public async Task UnavailableOwnBot_ProducesNoRequests()
     {
         var ownRequests = 0;
-        var notifierRequests = 0;
         var minioRequests = 0;
         var ownBot = new FakeBotClient(_ => { ownRequests++; return new Message { Id = 1, Chat = new Chat { Id = 123 } }; });
-        var notifier = new FakeBotClient(_ => { notifierRequests++; return new Message { Id = 2, Chat = new Chat { Id = 123 } }; });
         var minio = CreateFetcher(_ =>
         {
             minioRequests++;
@@ -590,23 +560,20 @@ public sealed class SendMessageFileTests
         });
 
         var access = new ScriptedAccess(_ => TelegramToolAccessVerdict.Allowed);
-        var tool = CreateTool(ownBot, minio, notifier, access: access, agentHasOwnBot: false);
+        var tool = CreateTool(ownBot, minio, access: access, agentHasOwnBot: false);
 
         var doc = JsonDocument.Parse(await tool.SendAsync("123", "caption", file_url: "share/testagent/chart.png")).RootElement;
 
         Assert.False(doc.GetProperty("ok").GetBoolean());
         Assert.Equal(SendMessageTool.BotUnavailable, doc.GetProperty("error").GetString());
         Assert.Equal(0, ownRequests);
-        Assert.Equal(0, notifierRequests);
         Assert.Equal(0, minioRequests);
         Assert.Empty(access.Calls);
     }
 
     [Fact]
-    public async Task OwnBot403_OnAttachmentOrFollowUp_NeverFallsBackToNotifier()
+    public async Task OwnBot403_OnAttachmentOrFollowUp_IsReported()
     {
-        var notifierRequests = 0;
-        var notifier = new FakeBotClient(_ => { notifierRequests++; return new Message { Id = 99, Chat = new Chat { Id = 123 } }; });
         var minio = CreateFetcher(_ => new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new ByteArrayContent([0x89, 0x50, 0x4E, 0x47]),
@@ -614,10 +581,9 @@ public sealed class SendMessageFileTests
 
         // 403 on attachment itself
         var bot403Attachment = new FakeBotClient(_ => throw new ApiRequestException("Forbidden: bot was blocked", 403));
-        var tool1 = CreateTool(bot403Attachment, minio, notifier);
+        var tool1 = CreateTool(bot403Attachment, minio);
         var doc1 = JsonDocument.Parse(await tool1.SendAsync("123", "hi", file_url: "share/testagent/a.png")).RootElement;
         Assert.False(doc1.GetProperty("ok").GetBoolean());
-        Assert.Equal(0, notifierRequests);
 
         // 403 on long-text follow-up after attachment succeeded
         var bot403FollowUp = new FakeBotClient(req =>
@@ -625,10 +591,9 @@ public sealed class SendMessageFileTests
             if (req is SendPhotoRequest) return new Message { Id = 10, Chat = new Chat { Id = 123 } };
             throw new ApiRequestException("Forbidden: bot was kicked", 403);
         });
-        var tool2 = CreateTool(bot403FollowUp, minio, notifier);
+        var tool2 = CreateTool(bot403FollowUp, minio);
         var doc2 = JsonDocument.Parse(await tool2.SendAsync("123", new string('x', 1500), file_url: "share/testagent/a.png")).RootElement;
         Assert.False(doc2.GetProperty("ok").GetBoolean());
-        Assert.Equal(0, notifierRequests);
         Assert.Equal(10, Assert.Single(doc2.GetProperty("confirmed_message_ids").EnumerateArray()).GetInt32());
     }
 

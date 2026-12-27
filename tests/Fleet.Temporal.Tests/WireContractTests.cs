@@ -45,7 +45,7 @@ public sealed class WireContractTests
         // is called inside one; the test environment's workflow is named "test".
         await new ActivityEnvironment().RunAsync(() => (Task)typeof(DelegateToAgentActivity)
             .GetMethod("PublishDirectiveAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
-            .Invoke(activity, ["Reviewer-One", "review the change", "wf-1/review", -100123L, repo, CancellationToken.None])!);
+            .Invoke(activity, ["Reviewer-One", "review the change", "wf-1/review", repo, CancellationToken.None])!);
 
         var message = Assert.Single(broker.Published);
         Assert.Equal("fleet.group", message.Exchange);
@@ -135,7 +135,7 @@ public sealed class WireContractTests
         var log = new Entries();
         await using var client = new Fleet.Shared.PeerConfigClient(
             "http://orchestrator.invalid", "", "broker", "fleet.orchestrator",
-            literalKeys: ["FLEET_GROUP_CHAT_ID"], templateKeys: [], log);
+            literalKeys: ["FLEET_CTO_AGENT"], templateKeys: [], log);
 
         await (Task)typeof(Fleet.Shared.PeerConfigClient)
             .GetMethod("OnConfigChangedReceived", BindingFlags.NonPublic | BindingFlags.Instance)!

@@ -195,6 +195,18 @@ public class DeploymentKeyLockstepTests
             "Comms__Journal__ReadAllSubjects=${FLEET_COMMS_JOURNAL_READ_ALL_SUBJECTS:-}", compose, StringComparison.Ordinal);
     }
 
+    /// <summary>The shared activity group and notifier bot are gone from what a new install gets (#920).</summary>
+    [Theory]
+    [InlineData("docker-compose.example.yml")]
+    [InlineData(".env.example")]
+    public void Retired_telegram_keys_are_not_deployed(string file)
+    {
+        var text = Read(file);
+
+        Assert.DoesNotContain("FLEET_GROUP_CHAT_ID", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("TELEGRAM_NOTIFIER_BOT_TOKEN", text, StringComparison.Ordinal);
+    }
+
     /// <summary>The journal media keys (#388). Same two rules as the journal keys.</summary>
     public static TheoryData<string> MediaKeys() =>
     [

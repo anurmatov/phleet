@@ -64,7 +64,7 @@ async function fixture(page: Page, mode: Mode, historyState: 'held' | 'error' | 
       '/api/signals': { UweHumanInputWorkflow: [{ name: 'request-input', label: 'human input', validPhases: ['request-input'],
         bindAttribute: 'GateRef', buttons: [{ label: 'Answer', payload: '{}', requiresComment: false }] }] },
       '/api/namespaces': ['fleet'],
-      '/api/setup/status': { telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true } },
+      '/api/setup/status': { telegram: { configured: true }, gitHub: { configured: true } },
     }
     await route.fulfill({ json: data[url.pathname] ?? [] })
   })

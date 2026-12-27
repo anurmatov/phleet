@@ -90,7 +90,7 @@ const overrides: Record<string, unknown> = {
   '/api/workflows/completed': [],
   '/api/workflows/failures': [],
   '/api/setup/status': {
-    telegram: { configured: true, groupChatEnabled: true }, gitHub: { configured: true }, usageEnabled: true,
+    telegram: { configured: true }, gitHub: { configured: true }, usageEnabled: true,
     providers: { claude: connected, codex: connected, gemini: connected },
   },
   '/api/setup/providers/refresh': [],

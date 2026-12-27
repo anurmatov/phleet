@@ -42,11 +42,6 @@ public sealed class DelegateToAgentActivity
 
     private readonly RabbitMqOptions _rabbitConfig;
     private readonly TemporalBridgeOptions _bridgeConfig;
-
-    // Returns the effective group chat ID: runtime value from PeerConfigClient takes precedence
-    // over the compose-env value baked into TemporalBridgeOptions at startup.
-    private long EffectiveGroupChatId =>
-        FleetWorkflowConfig.GroupChatId != 0 ? FleetWorkflowConfig.GroupChatId : _bridgeConfig.GroupChatId;
     private readonly TaskCompletionRegistry _registry;
     private readonly ILogger<DelegateToAgentActivity> _logger;
 
@@ -199,7 +194,7 @@ public sealed class DelegateToAgentActivity
 
         try
         {
-            await PublishDirectiveAsync(agentName, instruction, taskId, EffectiveGroupChatId, repo, ctx.CancellationToken);
+            await PublishDirectiveAsync(agentName, instruction, taskId, repo, ctx.CancellationToken);
         }
         catch (Exception ex)
         {
@@ -237,7 +232,7 @@ public sealed class DelegateToAgentActivity
 
                 try
                 {
-                    await PublishDirectiveAsync(agentName, continuationInstruction, retryTaskId, EffectiveGroupChatId, repo, ctx.CancellationToken);
+                    await PublishDirectiveAsync(agentName, continuationInstruction, retryTaskId, repo, ctx.CancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -404,7 +399,7 @@ public sealed class DelegateToAgentActivity
                         agentName, taskId);
                     try
                     {
-                        await PublishDirectiveAsync(agentName, instruction, taskId, EffectiveGroupChatId, repo, timeoutCts.Token);
+                        await PublishDirectiveAsync(agentName, instruction, taskId, repo, timeoutCts.Token);
                         lastPublished = _time.GetUtcNow();
                     }
                     catch (OperationCanceledException)
@@ -457,7 +452,7 @@ public sealed class DelegateToAgentActivity
             : $"{span.TotalSeconds:0.0}s";
 
     /// <summary>
-    /// Best-effort: notifies the escalation target in the group chat that an agent timed out.
+    /// Best-effort: notifies the escalation target that an agent timed out.
     /// Uses a fresh CancellationToken since the activity's own token is already cancelled.
     /// Swallows exceptions — this is fire-and-forget visibility only.
     /// </summary>
@@ -472,7 +467,7 @@ public sealed class DelegateToAgentActivity
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var escalationTarget = FleetWorkflowConfig.Instance.EscalationTarget;
             var report = $"[temporal] activity timeout: {detail}. the workflow will fail this activity.";
-            await PublishDirectiveAsync(escalationTarget, report, taskId + "/timeout-report", EffectiveGroupChatId, repo: null, cts.Token);
+            await PublishDirectiveAsync(escalationTarget, report, taskId + "/timeout-report", repo: null, cts.Token);
             _logger.LogInformation("Timeout report sent to {EscalationTarget} for agent {Agent}, taskId={TaskId}", escalationTarget, agentName, taskId);
         }
         catch (Exception ex)
@@ -518,7 +513,7 @@ public sealed class DelegateToAgentActivity
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await PublishDirectiveAsync(agentName, "/cancel all", taskId + "/cancel", EffectiveGroupChatId, repo: null, cts.Token);
+            await PublishDirectiveAsync(agentName, "/cancel all", taskId + "/cancel", repo: null, cts.Token);
             _logger.LogInformation("Fallback cancel broadcast sent to agent {Agent} for taskId={TaskId}", agentName, taskId);
         }
         catch (Exception ex)
@@ -532,7 +527,7 @@ public sealed class DelegateToAgentActivity
     /// it; the timeout report and the cancel fallback are not about the repository and pass null.
     /// </param>
     private async Task PublishDirectiveAsync(
-        string agentName, string instruction, string taskId, long chatId, string? repo, CancellationToken ct)
+        string agentName, string instruction, string taskId, string? repo, CancellationToken ct)
     {
         // Prepend the workflow context tag so agents can verify this is a real Temporal delegation.
         // Applied here (rather than in DelegateToAgentAsync) so every publish — initial, re-send,
@@ -555,7 +550,7 @@ public sealed class DelegateToAgentActivity
             cancellationToken: ct);
 
         var message = new RelayMessage(
-            ChatId: chatId,
+            ChatId: 0, // headless: a workflow directive has no Telegram destination
             Sender: BridgeSender,
             Text: instruction,
             Timestamp: DateTimeOffset.UtcNow,

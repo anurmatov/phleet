@@ -10,31 +10,12 @@ public static class FleetWorkflowConfig
     private static FleetWorkflowOptions? _instance;
     private static readonly object _lock = new();
 
-    // GroupChatId is stored separately: it comes from FLEET_GROUP_CHAT_ID via PeerConfigClient
-    // and is used only inside activities (DelegateToAgentActivity), so runtime mutation is safe.
-    private static long _groupChatId;
-
-    /// <summary>
-    /// Telegram group chat ID resolved at runtime from FLEET_GROUP_CHAT_ID via PeerConfigClient.
-    /// Falls back to <c>TemporalBridgeOptions.GroupChatId</c> when zero (set in compose env).
-    /// </summary>
-    public static long GroupChatId => Interlocked.Read(ref _groupChatId);
-
-    /// <summary>
-    /// Update GroupChatId at runtime (called from PeerConfigHostedService on config.changed).
-    /// Safe to call from non-workflow code — never read inside Temporal workflow replay paths.
-    /// </summary>
-    public static void UpdateGroupChatId(long chatId)
-    {
-        Interlocked.Exchange(ref _groupChatId, chatId);
-    }
-
     private static int _peerConfigLoaded;
 
     /// <summary>
     /// True once <c>PeerConfigHostedService</c> has fetched this bridge's configuration from the
-    /// orchestrator: the coordinator agent (the escalation target) and the group chat id are the
-    /// deployment's, not the defaults the process started with. Anything that sends on behalf of a
+    /// orchestrator: the coordinator agent (the escalation target) is the deployment's, not the
+    /// default the process started with. Anything that sends on behalf of a
     /// workflow outside an activity waits for it. Workers can start before the coordinator exists
     /// so first-run setup and auth refresh can proceed.
     /// </summary>

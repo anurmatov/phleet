@@ -295,8 +295,8 @@ listener. It needs durable conversations and lives in the same database. Full co
 4. Mint one token per publishing runtime:
    `docker compose run --rm fleet-comms-ops journal token --purpose ingest --subject <runtime-name>`.
 
-The workflow-activity group (`FLEET_GROUP_CHAT_ID`) is always excluded; the legacy “no group” value
-`0` is ignored. To turn the journal off, set the flag to `false` and recreate: the tables and rows
+List chats that must never be journaled in `FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS`; `0` is ignored.
+To turn the journal off, set the flag to `false` and recreate: the tables and rows
 stay.
 
 **Tool sends and read tools (slice 5).** No migration.

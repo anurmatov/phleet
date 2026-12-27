@@ -41,7 +41,7 @@ export function credentialProfilesOf(status: SetupStatus | null, provider?: Clou
 
 export interface SetupStatus {
   /** serviceRunning: whether fleet-telegram answers, once its tokens are saved (#804). */
-  telegram: { configured: boolean; groupChatEnabled: boolean; serviceRunning?: boolean | null }
+  telegram: { configured: boolean; serviceRunning?: boolean | null }
   gitHub: { configured: boolean }
   chatAvailable?: boolean
   usageEnabled?: boolean

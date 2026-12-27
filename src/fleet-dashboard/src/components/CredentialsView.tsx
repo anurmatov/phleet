@@ -471,8 +471,6 @@ export default function CredentialsView({ onSetupConnected, setupStatus, provide
             {connections && (
               <div className="cred-card-body">
                 <MaskedRow label="CTO bot" value={connections.telegram.maskedCtoBotToken} />
-                <MaskedRow label="Notifier bot" value={connections.telegram.maskedNotifierBotToken} />
-                <MaskedRow label="Group chat" value={connections.telegram.groupChatId} />
                 <MaskedRow label="Your user ID" value={connections.telegram.userId} />
                 <div className="cred-last-validated">
                   Last validated: {formatTimestamp(connections.telegram.lastValidatedUtc)}

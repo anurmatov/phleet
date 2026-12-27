@@ -455,7 +455,7 @@ public sealed class WriteParityTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Create_TheSameRequest_StoresTheSameAgent_WithItsNetworkTokenAndOwner()
+    public async Task Create_TheSameRequest_StoresTheSameAgent_WithItsNetworkAndOwner_AndNoBotToken()
     {
         Assert.Contains("created in DB", await McpTool<CreateAgentTool>().CreateAgentAsync("cto", "co-cto", "sonnet"));
 
@@ -468,10 +468,10 @@ public sealed class WriteParityTests : IAsyncLifetime
         var viaRest = await StoredAgentAsync("dev-rest");
         var viaMcp = await StoredAgentAsync("dev-mcp");
         Assert.Equal(viaRest, viaMcp);
-        // Neither surface leaves an agent that cannot reach the fleet, cannot start its transport,
-        // or that its owner cannot write to.
+        // Neither surface leaves an agent that cannot reach the fleet or that its owner cannot write
+        // to. Telegram is configured here, and still no bot token is attached that nobody named.
         Assert.Contains("\"Networks\":[\"fleet-net\"]", viaRest);
-        Assert.Contains($"\"EnvRefs\":[\"{AgentCreator.DefaultBotTokenRef}\"]", viaRest);
+        Assert.Contains("\"EnvRefs\":[]", viaRest);
         Assert.Contains($"\"TelegramUsers\":[{Owner}]", viaRest);
 
         // Three agents, three stored ports, none shared.

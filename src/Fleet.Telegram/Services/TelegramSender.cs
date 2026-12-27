@@ -29,13 +29,9 @@ public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvi
     /// Opens the receipt for one tool call and takes its <c>requestedAt</c>, so call it before the
     /// first Bot API call. Disposing the result ends the call and publishes the receipt.
     /// </summary>
-    /// <param name="isAgentBot">
-    /// From <see cref="BotClientFactory.GetClient(string?, out bool)"/>. False means the notifier
-    /// fallback, which records nothing: that bot is not in the agent's conversation.
-    /// </param>
-    public ToolSendCall BeginCall(string tool, string? agentName, ITelegramBotClient client, bool isAgentBot) =>
+    public ToolSendCall BeginCall(string tool, string? agentName, ITelegramBotClient client) =>
         new(publisher, tool, agentName, client,
-            recording: isAgentBot && publisher.Enabled && !string.IsNullOrWhiteSpace(agentName),
+            recording: publisher.Enabled && !string.IsNullOrWhiteSpace(agentName),
             requestedAt: _time.GetUtcNow());
 
     /// <summary><c>sendMessage</c> from the call's own bot. The accepted message is recorded.</summary>
@@ -68,14 +64,6 @@ public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvi
         call.Record(chatId, sent, markdown, ToolSendTextFormats.Rich);
         return sent;
     }
-
-    /// <summary>
-    /// <c>sendMessage</c> from the notifier fallback bot, after the agent's bot was refused.
-    /// <b>Never recorded</b>: the message lands in a conversation the agent's bot is not in.
-    /// </summary>
-    public Task<Message> SendTextUnrecordedAsync(
-        ITelegramBotClient fallbackClient, long chatId, string text, ParseMode? parseMode, CancellationToken ct) =>
-        fallbackClient.SendMessage(chatId, text, parseMode: parseMode ?? default, cancellationToken: ct);
 
     /// <summary><c>sendPhoto</c> from the call's own bot. The accepted message is recorded.</summary>
     public async Task<Message> SendPhotoAsync(
@@ -112,25 +100,6 @@ public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvi
             parseMode == ParseMode.Html ? ToolSendTextFormats.Html : ToolSendTextFormats.Plain);
         return sent;
     }
-
-    /// <summary><c>sendPhoto</c> from the notifier fallback bot. Never recorded.</summary>
-    public Task<Message> SendPhotoUnrecordedAsync(
-        ITelegramBotClient fallbackClient, long chatId, InputFile photo, string? caption, ParseMode? parseMode,
-        CancellationToken ct) =>
-        fallbackClient.SendPhoto(chatId, photo, caption: caption, parseMode: parseMode ?? default, cancellationToken: ct);
-
-    /// <summary><c>sendVideo</c> (streamable) from the notifier fallback bot. Never recorded.</summary>
-    public Task<Message> SendVideoUnrecordedAsync(
-        ITelegramBotClient fallbackClient, long chatId, InputFile video, string? caption, ParseMode? parseMode,
-        CancellationToken ct) =>
-        fallbackClient.SendVideo(chatId, video, caption: caption, parseMode: parseMode ?? default,
-            supportsStreaming: true, cancellationToken: ct);
-
-    /// <summary><c>sendDocument</c> from the notifier fallback bot. Never recorded.</summary>
-    public Task<Message> SendDocumentUnrecordedAsync(
-        ITelegramBotClient fallbackClient, long chatId, InputFile document, string? caption, ParseMode? parseMode,
-        CancellationToken ct) =>
-        fallbackClient.SendDocument(chatId, document, caption: caption, parseMode: parseMode ?? default, cancellationToken: ct);
 }
 
 /// <summary>
@@ -161,7 +130,7 @@ public sealed class ToolSendCall : IDisposable
     /// <summary>The bot this call sends from.</summary>
     public ITelegramBotClient Client { get; }
 
-    /// <summary>False for the notifier fallback or with receipts off: nothing is recorded.</summary>
+    /// <summary>False with receipts off: nothing is recorded.</summary>
     public bool Recording { get; }
 
     public DateTimeOffset RequestedAt { get; }

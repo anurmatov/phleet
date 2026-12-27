@@ -193,7 +193,6 @@ public sealed class TelegramToolAccessEndpointsTests : IAsyncLifetime
     public async Task EndToEnd_AllowedSendsOnce_RevokedAndDeniedAndMissingBotProduceNoOutboundRequests()
     {
         const string ownToken = "123456:AGENT_A_OWN_TOKEN";
-        const string notifierToken = "999999:NOTIFIER_TOKEN";
         var botRequests = new List<string>();
         var nextMessageId = 500;
         Action<string>? onBotRequest = null;
@@ -223,7 +222,6 @@ public sealed class TelegramToolAccessEndpointsTests : IAsyncLifetime
             ["wildcard-only"] = "222222:WILDCARD_TOKEN",
             ["disabled-grant"] = "333333:DISABLED_TOKEN",
         });
-        factory.ApplyNotifierToken(notifierToken);
 
         var accessHttpFactory = Substitute.For<IHttpClientFactory>();
         accessHttpFactory.CreateClient(TelegramToolAccessClient.HttpClientName)

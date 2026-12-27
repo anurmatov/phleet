@@ -10,7 +10,7 @@ namespace Fleet.Telegram.Services;
 ///
 /// Template key: <c>TELEGRAM_{SHORTNAME}_BOT_TOKEN</c> (declared via PEER_AGENT_DERIVED_KEYS).
 /// Literal keys: <c>FLEET_CTO_AGENT</c>, <c>TELEGRAM_CTO_BOT_TOKEN</c>,
-/// <c>TELEGRAM_NOTIFIER_BOT_TOKEN</c>, <c>TELEGRAM_USER_ID</c> (declared via PEER_CONFIG_KEYS).
+/// <c>TELEGRAM_USER_ID</c> (declared via PEER_CONFIG_KEYS).
 /// </summary>
 public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
 {
@@ -43,10 +43,6 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
 
     private Task OnConfigSnapshotReceived(ConfigSnapshot snapshot)
     {
-        // Update fallback notifier client
-        snapshot.Literals.TryGetValue("TELEGRAM_NOTIFIER_BOT_TOKEN", out var notifierToken);
-        _factory.ApplyNotifierToken(notifierToken);
-
         // Agent token map comes fully keyed by agent.Name from the orchestrator's env_ref walk.
         // No CTO overlay needed — the CTO agent appears in the map via its TELEGRAM_CTO_BOT_TOKEN env_ref.
         const string template = "TELEGRAM_{SHORTNAME}_BOT_TOKEN";
@@ -61,8 +57,7 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
         _ceoConfig.Apply(ceoUserIdRaw);
 
         _logger.LogInformation(
-            "PeerConfig applied: notifier={HasNotifier}, agents={AgentCount}, ceoChatIdConfigured={CeoConfigured}",
-            !string.IsNullOrWhiteSpace(notifierToken),
+            "PeerConfig applied: agents={AgentCount}, ceoChatIdConfigured={CeoConfigured}",
             agentTokenMap.Count,
             _ceoConfig.ChatId != 0);
 

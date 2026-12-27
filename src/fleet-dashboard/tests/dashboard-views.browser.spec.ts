@@ -231,8 +231,7 @@ for (const keepWired of [true, false]) {
     await card.getByRole('button', { name: 'Update' }).click()
     const modal = page.locator('.config-modal')
     await expect(modal.getByPlaceholder('Keep current •••abcd')).toHaveValue('')
-    await expect(modal.getByPlaceholder('Keep current •••efgh')).toHaveValue('')
-    await expect(modal.getByPlaceholder('-1001234567890')).toHaveValue('-1234')
+    await expect(modal.getByText(/notifier|group/i)).toHaveCount(0)
     await expect(modal.getByPlaceholder('123456789', { exact: true })).toHaveValue('1002')
 
     const wiring = modal.getByRole('checkbox', { name: 'Add Telegram settings to alpha and reprovision it' })
@@ -244,14 +243,14 @@ for (const keepWired of [true, false]) {
     await expect(modal).toHaveCount(0)
     for (const path of ['validate', 'save']) {
       const writes = fleet.writes('POST', `/api/setup/telegram/${path}`)
-      expect(writes.map(w => w.body)).toEqual([{ groupChatId: '-1234', userId: '1002' }])
+      expect(writes.map(w => w.body)).toEqual([{ userId: '1002' }])
     }
     const agentWrites = fleet.calls.filter(call => call.path.startsWith('/api/agents/'))
     expect(agentWrites.map(call => call.path)).toEqual(keepWired ? [
       '/api/agents/alpha/config', '/api/agents/alpha/reprovision',
     ] : [])
     if (keepWired) expect(agentWrites[0].body).toEqual({
-      envRefs: ['GH_TOKEN', 'TELEGRAM_CTO_BOT_TOKEN'], telegramUsers: [1001, 1002], telegramGroups: [-1234],
+      envRefs: ['GH_TOKEN', 'TELEGRAM_CTO_BOT_TOKEN'], telegramUsers: [1001, 1002],
     })
   })
 }
@@ -263,13 +262,11 @@ test('Telegram save does not reprovision Co-CTO when already wired (offerWiring 
       ...configOf('alpha'),
       envRefs: ['GH_TOKEN', 'TELEGRAM_CTO_BOT_TOKEN'],
       telegramUsers: [1001, 1002],
-      telegramGroups: [-1234],
     }
   })
   const card = page.locator('.cred-card', { has: page.getByText('Telegram', { exact: true }) })
   await card.getByRole('button', { name: 'Update' }).click()
   const modal = page.locator('.config-modal')
-  await expect(modal.getByPlaceholder('-1001234567890')).toHaveValue('-1234')
   await modal.getByRole('button', { name: 'Test connection' }).click()
   await expect(modal.getByRole('checkbox', { name: 'Add Telegram settings to alpha and reprovision it' })).toHaveCount(0)
   await modal.getByRole('button', { name: 'Save changes' }).click()
@@ -303,7 +300,7 @@ test('Telegram save stays disabled while Co-CTO check is pending and does not re
 })
 
 for (const conflict of [false, true]) {
-  test(`Telegram pairing confirms unused bots and ${conflict ? 'falls back to manual on conflict' : 'fills IDs without saving'}`, async ({ page }) => {
+  test(`Telegram pairing confirms unused bots and ${conflict ? 'falls back to manual on conflict' : 'fills the user ID without saving'}`, async ({ page }) => {
     const fleet = await open(page, 'credentials')
     const requests: unknown[] = []
     await page.route('**/api/setup/telegram/pairing', async route => {
@@ -314,9 +311,7 @@ for (const conflict of [false, true]) {
       const body = route.request().postDataJSON()
       requests.push(body)
       if (conflict) await route.fulfill({ status: 409, json: { error: 'bot_in_use' } })
-      else await route.fulfill({ json: body.stage === 'private'
-        ? { userId: '1234', displayName: 'Example owner', groupUrl: 'https://t.me/example_bot?startgroup=pair_group' }
-        : { groupChatId: '-1001234', title: 'Example group' } })
+      else await route.fulfill({ json: { userId: '1234', displayName: 'Example owner' } })
     })
     await page.route('**/api/setup/telegram/pairing/sample', route => route.fulfill({ status: 204 }))
     await page.context().route('https://t.me/**', route => route.abort())
@@ -338,16 +333,13 @@ for (const conflict of [false, true]) {
       expect(requests).toEqual([{ ctoBotToken: token, confirmUnusedBot: true }, { stage: 'private' }])
     } else {
       await expect(modal.getByText('Example owner', { exact: true })).toBeVisible()
-      await modal.getByText('Pair a group (optional)', { exact: true }).click()
-      await modal.getByRole('link', { name: 'Choose a group in Telegram' }).click()
-      await expect(modal.getByText('Example group', { exact: true })).toBeVisible()
-      expect(requests).toEqual([{ ctoBotToken: token, confirmUnusedBot: true }, { stage: 'private' }, { stage: 'group' }])
+      expect(requests).toEqual([{ ctoBotToken: token, confirmUnusedBot: true }, { stage: 'private' }])
       expect(fleet.writes('POST', '/api/setup/telegram/save')).toHaveLength(0)
       await modal.getByRole('button', { name: 'Test connection' }).click()
       await modal.getByRole('button', { name: 'Save changes' }).click()
       await expect(modal).toHaveCount(0)
       expect(fleet.writes('POST', '/api/setup/telegram/save').map(w => w.body)).toEqual([
-        { ctoBotToken: token, groupChatId: '-1001234', userId: '1234' },
+        { ctoBotToken: token, userId: '1234' },
       ])
     }
   })
@@ -1991,7 +1983,7 @@ async function openFirstRun(page: Page, chatAvailable?: boolean) {
   const chat = new FakeChat()
   chat.agents = [{ agentName: 'cto', displayName: 'CTO', replySupported: true }]
   fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
-    telegram: { configured: false, groupChatEnabled: false },
+    telegram: { configured: false },
     gitHub: { configured: false },
     chatAvailable,
     providers: { claude: { connected: true, expired: false, expiresAt: null } },
@@ -2132,7 +2124,7 @@ test('first-run: while Launch waits for the projects the form is gone, so a doub
 test('first-run: saved Telegram tokens without a running fleet-telegram say how to start it', async ({ page }) => {
   const { fleet } = await openFirstRun(page, true)
   const status = (serviceRunning: boolean) => ({ status: 200, json: {
-    telegram: { configured: true, groupChatEnabled: false, serviceRunning },
+    telegram: { configured: true, serviceRunning },
     gitHub: { configured: false }, chatAvailable: true,
     providers: { claude: { connected: true, expired: false, expiresAt: null } },
   } })
@@ -3527,7 +3519,7 @@ for (const usageEnabled of [undefined, false, true]) {
     const setupLoaded = page.waitForResponse(r => new URL(r.url()).pathname === '/api/setup/status')
     await open(page, 'agents', fleet => {
       fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
-        telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true }, usageEnabled,
+        telegram: { configured: true }, gitHub: { configured: true }, usageEnabled,
       } }
       fleet.refuse['GET /api/usage'] = { status: 503, json: { error: 'usage_disabled' } }
     })
@@ -3570,7 +3562,7 @@ for (const scenario of ['disabled', 'empty', 'failed', 'visible'] as const) {
   test(`Agents 24h usage strip: ${scenario}`, async ({ page }) => {
     const fleet = new FakeFleet()
     fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
-      telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+      telegram: { configured: true }, gitHub: { configured: true },
       usageEnabled: scenario !== 'disabled',
     } }
     await fleet.install(page)
@@ -3628,7 +3620,7 @@ test('Agents strip: a named login has its own card with its spend limit and its 
   const fleet = new FakeFleet()
   const login = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
   fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
-    telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true }, usageEnabled: true,
+    telegram: { configured: true }, gitHub: { configured: true }, usageEnabled: true,
     providers: { claude: login, codex: login, gemini: login, profiles: [{ provider: 'codex', profile: 'work', ...login }] },
   } }
   fleet.agents = fleet.agents.map(a => a.agentName === 'beta' ? { ...a, credentialProfile: 'work' } : a)
@@ -3665,7 +3657,7 @@ test('Agents strip: a named login has its own card with its spend limit and its 
 async function openUsage(page: Page, respond: (query: URLSearchParams, n: number) => UsageAnswer) {
   const fleet = new FakeFleet()
   fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
-    telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true }, usageEnabled: true,
+    telegram: { configured: true }, gitHub: { configured: true }, usageEnabled: true,
   } }
   await fleet.install(page)
   const requests: URLSearchParams[] = []
@@ -4742,7 +4734,7 @@ test('provider quota: remaining rings and states on the Agents cards and on Cred
   const fleet = new FakeFleet()
   const ok = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
   fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
-    telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+    telegram: { configured: true }, gitHub: { configured: true },
     providers: { claude: ok, codex: ok, gemini: ok },
   } }
   fleet.refuse['GET /api/setup/providers/refresh'] = { status: 200, json: [] }
@@ -4791,7 +4783,7 @@ test('provider health: a scheduled failure appears and a successful sync clears 
   const fleet = new FakeFleet()
   const none = { connected: false, expired: false, expiresAt: null }
   fleet.refuse['GET /api/setup/status'] = { status: 200, json: {
-    telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+    telegram: { configured: true }, gitHub: { configured: true },
     providers: { claude: { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }, codex: none, gemini: none },
   } }
   fleet.refuse['GET /api/setup/providers/refresh'] = { status: 200, json: [] }
@@ -4900,7 +4892,7 @@ test('credentials: named logins sit beside the default, delete names who still u
   const login = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
   await page.route('**/api/setup/status', route => route.fulfill({
     json: {
-      telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+      telegram: { configured: true }, gitHub: { configured: true },
       providers: {
         claude: login, codex: login, gemini: { connected: false, expired: false, expiresAt: null },
         profiles: [{ provider: 'codex', profile: 'work', ...login }],
@@ -4949,7 +4941,7 @@ test('agents: the config dialog offers the provider named logins and saves the c
   const login = { connected: true, expired: false, expiresAt: null }
   await page.route('**/api/setup/status', route => route.fulfill({
     json: {
-      telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true },
+      telegram: { configured: true }, gitHub: { configured: true },
       providers: {
         claude: login, codex: login, gemini: login,
         profiles: [

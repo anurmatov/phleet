@@ -14,6 +14,11 @@ namespace Fleet.Telegram.Services;
 /// </summary>
 public sealed class BotClientFactory
 {
+    /// <summary>What a tool answers when the calling agent has no bot of its own.</summary>
+    public const string NoBotConfigured =
+        "No Telegram bot is configured for this agent. Attach its own bot token " +
+        "(TELEGRAM_CTO_BOT_TOKEN or TELEGRAM_{SHORTNAME}_BOT_TOKEN).";
+
     private readonly object _tokensByAgentLock = new();
 
     // agent name → bot token; replaced wholesale on every ApplyAgentTokens call
@@ -25,7 +30,6 @@ public sealed class BotClientFactory
     private readonly ConcurrentDictionary<string, ITelegramBotClient> _singleAttemptClientsByToken =
         new(StringComparer.Ordinal);
 
-    private volatile ITelegramBotClient? _notifierClient;
     private readonly ILogger<BotClientFactory> _logger;
     private readonly Func<string, ITelegramBotClient> _createClient;
     private readonly Func<string, ITelegramBotClient> _createSingleAttemptClient;
@@ -109,50 +113,14 @@ public sealed class BotClientFactory
         _logger.LogInformation("ApplyAgentTokens: {Count} agents configured", filtered.Count);
     }
 
-    /// <summary>Updates the fallback notifier client.</summary>
-    public void ApplyNotifierToken(string? token)
-    {
-        if (string.IsNullOrWhiteSpace(token))
-        {
-            _notifierClient = null;
-            _logger.LogInformation("Notifier bot token cleared");
-            return;
-        }
-
-        try
-        {
-            _notifierClient = _createClient(token);
-            _logger.LogInformation("Notifier bot client updated");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Invalid notifier bot token — keeping previous client");
-        }
-    }
-
     /// <summary>
-    /// Returns the bot client for the given agent name, or the fallback notifier client
-    /// if the agent is unknown or has no configured token.
-    ///
-    /// Lookup path:
-    /// 0. null/whitespace agentName → return notifier (no log)
-    /// 1. hit in <c>_tokensByAgent</c> → <c>_clientsByToken.GetOrAdd(token, …)</c> → return
-    ///    miss → LogWarning(reason=no_bot_token_configured) → return notifier
+    /// Returns the agent's own bot client, or <c>null</c> when the agent is unknown or has no
+    /// configured token. There is no shared fallback bot.
     /// </summary>
-    public ITelegramBotClient? GetClient(string? agentName) => GetClient(agentName, out _);
-
-    /// <inheritdoc cref="GetClient(string?)"/>
-    /// <param name="agentName">The calling agent.</param>
-    /// <param name="isAgentBot">
-    /// True only when the client is the agent's own bot. False whenever the notifier fallback was
-    /// returned — decided from the same snapshot as the client, so a concurrent token swap cannot
-    /// make the two disagree. Tool-send receipts (#394) record nothing from a notifier send.
-    /// </param>
-    public ITelegramBotClient? GetClient(string? agentName, out bool isAgentBot)
+    public ITelegramBotClient? GetClient(string? agentName)
     {
-        isAgentBot = false;
         if (string.IsNullOrWhiteSpace(agentName))
-            return _notifierClient;
+            return null;
 
         Dictionary<string, string> snapshot;
         lock (_tokensByAgentLock) snapshot = _tokensByAgent;
@@ -160,19 +128,17 @@ public sealed class BotClientFactory
         if (!snapshot.TryGetValue(agentName, out var token))
         {
             _logger.LogWarning(
-                "No dedicated Telegram bot configured for agent '{Agent}' — " +
-                "using notifier bot fallback (reason={Reason})",
+                "No dedicated Telegram bot configured for agent '{Agent}' (reason={Reason})",
                 agentName, "no_bot_token_configured");
-            return _notifierClient;
+            return null;
         }
 
-        isAgentBot = true;
         return _clientsByToken.GetOrAdd(token, _createClient);
     }
 
     /// <summary>
     /// Returns the agent's own bot with SDK 429 retries disabled (and no HTTP redirects in production),
-    /// or <c>null</c> when the agent has no dedicated bot token. Never returns the notifier fallback.
+    /// or <c>null</c> when the agent has no dedicated bot token.
     /// </summary>
     public ITelegramBotClient? GetOwnSingleAttemptClient(string? agentName)
     {
@@ -192,9 +158,6 @@ public sealed class BotClientFactory
 
         return _singleAttemptClientsByToken.GetOrAdd(token, _createSingleAttemptClient);
     }
-
-    /// <summary>Returns the fallback notifier bot client directly.</summary>
-    public ITelegramBotClient? GetFallbackClient() => _notifierClient;
 
     /// <summary>Returns true if a dedicated client exists for this agent name.</summary>
     public bool HasClient(string? agentName)

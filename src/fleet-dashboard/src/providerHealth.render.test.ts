@@ -17,7 +17,7 @@ after(() => server.close())
 const ok = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
 const none = { connected: false, expired: false, expiresAt: null }
 const status = (claude = ok): SetupStatus =>
-  ({ telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true }, providers: { claude, codex: ok, gemini: none } })
+  ({ telegram: { configured: true }, gitHub: { configured: true }, providers: { claude, codex: ok, gemini: none } })
 const revoked = [{ provider: 'codex', failed: true, error: 'invalid_grant', at: '2026-01-02T03:04:05Z', workflowId: 'wf-1' }]
 
 test('the agents-page banner shows only while a configured token is expired or failed to refresh', async () => {

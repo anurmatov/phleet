@@ -2,6 +2,7 @@ package docker
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -119,6 +120,8 @@ type Client struct {
 	Runner Runner
 	Stdout io.Writer
 	Stderr io.Writer
+	// HostDF returns `df -Pk` output for a path on this machine; nil means it cannot be read.
+	HostDF func(path string) (string, error)
 }
 
 // CheckAvailable verifies Docker daemon and Docker Compose v2 are reachable.
@@ -290,6 +293,105 @@ func (c *Client) PullMissingImages(stateDir, project string, profileArgs []strin
 		}
 	}
 	return nil
+}
+
+const (
+	criticalFreeBytes = 2 << 30
+	lowFreeBytes      = 5 << 30
+)
+
+// CheckDiskSpace refuses to continue when Docker's storage is nearly full and warns when it is low:
+// on a full disk MySQL crash-loops and the dashboard shows only an unrelated sign-in error.
+// Best effort: free space that cannot be read stops nothing.
+func (c *Client) CheckDiskSpace(stateDir, project string, profileArgs []string) error {
+	out, _ := c.ComposeOutput(stateDir, project, profileArgs, "config", "--images")
+	images := strings.Fields(out)
+
+	where := "Docker storage"
+	free, ok := c.dockerFreeBytes(images)
+	if !ok && c.HostDF != nil {
+		where = "the disk that holds " + stateDir
+		if df, err := c.HostDF(stateDir); err == nil {
+			free, ok = availableBytes(df)
+		}
+	}
+	if !ok || free >= lowFreeBytes {
+		return nil
+	}
+
+	cleanup := "docker builder prune -af && docker image prune -af"
+	for _, img := range images {
+		// Withdrawn upstream: once pruned they cannot be pulled again (VerifyMinioImagesPresent).
+		if strings.HasPrefix(img, "minio/") {
+			cleanup = "docker builder prune -af"
+		}
+	}
+	// Rounded down, so a refusal never reads as "2.0 GiB free".
+	left := fmt.Sprintf("%.1f GiB free", float64(free*10>>30)/10)
+	advice := fmt.Sprintf("Free space with `%s`, or increase the Docker VM disk limit", cleanup)
+	if free < criticalFreeBytes {
+		return fmt.Errorf("%s is nearly full (%s, at least 2 GiB needed). %s, then run `phleet init` again", where, left, advice)
+	}
+	fmt.Fprintf(c.Stderr, "Warning: %s is low on space (%s). %s.\n", where, left, advice)
+	return nil
+}
+
+// dockerFreeBytes reads the free space of Docker's own storage, which on Docker Desktop or Colima is a
+// VM disk this machine cannot see. It asks from inside a container of an image the stack needs anyway:
+// one already present, otherwise the dashboard, the smallest.
+func (c *Client) dockerFreeBytes(images []string) (uint64, bool) {
+	dashboard := ""
+	for _, img := range images {
+		if free, ok := c.probeFreeBytes(img); ok {
+			return free, true
+		}
+		if strings.Contains(img, "/phleet-dashboard:") {
+			dashboard = img
+		}
+	}
+	if dashboard == "" {
+		return 0, false
+	}
+	fmt.Fprintf(c.Stdout, "  Pulling %s...\n", dashboard)
+	if _, err := c.Runner.Output("", "pull", dashboard); err != nil {
+		return 0, isNoSpace(err)
+	}
+	return c.probeFreeBytes(dashboard)
+}
+
+func (c *Client) probeFreeBytes(image string) (uint64, bool) {
+	out, err := c.Runner.Output("", "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "df", image, "-Pk", "/")
+	if err != nil {
+		return 0, isNoSpace(err)
+	}
+	return availableBytes(out)
+}
+
+// isNoSpace reports whether Docker itself failed on a full disk, which is an answer: nothing is free.
+func isNoSpace(err error) bool {
+	return strings.Contains(strings.ToLower(err.Error()), "no space left on device")
+}
+
+// availableBytes reads the Available column of `df -Pk` for one path: the number before Capacity, the
+// first percentage. Counting from the left would break on a filesystem name with a space.
+func availableBytes(df string) (uint64, bool) {
+	lines := strings.Split(strings.TrimSpace(df), "\n")
+	fields := strings.Fields(lines[len(lines)-1])
+	for i := 1; i < len(fields); i++ {
+		if strings.HasSuffix(fields[i], "%") {
+			kib, err := strconv.ParseUint(fields[i-1], 10, 53)
+			return kib * 1024, err == nil
+		}
+	}
+	return 0, false
+}
+
+// HostDF is the production Client.HostDF.
+func HostDF(path string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "df", "-Pk", path).Output()
+	return string(out), err
 }
 
 // RecordShareStore returns FLEET_SHARE_STORE from env, recording it once when absent:

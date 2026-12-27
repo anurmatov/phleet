@@ -50,6 +50,7 @@ func NewDefault(version string) *App {
 			Runner: docker.ExecRunner{},
 			Stdout: os.Stdout,
 			Stderr: os.Stderr,
+			HostDF: docker.HostDF,
 		},
 		Stdin:          os.Stdin,
 		Stdout:         os.Stdout,
@@ -234,6 +235,9 @@ func (a *App) cmdInit(args []string) error {
 	profileArgs := profiles.ComposeArgs(profs)
 
 	if err := a.Docker.CheckQdrantUpgrade(stateDir, project, profileArgs); err != nil {
+		return err
+	}
+	if err := a.Docker.CheckDiskSpace(stateDir, project, profileArgs); err != nil {
 		return err
 	}
 
@@ -731,7 +735,7 @@ func (a *App) cmdAuth(args []string) error {
 		orchestrator := "http://127.0.0.1:" + port
 		created, sErr := auth.RegisterRefreshSchedule(orchestrator, tok, provider)
 		if sErr != nil {
-			fmt.Fprintf(a.Stdout, "  Note: could not register auto-refresh schedule now (%v) — start Phleet and run `phleet auth %s` or create it in Schedules.\n", sErr, provider)
+			fmt.Fprintf(a.Stdout, "  Note: the credentials were saved, but the auto-refresh schedule could not be created (%v). Temporal may still be starting up — run `phleet auth %s` again in a minute, or create the schedule in Schedules.\n", sErr, provider)
 		} else if created {
 			fmt.Fprintf(a.Stdout, "  Registered 30-minute OAuth refresh schedule (auth-token-refresh-%s-30m).\n", provider)
 		} else {

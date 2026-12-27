@@ -13,6 +13,8 @@ Conventional Commits in the tagged history.
 
 - **Fixes:** Telegram `set_reaction` accepts emoji sent with the U+FE0F presentation selector, such as `❤️` and `🤷‍♂️`. Upgrade `fleet-telegram`; no migration.
 
+- **Fixes:** `phleet init` checks Docker's free disk space before it starts the stack: it stops below 2 GiB with cleanup commands and warns below 5 GiB. `phleet auth <provider>` retries creating the refresh schedule while Temporal starts up, and no longer reports an existing schedule as a failure. Upgrade the CLI; no migration.
+
 ## [0.5.0] - 2026-12-26
 
 - **Private Telegram chat hiding & cleaner `call_mcp_tool` previews in Activity:** Telegram turns now omit title, prompt, narration, notices, and reply text in Fleet Activity (matching first-party chat privacy while keeping redacted previews for non-private tool calls). Completed private chat turns (`chat` and `telegram`) emit a quiet `<agent> → <recipient>` line in the Activity Live Stream with timestamp and `Logs` link instead of a message bubble. Non-private `call_mcp_tool` calls now format as `<server>/<tool>: <redacted-args>` (or `<server>/<tool>` when empty) with all existing secret-scrubbing rules preserved. Upgrade orchestrator, agents, and dashboard; no migration.

@@ -3,7 +3,9 @@ package docker
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -483,5 +485,157 @@ func TestVerifyPurgeVolumesOwnership(t *testing.T) {
 				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// dfRunner answers the disk probe: df output per cached image, everything else as Docker does for
+// an image it does not have. A pull makes the dashboard image available unless pullErr is set.
+type dfRunner struct {
+	images  string
+	cached  map[string]string
+	pulled  string
+	pullErr error
+	runErr  error
+	calls   []string
+}
+
+func (r *dfRunner) Output(_ string, args ...string) (string, error) {
+	cmd := strings.Join(args, " ")
+	r.calls = append(r.calls, cmd)
+	switch {
+	case strings.HasSuffix(cmd, "config --images"):
+		return r.images, nil
+	case args[0] == "pull":
+		if r.pullErr == nil {
+			r.cached = map[string]string{args[1]: r.pulled}
+		}
+		return "", r.pullErr
+	case strings.HasPrefix(cmd, "run --rm --pull=never --network=none --entrypoint df ") && strings.HasSuffix(cmd, " -Pk /"):
+		if r.runErr != nil {
+			return "", r.runErr
+		}
+		if out, ok := r.cached[args[len(args)-3]]; ok {
+			return out, nil
+		}
+		return "", errors.New("docker run: No such image")
+	}
+	return "", errors.New("unexpected command: " + cmd)
+}
+
+func (r *dfRunner) Run(string, io.Writer, io.Writer, ...string) error { return nil }
+func (r *dfRunner) RunInteractive(string, ...string) error            { return nil }
+
+func dfOutput(freeBytes uint64) string {
+	return fmt.Sprintf("Filesystem           1024-blocks    Used Available Capacity Mounted on\noverlay               61202244 1000 %d   2%% /\n", freeBytes/1024)
+}
+
+func TestCheckDiskSpace(t *testing.T) {
+	const (
+		gib       = uint64(1) << 30
+		dashboard = "ghcr.io/anurmatov/phleet-dashboard:v0.1.0"
+		images    = "mysql:8.0\n" + dashboard + "\nqdrant/qdrant:v1.20.0\n"
+		prune     = "docker builder prune -af && docker image prune -af"
+	)
+	hostFree := func(free uint64) func(string) (string, error) {
+		return func(string) (string, error) { return dfOutput(free), nil }
+	}
+	noSpace := errors.New("docker: write /var/lib/docker/tmp/x: no space left on device")
+	for _, tt := range []struct {
+		name     string
+		runner   *dfRunner
+		hostDF   func(string) (string, error)
+		wantErr  []string
+		wantWarn []string
+		wantPull bool
+	}{
+		{name: "healthy", runner: &dfRunner{images: images, cached: map[string]string{"mysql:8.0": dfOutput(5 * gib)}}},
+		{name: "low warns", runner: &dfRunner{images: images, cached: map[string]string{"mysql:8.0": dfOutput(2 * gib)}},
+			wantWarn: []string{"Docker storage is low on space (2.0 GiB free)", prune, "Docker VM disk limit"}},
+		{name: "just under low", runner: &dfRunner{images: images, cached: map[string]string{"mysql:8.0": dfOutput(5*gib - 1024)}},
+			wantWarn: []string{"4.9 GiB free"}},
+		{name: "critical refuses", runner: &dfRunner{images: images, cached: map[string]string{"mysql:8.0": dfOutput(2*gib - 1024)}},
+			wantErr: []string{"Docker storage is nearly full (1.9 GiB free", prune, "Docker VM disk limit"}},
+		{name: "nothing cached pulls the dashboard", runner: &dfRunner{images: images, pulled: dfOutput(gib)},
+			wantErr: []string{"1.0 GiB free"}, wantPull: true},
+		{name: "pull hits a full disk", runner: &dfRunner{images: images, pullErr: noSpace},
+			wantErr: []string{"0.0 GiB free"}, wantPull: true},
+		{name: "container start hits a full disk", runner: &dfRunner{images: images, runErr: noSpace},
+			wantErr: []string{"0.0 GiB free"}},
+		{name: "Docker unreadable falls back to the host", runner: &dfRunner{images: images, pullErr: errors.New("registry down")},
+			hostDF: hostFree(gib), wantErr: []string{"the disk that holds /state is nearly full (1.0 GiB free"}, wantPull: true},
+		{name: "Docker answer wins over the host", runner: &dfRunner{images: images, cached: map[string]string{"mysql:8.0": dfOutput(50 * gib)}},
+			hostDF: hostFree(gib)},
+		{name: "nothing readable continues", runner: &dfRunner{images: images, pulled: "df: not supported"},
+			hostDF: func(string) (string, error) { return "", errors.New("df not found") }, wantPull: true},
+		{name: "no host df continues", runner: &dfRunner{images: "fleet:dashboard\n"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var out, warn bytes.Buffer
+			c := &Client{Runner: tt.runner, Stdout: &out, Stderr: &warn, HostDF: tt.hostDF}
+			err := c.CheckDiskSpace("/state", "fleet", nil)
+			if (err != nil) != (len(tt.wantErr) > 0) {
+				t.Fatalf("error = %v, want %q", err, tt.wantErr)
+			}
+			for _, want := range tt.wantErr {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q lacks %q", err, want)
+				}
+			}
+			if (warn.Len() > 0) != (len(tt.wantWarn) > 0) {
+				t.Fatalf("warning = %q, want %q", warn.String(), tt.wantWarn)
+			}
+			for _, want := range tt.wantWarn {
+				if !strings.Contains(warn.String(), want) {
+					t.Fatalf("warning %q lacks %q", warn.String(), want)
+				}
+			}
+			var pulls []string
+			for _, call := range tt.runner.calls {
+				if strings.HasPrefix(call, "pull ") {
+					pulls = append(pulls, call)
+				}
+			}
+			if tt.wantPull != (len(pulls) == 1 && pulls[0] == "pull "+dashboard) || (!tt.wantPull && len(pulls) > 0) {
+				t.Fatalf("pulls = %q, want the dashboard pulled: %v", pulls, tt.wantPull)
+			}
+		})
+	}
+}
+
+// Following the usual advice would delete images that can no longer be pulled.
+func TestCheckDiskSpaceNeverSuggestsPruningWithdrawnImages(t *testing.T) {
+	r := &dfRunner{images: "minio/minio\nmysql:8.0\n", cached: map[string]string{"mysql:8.0": dfOutput(1 << 30)}}
+	err := (&Client{Runner: r}).CheckDiskSpace("/state", "fleet", nil)
+	if err == nil || !strings.Contains(err.Error(), "docker builder prune -af") || strings.Contains(err.Error(), "image prune") {
+		t.Fatalf("unexpected advice: %v", err)
+	}
+}
+
+func TestAvailableBytes(t *testing.T) {
+	for _, tt := range []struct {
+		name, df string
+		want     uint64
+		ok       bool
+	}{
+		{"coreutils", "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/sda1        100000 60000 40000      60% /\n", 40000 * 1024, true},
+		{"macOS with spaces", "Filesystem   1024-blocks Used Available Capacity Mounted on\n//u@host/My Share 100 90 10 90% /Volumes/My 5% Disk\n", 10 * 1024, true},
+		{"full", "Filesystem 1024-blocks Used Available Capacity Mounted on\noverlay 100 100 0 100% /\n", 0, true},
+		{"no capacity", "Filesystem 1024-blocks Used Available Capacity Mounted on\nnone 0 0 0 - /\n", 0, false},
+		{"not a number", "x y -5 101% /\n", 0, false},
+		{"empty", "", 0, false},
+	} {
+		got, ok := availableBytes(tt.df)
+		if ok != tt.ok || (ok && got != tt.want) {
+			t.Fatalf("%s: got %d %v, want %d %v", tt.name, got, ok, tt.want, tt.ok)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		df, err := HostDF(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := availableBytes(df); !ok {
+			t.Fatalf("cannot read this host's df output:\n%s", df)
+		}
 	}
 }

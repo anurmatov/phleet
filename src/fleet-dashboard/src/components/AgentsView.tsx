@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { AgentState, WorkflowSummary } from '../types'
 import type { AgentActions } from '../hooks/useAgentActions'
 import { useTick } from '../hooks/useTick'
@@ -98,24 +99,41 @@ export default function AgentsView({
   const waits = (tree: PlacedRun<WorkflowSummary>[]) => tree.some(p => awaitsDecision(p.run))
   const placedWorkflows = [...trees.filter(waits), ...trees.filter(t => !waits(t))].flat()
 
-  const working = sorted.filter(a => a.effectiveStatus !== 'dead' && a.currentTask).length
-  const offline = sorted.filter(a => a.effectiveStatus === 'dead').length
-  const stale = sorted.filter(a => a.effectiveStatus === 'stale' && !a.currentTask).length
-  const idle = sorted.length - working - offline - stale
+  const [showTurnedOff, setShowTurnedOff] = useState(false)
+  const provisioned = sorted.filter(a => a.effectiveStatus !== 'not_provisioned')
+  const turnedOff = sorted.length - provisioned.length
+  const highlightedOff = highlightedEntityId !== null &&
+    sorted.some(a => a.agentName === highlightedEntityId && a.effectiveStatus === 'not_provisioned')
+  // Keep the search result visible after the card's highlight expires.
+  if (highlightedOff && !showTurnedOff) setShowTurnedOff(true)
+  const visible = showTurnedOff ? sorted : provisioned
+
+  const working = provisioned.filter(a => a.effectiveStatus !== 'dead' && a.effectiveStatus !== 'stale' && a.currentTask).length
+  const offline = provisioned.filter(a => a.effectiveStatus === 'dead').length
+  const stale = provisioned.filter(a => a.effectiveStatus === 'stale').length
+  const idle = provisioned.length - working - offline - stale
 
   const header = (
     <div className="view-page-header">
       <h1 className="view-page-title">
         Agents
-        {sorted.length > 0 && <span className="section-count">{sorted.length}</span>}
+        {sorted.length > 0 && <span className="section-count">{visible.length}</span>}
       </h1>
-      {sorted.length > 0 && (
+      {provisioned.length > 0 && (
         <div className="fleet-summary" aria-label="Fleet summary">
           {working > 0 && <span className="pill pill-ok">{working} working</span>}
           {idle > 0 && <span className="pill">{idle} idle</span>}
           {stale > 0 && <span className="pill pill-warn">{stale} stale</span>}
           {offline > 0 && <span className="pill pill-danger">{offline} offline</span>}
         </div>
+      )}
+      {turnedOff > 0 && (
+        <button type="button" className="btn btn-s" aria-expanded={showTurnedOff} onClick={() => {
+          if (highlightedOff) onClearHighlight()
+          setShowTurnedOff(!showTurnedOff)
+        }}>
+          {showTurnedOff ? 'Hide' : 'Show'} turned off ({turnedOff})
+        </button>
       )}
       {/* The sidebar carries this on a desktop; a phone has no sidebar on screen. */}
       <button className="btn btn-primary only-phone" onClick={onNewAgent}>
@@ -142,7 +160,7 @@ export default function AgentsView({
       <PinnedWidgets />
       {/* ── Agent list ── */}
       <div className="agent-list">
-        {sorted.map(agent => (
+        {visible.map(agent => (
           <AgentCard
             key={agent.agentName}
             agent={agent}

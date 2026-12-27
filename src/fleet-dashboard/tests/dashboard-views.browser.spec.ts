@@ -348,6 +348,36 @@ for (const conflict of [false, true]) {
 
 // ── Agents ──────────────────────────────────────────────────────────────────────────────────────
 
+test('agents: turned-off rows are optional, not idle, and revealed by global search', async ({ page }) => {
+  await open(page, 'agents', fleet => {
+    fleet.agents.push(
+      { ...fleet.agents[0], agentName: 'parked', displayName: 'parked', effectiveStatus: 'not_provisioned' },
+      { ...fleet.agents[0], agentName: 'late', displayName: 'late', effectiveStatus: 'stale' },
+    )
+  })
+  const parked = agentRow(page, 'parked')
+  const count = page.locator('.view-page-title .section-count')
+  const summary = page.locator('.fleet-summary .pill')
+  await expect(count).toHaveText('4')
+  await expect(summary).toHaveText(['1 working', '1 idle', '1 stale', '1 offline'])
+  await expect(agentRow(page, 'gamma')).toBeVisible()
+  await expect(agentRow(page, 'late')).toBeVisible()
+  await expect(parked).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Show turned off (1)' }).click()
+  await expect(parked).toBeVisible()
+  await expect(count).toHaveText('5')
+  await expect(summary).toHaveText(['1 working', '1 idle', '1 stale', '1 offline'])
+  await page.getByRole('button', { name: 'Hide turned off (1)' }).click()
+  await expect(parked).toHaveCount(0)
+
+  await page.getByLabel('Global search').fill('parked')
+  await page.locator('.header-search-result', { hasText: 'parked' }).click()
+  await expect(parked).toHaveClass(/highlight-flash/)
+  await expect(parked).not.toHaveClass(/highlight-flash/)
+  await expect(parked).toBeVisible()
+})
+
 test('agents: expanding a row loads its task history', async ({ page }) => {
   await open(page, 'agents')
   const alpha = agentRow(page, 'alpha')

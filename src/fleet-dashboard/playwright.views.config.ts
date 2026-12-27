@@ -5,7 +5,7 @@ import { defineConfig } from '@playwright/test'
 // human-input spec.
 export default defineConfig({
   testDir: './tests',
-  testMatch: 'dashboard-views.browser.spec.ts',
+  testMatch: ['dashboard-views.browser.spec.ts', 'office-walk.browser.spec.ts'],
   workers: 4,
   retries: 0,
   timeout: 30_000,

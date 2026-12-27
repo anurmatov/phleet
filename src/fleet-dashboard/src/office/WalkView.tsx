@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { PerspectiveCamera, Raycaster, Vector2, WebGLRenderer } from 'three'
 import type { OfficeAgent } from './officeState'
-import { board, deskView, loungeTier, move, targetAt, walkLayout, type Floor } from './walkLayout'
+import { board, deskView, loungeTier, move, type serverRacks, serverRoom, serverView, targetAt, walkLayout, type Floor } from './walkLayout'
 import { buildScene } from './walkScene'
 import type { WorkflowSummary } from '../types'
 import { readPose, restorePose, savePose, spawn } from './walkPose'
@@ -9,6 +9,7 @@ import './walk.css'
 
 interface Props {
   agents: readonly OfficeAgent[]
+  servers: ReturnType<typeof serverRacks>
   inspecting: boolean
   inspect: (name: string | null) => void
   running: readonly WorkflowSummary[]
@@ -16,7 +17,7 @@ interface Props {
   onBoard: () => void
 }
 
-export default function WalkView({ agents, inspecting, inspect, running, waiting, onBoard }: Props) {
+export default function WalkView({ agents, servers, inspecting, inspect, running, waiting, onBoard }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const [failed, setFailed] = useState(false)
   const [directory, setDirectory] = useState(false)
@@ -40,8 +41,8 @@ export default function WalkView({ agents, inspecting, inspect, running, waiting
   }, [failed, initial, inspect])
 
   useEffect(() => {
-    engine.current?.sync(agents, running, waiting, onBoard)
-  }, [agents, running, waiting, onBoard])
+    engine.current?.sync(agents, servers, running, waiting, onBoard)
+  }, [agents, servers, running, waiting, onBoard])
   useEffect(() => {
     const game = engine.current
     if (!game) return
@@ -92,6 +93,11 @@ export default function WalkView({ agents, inspecting, inspect, running, waiting
     el.style.setProperty('--dy', controls.stick.y * 34 + 'px')
   }
 
+  function teleport(name: string) {
+    engine.current?.teleport(name)
+    setDirectory(false)
+  }
+  const blade = servers.flatMap(r => r.blades).find(b => b.key === target)
   const idle = agents.find(a => a.agent.agentName === target)?.idleLabel
   if (failed)
     return (
@@ -109,7 +115,7 @@ export default function WalkView({ agents, inspecting, inspect, running, waiting
           <div className={'walk-dot' + (target ? ' aimed' : '')} />
           {target && (
             <button className="walk-inspect" onClick={() => engine.current?.select(target)}>
-              <span>Press E · </span>{target === board.name ? 'Open Workflows' : 'Inspect ' + target}{idle && ' · ' + idle}
+              <span>Press E · </span>{target === board.name ? 'Open Workflows' : 'Inspect ' + (blade?.name ?? target)}{idle && ' · ' + idle}
             </button>
           )}
           <div className="walk-hints">WASD Walk · Shift Run · E Interact · G Lights · Tab Directory</div>
@@ -128,14 +134,18 @@ export default function WalkView({ agents, inspecting, inspect, running, waiting
           {agents.map(({ agent, gate }) => (
             <button
               key={agent.agentName}
-              onClick={() => {
-                engine.current?.teleport(agent.agentName)
-                setDirectory(false)
-              }}
+              onClick={() => teleport(agent.agentName)}
             >
               {agent.agentName}
               {gate ? '  !' : ''}
             </button>
+          ))}
+          {servers.length > 0 && <button onClick={() => teleport(serverRoom)}>Server Room</button>}
+          {servers.map(({ group, blades }, i) => (
+            <Fragment key={blades[0].key}>
+              {servers[i - 1]?.group !== group && <strong>{group}</strong>}
+              {blades.map(b => <button key={b.key} onClick={() => teleport(b.key)}>{b.name}</button>)}
+            </Fragment>
           ))}
         </div>
       )}
@@ -318,20 +328,25 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
       cameraPos.night = night
       persist()
     },
-    sync(agents: readonly OfficeAgent[], running: Props['running'], waiting: Props['waiting'], onBoard: Props['onBoard']) {
+    sync(agents: readonly OfficeAgent[], servers: Props['servers'], running: Props['running'], waiting: Props['waiting'], onBoard: Props['onBoard']) {
       openBoard = onBoard
       runs = running
       gates = waiting
       live = new Map(agents.map((a) => [a.agent.agentName, a]))
-      const next = JSON.stringify(agents.map((a) => [a.agent.agentName, a.agent.role, a.agent.model, a.mode, loungeTier(a.idleMinutes), !!a.gate]))
+      const next = JSON.stringify([servers, agents.map((a) => [a.agent.agentName, a.agent.role, a.agent.model, a.mode, loungeTier(a.idleMinutes), !!a.gate])])
       if (next === roster) return
       roster = next
       world?.dispose()
-      floor = walkLayout(agents)
+      floor = walkLayout(agents, servers)
       if (!floor.clear(cameraPos)) Object.assign(cameraPos, spawn, { night: cameraPos.night })
       world = buildScene(floor, live)
     },
     teleport(name: string) {
+      if (name === serverRoom) Object.assign(cameraPos, serverView(floor.front / 2))
+      for (const rack of floor.racks) {
+        const blade = rack.blades.find(b => b.key === name)
+        if (blade) Object.assign(cameraPos, serverView(rack.z, blade.y))
+      }
       const desk = floor.desks.find((d) => d.name === name)
       if (desk) Object.assign(cameraPos, deskView(desk))
     },

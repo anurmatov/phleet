@@ -205,3 +205,77 @@ test.describe('office: WebGL controls', () => {
     })
   })
 })
+
+const server = {
+  id: 'a'.repeat(64), name: 'queue', group: 'Infrastructure', state: 'running', health: 'healthy',
+  startedAt: new Date(Date.now() - 7200000).toISOString(), restartCount: 2, cpuPercent: 18.2,
+  memoryBytes: 268435456, actions: ['restart', 'stop'],
+}
+
+test('office: server inspection confirms actions, refreshes state and streams only on demand', async ({ page }) => {
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  let row = server
+  const writes: string[] = []
+  await page.route('**/api/containers', route => route.fulfill({ json: [row] }))
+  await page.route('**/api/containers/*/*', route => {
+    const request = route.request()
+    const path = new URL(request.url()).pathname
+    writes.push(request.method() + ' ' + path)
+    row = path.endsWith('/stop') ? { ...server, state: 'exited', actions: ['start'] } : server
+    return route.fulfill({ status: 204 })
+  })
+  let closed = false
+  await page.routeWebSocket(`**/ws/containers/${server.id}/logs`, ws => {
+    fleet.logSocket = ws
+    ws.onClose(() => { closed = true })
+  })
+  await page.goto('/#office')
+  await expect(page.locator('.walk-host canvas')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await expect(page.getByRole('button', { name: 'Server Room' })).toBeVisible()
+  await page.getByRole('button', { name: 'queue', exact: true }).click()
+  await expect(page.locator('.walk-inspect')).toContainText('Press E · Inspect queue')
+  await page.keyboard.press('e')
+  const drawer = page.getByLabel('Server inspector')
+  await expect(drawer).toContainText('Infrastructure healthy')
+  await expect(drawer).toContainText('CPU 18.2% · RAM 256 MiB')
+  await expect(drawer).toContainText('Restarts 2')
+  const button = (name: string) => drawer.getByRole('button', { name, exact: true })
+  for (const action of ['Stop', 'Start', 'Restart']) {
+    const count = writes.length
+    await button(action).click()
+    await expect(drawer.getByRole('heading')).toHaveText(action + ' queue?')
+    if (action !== 'Start') await expect(drawer).toContainText('can lose their connections')
+    expect(writes).toHaveLength(count)
+    await button(action).click()
+    await expect(drawer.getByRole('status')).toContainText(action + ' requested')
+    expect(writes[count]).toBe(`POST /api/containers/${server.id}/${action.toLowerCase()}`)
+    await expect(drawer).toContainText(action === 'Stop' ? 'stopped' : 'healthy')
+  }
+  expect(fleet.logSocket).toBeFalsy()
+  await button('Logs').click()
+  await expect.poll(() => !!fleet.logSocket).toBe(true)
+  fleet.logSocket!.send('info: online')
+  await expect(drawer.locator('.log-line')).toHaveText('info: online')
+  await drawer.getByLabel('Search logs').pressSequentially('wasdegf')
+  await expect(drawer.getByLabel('Search logs')).toHaveValue('wasdegf')
+  await expect(page.locator('.office-full, .walk-directory')).toHaveCount(0)
+  await button('Close server').click()
+  await expect.poll(() => closed).toBe(true)
+})
+
+test.describe('office: mobile server room', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 800 } })
+  test('tap opens a read-only blade', async ({ page }) => {
+    await new FakeFleet().install(page)
+    await page.route('**/api/containers', route => route.fulfill({ json: [{ ...server, actions: [] }] }))
+    await page.goto('/#office')
+    await page.getByRole('button', { name: 'Directory' }).tap()
+    await page.getByRole('button', { name: 'queue', exact: true }).tap()
+    await expect(page.locator('.walk-inspect')).toContainText('Inspect queue')
+    await page.locator('.walk-host canvas').tap()
+    await expect(page.getByLabel('Server inspector')).toContainText('Read only')
+    await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
+  })
+})

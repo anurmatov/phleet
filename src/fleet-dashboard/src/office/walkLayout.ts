@@ -1,3 +1,4 @@
+import type { Container } from '../components/ContainersView.tsx'
 import { Box3, Ray, Vector3 } from 'three'
 import type { OfficeAgent } from './officeState.ts'
 
@@ -65,7 +66,31 @@ function loungeLayout(start: number, count: number) {
   return { seats, tables, sofas, bar, back }
 }
 
-export function walkLayout(agents: readonly OfficeAgent[]) {
+export const serverRoom = '#servers'
+export const serverKey = (id: string) => '#server:' + id
+
+export function serverLight(row: Pick<Container, 'state' | 'health'>) {
+  if (row.state !== 'running') return 'off'
+  return row.health === 'unhealthy' ? 'warning' : 'on'
+}
+
+export function serverRacks(rows: readonly Pick<Container, 'id' | 'name' | 'group' | 'state' | 'health'>[]) {
+  return ['Core', 'Infrastructure', 'Optional'].flatMap(group => {
+    const members = rows.filter(row => row.group === group).sort((a, b) => a.name.localeCompare(b.name))
+    return Array.from({ length: Math.ceil(members.length / 8) }, (_, i) => ({
+      group,
+      blades: members.slice(i * 8, i * 8 + 8).map((row, slot) => ({
+        key: serverKey(row.id), name: row.name, light: serverLight(row), y: 2.55 - slot * 0.29,
+      })),
+    }))
+  })
+}
+
+export function serverView(z: number, y = 1.58) {
+  return { x: 3, z, yaw: -Math.PI / 2, pitch: Math.atan2(y - 1.58, 1.8) }
+}
+
+export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<typeof serverRacks> = []) {
   const groups = new Map<string, OfficeAgent[]>()
   for (const a of agents) {
     const role = a.agent.role?.trim().toUpperCase() || 'TEAM'
@@ -146,6 +171,26 @@ export function walkLayout(agents: readonly OfficeAgent[]) {
     }
     start -= depth
   }
+  // Reserve the right side of the lobby. Extend the front wall for larger installations.
+  const front = Math.max(entrance, servers.length * 1.65 + 0.6)
+  const racks = servers.map((rack, i) => ({
+    ...rack, x: 5.4, z: front / 2 + (i - (servers.length - 1) / 2) * 1.65, width: 1.2, depth: 1.5,
+  }))
+  if (racks.length) {
+    if (!teams[1]) glass.push({ x: 4, z: 0, width: 4.4, depth: 0.08 })
+    for (const side of [-1, 1]) {
+      glass.push({ x: 1.8, z: front / 2 + side * (front + 2) / 4, width: 0.08, depth: (front - 2) / 2 })
+    }
+    for (const rack of racks) {
+      solids.push(rack)
+      for (const blade of rack.blades) {
+        targets.push({
+          name: blade.key,
+          bounds: new Box3().setFromCenterAndSize(new Vector3(4.8, blade.y, rack.z), new Vector3(0.02, 0.26, 1.32)),
+        })
+      }
+    }
+  }
   const obstacles = [...glass, ...solids, bar, ...sofas,
     ...tables.map(t => ({ ...t, width: 1.5, depth: 1.5 })),
     ...seats.filter(s => s.pose === 'cafe').map(seat => ({ ...seat, width: 0.64, depth: 0.64 })),
@@ -154,12 +199,12 @@ export function walkLayout(agents: readonly OfficeAgent[]) {
     return (
       Math.abs(x) < 5.95 &&
       z > back + 0.25 &&
-      z < entrance - 0.25 &&
+      z < front - 0.25 &&
       !obstacles.some((b) => Math.abs(x - b.x) < b.width / 2 + 0.24 && Math.abs(z - b.z) < b.depth / 2 + 0.24)
     )
   }
-  const clickTargets = targets.filter(t => t.lounge || t.name === board.name)
-  return { bays, desks, glass, targets, clickTargets, back, loungeStart, bar, sofas, tables, seats, clear }
+  const clickTargets = targets.filter(t => t.lounge || t.name === board.name || t.name.startsWith('#server:'))
+  return { front, racks, bays, desks, glass, targets, clickTargets, back, loungeStart, bar, sofas, tables, seats, clear }
 }
 
 export type Floor = ReturnType<typeof walkLayout>

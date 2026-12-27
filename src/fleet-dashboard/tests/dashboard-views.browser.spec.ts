@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 import { FakeFleet, EDITED_DEFINITION, activityCard, configOf, versioned } from './support/fakeFleet'
 import { HANDBOOK_VERSIONS, RELEASE_VERSIONS, largeDefinition } from '../src/fixtures/versionFixtures'
 import { FakeChat, PIXEL } from './support/fakeChat'
+import { fitRoom, officeLayout } from '../src/office/officeState'
 import { WELCOME_GREETING_PROMPT } from '../src/setupWizard'
 
 // What the dashboard's views do, driven through the production App against a substituted
@@ -820,36 +821,70 @@ test('office: the live roster keeps chat private and jumps to the matching appro
     })]
   })
   const office = page.getByRole('region', { name: 'Office' })
-  const hud = office.locator('.office-hud')
-  const roster = office.getByRole('group', { name: 'Office roster' })
-  await expect(office.getByText('Live activity')).toBeVisible()
-  await expect(office.locator('canvas')).toBeVisible()
-  await expect(roster.getByRole('button', { name: 'alpha !' })).toBeVisible()
-  await expect(hud).toContainText('Awaiting decision')
-
-  const beta = roster.getByRole('button', { name: 'beta', exact: true })
-  await beta.focus()
-  await beta.press('Enter')
-  await expect(beta).toHaveAttribute('aria-pressed', 'true')
-  await expect(hud).toContainText('Working...')
+  const drawer = office.getByRole('complementary', { name: 'Monitor inspector' })
+  const roster = office.getByLabel('Inspect agent')
+  await expect(office.getByTitle('Live activity')).toBeVisible()
+  await expect(drawer).toHaveCount(0)
+  await page.keyboard.press('f')
+  await expect(office).toHaveClass(/office-full/)
+  await page.keyboard.press('Escape')
+  await expect(office).not.toHaveClass(/office-full/)
+  await roster.selectOption('beta')
+  await expect(drawer).toContainText('Working...')
   await expect(office).not.toContainText('Implement the review step')
 
   fleet.pushActivity(2, { agent: 'beta', origin: 'chat', status: 'running', title: 'private chat title', lastStep: 'private chat text' })
-  await expect(hud).toContainText('Chatting...')
+  await expect(drawer).toContainText('Chatting...')
   await expect(office).not.toContainText('private chat')
   fleet.pushActivity(2, { origin: 'workflow', lastStep: 'Read: [redacted]' })
-  await expect(hud).toContainText('Read: [redacted]')
+  await expect(drawer).toContainText('Read: [redacted]')
 
   const canvas = office.locator('canvas')
-  const scale = await canvas.evaluate(el => el.clientWidth / (el as HTMLCanvasElement).width)
-  // With reduced motion, the first idle sprite is at the first lounge seat.
-  await canvas.click({ position: { x: 29 * scale, y: 92 * scale } })
-  await expect(roster.getByRole('button', { name: 'alpha !' })).toHaveAttribute('aria-pressed', 'true')
-  await hud.getByRole('button', { name: 'Workflows' }).click()
+  await page.keyboard.press('Escape')
+  await expect(drawer).toHaveCount(0)
+  fleet.logSocket = undefined
+  const officePlan = officeLayout(fleet.agents, [], [])
+  const { width, height } = (await canvas.boundingBox())!
+  const fit = fitRoom(officePlan, width, height)
+  const seat = officePlan.agents[0].lounge
+  await canvas.click({ position: { x: fit.x + seat.x * fit.scale, y: fit.y + seat.y * fit.scale } })
+  await expect(drawer).toContainText('Awaiting decision')
+  await expect.poll(() => fleet.logSocket?.url()).toContain('/ws/logs/alpha')
+  const logs = Array.from({ length: 25 }, (_, i) => 'idle line ' + i)
+  for (const line of logs) fleet.logSocket!.send(line)
+  await expect(drawer.locator('pre')).toHaveText(logs.slice(-20).join('\n'))
+  await expect(drawer.getByRole('button', { name: 'Review Approval' })).toBeVisible()
+  await canvas.click({ position: { x: 8, y: 8 } })
+  await expect(drawer).toHaveCount(0)
+  const desk = officePlan.agents[0].desk
+  await canvas.click({ position: { x: fit.x + desk.x * fit.scale, y: fit.y + (desk.y - 40) * fit.scale } })
   await expect(page).toHaveURL(/#workflows$/)
   const approval = page.locator('.attention-card').filter({ hasText: 'ReviewWorkflow' })
   await expect(approval.getByRole('button', { name: 'Approve' })).toBeVisible()
   await expect(approval).toHaveClass(/highlight-flash/)
+})
+
+test('office: fits a desktop without scrolling and toggles unprovisioned desks', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.addInitScript(() => Object.defineProperty(HTMLElement.prototype, 'requestFullscreen', { value: undefined }))
+  await open(page, 'office', f => {
+    f.agents = Array.from({ length: 21 }, (_, i) => ({
+      ...f.agents[i % 3 ? 1 : 0], agentName: 'agent' + i, displayName: 'Agent ' + i,
+      effectiveStatus: i === 20 ? 'not_provisioned' : i % 3 ? 'busy' : 'idle',
+    }))
+  })
+  const roster = page.getByLabel('Inspect agent')
+  await expect(roster.locator('option')).toHaveCount(21)
+  for (const [width,height] of [[1280,800],[1440,900]]) {
+    await page.setViewportSize({width,height})
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollHeight)).toBe(height)
+  }
+  await page.getByRole('button',{name:'Show offline (1)'}).click()
+  await expect(roster.locator('option')).toHaveCount(22)
+  await page.getByRole('button',{name:'Fullscreen'}).click()
+  await expect(page.locator('.office-page')).toHaveCSS('position','fixed')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.office-page')).toHaveCSS('position','relative')
 })
 
 test('activity: the live stream shows tools, results and phases in order, and is remembered', async ({ page }) => {

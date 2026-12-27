@@ -19,8 +19,8 @@ export interface LogViewerState {
   toggleAutoScroll: () => void
 }
 
-export function useLogViewer(kind: 'agent' | 'container' = 'agent'): LogViewerState {
-  const [agent, setAgent] = useState<string | null>(null)
+export function useLogViewer(kind: 'agent' | 'container' = 'agent', initialAgent: string | null = null): LogViewerState {
+  const [agent, setAgent] = useState<string | null>(initialAgent)
   const [lines, setLines] = useState<string[]>([])
   const [autoScroll, setAutoScroll] = useState(true)
   const [paused, setPaused] = useState(false)

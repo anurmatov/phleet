@@ -1,13 +1,23 @@
 import type { ActivityItem, AgentState, WorkflowSummary } from '../types'
 
 export type Point = { x: number; y: number }
-type Agent = Pick<AgentState, 'agentName' | 'displayName' | 'model' | 'role' | 'currentTaskId' | 'effectiveStatus'>
+type Agent = Pick<AgentState, 'agentName' | 'displayName' | 'model' | 'role' | 'currentTaskId' | 'effectiveStatus'> & { credentialProvider?: string | null }
 export type Turn = Pick<ActivityItem, 'id' | 'kind' | 'agent' | 'sender' | 'status' | 'origin' | 'lastStep' | 'namespace' | 'runId'>
 export type Gate = Pick<WorkflowSummary, 'workflowId' | 'runId' | 'namespace'>
-export const OFFICE_WIDTH = 288
-export const DESK_COLUMNS = 4
-// Leave room for a full sprite and an approval badge at the top of its bounce.
-const LOUNGE_ROW_GAP = 52
+// A step along either aisle has the same depth. Screen y is proportional to ix + iy.
+export function project(ix: number, iy: number, rows: number): Point {
+  return { x: 12 + (rows + ix - iy) * 66, y: 84 + (ix + iy) * 40 }
+}
+
+export function fitRoom(room: { width: number; height: number }, width: number, height: number) {
+  const scale = Math.min(width / room.width, height / room.height)
+  return { scale, x: (width-room.width*scale)/2, y: (height-room.height*scale)/2 }
+}
+
+export function monitorTail(lines: readonly string[]) {
+  return lines.slice(-20).join('\n').trimEnd().split(/\r?\n/).slice(-20).join('\n')
+}
+
 export const palette = ['#60d5ac', '#f5b77d', '#a6a0ee', '#77beda', '#ef8ca6', '#bad17b']
 
 export function shortLabel(text: string, max: number): string {
@@ -28,10 +38,14 @@ export function agentAccent(name: string): number {
   return seed
 }
 
-export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], gates: readonly Gate[]) {
-  const ordered = [...agents].sort((a, b) => a.agentName < b.agentName ? -1 : a.agentName === b.agentName ? 0 : 1)
-  const loungeRows = Math.max(1, Math.ceil(ordered.length / 8))
-  const deskTop = 133 + LOUNGE_ROW_GAP * (loungeRows - 1)
+export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], gates: readonly Gate[], showOffline = false) {
+  const provisioned = agents.filter(a => a.effectiveStatus.toLowerCase() !== 'not_provisioned')
+  const ordered = (showOffline ? [...agents] : provisioned).sort((a, b) => a.agentName < b.agentName ? -1 : a.agentName === b.agentName ? 0 : 1)
+  const columns = Math.max(2, Math.ceil(Math.sqrt(ordered.length)))
+  const rows = Math.max(3, Math.ceil(ordered.length / columns))
+  const seatsAcross = Math.max(2, Math.ceil(ordered.length / (rows * 2)))
+  const loungeWidth = 1 + seatsAcross * 0.36
+  const span = columns + loungeWidth + rows
   const newest = [...turns].filter(turn => turn.kind === 'turn' && turn.agent).sort((a, b) => b.id - a.id)
   const active = new Map<string, Turn>()
   for (const turn of newest) {
@@ -49,21 +63,26 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
     if (owner && !approvals.has(owner.toLowerCase())) approvals.set(owner.toLowerCase(), gate)
   }
   return {
-    width: OFFICE_WIDTH,
-    height: deskTop + Math.max(1, Math.ceil(ordered.length / DESK_COLUMNS)) * 68 + 7,
-    deskTop,
+    width: span * 66 + 24, height: span * 40 + 110,
+    rows, loungeWidth, columns, offline: agents.length - provisioned.length,
     agents: ordered.map((agent, index) => {
       const key = agent.agentName.toLowerCase()
       const gate = approvals.get(key)
       const turn = active.get(key)
       const status = agent.effectiveStatus.toLowerCase()
       const mode = status !== 'idle' && status !== 'busy' ? 'away' : turn || status === 'busy' ? 'work' : 'lounge'
-      const desk = { x: 36 + index % DESK_COLUMNS * 72, y: deskTop + Math.floor(index / DESK_COLUMNS) * 68 }
-      const lounge = { x: 29 + index % 8 * 23, y: 92 + Math.floor(index / 8) * LOUNGE_ROW_GAP }
+      const row = Math.floor(index / columns)
+      const desk = project(loungeWidth + index % columns + 0.5, row + 0.5, rows)
+      const seatRow = Math.floor(index / seatsAcross)
+      const lounge = project(0.82 + index % seatsAcross * 0.36, 0.66 + seatRow * 0.4, rows)
+      const aisle = project(loungeWidth, row + 0.95, rows)
+      const chair = { x: desk.x - 18, y: desk.y + 5 }
+      const provider = agent.credentialProvider || agent.model || ''
       const seed = agentAccent(agent.agentName)
+      const color = palette[agentAccent(provider + ':' + agent.role) % palette.length]
       return {
-        agent, mode, gate, desk, lounge, seed, color: palette[seed % palette.length],
-        target: mode === 'lounge' ? lounge : desk,
+        agent, mode, gate, desk, lounge, seed, color, aisle, chair,
+        target: mode === 'lounge' ? lounge : chair,
         task: mode === 'work' ? activityLabel(turn) : mode === 'away' ? 'Away from desk' : 'In the Coffee Lounge',
       } as const
     }),
@@ -93,11 +112,45 @@ export interface OfficeHit {
   height: number
   name: string
   gate?: Gate
+  kind?: 'desk' | 'sprite' | 'plate' | 'bubble' | 'monitor'
+  // Sloping top edge of a monitor, or the two half-axes of the desktop.
+  slope?: number
+  diamond?: boolean
 }
 
 export function hitTest(hits: readonly OfficeHit[], { x, y }: Point): OfficeHit | undefined {
   for (let i = hits.length - 1; i >= 0; i--) {
     const hit = hits[i]
-    if (x >= hit.x && x < hit.x + hit.width && y >= hit.y && y < hit.y + hit.height) return hit
+    const dx = x - hit.x, dy = y - hit.y - dx * (hit.slope ?? 0)
+    if (dx < 0 || dx >= hit.width || dy < 0 || dy >= hit.height) continue
+    if (hit.diamond && Math.abs(dx/hit.width - 0.5) + Math.abs(dy/hit.height - 0.5) > 0.5) continue
+    return hit
   }
+}
+
+export function overlaps(a: OfficeHit, b: OfficeHit) {
+  return a.x < b.x+b.width && b.x < a.x+a.width && a.y < b.y+b.height && b.y < a.y+a.height
+}
+
+// Reserve the full bounce, not just this frame. Never cover a moving sprite.
+export function bubbleSlot(a: OfficeAgent, occupied: OfficeHit[]): OfficeHit | undefined {
+  const width = a.gate ? 20 : 52
+  for (const [dx, dy] of [[0,-47], [-18,-47], [18,-47], [39,-24], [-39,-24]]) {
+    const slot: OfficeHit = { name: a.agent.agentName, gate: a.gate, kind: 'bubble',
+      x: a.desk.x + dx - width/2, y: a.desk.y + dy, width, height: 15 }
+    if (!occupied.some(b => overlaps(slot, b))) return slot
+  }
+}
+
+export async function toggleFullscreen(page: HTMLElement, active: boolean) {
+  if (active) {
+    if (document.fullscreenElement === page) await document.exitFullscreen()
+    return false
+  }
+  try {
+    await page.requestFullscreen?.()
+  } catch {
+    // Embedded dashboards may expose the API but deny the request. Use fixed positioning.
+  }
+  return true
 }

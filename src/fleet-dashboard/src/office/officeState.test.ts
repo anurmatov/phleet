@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { drawOffice } from './drawOffice.ts'
 import { parseViewHash } from '../activeViews.ts'
-import { activityLabel, delegationPulses, hitTest, officeLayout, type Turn } from './officeState.ts'
+import { project, fitRoom, monitorTail, toggleFullscreen, overlaps, activityLabel, delegationPulses, hitTest, officeLayout, type Turn } from './officeState.ts'
 
 const agent = (agentName: string, effectiveStatus = 'idle', currentTaskId: string | null = null) =>
   ({ agentName, effectiveStatus, currentTaskId, model: null, role: null })
@@ -21,7 +21,7 @@ test('Office routing and deterministic bounds for empty, single and large fleets
     assert.equal(new Set(office.agents.map(a => JSON.stringify(a.lounge))).size, count)
     for (const { desk, lounge } of office.agents) {
       assert.ok(desk.x > 0 && desk.x < office.width && desk.y < office.height)
-      assert.ok(lounge.y < office.deskTop)
+      assert.ok(lounge.x > 0 && lounge.x < office.width && lounge.y < office.height)
     }
   }
 })
@@ -32,7 +32,7 @@ test('idle agents return to the lounge; live work and busy heartbeats target the
   const [working] = officeLayout([idle], [turn()], []).agents
   assert.deepEqual(resting.target, resting.lounge)
   assert.equal(resting.mode, 'lounge')
-  assert.deepEqual(working.target, resting.desk)
+  assert.deepEqual(working.target, resting.chair)
   assert.equal(working.mode, 'work')
   assert.equal(officeLayout([agent('blue', 'busy')], [], []).agents[0].mode, 'work')
   assert.equal(officeLayout([idle], [turn({ status: 'done' })], []).agents[0].mode, 'lounge')
@@ -82,7 +82,7 @@ test('24 idle sprites and a lower-row approval stay independently clickable thro
   const agents = Array.from({ length: 24 }, (_, i) => agent(`agent-${String(i + 1).padStart(2, '0')}`))
   const gate = { namespace: 'example', runId: 'run-a', workflowId: 'workflow-a' }
   const office = officeLayout(agents, [turn({ agent: 'agent-09', status: 'done' })], [gate])
-  const ctx = { fillRect() {}, fillText() {} } as unknown as CanvasRenderingContext2D
+
   for (const time of [0, 90 * Math.PI, 270 * Math.PI]) {
     const hits = drawOffice(ctx, office, new Map(), null, time, [])
     const badges = hits.filter(hit => hit.gate)
@@ -94,13 +94,8 @@ test('24 idle sprites and a lower-row approval stay independently clickable thro
       assert.equal(sprite?.name, a.agent.agentName)
       assert.equal(sprite?.gate, undefined)
     }
-    for (const hit of hits) {
-      for (let y = hit.y; y < hit.y + hit.height; y++) {
-        for (let x = hit.x; x < hit.x + hit.width; x++) {
-          assert.equal(hitTest(hits, { x, y }), hit, `overlap at ${x},${y}`)
-        }
-      }
-    }
+    assert.ok(!hits.some(h => h.kind === 'sprite' && overlaps(h,badges[0])))
+    assert.equal(hitTest(hits, {x:badges[0].x+8,y:badges[0].y+6})?.gate,gate)
   }
 })
 
@@ -114,4 +109,68 @@ test('an exact namespace and run beat a different agent reporting the same workf
   assert.equal(blue.gate, undefined)
   assert.equal(green.gate, gate)
   assert.equal(officeLayout(agents, [wrongNamespace, wrongRun], [gate]).agents[0].gate, gate)
+})
+
+const ctx = { fillRect() {}, fillText() {}, beginPath() {}, closePath() {}, lineTo() {}, fill() {},
+  save() {}, restore() {}, transform() {} } as unknown as CanvasRenderingContext2D
+
+test('offline toggle only adds unprovisioned records, not duplicate idle or stopped desks', () => {
+  const roster = [agent('ready'),agent('cold','not_provisioned'),agent('paused','stopped')]
+  assert.deepEqual(officeLayout(roster,[],[]).agents.map(a => a.agent.agentName),['paused','ready'])
+  assert.equal(officeLayout(roster,[],[]).offline,1)
+  assert.equal(officeLayout(roster,[],[],true).agents.length,3)
+})
+
+test('iso axes mirror and viewport fit contains the whole floor including walls at any DPR', () => {
+  const origin = project(0,0,4), x = project(1,0,4), y = project(0,1,4)
+  assert.equal(x.x-origin.x, origin.x-y.x)
+  assert.equal(x.y,y.y)
+  assert.ok(x.y>origin.y)
+  const room = officeLayout(Array.from({length:20},(_,i) => agent(String(i))),[],[])
+  for (const [w,h] of [[1024,680],[1184,780],[2880,1660],[320,540]]) {
+    const fit = fitRoom(room,w,h)
+    assert.ok(fit.x >= -0.001 && fit.y >= -0.001)
+    assert.ok(Math.abs(fit.x*2 + room.width*fit.scale-w)<0.001)
+    assert.ok(Math.abs(fit.y*2 + room.height*fit.scale-h)<0.001)
+  }
+})
+
+test('desk corners miss and a moving sprite in front wins, not one behind', () => {
+  const room = officeLayout([agent('one'),agent('two')],[],[])
+  const {x,y} = room.agents[0].desk
+  for (const offset of [-2,4]) {
+    const hits = drawOffice(ctx,room,new Map([['two',{x,y:y+offset}]]),null,0,[])
+    assert.equal(hitTest(hits,{x,y})?.name, offset>0 ? 'two' : 'one')
+    assert.equal(hitTest(hits,{x:x+28,y:y-14}),undefined)
+  }
+})
+
+test('every busy desk has an unobstructed bubble, even in a dense office', () => {
+  for (const n of [1,20,33,64]) {
+    const room = officeLayout(Array.from({length:n},(_,i) => agent(String(i),'busy')),[],[])
+    const hits = drawOffice(ctx,room,new Map(),null,0,[])
+    const bubbles = hits.filter(h => h.kind === 'bubble')
+    assert.equal(bubbles.length,n)
+    for (const b of bubbles) assert.ok(!hits.some(h => h !== b && overlaps(b,h)))
+  }
+})
+
+test('the monitor keeps the newest twenty lines across websocket frames', () => {
+  const lines = Array.from({length:25},(_,i) => 'log '+i)
+  assert.equal(monitorTail(lines),lines.slice(5).join('\n'))
+  assert.equal(monitorTail([lines.join('\r\n')]),lines.slice(5).join('\n'))
+  assert.equal(monitorTail([]),'')
+})
+
+test('fullscreen falls back when denied and leaves native fullscreen when active', async () => {
+  const page = { requestFullscreen: async () => { throw new Error('denied') } } as unknown as HTMLElement
+  assert.equal(await toggleFullscreen(page,false),true)
+  let exited = false
+  Object.assign(globalThis,{document:{ fullscreenElement:page, exitFullscreen:() => { exited = true } }})
+  try {
+    assert.equal(await toggleFullscreen(page,true),false)
+    assert.ok(exited)
+  } finally {
+    Reflect.deleteProperty(globalThis,'document')
+  }
 })

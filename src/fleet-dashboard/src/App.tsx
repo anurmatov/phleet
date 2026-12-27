@@ -642,7 +642,6 @@ function OwnerApp({ session }: { session: ActiveSession }) {
             waiting={workflows.filter(wf => !isScheduledRun(wf, now) && awaitsDecision(wf))}
             chatAgents={chatAgentNames}
             onAgents={name => { setActiveView('agents'); onHighlight(name) }}
-            onActivity={() => setActiveView('activity')}
             onChat={openChat}
             onWorkflows={gate => { setActiveView('workflows'); setHighlightedEntityId(gate ? `${gate.namespace}/${gate.runId}` : null) }}
           />

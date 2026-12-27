@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { FakeChat } from './support/fakeChat'
 import { FakeFleet } from './support/fakeFleet'
 
 test.use({ launchOptions: { args: ['--enable-unsafe-swiftshader'] }, viewport: { width: 960, height: 640 } })
@@ -41,6 +42,7 @@ test.describe('office: WebGL controls', () => {
     await expect.poll(() => page.evaluate(() => !!document.pointerLockElement)).toBe(true)
     await page.keyboard.press('g')
     await page.keyboard.press('e')
+    await page.getByRole('tab', { name: 'Logs' }).click()
     await expect.poll(() => fleet.logSocket?.url()).toContain('/ws/logs/beta')
     await expect.poll(() => page.evaluate(() => !!document.pointerLockElement)).toBe(false)
     fleet.logSocket!.send('task started')
@@ -52,10 +54,39 @@ test.describe('office: WebGL controls', () => {
     await expect(page.locator('.office-page > canvas')).toBeVisible()
   })
 
+  test('embedded chat keeps typing in the composer and switches desks without navigating', async ({ page }) => {
+    await new FakeFleet().install(page)
+    await new FakeChat().install(page)
+    await page.goto('/#office')
+    await page.getByRole('button', { name: '3D Walk' }).click()
+    await expect(page.locator('.walk-host canvas')).toBeVisible()
+    const roster = page.getByLabel('Inspect agent')
+    await roster.selectOption('beta')
+    const drawer = page.locator('.office-drawer')
+    await drawer.getByRole('tab', { name: 'Chat' }).click()
+    await expect(drawer.locator('.chat-agents')).toHaveCount(0)
+    const input = drawer.getByLabel('Message Beta')
+    await expect(input).toBeEnabled()
+    await input.pressSequentially('wasdegf')
+    await input.press('ArrowLeft')
+    await input.press('Shift+A')
+    await expect(input).toHaveValue('wasdegAf')
+    await input.press('Tab')
+    await expect(page.locator('.walk-directory, .office-full')).toHaveCount(0)
+    await expect(page).toHaveURL(/#office$/)
+    await roster.selectOption('alpha')
+    await expect(drawer.getByRole('tab', { name: 'Activity' })).toHaveAttribute('aria-selected', 'true')
+    await drawer.getByRole('tab', { name: 'Chat' }).click()
+    await expect(drawer.getByLabel('Message Alpha')).toHaveValue('')
+    await drawer.getByText('Open full chat').click()
+    await expect(page).toHaveURL(/#chat\/alpha$/)
+  })
+
   test.describe('phone', () => {
     test.use({ hasTouch: true, viewport: { width: 390, height: 800 } })
     test('touch controls, desk picking and drawer fit', async ({ page }) => {
       await new FakeFleet().install(page)
+      await new FakeChat().install(page)
       await page.goto('/#office')
       await page.getByRole('button', { name: '3D Walk' }).tap()
       await expect(page.locator('.walk-stick')).toBeVisible()
@@ -68,6 +99,9 @@ test.describe('office: WebGL controls', () => {
       await page.locator('.walk-host canvas').tap()
       await expect(page.locator('.office-drawer strong')).toHaveText('alpha')
       await expect(page.getByRole('button', { name: 'View Agent' })).toBeInViewport()
+      await page.getByRole('tab', { name: 'Chat' }).tap()
+      await expect(page.getByLabel('Message Alpha')).toBeInViewport()
+      await expect(page.locator('.walk-stick, .chat-back')).toHaveCount(0)
       await page.getByRole('button', { name: 'Close monitor' }).tap()
       await page.locator('.walk-inspect').tap()
       await expect(page.locator('.office-drawer strong')).toHaveText('alpha')

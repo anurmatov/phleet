@@ -209,8 +209,9 @@ type AgentList =
  */
 export default function ChatView({
   initialAgent, fleetAgents, onOpenAgent, autoWelcomeAgent, onAutoWelcomeSent,
-  principalId = 'owner', isMember = false,
+  principalId = 'owner', isMember = false, embedded = false,
 }: {
+  embedded?: boolean
   initialAgent: string
   /** The fleet as the Agents page shows it, by name: for how each agent is doing. */
   fleetAgents: Record<string, AgentState>
@@ -225,7 +226,8 @@ export default function ChatView({
   isMember?: boolean
 }) {
   const [list, setList] = useState<AgentList>({ status: 'loading' })
-  const [selected, setSelected] = useState<string>('')
+  const [choice, setChoice] = useState<string>('')
+  const selected = embedded ? initialAgent : choice
   /** The room dialog: for a new room, or for the one being changed as it was when it was opened. */
   const [roomDialog, setRoomDialog] = useState<RoomThread | 'new' | null>(null)
   const activity = useChatActivity(principalId)
@@ -250,7 +252,7 @@ export default function ChatView({
       setList({ status: 'ok', available: answer.available, agents: answer.agents })
       const names = [...answer.agents.map(a => a.agentName), ...roomsOf(threads.snapshot().threads).map(r => r.agent)]
       // A linked room is opened whether or not it is listed: it says itself when it is closed.
-      setSelected(current => (roomIdOf(initialAgent) !== null ? initialAgent : pickAgent(names, initialAgent, current, remembered)))
+      setChoice(current => (roomIdOf(initialAgent) !== null ? initialAgent : pickAgent(names, initialAgent, current, remembered)))
     } catch {
       setList({ status: 'error', message: 'The orchestrator did not answer.' })
     }
@@ -271,7 +273,7 @@ export default function ChatView({
   }, [principalId])
 
   function choose(agentName: string) {
-    setSelected(agentName)
+    setChoice(agentName)
     if (agentName) {
       writeScopedLastAgent(storage(), principalId, agentName)
     }
@@ -294,6 +296,10 @@ export default function ChatView({
       </div>
     )
   }
+  if (embedded && !list.agents.some(a => a.agentName === initialAgent)) {
+    return <div className="chat-view-message">Chat unavailable for this agent.</div>
+  }
+
   const dialog = !isMember && roomDialog !== null && (
     <RoomModal thread={roomDialog === 'new' ? null : roomDialog} agents={list.agents} principalId={principalId}
       onClose={() => setRoomDialog(null)}
@@ -326,7 +332,7 @@ export default function ChatView({
 
   return (
     <div className={`chat-view${agent || roomId ? ' chat-view--thread' : ''}`}>
-      <nav className="chat-agents" aria-label="Agents to chat with">
+      {!embedded && <nav className="chat-agents" aria-label="Agents to chat with">
         <RoomsSection rooms={rooms} selected={selected} seen={activity.seen} now={now} onChoose={choose}
           onCreate={isMember ? undefined : () => setRoomDialog('new')} />
         <div className="chat-agents-title">{withRooms ? 'Agents' : 'Chat'}</div>
@@ -358,13 +364,13 @@ export default function ChatView({
             </button>
           )
         })}
-      </nav>
+      </nav>}
       {agent
         ? <ChatThread key={`${principalId}:${agent.agentName}`} principalId={principalId} isMember={isMember}
             agent={agent} room={room} fleetAgent={fleetAgents[agent.agentName]}
             autoWelcome={autoWelcomeAgent === agent.agentName}
             onAutoWelcomeSent={onAutoWelcomeSent}
-            onBack={() => choose('')} onOpenAgent={onOpenAgent}
+            onBack={embedded ? undefined : () => choose('')} onOpenAgent={onOpenAgent}
             onEditRoom={() => { if (room) setRoomDialog(room) }} onRoomGone={leaveRoom} />
         : roomId === null
           ? <div className="chat-thread chat-thread--none chat-view-message">Pick an agent to chat with.</div>
@@ -392,7 +398,7 @@ function ChatThread({
   fleetAgent: AgentState | undefined
   autoWelcome: boolean
   onAutoWelcomeSent?: () => void
-  onBack: () => void
+  onBack?: () => void
   onOpenAgent: (agentName: string) => void
   onEditRoom: () => void
   /** The person is no longer in this room, or it was closed. */
@@ -875,11 +881,11 @@ function ChatThread({
       onDragOver={onDragOver} onDrop={onDrop}
       onDragLeave={event => { if (event.currentTarget === event.target) setDragging(false) }}>
       <header className="chat-thread-header">
-        <button type="button" className="icon-btn chat-back" onClick={onBack} aria-label="All chats" title="All chats">
+        {onBack && <button type="button" className="icon-btn chat-back" onClick={onBack} aria-label="All chats" title="All chats">
           <Icon name="chevronLeft" />
-        </button>
-        {!room && <Avatar kind="agent" id={agent.agentName} name={agent.displayName} src={avatarOf(self)} size={36} />}
-        <div className="chat-thread-who">
+        </button>}
+        {onBack && !room && <Avatar kind="agent" id={agent.agentName} name={agent.displayName} src={avatarOf(self)} size={36} />}
+        {onBack && <div className="chat-thread-who">
           <span className="chat-thread-title">{agent.displayName}</span>
           {room && <span className="chat-thread-standing">{roomParticipants(room.room)}</span>}
           {standing && (
@@ -887,7 +893,7 @@ function ChatThread({
               <span className={`dot dot-${standing.dot}`} aria-hidden="true" />{standing.text}
             </span>
           )}
-        </div>
+        </div>}
         <ConnectionLine state={state} onReconnect={() => chat?.reconnectNow()} />
         {state.conversationId && (
           <button type="button" className="icon-btn" onClick={() => (searchOpen ? closeSearch() : openSearch())}
@@ -906,7 +912,7 @@ function ChatThread({
             <Icon name="edit" />
           </button>
         )}
-        {!isMember && fleetAgent && (
+        {onBack && !isMember && fleetAgent && (
           <button type="button" className="icon-btn" onClick={() => onOpenAgent(agent.agentName)}
             aria-label={`${agent.displayName} on the Agents page`} title="Open on the Agents page">
             <Icon name="agents" />

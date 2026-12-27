@@ -5,6 +5,17 @@ import { withBase } from 'vitepress'
 const installSnippet =
   'curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash\nphleet init'
 
+const views = [
+  { id: 'office', label: '3D Office', caption: 'Walk past glass bays to see who’s working and who’s waiting for you.' },
+  { id: 'agents', label: 'Agents', caption: 'Check tasks, queues and provider limits across your fleet.' },
+  { id: 'activity', label: 'Live activity', caption: 'Follow each tool call as your agents work together.' },
+  { id: 'desk', label: 'At the desk', caption: 'Inspect a glowing monitor to open Activity, Chat or Logs without leaving the office.' },
+  { id: 'board', label: 'Workflows', caption: 'Spot a pending review on the wall board and open the workflow to decide.' },
+  { id: 'servers', label: 'Server Room', caption: 'Inspect a server blade to check health, read logs or restart a service.' },
+  { id: 'lounge', label: 'Coffee Lounge', caption: 'When a task finishes, the agent walks back to the Coffee Lounge.' },
+  { id: 'nap', label: 'Off duty', caption: 'A quick espresso or a long nap? Look around the lounge to see how long each agent has been idle.' },
+]
+const selected = ref(views[0])
 const playingIntro = ref(false)
 const copied = ref(false)
 let copyTimer: ReturnType<typeof setTimeout> | null = null
@@ -30,19 +41,17 @@ async function copyInstall() {
       <div class="ph-hero-bg" aria-hidden="true" />
       <div class="ph-container ph-hero-inner">
         <div class="ph-intro">
-          <span class="ph-eyebrow">Open source · Self-hosted AI agents</span>
-          <h1 class="ph-h1">Run your own <span>team of AI agents.</span></h1>
+          <span class="ph-eyebrow">Open source · Self-hosted · MIT</span>
+          <h1 class="ph-h1">Talk to one lead agent. <span>Your fleet handles the rest.</span></h1>
           <p class="ph-lead">
-            Give each agent a role and tools. Talk to one in Web Chat or Telegram, or let several work together.
-          </p>
-          <p class="ph-lead">
-            Run in Docker with Claude, Codex, or Gemini, or use local models via Ollama or LM Studio.
+            Self-host persistent AI agents. Mix local models (Ollama, LM Studio, MLX) with Claude, Codex or Gemini subscriptions.
+            Approve decisions in Web Chat or on iOS.
           </p>
           <div class="ph-cta-row">
             <a class="ph-btn ph-btn-primary" href="#quickstart">Get started</a>
-            <a class="ph-btn ph-btn-secondary" href="https://github.com/anurmatov/phleet">View on GitHub</a>
+            <a class="ph-btn ph-btn-secondary" href="#mobile">App Store</a>
+            <a class="ph-btn" href="https://github.com/anurmatov/phleet">GitHub ↗</a>
           </div>
-          <a class="ph-text-link" :href="withBase('/docs/agents.html#give-an-agent-a-role')">Give an agent a role →</a>
         </div>
         <div id="video">
           <div class="ph-video-frame">
@@ -72,17 +81,88 @@ async function copyInstall() {
       </div>
     </section>
 
-    <section id="quickstart" class="ph-section ph-band">
+    <section id="architecture" class="ph-section ph-band" aria-label="How Phleet works">
+      <div class="ph-container ph-pillars">
+        <article>
+          <h2>One lead agent, zero babysitting</h2>
+          <p>Tell your lead what you need. It delegates to specialists, each in its own Docker container with scoped tools, persistent memory and schedules.</p>
+          <a :href="withBase('/docs/agents.html#give-an-agent-a-role')">Give an agent a role →</a>
+        </article>
+        <article>
+          <h2>Durable workflows &amp; approval gates</h2>
+          <p>Temporal keeps work moving across restarts. Set approval gates so your team pauses when you need to review a plan or approve a merge.</p>
+          <a :href="withBase('/docs/workflows.html')">Explore workflows →</a>
+        </article>
+        <article>
+          <h2>Your hardware, any model</h2>
+          <p>Keep private work on your Mac with MLX. Give another agent a cloud model for code review. Switch providers without rebuilding your team.</p>
+          <a :href="withBase('/docs/providers/local-models.html')">Set up local models →</a>
+        </article>
+      </div>
+    </section>
+
+    <section id="dashboard" class="ph-section">
+      <div class="ph-container">
+        <div class="ph-section-head">
+          <span class="ph-eyebrow">See it live</span>
+          <h2 class="ph-h2">One dashboard. A walkable 3D office.</h2>
+        </div>
+        <div class="ph-views" role="group" aria-label="Dashboard screenshots">
+          <button v-for="view in views" :key="view.id" type="button"
+            :aria-pressed="selected.id === view.id" @click="selected = view">{{ view.label }}</button>
+        </div>
+        <figure class="ph-window">
+          <a :href="withBase('/media/home/' + selected.id + '.jpg')" target="_blank" rel="noopener noreferrer">
+            <img :src="withBase('/media/home/' + selected.id + '.jpg')" width="2560" height="1600"
+              :alt="'Open full-size screenshot: ' + selected.label" loading="lazy" />
+          </a>
+          <figcaption aria-live="polite">{{ selected.caption }}</figcaption>
+        </figure>
+        <div class="ph-center-link">
+          <a :href="withBase('/docs/first-workflow.html')">Walk through a coding workflow →</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="mobile" class="ph-section ph-band">
+      <div class="ph-container ph-mobile">
+        <div>
+          <span class="ph-eyebrow">Live on the App Store</span>
+          <h2 class="ph-h2">Phleet Console for iOS</h2>
+          <p class="ph-lead">Chat with your lead, dictate a message or attach a file. At an approval gate, review the change, choose a response and tap to confirm.</p>
+          <p class="ph-section-sub">
+            Scan the dashboard QR code to pair over Tailscale HTTPS or a Cloudflare Tunnel with zero open router ports.
+            No server yet? Try the built-in demo.
+          </p>
+          <div class="ph-cta-row">
+            <a class="ph-btn ph-btn-primary" href="https://apps.apple.com/app/phleet-console/id6812988884"
+              target="_blank" rel="noopener noreferrer">Download on the App Store</a>
+            <a class="ph-btn ph-btn-secondary" :href="withBase('/docs/phone-setup-code.html')">Phone setup guide</a>
+          </div>
+        </div>
+        <div class="ph-phones">
+          <a :href="withBase('/media/home/ios-chat.webp')" target="_blank" rel="noopener noreferrer">
+            <img :src="withBase('/media/home/ios-chat.webp')" width="972" height="1836" loading="lazy"
+              alt="Chat with an attachment button and a release review waiting for merge approval" />
+          </a>
+          <a :href="withBase('/media/home/ios-setup.webp')" target="_blank" rel="noopener noreferrer">
+            <img :src="withBase('/media/home/ios-setup.webp')" width="972" height="1836" loading="lazy"
+              alt="Phleet Console setup with Scan setup code and Preview demo" />
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="ph-section">
       <div class="ph-container">
         <div class="ph-section-head">
           <span class="ph-eyebrow">Quickstart</span>
-          <h2 class="ph-h2">Start with one agent in Web Chat.</h2>
+          <h2 class="ph-h2">Start your fleet in two commands.</h2>
           <p class="ph-section-sub">
-            You’ll need Docker with Compose v2, about 4–8 GB of RAM and 20 GB of disk space.
-            GitHub and Telegram are optional for your first chat.
+            On Linux or macOS with Docker Compose installed, <code>phleet init</code> opens the setup wizard.
+            <a :href="withBase('/docs/setup.html')">Full setup guide →</a>
           </p>
         </div>
-
         <!-- Copyable quickstart terminal -->
         <div class="ph-terminal" role="region" aria-label="Install quickstart">
           <div class="ph-terminal-bar">
@@ -105,140 +185,10 @@ async function copyInstall() {
 <span class="ph-prompt">$</span> phleet init</code></pre>
         </div>
 
-        <div class="ph-steps-3">
-          <div class="ph-step-card">
-            <h3>1. Open the dashboard</h3>
-            <p><code>phleet init</code> starts the services and opens the setup wizard.
-              Run <code>phleet open</code> to get back to it.</p>
-          </div>
-          <div class="ph-step-card">
-            <h3>2. Connect a model</h3>
-            <p>Run <code>phleet auth claude</code> in your terminal, substituting <code>codex</code>
-              or <code>gemini</code> as needed. For a local model, select your server in the wizard.</p>
-          </div>
-          <div class="ph-step-card">
-            <h3>3. Launch your Co-CTO</h3>
-            <p>Skip integrations and launch your lead agent. Try asking in Web Chat,
-              “Host a family quiz. Ask one riddle at a time and let us guess.”</p>
-          </div>
-        </div>
-
-        <div class="ph-cta-row">
-          <a class="ph-btn ph-btn-primary" :href="withBase('/docs/setup.html')">Full setup guide</a>
-          <a class="ph-btn ph-btn-secondary" :href="withBase('/docs/providers/')">Compare providers</a>
-        </div>
-      </div>
-    </section>
-
-    <section id="architecture" class="ph-section">
-      <div class="ph-container">
-        <div class="ph-section-head">
-          <span class="ph-eyebrow">Meet your fleet</span>
-          <h2 class="ph-h2">A different role for each agent.</h2>
-          <p class="ph-section-sub">
-            Talk to any chat-enabled agent directly. Choose its instructions and model, then
-            grant the tools it needs. Here’s one way to set up four agents.
-          </p>
-        </div>
-
-        <div class="ph-diagram-frame">
-          <picture v-for="mode in ['dark', 'light']" :key="mode" :class="'ph-theme-' + mode">
-            <source media="(max-width: 680px)" width="360" height="546" :srcset="withBase('/media/phleet-roles-mobile-' + mode + '.svg')">
-            <img
-              width="960" height="410"
-              :src="withBase('/media/phleet-roles-' + mode + '.svg')"
-              alt="Reach a budget helper, quiz host, researcher or developer by Web Chat, Telegram or iOS. You choose each agent’s tools, memory and schedules."
-              loading="lazy"
-            />
-          </picture>
-        </div>
-
-        <div class="ph-center-link">
-          <a :href="withBase('/docs/architecture.html')">Explore the system architecture →</a>
-        </div>
-      </div>
-    </section>
-
-    <!-- Dashboard preview -->
-    <section class="ph-section ph-band">
-      <div class="ph-container">
-        <div class="ph-section-head">
-          <span class="ph-eyebrow">Dashboard</span>
-          <h2 class="ph-h2">Manage your agents in one place.</h2>
-          <p class="ph-section-sub">
-            Start a conversation with an agent, change its instructions, or schedule a recurring task.
-            When agents work together, follow their progress and make decisions in Workflows.
-          </p>
-        </div>
-        <figure class="ph-window">
-          <div class="ph-window-bar">
-            <div class="ph-terminal-dots" aria-hidden="true">
-              <span /><span /><span />
-            </div>
-            <span class="ph-window-url">http://localhost:3700</span>
-          </div>
-          <img
-            :src="withBase('/media/phleet-dashboard.png')"
-            alt="Phleet dashboard showing active agents, running Temporal workflows, and tasks awaiting approval"
-            loading="lazy"
-          />
-        </figure>
-        <div class="ph-center-link">
-          <a :href="withBase('/docs/first-workflow.html')">Walk through a coding workflow →</a>
-        </div>
-      </div>
-    </section>
-
-    <section class="ph-section">
-      <div class="ph-container">
-        <div class="ph-section-head">
-          <span class="ph-eyebrow">Providers</span>
-          <h2 class="ph-h2">Choose a model for each job.</h2>
-          <p class="ph-section-sub">
-            Use a local model for your budget helper and a cloud model for your quiz host,
-            or run several agents on the same provider. Cloud agents send prompts and context to their provider.
-          </p>
-        </div>
-        <div class="ph-models">
-          <div>
-            <h3>Use a subscription</h3>
-            <p class="ph-section-sub">
-              <code>phleet auth</code> runs the provider CLI in a temporary container.
-              Sign in with OAuth and Phleet schedules a refresh every 30 minutes.
-              Your plan’s limits still apply.
-            </p>
-            <a class="ph-text-link" :href="withBase('/docs/providers/')">Sign-in and quotas →</a>
-          </div>
-          <div>
-            <h3>Run inference locally</h3>
-            <p class="ph-section-sub">
-              Connect Ollama or LM Studio to a Codex agent, or use an Anthropic-compatible
-              server with a Claude agent. Mix local and cloud agents on the same task.
-            </p>
-            <a class="ph-text-link" :href="withBase('/docs/providers/local-models.html')">Local model setup →</a>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section id="mobile" class="ph-section ph-band">
-      <div class="ph-container">
-        <div class="ph-section-head">
-          <span class="ph-eyebrow">iOS app</span>
-          <h2 class="ph-h2">Phleet Console for iOS.</h2>
-          <p class="ph-section-sub">
-            Your phone talks straight to your own Phleet server — no Phleet account and no cloud server in between.
-            Reach it from outside your home network with Tailscale (stays 100% private on your tailnet) or a Cloudflare Tunnel (works on any phone with no VPN), with zero open router ports; try the built-in demo before connecting.
-          </p>
-        </div>
-        <div class="ph-cta-row">
-          <a
-            class="ph-btn ph-btn-primary"
-            href="https://apps.apple.com/app/phleet-console/id6812988884"
-            target="_blank"
-            rel="noopener noreferrer"
-          >Download on the App Store</a>
-          <a class="ph-btn ph-btn-secondary" :href="withBase('/docs/phone-setup-code.html')">Phone setup guide</a>
+        <div class="ph-providers">
+          <a :href="withBase('/docs/providers/')">Providers →</a>
+          <span><b>Local</b> Ollama, LM Studio, MLX</span>
+          <span><b>Cloud</b> Claude, Codex, Gemini</span>
         </div>
       </div>
     </section>
@@ -330,6 +280,7 @@ async function copyInstall() {
   font-size: clamp(2.8rem, 5.1vw, 4.15rem);
   font-weight: 750;
   line-height: 1.04;
+  text-wrap: balance;
   letter-spacing: -0.045em;
 }
 
@@ -348,17 +299,7 @@ async function copyInstall() {
   gap: 12px;
 }
 
-.ph-intro .ph-cta-row { margin-top: 28px; }
-
-.ph-text-link {
-  display: inline-block;
-  margin-top: 18px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ph-accent);
-}
-
-.ph-text-link:hover { text-decoration: underline; }
+.ph-intro .ph-cta-row, .ph-mobile .ph-cta-row { margin-top: 28px; }
 
 .ph-btn {
   display: inline-flex;
@@ -456,7 +397,8 @@ async function copyInstall() {
 .ph-terminal-code {
   margin: 0;
   padding: 16px 20px;
-  overflow-x: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: var(--vp-font-family-mono);
   font-size: 13px;
   line-height: 1.7;
@@ -475,7 +417,7 @@ async function copyInstall() {
   padding: 64px 0;
 }
 
-#quickstart, #mobile { scroll-margin-top: var(--vp-nav-height); }
+.ph-section[id], #video { scroll-margin-top: var(--vp-nav-height); }
 
 .ph-band {
   background: var(--ph-surface);
@@ -501,6 +443,7 @@ async function copyInstall() {
 
 .ph-h2 {
   margin: 0 0 12px;
+  text-wrap: balance;
   font-size: clamp(1.6rem, 3vw, 2.25rem);
   font-weight: 700;
   line-height: 1.18;
@@ -516,7 +459,6 @@ async function copyInstall() {
 }
 
 .ph-section-sub code,
-.ph-step-card p code,
 .ph-footer-copy code {
   padding: 1px 6px;
   border-radius: 5px;
@@ -537,50 +479,63 @@ async function copyInstall() {
   overflow: hidden;
 }
 
-.ph-window-bar {
+.ph-views, .ph-providers {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--ph-border);
-  background: var(--ph-surface-2);
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.ph-window-url {
-  font-family: var(--vp-font-family-mono);
-  font-size: 12px;
-  color: var(--ph-text-3);
+.ph-views { margin-bottom: 16px; }
+.ph-views button {
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 600;
+  border: 1px solid var(--ph-border-strong);
+  border-radius: 24px;
+}
+
+.ph-views button:hover, .ph-views button[aria-pressed="true"] {
+  color: var(--ph-accent);
+  background: var(--ph-accent-soft);
+  border-color: var(--ph-accent-line);
 }
 
 .ph-window img {
   display: block;
   width: 100%;
   height: auto;
+  cursor: zoom-in;
 }
 
-.ph-models {
+.ph-window figcaption {
+  padding: 16px;
+  text-align: center;
+  color: var(--ph-text-2);
+}
+
+.ph-mobile, .ph-phones {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 36px;
+  align-items: center;
+  gap: 48px;
 }
 
-.ph-models h3, .ph-step-card h3 {
-  margin-bottom: 10px;
-  font-size: 18px;
-  font-weight: 650;
-}
-
-.ph-diagram-frame {
-  border-radius: 14px;
-  overflow: hidden;
+.ph-phones { gap: 18px; }
+.ph-phones img {
+  width: 100%;
+  cursor: zoom-in;
+  border-radius: 9% / 5%;
+  border: 5px solid #252a32;
   box-shadow: var(--ph-shadow-2);
 }
+.ph-phones a:last-child { margin-top: 44px; }
 
-.ph-diagram-frame img {
-  display: block;
-  width: 100%;
-  height: auto;
+.ph-providers {
+  gap: 10px 28px;
+  font-size: 15px;
+  color: var(--ph-text-2);
 }
+.ph-providers b { margin-right: 6px; color: var(--ph-text); }
 
 .ph-center-link {
   display: flex;
@@ -601,20 +556,41 @@ async function copyInstall() {
   text-underline-offset: 3px;
 }
 
-/* ── Quickstart steps ─────────────────────────────────────────────────────── */
-
-.ph-steps-3 {
+.ph-pillars {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 18px;
-  margin-bottom: 36px;
 }
 
-.ph-step-card p {
-  margin: 0;
-  font-size: 13.5px;
+.ph-pillars article {
+  display: flex;
+  flex-direction: column;
+  padding: 26px;
+  border: 1px solid var(--ph-border-strong);
+  border-radius: 14px;
+  background: var(--ph-bg);
+}
+
+.ph-pillars h2 {
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.ph-pillars p {
+  flex: 1;
+  margin: 14px 0 20px;
+  font-size: 15px;
   line-height: 1.55;
   color: var(--ph-text-2);
+}
+
+.ph-pillars a, .ph-section-sub a, .ph-providers a {
+  color: var(--ph-accent);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 /* ── Footer ───────────────────────────────────────────────────────────────── */
@@ -669,7 +645,7 @@ async function copyInstall() {
 /* ── Responsive ───────────────────────────────────────────────────────────── */
 
 @media (max-width: 960px) {
-  .ph-hero-inner, .ph-steps-3 {
+  .ph-hero-inner, .ph-pillars, .ph-mobile {
     grid-template-columns: minmax(0, 1fr);
   }
   .ph-container { max-width: 700px; }
@@ -678,7 +654,10 @@ async function copyInstall() {
 
 @media (max-width: 640px) {
   .ph-section { padding: 44px 0; }
-  .ph-models { grid-template-columns: 1fr; }
+  .ph-views button { padding: 8px 10px; font-size: 13px; }
+  .ph-mobile { gap: 24px; }
+  .ph-providers { flex-direction: column; }
+  .ph-phones { gap: 10px; }
   .ph-container { padding: 0 18px; }
   .ph-btn { padding: 0 12px; }
   .ph-cta-row { gap: 8px; }

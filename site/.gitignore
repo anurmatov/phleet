@@ -1,5 +1,8 @@
 node_modules/
 dist/
 docs/
-public/
+public/*
+!public/media/
+public/media/*
+!public/media/home/
 .vitepress/cache/

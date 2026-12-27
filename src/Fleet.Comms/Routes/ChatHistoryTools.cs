@@ -64,9 +64,12 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
         + "(not Telegram: use search_messages for that). Newest first. Every filter is optional; with none, this is the "
         + "recent history. Returns {items, next_cursor}; pass next_cursor back with the SAME filters for the next page. "
         + "Items carry the start of each message (plus room_title, sender_kind, and sender_name for room messages); "
-        + "use get_chat_message for the whole of one. Only messages the chat still keeps are found (30 days by default).")]
+        + "use get_chat_message for the whole of one. Dictated voice messages are included, by their transcribed text. "
+        + "Only messages the chat still keeps are found (30 days by default).")]
     public Task<CallToolResult> SearchChatMessagesAsync(
-        [Description("Text the message must contain, 2-256 characters, matched as written without regard to case.")]
+        [Description(
+            "Words the message must contain, 2-256 characters and at most 16 different words. Every word must be there, in "
+            + "any order; each is matched as written, also inside a longer word, without regard to case.")]
         string? query = null,
         [Description("Only messages written by: user (a person) or agent (an agent).")]
         string? from = null,
@@ -74,6 +77,13 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
         string? since = null,
         [Description("Only messages written before this instant: ISO-8601 with an offset.")]
         string? until = null,
+        [Description("Only messages of this chat or room: a conversation_id from an earlier result.")]
+        string? conversation_id = null,
+        [Description(
+            "Only messages written by this person or agent: the whole name or id, without regard to case, up to 128 characters. "
+            + "Works in rooms and direct chats. A person's name is known only from rooms you share, so use their user id "
+            + "if a name finds nothing.")]
+        string? sender = null,
         [Description("Page size, 1-50. Default 20.")]
         int limit = ChatHistoryLimits.SearchDefault,
         [Description("next_cursor from the previous page of this same search.")]
@@ -86,19 +96,26 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
             from = Blank(from);
             since = Blank(since);
             until = Blank(until);
+            conversation_id = Blank(conversation_id);
+            sender = Blank(sender)?.Trim();
             cursor = Blank(cursor);
 
             if (query is not null && (query.Length > ChatHistoryLimits.QueryMaxChars || query.Trim().Length < ChatHistoryLimits.QueryMinChars))
                 return Refuse("invalid_query", InvalidQueryBody);
 
+            var terms = Terms(query);
+            if (terms.Length > ChatHistoryLimits.QueryMaxTerms) return Refuse("invalid_query", InvalidQueryBody);
+
             if (from is not null and not ("user" or "agent")) return InvalidArgument("from");
+            if (conversation_id is not null && !Ulid.IsValid(conversation_id)) return InvalidArgument("conversation_id");
+            if (sender is { Length: < 1 or > ChatHistoryLimits.SenderMaxChars }) return InvalidArgument("sender");
             if (limit is < 1 or > ChatHistoryLimits.SearchMax) return InvalidArgument("limit");
 
             DateTimeOffset? sinceAt = null, untilAt = null;
             if (since is not null && (sinceAt = ParseInstant(since)) is null) return InvalidArgument("since");
             if (until is not null && (untilAt = ParseInstant(until)) is null) return InvalidArgument("until");
 
-            var filterHash = HashFilters(query, from, since, until);
+            var filterHash = HashFilters(query, from, since, until, conversation_id, sender);
 
             ChatHistoryPosition? before = null;
             if (cursor is not null && !TryDecodeCursor(cursor, filterHash, out before))
@@ -106,7 +123,9 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
 
             var page = await store.SearchAsync(agent, new ChatHistoryQuery
             {
-                Contains = query?.Trim(),
+                Terms = terms,
+                ConversationId = conversation_id,
+                Sender = sender,
                 FromUser = from switch { "user" => true, "agent" => false, _ => null },
                 Since = sinceAt,
                 Until = untilAt,
@@ -251,6 +270,12 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
 
     private static string? Blank(string? value) => string.IsNullOrEmpty(value) ? null : value;
 
+    /// <summary>The different words of a query, split on whitespace and compared without regard to case.</summary>
+    private static string[] Terms(string? query) =>
+        query is null
+            ? []
+            : [.. query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.OrdinalIgnoreCase)];
+
     private static DateTimeOffset? ParseInstant(string value)
     {
         if (!Instant.IsMatch(value)) return null;
@@ -265,9 +290,10 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
     /// A short digest of the filters a cursor was issued for, so a cursor from one search cannot
     /// page another. It hides nothing: the cursor is a position, not a permission.
     /// </summary>
-    internal static string HashFilters(string? query, string? from, string? since, string? until)
+    internal static string HashFilters(
+        string? query, string? from, string? since, string? until, string? conversationId, string? sender)
     {
-        var joined = string.Join('\u001f', query ?? "", from ?? "", since ?? "", until ?? "");
+        var joined = string.Join('\u001f', query ?? "", from ?? "", since ?? "", until ?? "", conversationId ?? "", sender ?? "");
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(joined)))[..16];
     }
 

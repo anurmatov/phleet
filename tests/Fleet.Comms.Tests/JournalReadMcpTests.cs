@@ -139,10 +139,11 @@ public sealed partial class JournalReadMcpTests
 
     private static ChatHistoryMessage Said(string id, string kind, string text, int minute = 0) => new()
     {
-        EventId = id, ConversationId = "01JCHATCONVERSATION0000001", Kind = kind, Text = text,
+        EventId = id, ConversationId = ChatConversation, Kind = kind, Text = text,
         At = new DateTimeOffset(2026, 11, 14, 9, minute, 0, TimeSpan.Zero),
     };
 
+    private const string ChatConversation = "01JCHATC0NVERSAT10N0000001";
     private const string ChatA1 = "01JCHATEVENTA0000000000001";
     private const string ChatA2 = "01JCHATEVENTA0000000000002";
     private const string ChatB1 = "01JCHATEVENTB0000000000001";
@@ -182,11 +183,14 @@ public sealed partial class JournalReadMcpTests
 
         var found = await host.CallAsync(Token(JournalTokens.PurposeRead, AgentA), "search_chat_messages", new
         {
-            query = "  Minimum Width ", from = "agent", since = "2026-11-01T00:00:00Z", until = "2026-12-01T00:00:00+05:00", limit = 7,
+            query = "  Minimum \t Width  minimum +1 ", from = "agent", since = "2026-11-01T00:00:00Z", until = "2026-12-01T00:00:00+05:00",
+            conversation_id = ChatConversation, sender = "  Some One ", limit = 7,
         });
 
         var query = Assert.Single(host.Chat.Searches).Query;
-        Assert.Equal("Minimum Width", query.Contains);
+        Assert.Equal(["Minimum", "Width", "+1"], query.Terms);
+        Assert.Equal(ChatConversation, query.ConversationId);
+        Assert.Equal("Some One", query.Sender);
         Assert.False(query.FromUser);
         Assert.Equal(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero), query.Since);
         Assert.Equal(new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.FromHours(5)), query.Until);
@@ -207,7 +211,10 @@ public sealed partial class JournalReadMcpTests
     [InlineData("""{"since":"yesterday"}""", "invalid_argument")]
     [InlineData("""{"until":"2026-11-14T09:00:00"}""", "invalid_argument")]
     [InlineData("""{"cursor":"not-a-cursor"}""", "invalid_cursor")]
-    public async Task Chat_search_refuses_bad_arguments_without_reading(string arguments, string error)
+    [InlineData("""{"query":"a b c d e f g h i j k l m n o p q"}""", "invalid_query")]
+    [InlineData("""{"conversation_id":"../etc"}""", "invalid_argument", "conversation_id")]
+    [InlineData("""{"sender":"   "}""", "invalid_argument", "sender")]
+    public async Task Chat_search_refuses_bad_arguments_without_reading(string arguments, string error, string? field = null)
     {
         await using var host = await McpHost.StartAsync();
 
@@ -215,7 +222,48 @@ public sealed partial class JournalReadMcpTests
 
         Assert.True(response.IsError);
         Assert.Equal(error, response.Json.GetProperty("error").GetString());
+        if (field is not null) Assert.Equal(field, response.Json.GetProperty("field").GetString());
         Assert.Empty(host.Chat.Searches);
+    }
+
+    /// <summary>The caps are on different words and on the trimmed sender: at the cap is fine, one more is not.</summary>
+    [Fact]
+    public async Task Chat_search_takes_sixteen_different_words_and_a_sender_of_128_characters()
+    {
+        await using var host = await McpHost.StartAsync();
+        var a = Token(JournalTokens.PurposeRead, AgentA);
+
+        var atCap = await host.CallAsync(a, "search_chat_messages", new
+        {
+            query = "a b c d e f g h i j k l m n o p A B C", sender = $" {new string('s', 128)} ",
+        });
+        Assert.False(atCap.IsError);
+        var query = Assert.Single(host.Chat.Searches).Query;
+        Assert.Equal(ChatHistoryLimits.QueryMaxTerms, query.Terms.Count);
+        Assert.Equal(ChatHistoryLimits.SenderMaxChars, query.Sender!.Length);
+
+        var over = await host.CallAsync(a, "search_chat_messages", new { sender = new string('s', 129) });
+        Assert.Equal("invalid_argument", over.Json.GetProperty("error").GetString());
+        Assert.Equal("sender", over.Json.GetProperty("field").GetString());
+        Assert.Single(host.Chat.Searches);
+    }
+
+    [Fact]
+    public async Task Chat_search_describes_its_word_match_filters_and_dictated_messages()
+    {
+        await using var host = await McpHost.StartAsync();
+
+        var response = await host.RpcAsync(Token(JournalTokens.PurposeRead, AgentA), "tools/list", new { });
+        var tool = response.Result.GetProperty("tools").EnumerateArray()
+            .Single(t => t.GetProperty("name").GetString() == "search_chat_messages");
+        var properties = tool.GetProperty("inputSchema").GetProperty("properties");
+
+        Assert.Equal(
+            ["conversation_id", "cursor", "from", "limit", "query", "sender", "since", "until"],
+            properties.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.False(tool.GetProperty("inputSchema").TryGetProperty("required", out _));
+        Assert.Contains("Dictated voice messages", tool.GetProperty("description").GetString(), StringComparison.Ordinal);
+        Assert.Contains("any order", properties.GetProperty("query").GetProperty("description").GetString(), StringComparison.Ordinal);
     }
 
     /// <summary>A cursor pages the search it came from, and no other.</summary>
@@ -239,6 +287,12 @@ public sealed partial class JournalReadMcpTests
         var other = await host.CallAsync(a, "search_chat_messages", new { query = "height", cursor });
         Assert.True(other.IsError);
         Assert.Equal(ChatHistoryTools.InvalidCursorBody, other.Text);
+
+        // Nor by the same words in another conversation, or by another sender.
+        var elsewhere = await host.CallAsync(a, "search_chat_messages", new { query = "width", conversation_id = ChatConversation, cursor });
+        Assert.Equal(ChatHistoryTools.InvalidCursorBody, elsewhere.Text);
+        var someone = await host.CallAsync(a, "search_chat_messages", new { query = "width", sender = "someone", cursor });
+        Assert.Equal(ChatHistoryTools.InvalidCursorBody, someone.Text);
         Assert.Equal(2, host.Chat.Searches.Count);
     }
 
@@ -344,13 +398,13 @@ public sealed partial class JournalReadMcpTests
     public void A_chat_cursor_that_is_not_one_is_refused()
     {
         var position = new ChatHistoryPosition(new DateTimeOffset(2026, 11, 14, 9, 2, 0, TimeSpan.Zero), ChatA2);
-        var hash = ChatHistoryTools.HashFilters("width", null, null, null);
+        var hash = ChatHistoryTools.HashFilters("width", null, null, null, null, null);
         var cursor = ChatHistoryTools.EncodeCursor(position, hash);
 
         Assert.True(ChatHistoryTools.TryDecodeCursor(cursor, hash, out var decoded));
         Assert.Equal(position, decoded);
 
-        Assert.False(ChatHistoryTools.TryDecodeCursor(cursor, ChatHistoryTools.HashFilters("height", null, null, null), out _));
+        Assert.False(ChatHistoryTools.TryDecodeCursor(cursor, ChatHistoryTools.HashFilters("height", null, null, null, null, null), out _));
         Assert.False(ChatHistoryTools.TryDecodeCursor(cursor + "A", hash, out _));
         Assert.False(ChatHistoryTools.TryDecodeCursor("", hash, out _));
         Assert.False(ChatHistoryTools.TryDecodeCursor(new string('A', 400), hash, out _));

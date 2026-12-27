@@ -13,15 +13,48 @@ interface Bay extends Spot {
 }
 interface Desk extends Spot {
   name: string
-  lounge: Spot
+  lounge: Seat
 }
 interface Target {
   name: string
   bounds: Box3
+  lounge?: boolean
 }
 interface Block extends Spot {
   width: number
   depth: number
+}
+
+export const board = { name: '#workflows', x: -3.98, z: 0.15, width: 4.12, height: 2.06 }
+
+export type Seat = Spot & { yaw: number; pose: 'nap' | 'sit' | 'cafe' | 'bar' | 'smoke' | 'talk' }
+
+function loungeLayout(start: number, count: number) {
+  // Six sofa spots, twelve café chairs, two at the bar and two by the window.
+  const back = start - 13 - Math.ceil(Math.max(0, count - 22) / 8) * 3.6
+  const bar = { x: -3, z: back + 1.3, width: 4, depth: 1 }
+  const sofas = [-1, 1].flatMap(side => [2.5, 6.6].map(offset =>
+    ({ x: side * 5.44, z: start - offset, width: 1.36, depth: 3.6 })))
+  const tables = [{ x: -2.3, z: start - 3 }, { x: 2.3, z: start - 3 }, { x: 0, z: start - 7.3 }]
+  const ring = (center: Spot, pose: 'cafe' | 'talk', offset: number) =>
+    Array.from({ length: 4 }, (_, i): Seat => {
+      const yaw = offset + i * Math.PI / 2
+      return { x: center.x - Math.sin(yaw) * 1.13, z: center.z - Math.cos(yaw) * 1.13, yaw, pose }
+    })
+  const seats: Seat[] = []
+  for (const side of [-1, 1]) {
+    const yaw = -side * Math.PI / 2
+    seats.push({ x: side * 5.4, z: start - 2.5, yaw, pose: 'nap' })
+    seats.push(...ring(tables[side < 0 ? 0 : 1], 'cafe', side * 0.35))
+    seats.push({ x: -3 + side * 0.9, z: bar.z + 1, yaw: Math.PI + side * 0.32, pose: 'bar' })
+    seats.push({ x: 3.6 + side * 0.95, z: back + 1.8, yaw: yaw - side * 0.48, pose: 'smoke' })
+    for (const dz of [-0.78, 0.78]) seats.push({ x: side * 5.36, z: start - 6.6 + dz, yaw, pose: 'sit' })
+  }
+  seats.push(...ring(tables[2], 'cafe', 0.7))
+  for (let row = 0; seats.length < count; row++) {
+    for (const side of [-1, 1]) seats.push(...ring({ x: side * 2.9, z: start - 10.5 - row * 3.6 }, 'talk', side * (row + 1)))
+  }
+  return { seats, tables, sofas, bar, back }
 }
 
 export function walkLayout(agents: readonly OfficeAgent[]) {
@@ -41,6 +74,13 @@ export function walkLayout(agents: readonly OfficeAgent[]) {
   const targets: Target[] = []
   const rowDepth = (i: number) => 1 + 2.4 * Math.max(teams[i].members.length, teams[i + 1]?.members.length ?? 0)
   const loungeStart = -teams.reduce((sum, _, i) => (i % 2 ? sum : sum + rowDepth(i)), 0)
+  const { seats, tables, sofas, bar, back } = loungeLayout(loungeStart, agents.length)
+  // Reserve a seat by stable roster order even while its owner is working.
+  const assigned = new Map(agents.map((a, i) => [a.agent.agentName, seats[i]]))
+  targets.push({
+    name: board.name,
+    bounds: new Box3().setFromCenterAndSize(new Vector3(board.x, 1.55, board.z), new Vector3(board.width, board.height, 0.1)),
+  })
   let start = 0
   for (let i = 0; i < teams.length; i += 2) {
     const depth = rowDepth(i)
@@ -60,7 +100,7 @@ export function walkLayout(agents: readonly OfficeAgent[]) {
       for (const [j, a] of members.entries()) {
         const name = a.agent.agentName
         const deskZ = z + ((members.length - 1) / 2 - j) * 2.4
-        const lounge = { x: ((desks.length % 8) - 3.5) * 1.12, z: loungeStart - 2 - Math.floor(desks.length / 8) * 1.6 }
+        const lounge = assigned.get(name)!
         desks.push({ name, x: side * 5, z: deskZ, lounge })
         solids.push({ x: side * 4.6, z: deskZ, width: 1.8, depth: 1.94 })
         targets.push({
@@ -68,19 +108,20 @@ export function walkLayout(agents: readonly OfficeAgent[]) {
           bounds: new Box3().setFromCenterAndSize(new Vector3(side * 4.7, 1.15, deskZ), new Vector3(1.65, 2.3, 2)),
         })
         if (a.mode === 'lounge') {
+          const nap = lounge.pose === 'nap'
           targets.push({
-            name,
-            bounds: new Box3().setFromCenterAndSize(new Vector3(lounge.x, 0.85, lounge.z), new Vector3(0.7, 1.7, 0.7)),
+            name, lounge: true,
+            bounds: new Box3().setFromCenterAndSize(new Vector3(lounge.x, 0.95, lounge.z), new Vector3(0.82, 1.9, nap ? 2.5 : 0.82)),
           })
         }
       }
     }
     start -= depth
   }
-  const back = loungeStart - 4 - Math.ceil(agents.length / 8) * 1.6
-  const bar = { x: -3, z: back + 1.3, width: 4, depth: 1 }
-  const sofa = { x: 3, z: back + 1.3, width: 3.8, depth: 1.2 }
-  const obstacles = [...glass, ...solids, bar, sofa]
+  const obstacles = [...glass, ...solids, bar, ...sofas,
+    ...tables.map(t => ({ ...t, width: 1.5, depth: 1.5 })),
+    ...seats.filter((s, i) => s.pose === 'cafe' || agents[i]?.mode === 'lounge').map(seat => ({ ...seat, width: 0.64, depth: 0.64 })),
+    { ...board, depth: 0.18 }, { x: 3.6, z: back + 1.8, width: 0.5, depth: 0.5 }]
   function clear({ x, z }: Spot) {
     return (
       Math.abs(x) < 5.95 &&
@@ -89,7 +130,8 @@ export function walkLayout(agents: readonly OfficeAgent[]) {
       !obstacles.some((b) => Math.abs(x - b.x) < b.width / 2 + 0.24 && Math.abs(z - b.z) < b.depth / 2 + 0.24)
     )
   }
-  return { bays, desks, glass, targets, back, loungeStart, bar, sofa, clear }
+  const clickTargets = targets.filter(t => t.lounge || t.name === board.name)
+  return { bays, desks, glass, targets, clickTargets, back, loungeStart, bar, sofas, tables, seats, clear }
 }
 
 export type Floor = ReturnType<typeof walkLayout>

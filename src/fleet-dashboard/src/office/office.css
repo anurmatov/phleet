@@ -14,7 +14,6 @@
   font-size: 13px;
 }
 .office-page.office-full { position: fixed; inset: 0; z-index: 1000; }
-.office-page canvas { display: block; width: 100%; flex: 1; min-height: 0; cursor: pointer; }
 .office-hud, .office-actions {
   display: flex;
   align-items: center;
@@ -42,7 +41,7 @@
   box-shadow: 0 0 8px #72ebc1;
   border-radius: 50%;
 }
-.office-page button:where(:not(.chat-view *)), .office-hud select {
+.office-page button:where(:not(.chat-view *, .log-fullscreen-overlay *)), .office-hud select {
   cursor: pointer;
   font: inherit;
   color: #e5edff;
@@ -52,8 +51,8 @@
   padding: 6px 9px;
 }
 .office-hud select { max-width: 110px; }
-.office-page button:where(:not(.chat-view *)):is(:hover, [aria-pressed=true], [aria-selected=true]) { background: #365569; border-color: #76dbc5; }
-.office-empty { position: absolute; bottom: 1em; align-self: center; }
+.office-page button:where(:not(.chat-view *, .log-fullscreen-overlay *)):is(:hover, [aria-pressed=true], [aria-selected=true]) { background: #365569; border-color: #76dbc5; }
+.walk-fallback a { color: #84ffdc; }
 .office-drawer {
   position: absolute;
   inset: 0 0 0 auto;
@@ -84,19 +83,8 @@
 .office-activity h3 { margin: 6px 0; font-size: 14px; }
 .office-drawer > div > b { display: inline-block; color: #86ebce; margin-right: 6px; }
 .office-drawer b.office-wait { color: #ffd289; }
-.office-drawer > pre {
-  flex: 1;
-  min-height: 110px;
-  margin: 0;
-  padding: 12px;
-  border-radius: 8px;
-  background: #090d1a;
-  border: 1px solid #303e5a;
-  color: #9eedcc;
-  font: 12px/1.6 monospace;
-  white-space: pre-wrap;
-  overflow: auto;
-}
+.office-drawer .log-fullscreen-overlay { position: static; z-index: auto; flex: 1; min-height: 220px; color: var(--text); }
+.office-drawer .log-panel-controls { flex-wrap: wrap; }
 .office-close { position: absolute; top: 14px; right: 14px; }
 @media (prefers-reduced-motion: no-preference) {
   .office-drawer { animation: office-enter .18s ease-out; }

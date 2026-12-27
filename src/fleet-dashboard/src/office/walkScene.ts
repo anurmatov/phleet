@@ -13,9 +13,13 @@ import {
   PlaneGeometry,
   Scene,
   SRGBColorSpace,
+  type Vector3,
 } from 'three'
-import { entrance, type Floor } from './walkLayout'
-import type { OfficeAgent } from './officeState'
+import { board, entrance, type Floor } from './walkLayout'
+import type { WorkflowSummary } from '../types'
+import { formatElapsed } from '../chatTranscript'
+import { furnishLounge } from './lounge'
+import { shortLabel, type OfficeAgent } from './officeState'
 
 const trim = '#203248',
   teal = '#57f6cc',
@@ -97,8 +101,10 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     box(side * 1.57, 0.009, center, 0.038, 0.012, length, teal, lit)
     box(side * 1.57, 3.56, center, 0.075, 0.08, length, trim)
     plant(side * 5.6, 0.68)
-    plant(side * 2.55, 0.65)
-    box(side * 2.55, 0.01, 0.65, 0.78, 0.02, 0.78, trim)
+    if (side > 0) {
+      plant(2.55, 0.65)
+      box(2.55, 0.01, 0.65, 0.78, 0.02, 0.78, trim)
+    }
     plant(side * 5.65, floor.back + 0.65)
   }
   for (let z = 6; z > floor.back; z -= 2) {
@@ -137,7 +143,53 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     }
   }
 
-  const { bar, sofa } = floor
+  box(board.x, 1.55, board.z - 0.08, board.width + 0.16, board.height + 0.16, 0.12, trim)
+  box(board.x, 2.62, board.z, board.width, 0.04, 0.06, teal, lit)
+  const panel = surface(board.x, 1.55, board.z, 0, board.width, board.height, 1536)
+  function updateBoard(running: readonly WorkflowSummary[], waiting: readonly WorkflowSummary[]) {
+    const rows = [...waiting, ...running]
+    const page = Math.floor(Date.now() / 8000) % Math.max(1, Math.ceil(rows.length / 7))
+    const shown = rows.slice(page * 7, page * 7 + 7)
+    const ctx = panel.ctx
+    ctx.fillStyle = '#081526'
+    ctx.fillRect(0, 0, 1536, 768)
+    ctx.fillStyle = teal
+    ctx.font = 'bold 60px sans-serif'
+    ctx.fillText(`WORKFLOWS · ${running.length} running · ${waiting.length} waiting`, 48, 90)
+    ctx.font = 'bold 31px sans-serif'
+    ctx.fillStyle = '#96b3d6'
+    if (!rows.length) ctx.fillText('All quiet — no active workflows', 48, 205)
+    else {
+      ctx.fillText('WORKFLOW', 48, 160)
+      ctx.fillText('PHASE', 760, 160)
+      ctx.fillText('TARGET', 1120, 160)
+      ctx.fillText('ELAPSED', 1330, 160)
+    }
+    shown.forEach((wf, i) => {
+      const y = 224 + i * 80
+      const pending = page * 7 + i < waiting.length
+      ctx.fillStyle = '#112944'
+      ctx.fillRect(30, y - 42, 1476, 72)
+      ctx.fillStyle = '#f2f7ff'
+      ctx.font = 'bold 38px sans-serif'
+      ctx.fillText(shortLabel(wf.title || wf.workflowId, 40), 48, y + 6, 670)
+      ctx.fillStyle = pending ? amber : teal
+      ctx.beginPath()
+      ctx.roundRect(742, y - 33, 345, 55, 24)
+      ctx.fill()
+      ctx.fillStyle = '#081526'
+      ctx.font = 'bold 32px sans-serif'
+      ctx.fillText(shortLabel(wf.phase || (pending ? 'Waiting' : wf.status), 24), 764, y + 6, 300)
+      ctx.fillStyle = '#cedfff'
+      ctx.fillText(shortLabel(wf.taskQueue || wf.namespace, 14), 1120, y + 6, 185)
+      ctx.fillText(formatElapsed(Date.now() - Date.parse(wf.startTime)), 1330, y + 6, 155)
+    })
+    panel.texture.needsUpdate = true
+  }
+
+  const { relax, drum } = furnishLounge(scene, floor, cube, animate)
+  const tags: Mesh[] = []
+  const { bar } = floor
   box(0, 0.013, floor.loungeStart, 12.4, 0.02, 0.07, amber, lit)
   sign('COFFEE LOUNGE', 0, 3, floor.loungeStart, 0, 3.45, 0.52, amber)
   box(0, 3.37, floor.loungeStart, 0.05, 0.45, 0.05, trim)
@@ -147,26 +199,16 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
   box(-3, 1.44, bar.z, 1.1, 0.7, 0.64, trim)
   box(-3, 1.56, bar.z + 0.31, 0.98, 0.16, 0.11, '#d0dae8')
   for (const x of [-4, -3.2, -2.8, -1.8]) box(x, 1.2, bar.z + 0.39, 0.16, 0.22, 0.16, '#ffead0')
-  box(sofa.x, 0.26, sofa.z, sofa.width, 0.52, sofa.depth, '#b3584e')
-  box(sofa.x, 0.77, sofa.z - 0.45, sofa.width, 0.83, 0.3, '#d86f54')
-  for (const x of [1.8, 3, 4.2]) box(x, 0.53, sofa.z + 0.1, 1.15, 0.18, 0.95, '#ff946a')
-
-  function person(x: number, z: number, a: OfficeAgent, facing = 0) {
-    const y = facing ? 0.17 : 0
+  function worker(x: number, z: number, a: OfficeAgent, facing: number) {
+    const y = 0.17
     const skin = ['#ffc594', '#b57456', '#ea9c74'][a.seed % 3]
     box(x, 0.96 - y, z, 0.51, 0.61, 0.32, a.color)
     box(x, 1.5 - y, z, 0.42, 0.44, 0.41, skin)
     box(x, 1.72 - y, z, 0.47, 0.16, 0.45, ['#452b34', '#46285f', '#edaa65'][a.seed % 3])
     for (const s of [-1, 1]) {
       box(x + s * 0.12, 0.36 - y / 2, z, 0.18, 0.72 - y, 0.23, trim)
-      if (facing) box(x + facing * 0.21, 1.53 - y, z + s * 0.09, 0.02, 0.055, 0.045, trim)
-      else box(x + s * 0.09, 1.53 - y, z + 0.21, 0.045, 0.055, 0.02, trim)
+      box(x + facing * 0.21, 1.53 - y, z + s * 0.09, 0.02, 0.055, 0.045, trim)
       box(x + s * 0.29, 1 - y, z, 0.13, 0.35, 0.17, a.color)
-    }
-    if (!facing) {
-      box(x + 0.24, 1, z + 0.21, 0.19, 0.13, 0.28, skin)
-      box(x + 0.24, 1.12, z + 0.34, 0.15, 0.17, 0.15, '#fff2dc')
-      box(x + 0.24, 1.21, z + 0.34, 0.12, 0.01, 0.12, '#62372d')
     }
   }
   for (const { x, z, name, lounge } of floor.desks) {
@@ -189,7 +231,7 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       box(x - side * 0.07, 0.83, z, 0.025, 0.02, 1.22, a.gate ? amber : teal, lit)
     }
     if (a.mode === 'work') {
-      person(chair, z + 0.53, a, side)
+      worker(chair, z + 0.53, a, side)
       const hands = new Mesh(cube, new MeshLambertMaterial({ color: '#f8bb82' }))
       hands.scale.set(0.32, 0.1, 0.18)
       hands.position.set(x - side * 0.48, 0.94, z + 0.28)
@@ -197,7 +239,10 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       animate.push((t) => {
         hands.position.y = 0.94 + 0.045 * Math.sin(t * 18 + a.seed)
       })
-    } else if (a.mode === 'lounge') person(lounge.x, lounge.z, a)
+    } else if (a.mode === 'lounge') {
+      relax(lounge, a)
+      tags.push(sign(name, lounge.x, lounge.pose === 'nap' ? 1.5 : 2.06, lounge.z, 0, 1.12, 0.25, color))
+    }
     sign(name, x, 2.12, z, yaw, 1.76, 0.42, color, [a.agent.role, a.agent.model].filter(Boolean).join(' / '))
     if (a.gate) {
       const badge = sign('!', x, 2.65, z, yaw, 0.38, 0.4, amber)
@@ -237,16 +282,27 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     })
     scene.add(batch)
   }
+  let boardSecond = -1
   let lastTick = -1
   let lastLive = agents
   return {
     scene,
-    update(time: number, night: boolean, live: ReadonlyMap<string, OfficeAgent>) {
+    update(time: number, night: boolean, live: ReadonlyMap<string, OfficeAgent>,
+      running: readonly WorkflowSummary[], waiting: readonly WorkflowSummary[], eye: Vector3) {
+      for (const tag of tags) {
+        tag.visible = tag.position.distanceToSquared(eye) < 16
+        if (tag.visible) tag.lookAt(eye)
+      }
       sky.intensity = night ? 0.48 : 2.1
       sun.intensity = night ? 0.35 : 1.55
       ceiling.color.set(night ? '#7286bd' : '#fffce6')
       for (const fn of animate) fn(time)
       const tick = Math.floor(time * 3)
+      const second = Math.floor(Date.now() / 1000)
+      if (boardSecond !== second) {
+        boardSecond = second
+        updateBoard(running, waiting)
+      }
       if (tick !== lastTick || lastLive !== live) {
         lastLive = live
         for (const fn of displays) fn(live, tick)
@@ -260,6 +316,7 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
         else if (object instanceof Mesh) object.material.dispose()
       })
       for (const material of batches.keys()) material.dispose()
+      drum.dispose()
       cube.dispose()
       plane.dispose()
     },

@@ -637,11 +637,12 @@ function OwnerApp({ session }: { session: ActiveSession }) {
           />
         )}
 
-        {activeView === 'office' && (
+        {activeView === 'office' && agentsLoaded && (
           <Suspense fallback={null}>
             <OfficeView
               principalId={principalId}
               agents={agents}
+              running={workflows.filter(wf => wf.status === 'Running' && !isScheduledRun(wf, now) && !awaitsDecision(wf))}
               waiting={workflows.filter(wf => !isScheduledRun(wf, now) && awaitsDecision(wf))}
               chatAgents={chatAgentNames}
               onAgents={name => { setActiveView('agents'); onHighlight(name) }}

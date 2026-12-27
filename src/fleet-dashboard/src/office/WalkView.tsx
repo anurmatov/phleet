@@ -1,22 +1,27 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { PerspectiveCamera, Raycaster, Vector2, WebGLRenderer } from 'three'
 import type { OfficeAgent } from './officeState'
-import { entrance, deskView, move, targetAt, walkLayout, type Floor } from './walkLayout'
+import { board, deskView, move, targetAt, walkLayout, type Floor } from './walkLayout'
 import { buildScene } from './walkScene'
+import type { WorkflowSummary } from '../types'
+import { readPose, restorePose, savePose, spawn } from './walkPose'
 import './walk.css'
 
 interface Props {
   agents: readonly OfficeAgent[]
   inspecting: boolean
   inspect: (name: string | null) => void
-  exit: () => void
+  running: readonly WorkflowSummary[]
+  waiting: readonly WorkflowSummary[]
+  onBoard: () => void
 }
 
-export default function WalkView({ agents, inspecting, inspect, exit }: Props) {
+export default function WalkView({ agents, inspecting, inspect, running, waiting, onBoard }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const [failed, setFailed] = useState(false)
   const [directory, setDirectory] = useState(false)
-  const [night, setNight] = useState(false)
+  const [initial] = useState(() => restorePose(walkLayout(agents), readPose()))
+  const [night, setNight] = useState(initial.night)
   const [target, setTarget] = useState<string | null>(null)
   const engine = useRef<ReturnType<typeof start> | null>(null)
 
@@ -24,7 +29,7 @@ export default function WalkView({ agents, inspecting, inspect, exit }: Props) {
     const element = host.current
     if (!element || failed) return
     try {
-      engine.current = start(element, setTarget, inspect, () => setFailed(true))
+      engine.current = start(element, initial, setTarget, inspect, () => setFailed(true))
     } catch {
       setFailed(true)
     }
@@ -32,15 +37,15 @@ export default function WalkView({ agents, inspecting, inspect, exit }: Props) {
       engine.current?.dispose()
       engine.current = null
     }
-  }, [failed, inspect])
+  }, [failed, initial, inspect])
 
   useEffect(() => {
-    engine.current?.sync(agents)
-  }, [agents])
+    engine.current?.sync(agents, running, waiting, onBoard)
+  }, [agents, running, waiting, onBoard])
   useEffect(() => {
     const game = engine.current
     if (!game) return
-    game.controls.night = night
+    game.setNight(night)
     game.controls.paused = directory || inspecting
     if (game.controls.paused) game.release()
     if (inspecting) setDirectory(false)
@@ -63,11 +68,11 @@ export default function WalkView({ agents, inspecting, inspect, exit }: Props) {
       game.controls.keys.add(key)
       if (event.repeat) return
       if (key === 'g') setNight((on) => !on)
-      if (key === 'e' && game.controls.target) inspect(game.controls.target)
+      if (key === 'e' && game.controls.target) game.select(game.controls.target)
     }
     window.addEventListener('keydown', keyboard, true)
     return () => window.removeEventListener('keydown', keyboard, true)
-  }, [directory, inspecting, night, inspect, failed])
+  }, [directory, inspecting, night, failed])
 
   function stick(event: PointerEvent<HTMLDivElement>) {
     const el = event.currentTarget
@@ -90,8 +95,8 @@ export default function WalkView({ agents, inspecting, inspect, exit }: Props) {
   if (failed)
     return (
       <div className="walk-fallback" role="status">
-        <p>WebGL is unavailable. You can still inspect every desk in the isometric office.</p>
-        <button onClick={exit}>Back to 2.5D Iso</button>
+        <p>WebGL is unavailable. Explore the fleet using these views instead.</p>
+        <a href="#agents">Agents</a> · <a href="#activity">Activity</a> · <a href="#chat">Chat</a>
       </div>
     )
 
@@ -102,8 +107,8 @@ export default function WalkView({ agents, inspecting, inspect, exit }: Props) {
         <>
           <div className={'walk-dot' + (target ? ' aimed' : '')} />
           {target && (
-            <button className="walk-inspect" onClick={() => inspect(target)}>
-              <span>Press E · </span>Inspect {target}
+            <button className="walk-inspect" onClick={() => engine.current?.select(target)}>
+              <span>Press E · </span>{target === board.name ? 'Open Workflows' : 'Inspect ' + target}
             </button>
           )}
           <div className="walk-hints">WASD Walk · Shift Run · E Interact · G Lights · Tab Directory</div>
@@ -137,7 +142,7 @@ export default function WalkView({ agents, inspecting, inspect, exit }: Props) {
   )
 }
 
-function start(host: HTMLElement, aim: (name: string | null) => void, inspect: Props['inspect'], fail: () => void) {
+function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | null) => void, inspect: Props['inspect'], fail: () => void) {
   const canvas = document.createElement('canvas')
   const context = canvas.getContext('webgl2', { antialias: true })
   if (!context) throw new Error('WebGL unavailable')
@@ -146,13 +151,26 @@ function start(host: HTMLElement, aim: (name: string | null) => void, inspect: P
   const camera = new PerspectiveCamera(72, 1, 0.04, 90)
   const ray = new Raycaster()
   const center = new Vector2()
-  const cameraPos = { x: 0, z: entrance - 0.65, yaw: 0, pitch: -0.04 }
-  const controls = { keys: new Set<string>(), stick: new Vector2(), paused: false, night: false, target: null as string | null }
+  const cameraPos = { ...initial }
+  const controls = { keys: new Set<string>(), stick: new Vector2(), paused: false, target: null as string | null }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   let floor: Floor
   let world: ReturnType<typeof buildScene> | undefined
   let live = new Map<string, OfficeAgent>()
   let roster = ''
+  let openBoard: Props['onBoard']
+  let runs: Props['running'], gates: Props['waiting']
+  function select(name: string | null) {
+    if (name === board.name) openBoard()
+    else inspect(name)
+  }
+  let lastSave = 0
+  let saved = { ...initial }
+  function persist() {
+    if (!world) return
+    savePose(cameraPos)
+    saved = { ...cameraPos }
+  }
   let drag: { id: number; x: number; y: number; moved: boolean } | null = null
   function release() {
     controls.keys.clear()
@@ -166,6 +184,8 @@ function start(host: HTMLElement, aim: (name: string | null) => void, inspect: P
   }
   const events = new AbortController()
   const options = { signal: events.signal }
+  window.addEventListener('beforeunload', persist, options)
+  window.addEventListener('pagehide', persist, options)
   canvas.addEventListener('webglcontextlost', fail, options)
   // Chromium can report the cursor recentering as motion before pointerlockchange.
   let locked = false
@@ -194,7 +214,11 @@ function start(host: HTMLElement, aim: (name: string | null) => void, inspect: P
         inspect(null)
         return
       }
-      if (document.pointerLockElement || drag) return
+      if (document.pointerLockElement === canvas) {
+        if (controls.target) select(controls.target)
+        return
+      }
+      if (drag) return
       canvas.setPointerCapture(e.pointerId)
       drag = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false }
     },
@@ -224,20 +248,20 @@ function start(host: HTMLElement, aim: (name: string | null) => void, inspect: P
     (e) => {
       if (!drag || drag.id !== e.pointerId || drag.moved) return
       drag = null
-      if (e.pointerType === 'mouse') {
+      const rect = canvas.getBoundingClientRect()
+      ray.setFromCamera(
+        new Vector2((2 * (e.clientX - rect.left)) / rect.width - 1, 1 - (2 * (e.clientY - rect.top)) / rect.height),
+        camera,
+      )
+      const mouse = e.pointerType === 'mouse'
+      const picked = targetAt(mouse ? floor.clickTargets : floor.targets, ray.ray, mouse ? 4 : Infinity)
+      if (mouse && !picked) {
         try {
           canvas.requestPointerLock?.()?.catch(() => {})
         } catch {
           /* drag remains available */
         }
-      } else {
-        const rect = canvas.getBoundingClientRect()
-        ray.setFromCamera(
-          new Vector2((2 * (e.clientX - rect.left)) / rect.width - 1, 1 - (2 * (e.clientY - rect.top)) / rect.height),
-          camera,
-        )
-        inspect(targetAt(floor.targets, ray.ray, Infinity))
-      }
+      } else select(picked)
     },
     options,
   )
@@ -268,6 +292,10 @@ function start(host: HTMLElement, aim: (name: string | null) => void, inspect: P
         s = Math.sin(cameraPos.yaw)
       move(floor, cameraPos, c * movement.x + s * movement.y, c * movement.y - s * movement.x)
     }
+    if (now - lastSave >= 500) {
+      lastSave = now
+      if (saved.x !== cameraPos.x || saved.z !== cameraPos.z || saved.yaw !== cameraPos.yaw || saved.pitch !== cameraPos.pitch) persist()
+    }
     camera.position.set(cameraPos.x, 1.58, cameraPos.z)
     camera.rotation.set(cameraPos.pitch, cameraPos.yaw, 0, 'YXZ')
     camera.updateMatrixWorld()
@@ -277,20 +305,29 @@ function start(host: HTMLElement, aim: (name: string | null) => void, inspect: P
       controls.target = target
       aim(target)
     }
-    world.update(reduced.matches ? 0 : now / 1000, controls.night, live)
+    world.update(reduced.matches ? 0 : now / 1000, cameraPos.night, live, runs, gates, camera.position)
     renderer.render(world.scene, camera)
   })
   return {
     controls,
     release,
-    sync(agents: readonly OfficeAgent[]) {
+    select,
+    setNight(night: boolean) {
+      if (cameraPos.night === night) return
+      cameraPos.night = night
+      persist()
+    },
+    sync(agents: readonly OfficeAgent[], running: Props['running'], waiting: Props['waiting'], onBoard: Props['onBoard']) {
+      openBoard = onBoard
+      runs = running
+      gates = waiting
       live = new Map(agents.map((a) => [a.agent.agentName, a]))
       const next = JSON.stringify(agents.map((a) => [a.agent.agentName, a.agent.role, a.agent.model, a.mode, !!a.gate]))
       if (next === roster) return
       roster = next
       world?.dispose()
       floor = walkLayout(agents)
-      if (!floor.clear(cameraPos)) Object.assign(cameraPos, { x: 0, z: entrance - 0.65 })
+      if (!floor.clear(cameraPos)) Object.assign(cameraPos, spawn, { night: cameraPos.night })
       world = buildScene(floor, live)
     },
     teleport(name: string) {
@@ -298,6 +335,7 @@ function start(host: HTMLElement, aim: (name: string | null) => void, inspect: P
       if (desk) Object.assign(cameraPos, deskView(desk))
     },
     dispose() {
+      persist()
       renderer.setAnimationLoop(null)
       release()
       events.abort()

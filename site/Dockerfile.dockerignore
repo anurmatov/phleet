@@ -8,7 +8,10 @@
 **/*.local
 site/dist
 site/docs
-site/public
+site/public/*
+!site/public/media
+site/public/media/*
+!site/public/media/home
 site/.vitepress/cache
 src/fleet-dashboard/dist
 **/test-results

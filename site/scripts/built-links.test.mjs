@@ -46,7 +46,7 @@ test('the intro uses a self-hosted poster and does not embed YouTube before play
   const poster = fs.readFileSync(new URL('../../.github/assets/phleet-intro-poster.jpg', import.meta.url))
   const hero = home.match(/<section class="ph-hero"[^>]*>([\s\S]*?)<\/section>/)?.[1]
   assert.ok(hero, 'missing hero')
-  assert.match(hero, /href="https:\/\/github\.com\/anurmatov\/phleet"[^>]*>View on GitHub/)
+  assert.match(hero, /href="https:\/\/github\.com\/anurmatov\/phleet"[^>]*>GitHub/)
   assert.equal((home.match(/\bid="video"/g) ?? []).length, 1)
   assert.ok(home.indexOf('id="video"') < home.indexOf('id="quickstart"'))
   const video = hero.split('id="video"')[1]
@@ -164,14 +164,14 @@ test('both footer layouts link to the builder with a decorative icon', () => {
   }
 })
 
-test('the README and homepage keep responsive role diagrams without the retired demos', () => {
+test('the README keeps responsive role diagrams and the homepage replaces them with three pillars', () => {
   const read = file => fs.readFileSync(path.join(SITE_DIR, 'dist', file), 'utf8')
   const home = read('index.html')
   const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
   for (const variant of ['dark', 'light', 'mobile-dark', 'mobile-light']) {
     const name = `phleet-roles-${variant}.svg`
     assert.ok(readme.includes(`.github/assets/${name}`))
-    assert.ok(home.includes(`/media/${name}`))
+    assert.ok(!home.includes(`/media/${name}`))
     assert.match(read('media/' + name), /<title[^>]*>Meet your fleet<\/title>/)
   }
   for (const page of [readme, home, ...['index', 'first-workflow', 'architecture', 'workflows'].map(page => read(`docs/${page}.html`))]) {
@@ -222,4 +222,24 @@ test('homepage, README, and phone setup guide link Phleet Console on the App Sto
   assert.match(readme, /Cloudflare Tunnel/i)
   assert.match(readme, /zero open router ports/i)
   assert.match(readme, /built-in demo/i)
+})
+
+test('homepage tells the five-part story and publishes the screenshot gallery', () => {
+  const dist = path.join(SITE_DIR, 'dist')
+  const html = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
+  const sections = [...html.matchAll(/<section\b([^>]*)>([\s\S]*?)<\/section>/g)]
+  assert.deepEqual(sections.map(s => s[1].match(/id="([^"]+)"/)?.[1]),
+    [undefined, 'architecture', 'dashboard', 'mobile', 'quickstart'])
+  assert.match(sections[0][2], /Talk to one lead agent\. .*Your fleet handles the rest\./)
+  assert.match(sections[0][2], /href="#mobile"/)
+  assert.equal(sections[1][2].match(/<article\b/g)?.length, 3)
+  assert.doesNotMatch(html, /localhost:3700|phleet-dashboard\.png/)
+  assert.match(sections[2][2], /src="\/media\/home\/office.jpg"/)
+  assert.match(sections[3][2], /ios-chat\.webp/)
+  assert.match(sections[3][2], /ios-setup\.webp/)
+  for (const file of ['office.jpg', 'desk.jpg', 'agents.jpg', 'activity.jpg', 'board.jpg', 'servers.jpg',
+    'lounge.jpg', 'nap.jpg', 'ios-chat.webp', 'ios-setup.webp']) {
+    assert.ok(fs.statSync(path.join(dist, 'media', 'home', file)).size > 0, file)
+  }
+  assert.match(sections[4][2], /install\.sh \| bash[\s\S]*phleet init/)
 })

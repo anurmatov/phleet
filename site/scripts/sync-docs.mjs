@@ -215,9 +215,15 @@ export function syncSite(repoRoot = REPO_ROOT, siteDir = SITE_DIR) {
   const outMediaDir = path.join(outPublicDir, 'media')
 
   fs.rmSync(outDocsDir, { recursive: true, force: true })
-  fs.rmSync(outPublicDir, { recursive: true, force: true })
   fs.mkdirSync(outDocsDir, { recursive: true })
   fs.mkdirSync(outMediaDir, { recursive: true })
+
+  // Only media/home is authored here. Clear generated siblings, not the screenshots.
+  for (const [dir, keep] of [[outPublicDir, 'media'], [outMediaDir, 'home']]) {
+    for (const name of fs.readdirSync(dir)) {
+      if (name !== keep) fs.rmSync(path.join(dir, name), { recursive: true, force: true })
+    }
+  }
 
   // 1. Copy brand and diagram assets from repo root single source of truth.
   const repoAssetsDir = path.join(repoRoot, '.github', 'assets')

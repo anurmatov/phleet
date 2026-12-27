@@ -1,0 +1,40 @@
+.walk-stage { position: relative; flex: 1; min-height: 0; }
+.walk-host, .walk-host canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
+.walk-host canvas { cursor: grab; }
+.walk-host canvas:active { cursor: grabbing; }
+.walk-dot, .walk-hints, .walk-inspect {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+}
+.walk-dot {
+  pointer-events: none; width: 7px; height: 7px; border-radius: 50%; background: white;
+  box-shadow: 0 0 0 2px #0b172780;
+}
+.walk-dot.aimed { background: #61ffd7; box-shadow: 0 0 0 4px #00342ed9; }
+.office-page .walk-inspect { top: calc(50% + 42px); color: #84ffdc; background: #08182be8; }
+.walk-hints, .walk-directory {
+  background: #0a1829e8; padding: 12px 18px; border: 1px solid #ffffff40; border-radius: 14px;
+}
+.walk-hints { top: auto; bottom: 0; text-align: center; width: max-content; max-width: 96%; pointer-events: none; }
+.walk-directory {
+  position: absolute; top: 12px; right: 12px; max-height: calc(100% - 24px); overflow: auto;
+  width: min(260px, 92%); display: grid; gap: 6px;
+}
+.walk-directory button { overflow-wrap: anywhere; text-align: left; }
+.walk-directory button:first-child { color: #84ffdc; }
+.walk-fallback { margin: auto; padding: 24px; text-align: center; }
+.walk-touch { display: none; }
+@media (any-pointer: coarse), (max-width: 700px) {
+  .walk-touch { display: flex; position: absolute; inset: auto 14px 20px; gap: 8px; justify-content: flex-end; pointer-events: none; }
+  .walk-touch button, .walk-stick { pointer-events: auto; }
+  .walk-stage button { min-height: 44px; }
+  .walk-stick {
+    position: absolute; bottom: 0; left: 0; width: 108px; height: 108px;
+    border: 2px solid #ffffff60; border-radius: 50%; background: #172b4a80; touch-action: none;
+  }
+  .walk-stick::after {
+    content: ''; position: absolute; inset: 32px; border-radius: 50%; background: #ffffffaf;
+    transform: translate(var(--dx,0), var(--dy,0));
+  }
+  .walk-hints, .walk-inspect span { display: none; }
+  .walk-inspect { white-space: nowrap; max-width: 90%; overflow: hidden; text-overflow: ellipsis; }
+}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import type {
   AgentState,
   WorkflowSummary,
@@ -29,7 +29,6 @@ import Sidenav from './components/Sidenav'
 import TabBar from './components/TabBar'
 import AgentsView from './components/AgentsView'
 import ActivityView from './components/ActivityView'
-import OfficeView from './office/OfficeView'
 import WorkflowsView from './components/WorkflowsView'
 import InstructionsView from './components/InstructionsView'
 import { useSkills } from './hooks/useSkills'
@@ -78,6 +77,8 @@ import { WIZARD_DISMISSED_KEY, shouldShowSetupWizard } from './setupWizard'
 // keeps current, and the alerts raised from them. Each page's own state lives in a hook beside it
 // (src/hooks). Those hooks are called here, not inside the pages, on purpose: a page is unmounted
 // when another is shown, and an unsaved draft or an open row has to still be there on the way back.
+
+const OfficeView = lazy(() => import('./office/OfficeView'))
 
 type WsMessage =
   | { type: 'workflows'; data: WorkflowSummary[] }
@@ -637,14 +638,16 @@ function OwnerApp({ session }: { session: ActiveSession }) {
         )}
 
         {activeView === 'office' && (
-          <OfficeView
-            agents={sorted}
-            waiting={workflows.filter(wf => !isScheduledRun(wf, now) && awaitsDecision(wf))}
-            chatAgents={chatAgentNames}
-            onAgents={name => { setActiveView('agents'); onHighlight(name) }}
-            onChat={openChat}
-            onWorkflows={gate => { setActiveView('workflows'); setHighlightedEntityId(gate ? `${gate.namespace}/${gate.runId}` : null) }}
-          />
+          <Suspense fallback={null}>
+            <OfficeView
+              agents={sorted}
+              waiting={workflows.filter(wf => !isScheduledRun(wf, now) && awaitsDecision(wf))}
+              chatAgents={chatAgentNames}
+              onAgents={name => { setActiveView('agents'); onHighlight(name) }}
+              onChat={openChat}
+              onWorkflows={gate => { setActiveView('workflows'); setHighlightedEntityId(gate ? `${gate.namespace}/${gate.runId}` : null) }}
+            />
+          </Suspense>
         )}
 
         {activeView === 'workflows' && (

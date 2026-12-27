@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent } from 'react'
 import type { AgentConfig, AgentState, WorkflowSummary } from '../types'
 import { apiGet } from '../utils'
 import { useActivity } from '../hooks/useActivity'
@@ -6,6 +6,8 @@ import { useLogViewer } from '../hooks/useLogViewer'
 import { delegationPulses, fitRoom, monitorTail, toggleFullscreen, hitTest, officeLayout, type Gate, type OfficeHit, type Point, type Turn } from './officeState'
 import { drawOffice } from './drawOffice'
 import './office.css'
+
+const WalkView = lazy(() => import('./WalkView'))
 
 interface Props {
   agents: readonly AgentState[]
@@ -20,6 +22,7 @@ export default function OfficeView({ agents, waiting, chatAgents, onAgents, onCh
   const { state } = useActivity('all', '', 'cards')
   const [selected, setSelected] = useState<string | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
+  const [walk, setWalk] = useState(false)
   const [showOffline, setShowOffline] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const page = useRef<HTMLElement>(null)
@@ -52,7 +55,7 @@ export default function OfficeView({ agents, waiting, chatAgents, onAgents, onCh
   }, [fullscreen, selected])
 
   useEffect(() => {
-    if (!state.live || state.loading) {
+    if (walk || !state.live || state.loading) {
       previous.current = null
       return
     }
@@ -64,7 +67,7 @@ export default function OfficeView({ agents, waiting, chatAgents, onAgents, onCh
       }
     }
     previous.current = state.working
-  }, [office.agents, state.live, state.loading, state.working])
+  }, [walk, office.agents, state.live, state.loading, state.working])
 
   useEffect(() => {
     const element = canvas.current
@@ -160,11 +163,17 @@ export default function OfficeView({ agents, waiting, chatAgents, onAgents, onCh
   const idle = office.agents.filter(a => a.mode === 'lounge').length
   return (
     <section ref={page} className={'office-page' + (fullscreen ? ' office-full' : '')} aria-label="Office">
-      <canvas ref={canvas} onClick={inspect} aria-hidden="true" />
+      {walk ? (
+        <Suspense fallback={<p>Loading 3D office…</p>}>
+          <WalkView agents={office.agents} inspecting={!!inspected} inspect={setSelected} exit={() => setWalk(false)} />
+        </Suspense>
+      ) : <canvas ref={canvas} onClick={inspect} aria-hidden="true" />}
       <header className="office-hud">
         <span className={state.live ? 'office-live' : ''} title={state.live ? 'Live activity' : 'Activity disconnected'}>
           {working} working · {idle} idle · {waiting.length} waiting
         </span>
+        <button type="button" aria-pressed={!walk} onClick={() => setWalk(false)}>2.5D Iso</button>
+        <button type="button" aria-pressed={walk} onClick={() => setWalk(true)}>3D Walk</button>
         <select aria-label="Inspect agent" value={inspected?.agent.agentName ?? ''}
           onChange={e => setSelected(e.target.value || null)}>
           <option value="">Inspect</option>
@@ -180,7 +189,7 @@ export default function OfficeView({ agents, waiting, chatAgents, onAgents, onCh
           if (page.current) void toggleFullscreen(page.current,fullscreen).then(setFullscreen)
         }}>{fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
       </header>
-      {!office.agents.length && <p className="office-empty">No provisioned agents yet.</p>}
+      {!walk && !office.agents.length && <p className="office-empty">No provisioned agents yet.</p>}
       {inspected && (
         <aside key={inspected.agent.agentName} className="office-drawer" aria-label="Monitor inspector">
           <button type="button" autoFocus aria-label="Close monitor" className="office-close" onClick={() => setSelected(null)}>×</button>

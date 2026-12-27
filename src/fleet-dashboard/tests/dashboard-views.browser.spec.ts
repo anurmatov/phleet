@@ -2,7 +2,6 @@ import { test, expect, type Locator, type Page } from '@playwright/test'
 import { FakeFleet, EDITED_DEFINITION, activityCard, configOf, versioned } from './support/fakeFleet'
 import { HANDBOOK_VERSIONS, RELEASE_VERSIONS, largeDefinition } from '../src/fixtures/versionFixtures'
 import { FakeChat, PIXEL } from './support/fakeChat'
-import { fitRoom, officeLayout } from '../src/office/officeState'
 import { WELCOME_GREETING_PROMPT } from '../src/setupWizard'
 
 // What the dashboard's views do, driven through the production App against a substituted
@@ -884,31 +883,24 @@ test('office: the live roster keeps chat private and jumps to the matching appro
   fleet.pushActivity(2, { status: 'done' })
   await expect(drawer).toContainText('Build passed')
   expect(fleet.logSocket).toBeUndefined()
-  const canvas = office.locator('canvas')
   await page.keyboard.press('Escape')
   await expect(drawer).toHaveCount(0)
-  fleet.logSocket = undefined
-  const officePlan = officeLayout(fleet.agents, [], [])
-  const { width, height } = (await canvas.boundingBox())!
-  const fit = fitRoom(officePlan, width, height)
-  const seat = officePlan.agents[0].lounge
-  await canvas.click({ position: { x: fit.x + seat.x * fit.scale, y: fit.y + seat.y * fit.scale } })
+  await roster.selectOption('alpha')
   await expect(drawer).toContainText('Awaiting decision')
   await expect(drawer).toContainText('No recent activity.')
   await drawer.getByRole('tab', { name: 'Logs' }).click()
   await expect.poll(() => fleet.logSocket?.url()).toContain('/ws/logs/alpha')
-  const logs = Array.from({ length: 25 }, (_, i) => 'idle line ' + i)
-  for (const line of logs) fleet.logSocket!.send(line)
-  await expect(drawer.locator('pre')).toHaveText(logs.slice(-20).join('\n'))
+  fleet.logSocket!.send('2026-11-12T12:00:01Z info: turn started')
+  fleet.logSocket!.send('2026-11-12T12:00:02Z error: command failed')
+  await drawer.getByRole('button', { name: 'error', exact: true }).click()
+  await expect(drawer.locator('.log-line')).toHaveCount(1)
+  await expect(drawer.locator('.log-body')).toContainText('command failed')
   await expect(drawer.getByRole('button', { name: 'Review Approval' })).toBeVisible()
   let closed = false
   fleet.logSocket!.onClose(() => { closed = true })
   await drawer.getByRole('tab', { name: 'Activity' }).click()
   await expect.poll(() => closed).toBe(true)
-  await canvas.click({ position: { x: 8, y: 8 } })
-  await expect(drawer).toHaveCount(0)
-  const desk = officePlan.agents[0].desk
-  await canvas.click({ position: { x: fit.x + desk.x * fit.scale, y: fit.y + (desk.y - 40) * fit.scale } })
+  await drawer.getByRole('button', { name: 'Review Approval' }).click()
   await expect(page).toHaveURL(/#workflows$/)
   const approval = page.locator('.attention-card').filter({ hasText: 'ReviewWorkflow' })
   await expect(approval.getByRole('button', { name: 'Approve' })).toBeVisible()

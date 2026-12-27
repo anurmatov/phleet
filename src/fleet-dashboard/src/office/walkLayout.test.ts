@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Euler, Ray, Vector3 } from 'three'
+import { restorePose, spawn } from './walkPose.ts'
 import { officeLayout } from './officeState.ts'
 import { deskView, move, targetAt, walkLayout } from './walkLayout.ts'
 
@@ -13,7 +14,7 @@ const agents = Array.from({ length: 23 }, (_, i) => ({
 }))
 const floor = walkLayout(officeLayout(agents, [], []).agents)
 
-test('walk bays follow roles and share the isometric roster filter', () => {
+test('walk bays follow roles and respect the offline roster filter', () => {
   assert.equal(floor.desks.length, 22)
   assert.equal(walkLayout(officeLayout(agents, [], [], true).agents).desks.length, 23)
   assert.equal(floor.bays.length, 6)
@@ -56,6 +57,33 @@ test('teleport aims at its own desk, range limits E, and looking away clears the
 
 test('an idle agent can also be inspected in the lounge', () => {
   const desk = floor.desks.find((d) => d.name === 'agent-0')!
-  const ray = new Ray(new Vector3(desk.lounge.x, 1.5, desk.lounge.z + 0.8), new Vector3(0, 0, -1))
+  const ray = new Ray(new Vector3(desk.lounge.x, 1.5, desk.lounge.z + 1.7), new Vector3(0, 0, -1))
   assert.equal(targetAt(floor.targets, ray), desk.name)
+})
+
+test('camera position, angles and both light settings round-trip at a valid desk', () => {
+  for (const night of [false, true]) {
+    const pose = { ...deskView(floor.desks[3]), night }
+    assert.deepEqual(restorePose(floor, JSON.stringify(pose)), pose)
+  }
+})
+
+test('invalid storage, walls, furniture and out-of-range positions return to the corridor', () => {
+  for (const raw of [null, '{', '[]', '{}', JSON.stringify({ ...spawn, yaw: null }), JSON.stringify({ ...spawn, pitch: 4 })]) {
+    assert.deepEqual(restorePose(floor, raw), spawn)
+  }
+  for (const spot of [floor.glass[0], floor.desks[0], floor.bar, floor.sofas[0], floor.tables[0], { x: 100 }, { z: floor.back }]) {
+    assert.deepEqual(restorePose(floor, JSON.stringify({ ...spawn, ...spot, night: true })), { ...spawn, night: true })
+  }
+})
+
+test('large lounges have distinct stable seats and inspectable agents in every pose', () => {
+  const roster = Array.from({ length: 37 }, (_, i) => ({ ...agents[0], agentName: 'guest-' + i }))
+  const room = walkLayout(officeLayout(roster, [], []).agents)
+  const seats = room.desks.map(d => d.lounge)
+  assert.equal(new Set(seats.map(s => [s.x, s.z].join())).size, roster.length)
+  assert.deepEqual(new Set(seats.map(s => s.pose)), new Set(['bar', 'smoke', 'sit', 'nap', 'cafe', 'talk']))
+  assert.equal(room.targets.length, 2 * roster.length + 1)
+  roster[0].effectiveStatus = 'busy'
+  assert.deepEqual(walkLayout(officeLayout(roster.reverse(), [], []).agents).desks.map(d => d.lounge), seats)
 })

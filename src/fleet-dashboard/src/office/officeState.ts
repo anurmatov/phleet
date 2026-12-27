@@ -48,9 +48,23 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
   const span = columns + loungeWidth + rows
   const newest = [...turns].filter(turn => turn.kind === 'turn' && turn.agent).sort((a, b) => b.id - a.id)
   const active = new Map<string, Turn>()
+  const trails = new Map<string, string[]>()
+  const seen = new Set<number>()
   for (const turn of newest) {
+    // Running turns can appear in both working and pinned.
+    if (seen.has(turn.id)) continue
+    seen.add(turn.id)
     const name = turn.agent!.toLowerCase()
-    if (turn.status === 'running' && !active.has(name)) active.set(name, turn)
+    if (turn.status === 'running' && !active.has(name)) {
+      active.set(name, turn)
+      continue
+    }
+    const trail = trails.get(name) ?? []
+    if (trail.length === 4) continue
+    const label = turn.origin === 'chat' || turn.origin === 'telegram' || !turn.lastStep?.trim()
+      ? turn.origin : activityLabel(turn)
+    trail.push(shortLabel(turn.status + ' · ' + label, 34))
+    trails.set(name, trail)
   }
   const known = new Map(ordered.map(agent => [agent.agentName.toLowerCase(), agent.agentName]))
   const approvals = new Map<string, Gate>()
@@ -82,6 +96,7 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
       const color = palette[agentAccent(provider + ':' + agent.role) % palette.length]
       return {
         agent, mode, gate, desk, lounge, seed, color, aisle, chair,
+        trail: trails.get(key) ?? [],
         target: mode === 'lounge' ? lounge : chair,
         task: mode === 'work' ? activityLabel(turn) : mode === 'away' ? 'Away from desk' : 'In the Coffee Lounge',
       } as const

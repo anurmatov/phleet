@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { FakeChat } from './support/fakeChat'
-import { FakeFleet } from './support/fakeFleet'
+import { activityCard, FakeFleet } from './support/fakeFleet'
 
 test.use({ launchOptions: { args: ['--enable-unsafe-swiftshader'] }, viewport: { width: 960, height: 640 } })
 
@@ -29,6 +29,36 @@ test('office: iso never requests the walk scene, and unavailable WebGL offers a 
 })
 
 test.describe('office: WebGL controls', () => {
+  test('monitor paints earlier turns on entry and retains the newest four after work ends', async ({ page }) => {
+    const fleet = new FakeFleet()
+    fleet.agents = fleet.agents.slice(0, 1)
+    fleet.workflows = []
+    fleet.activity = ['Read', 'Edit', 'Bash', 'Search'].map((lastStep, i) => activityCard(i + 1, { lastStep }))
+    await fleet.install(page)
+    // Observe text drawn to the single desk texture, not the inspector or the nameplate.
+    await page.addInitScript(() => {
+      const draw = CanvasRenderingContext2D.prototype.fillText
+      CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+        if (this.canvas.width === 384) {
+          const data = document.body.dataset
+          if (text.startsWith('phleet / ') || text.startsWith('> ')) data.monitor = text
+          if (text.startsWith('› ')) data.monitor += '|' + text
+        }
+        draw.call(this, text, x, y, maxWidth)
+      }
+    })
+    await page.goto('/#office')
+    await expect(page.getByTitle('Live activity')).toBeVisible()
+    await page.getByRole('button', { name: '3D Walk' }).click()
+    const screen = page.locator('body')
+    const prior = '|› done · Search|› done · Bash|› done · Edit'
+    await expect(screen).toHaveAttribute('data-monitor', 'phleet / lounge' + prior + '|› done · Read')
+    fleet.pushActivity(5, { status: 'running', lastStep: 'Build', endedAt: null })
+    await expect(screen).toHaveAttribute('data-monitor', '> Build' + prior + '|› done · Read')
+    fleet.pushActivity(5, { status: 'done' })
+    await expect(screen).toHaveAttribute('data-monitor', 'phleet / lounge|› done · Build' + prior)
+  })
+
   test('directory moves into range, E follows the real monitor and switching back removes controls', async ({ page }) => {
     const fleet = new FakeFleet()
     await fleet.install(page)

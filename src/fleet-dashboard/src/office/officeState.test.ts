@@ -54,6 +54,20 @@ test('only already-redacted labels enter the office; chat, Telegram and heartbea
   assert.ok(label.endsWith('…'))
 })
 
+test('monitor trail excludes the active tool, duplicate cards, other agents and private messages', () => {
+  const live = turn({ id: 7, lastStep: 'Edit' })
+  const [desk] = officeLayout([agent('blue')], [
+    live, live, turn({ id: 6, agent: 'green' }),
+    turn({ id: 5, status: 'done', origin: 'chat', lastStep: 'private' }),
+    turn({ id: 4, status: 'done', origin: 'telegram', lastStep: 'private' }),
+    turn({ id: 3, status: 'failed', agent: 'BLUE', lastStep: 'Bash' }),
+    turn({ id: 2, status: 'done', lastStep: 'Read' }),
+    turn({ id: 1, status: 'done', lastStep: 'Older' }),
+  ], []).agents
+  assert.equal(desk.task, 'Edit')
+  assert.deepEqual(desk.trail, ['done · chat', 'done · telegram', 'failed · Bash', 'done · Read'])
+})
+
 test('gate chooses a relevant agent by exact run, and the amber target wins overlapping hits', () => {
   const gate = { namespace: 'example', runId: 'run-a', workflowId: 'workflow-a' }
   const agents = [agent('blue'), agent('green')]

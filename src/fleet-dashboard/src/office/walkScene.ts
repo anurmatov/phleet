@@ -206,7 +206,6 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       })
     }
     const { ctx, texture } = surface(x - side * 0.061, 1.36, z, yaw, 1.22, 0.69, 384)
-    const history: string[] = []
     displays.push((live, tick) => {
       const current = live.get(name)!
       const active = current.gate || current.mode === 'work'
@@ -215,21 +214,17 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       ctx.fillRect(0, 0, 384, 220)
       ctx.fillStyle = active ? accent : '#728dac'
       ctx.font = 'bold 20px monospace'
-      ctx.fillText(current.gate ? '● APPROVAL' : active ? '> ' + current.task : 'phleet / ' + current.mode, 14, 30, 354)
+      const heading = current.mode === 'work' ? '> ' + current.task : 'phleet / ' + current.mode
+      ctx.fillText(current.gate ? '● APPROVAL' : heading, 14, 30, 354)
       ctx.font = '16px monospace'
-      if (active) {
-        // Only the redacted activity labels belong here. Raw logs stay in the selected drawer.
-        const status = current.gate ? 'Waiting for approval' : current.task
-        if (history[history.length - 1] !== status) {
-          history.push(status)
-          if (history.length > 5) history.shift()
-        }
+      if (active || current.trail.length) {
         ctx.fillStyle = '#81cdec'
-        ctx.fillText('$ ' + name + ' / ' + (current.agent.model || 'session'), 14, 62, 350)
-        history.forEach((line, i) => ctx.fillText('› ' + line, 14, 90 + i * 20, 350))
+        const session = '$ ' + name + ' / ' + (current.agent.model || 'session')
+        ctx.fillText(current.gate && current.mode === 'work' ? heading : session, 14, 62, 350)
+        current.trail.forEach((line, i) => ctx.fillText('› ' + line, 14, 90 + i * 26, 350))
         ctx.fillStyle = accent
         ctx.fillRect(14, 198, 356, 2)
-        ctx.fillRect(14 + (tick % 30) * 11, 194, 24, 9)
+        if (active) ctx.fillRect(14 + (tick % 30) * 11, 194, 24, 9)
       } else ctx.fillRect(180 + 140 * Math.sin(tick / 8), 120 + 56 * Math.cos(tick / 6), 14, 14)
       texture.needsUpdate = true
     })

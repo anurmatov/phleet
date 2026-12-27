@@ -167,10 +167,13 @@ function start(host: HTMLElement, aim: (name: string | null) => void, inspect: P
   const events = new AbortController()
   const options = { signal: events.signal }
   canvas.addEventListener('webglcontextlost', fail, options)
+  // Chromium can report the cursor recentering as motion before pointerlockchange.
+  let locked = false
   document.addEventListener(
     'pointerlockchange',
     () => {
-      if (controls.paused && document.pointerLockElement === canvas) document.exitPointerLock()
+      locked = document.pointerLockElement === canvas
+      if (controls.paused && locked) document.exitPointerLock()
       controls.keys.clear()
     },
     options,
@@ -180,7 +183,7 @@ function start(host: HTMLElement, aim: (name: string | null) => void, inspect: P
   document.addEventListener(
     'mousemove',
     (e) => {
-      if (!controls.paused && document.pointerLockElement === canvas) look(e.movementX, e.movementY)
+      if (!controls.paused && locked) look(e.movementX, e.movementY)
     },
     options,
   )

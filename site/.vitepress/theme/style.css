@@ -143,3 +143,66 @@ html.dark .ph-theme-light {
   outline: 1px solid var(--vp-c-divider);
   outline-offset: -1px;
 }
+
+/* Homepage intro video */
+.ph-intro-video-link {
+  margin-inline-start: 18px;
+}
+
+#video {
+  scroll-margin-top: var(--vp-nav-height);
+}
+
+.ph-video {
+  max-width: 900px;
+  margin: 0 auto;
+}
+
+.ph-video-frame {
+  aspect-ratio: 16 / 9;
+  border: 1px solid var(--ph-border-strong);
+  border-radius: 14px;
+  background: #0b0d10;
+  box-shadow: var(--ph-shadow-2);
+  overflow: hidden;
+}
+
+.ph-video-frame iframe,
+.ph-video-play,
+.ph-video-play img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.ph-video-play {
+  position: relative;
+  cursor: pointer;
+}
+
+.ph-video-play:focus-visible {
+  outline: 3px solid #3ecf8e;
+  outline-offset: -4px;
+}
+
+.ph-video-play span {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border: 2px solid #3ecf8e;
+  border-radius: 50%;
+  background: #0b0d10;
+  color: #3ecf8e;
+  font-size: 24px;
+}
+
+.ph-video-play:hover span,
+.ph-video-play:focus-visible span {
+  background: #3ecf8e;
+  color: #06281a;
+}

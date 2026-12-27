@@ -28,8 +28,26 @@ test('visitors can reach the example and walkthrough from the README and site', 
   assert.ok(home.includes('href="/docs/first-workflow.html"'))
   assert.ok(readme.includes('docs/first-workflow.md'))
   assert.ok(read('llms.txt').includes('https://phleet.org/docs/first-workflow.html'))
-  const video = readme.match(/https:\/\/youtu\.be\/[\w-]+/)?.[0]
-  assert.ok(video && home.includes(`href="${video}"`))
+  const video = 'https://youtu.be/DIx7Y3GfmGc'
+  assert.ok(!readme.includes(video))
+  assert.ok(home.includes(`href="${video}"`))
+})
+
+test('the intro uses a self-hosted poster and does not embed YouTube before play', () => {
+  const dist = path.join(SITE_DIR, 'dist')
+  const home = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
+  const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+  const poster = fs.readFileSync(new URL('../../.github/assets/phleet-intro-poster.jpg', import.meta.url))
+  const video = home.match(/<section id="video"[^>]*>([\s\S]*?)<\/section>/)?.[1]
+  assert.ok(video)
+  assert.match(home, /href="#video"[^>]*>Watch 80s intro →/)
+  assert.ok(home.indexOf('id="video"') < home.indexOf('id="quickstart"'))
+  assert.match(video, /<button\b[^>]*type="button"[^>]*aria-label="Play 80-second Phleet intro video"/)
+  assert.match(video, /src="\/phleet-intro-poster\.jpg"/)
+  assert.match(video, /href="https:\/\/youtu\.be\/hH6Pya5ltv4" target="_blank" rel="noopener noreferrer"/)
+  assert.doesNotMatch(home, /<iframe\b|youtube-nocookie\.com|ytimg\.com/)
+  assert.deepEqual(fs.readFileSync(path.join(dist, 'phleet-intro-poster.jpg')), poster)
+  assert.match(readme, /<a href="https:\/\/youtu\.be\/hH6Pya5ltv4">\s*<img src="\.github\/assets\/phleet-intro-poster\.jpg"[^>]*width="900">\s*<br>\s*<strong>Watch the 80-second Phleet intro on YouTube<\/strong>/)
 })
 
 test('llms.txt URLs resolve to HTML files on a plain static host', () => {

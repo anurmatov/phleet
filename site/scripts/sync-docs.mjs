@@ -228,6 +228,9 @@ export function syncSite(repoRoot = REPO_ROOT, siteDir = SITE_DIR) {
           ? path.join(outPublicDir, 'og-card.png')
           : path.join(outMediaDir, item.name)
         fs.copyFileSync(path.join(repoAssetsDir, item.name), dest)
+        if (item.name === 'phleet-intro-poster.jpg') {
+          fs.copyFileSync(dest, path.join(outPublicDir, item.name))
+        }
       }
     }
   }

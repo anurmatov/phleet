@@ -7,6 +7,7 @@ import AgentExamples from './AgentExamples.vue'
 const installSnippet =
   'curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash\nphleet init'
 
+const playingIntro = ref(false)
 const copied = ref(false)
 let copyTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -46,8 +47,42 @@ async function copyInstall() {
             <a class="ph-btn ph-btn-secondary" href="#demo">Try the examples</a>
           </div>
           <a class="ph-text-link" :href="withBase('/docs/agents.html#give-an-agent-a-role')">Give an agent a role →</a>
+          <a class="ph-text-link ph-intro-video-link" href="#video">Watch 80s intro →</a>
         </div>
         <AgentExamples />
+      </div>
+    </section>
+
+    <section id="video" class="ph-section">
+      <div class="ph-container">
+        <div class="ph-video">
+          <div class="ph-section-head">
+            <h2 class="ph-h2">Watch the 80-second Phleet intro.</h2>
+          </div>
+          <div class="ph-video-frame">
+            <iframe
+              v-if="playingIntro"
+              src="https://www.youtube-nocookie.com/embed/hH6Pya5ltv4?autoplay=1&amp;rel=0"
+              title="80-second Phleet intro video"
+              allow="autoplay; encrypted-media; picture-in-picture"
+              allowfullscreen
+              referrerpolicy="strict-origin-when-cross-origin"
+            />
+            <button
+              v-else
+              class="ph-video-play"
+              type="button"
+              aria-label="Play 80-second Phleet intro video"
+              @click="playingIntro = true"
+            >
+              <img :src="withBase('/phleet-intro-poster.jpg')" width="1920" height="1080" alt="" loading="lazy" />
+              <span aria-hidden="true">▶</span>
+            </button>
+          </div>
+          <div class="ph-center-link">
+            <a href="https://youtu.be/hH6Pya5ltv4" target="_blank" rel="noopener noreferrer">Watch on YouTube ↗</a>
+          </div>
+        </div>
       </div>
     </section>
 

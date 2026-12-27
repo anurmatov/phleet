@@ -104,6 +104,24 @@ public class ConversationTurnLifecycleTests
         Assert.False(payload.IsPartial);
     }
 
+    /// <summary>#934: an answer's event marker leaves the text and names the message it quotes; a Telegram id names none.</summary>
+    [Theory]
+    [InlineData("[reply_to: 01JEXAMP1E0000000000000001] the answer", "01JEXAMP1E0000000000000001")]
+    [InlineData("[reply_to: 42] the answer", null)]
+    [InlineData("the answer", null)]
+    public async Task AnAnswersReplyMarker_BecomesTheMessageItQuotes(string reply, string? eventId)
+    {
+        var harness = Build(ExecutorYielding(() => Yield(reply)));
+        var (key, identity) = OpenClientConversation(harness);
+
+        await harness.Manager.StartTask(key, "task", "display", isSessionTask: true, identity: identity);
+        await WaitUntilIdleAsync(harness.Manager, key);
+
+        var payload = Assert.Single(harness.Drain(), e => e.Kind == ConversationEventKind.TurnFinal).PayloadAs<TurnFinalPayload>()!;
+        Assert.Equal("the answer", payload.Text);
+        Assert.Equal(eventId, payload.ReplyToEventId);
+    }
+
     // ── mid-turn messages (#286) ──────────────────────────────────────────────
 
     /// <summary>

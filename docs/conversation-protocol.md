@@ -107,9 +107,9 @@ originally. Inbound attachments ride `submission.text`; outbound ones ride `turn
 | `turn.started` | — |
 | `turn.progress` | `activity` ∈ `typing`\|`tool`, `toolName?` |
 | `turn.notice` | `text`, `truncated?` |
-| `turn.recovered_answer` | `text`, `truncated?`, `proactive?` — agent text that belongs to no running turn: an answer kept from an earlier turn, or with `proactive: true` a message the agent sent first (#868), which names no submission, ends no turn and is not labelled "recovered" |
+| `turn.recovered_answer` | `text`, `truncated?`, `proactive?`, `replyToEventId?` — agent text that belongs to no running turn: an answer kept from an earlier turn, or with `proactive: true` a message the agent sent first (#868), which names no submission, ends no turn and is not labelled "recovered" |
 | `turn.message` | `text`, `truncated?` — a whole assistant message written mid-turn, before a tool call (#286) |
-| `turn.final` | `text`, `completion` ∈ `completed`\|`incomplete`\|`idle`\|`failed`, `isPartial`, `truncated`, `mergedSubmissionIds[]`, `attachments[]?`, `reactionOnly?` |
+| `turn.final` | `text`, `completion` ∈ `completed`\|`incomplete`\|`idle`\|`failed`, `isPartial`, `truncated`, `mergedSubmissionIds[]`, `attachments[]?`, `reactionOnly?`, `replyToEventId?` |
 | `turn.error` | `code`, `message` |
 | `turn.canceled` | `reason` ∈ `user`\|`operator`\|`bridge`\|`unknown`, `mergedSubmissionIds[]` |
 | `turn.outcome_unknown` | `reason` ∈ `turn_reaped`\|`terminal_event_oversize` |
@@ -138,6 +138,14 @@ in marker order alongside local files, through the same private attachment endpo
 the same 8 MiB cap. An unavailable or unconfirmed image adds "Photo delivery could not be confirmed."
 The field is omitted when there are none, and `turn.recovered_answer` carries it
 the same way. Other channels are unchanged.
+
+**`turn.final.replyToEventId` is the message the answer quotes (#934).** The agent writes
+`[reply_to: EVENT_ID]` in its answer, with the id from the message's `[message event_id=…]` line or
+from `search_chat_messages`. The first such marker counts, in any letter case, and every one is
+removed from the text. At `/turns:commit` the store keeps the id only when it names a message of the
+same conversation, by the rule a person's `replyToEventId` is held to; otherwise it stores the answer
+without it. The field is omitted when there is none, and `turn.recovered_answer` carries it when an
+answer is committed after its turn was given up on. Clients show it as they show a person's reply.
 
 **`turn.message` is what the model said between tools, never the answer.** A text the model
 writes is ambiguous until something follows it: a tool call proves it was a mid-turn message, a
@@ -298,6 +306,7 @@ paths. Every client-bound text field is sanitized:
 |---|---|
 | `[IMAGE:<path>]` | removed **with** its path |
 | `[reply_to: N]` | removed |
+| `[reply_to: EVENT_ID]` | removed; on an answer, becomes `turn.final.replyToEventId` |
 | `[TASK_FAILED: reason]` | removed; mapped to `turn.error { code: "executor_error" }` |
 | the configured attachment directory | redacted wherever it appears |
 

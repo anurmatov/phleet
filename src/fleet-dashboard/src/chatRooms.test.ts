@@ -230,7 +230,9 @@ test('a reply in a room says whose message it answers', () => {
   const t = fold(
     ev(1, member, 'submission.text', 'M1', { text: 'is it ready?' }),
     ev(2, owner, 'submission.text', 'M2', { text: 'nearly', replyToEventId: 'e1' }),
+    ev(3, agent1, 'turn.final', 'S1', { text: 'done', replyToEventId: 'e1' }),
   )
+  assert.deepEqual(quotedBy(t.entries[2], new Map(linesOf(t).map(l => [l.key, l]))), { key: 'e1', who: 'you', text: 'is it ready?', from: member })
   assert.deepEqual(quotedBy(t.entries[1], new Map(linesOf(t).map(l => [l.key, l]))), { key: 'e1', who: 'you', text: 'is it ready?', from: member })
 })
 

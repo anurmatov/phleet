@@ -129,6 +129,26 @@ public class ProtocolContractTests
         Assert.Equal(Before + ""","reactionOnly":true}""", Final(true));
     }
 
+    /// <summary>
+    /// The message an answer quotes (#934) is written only when there is one, so any other answer is
+    /// written exactly as before.
+    /// </summary>
+    [Fact]
+    public void ReplyToEventId_IsWrittenOnlyWhenTheAnswerQuotesAMessage()
+    {
+        static string Final(string? replyTo) => FleetProtocolJson.Serialize(new TurnFinalPayload
+        {
+            Text = "hi", Completion = TurnCompletion.Completed, IsPartial = false, Truncated = false, MergedSubmissionIds = [],
+            ReplyToEventId = replyTo,
+        });
+
+        const string Before = """{"text":"hi","completion":"completed","isPartial":false,"truncated":false,"mergedSubmissionIds":[]""";
+        Assert.Equal(Before + "}", Final(null));
+        Assert.Equal(Before + ""","replyToEventId":"01JEXAMP1E0000000000000001"}""", Final("01JEXAMP1E0000000000000001"));
+        Assert.Equal("""{"text":"hi","replyToEventId":"01JEXAMP1E0000000000000001"}""",
+            FleetProtocolJson.Serialize(new TurnRecoveredAnswerPayload { Text = "hi", ReplyToEventId = "01JEXAMP1E0000000000000001" }));
+    }
+
     [Fact]
     public void ReactionUpdated_PinsTheWireShape() => Assert.Equal(
         """{"targetEventId":"e_1","emoji":"❤","action":"remove","actor":{"kind":"agent","id":"agent1","name":"agent1"}}""",

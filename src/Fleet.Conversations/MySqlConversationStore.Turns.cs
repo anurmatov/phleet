@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json.Nodes;
 using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
 using Microsoft.Extensions.Logging;
@@ -233,11 +234,13 @@ public sealed partial class MySqlConversationStore
             ? ConversationEventKind.TurnRecoveredAnswer
             : request.TerminalEvent.Kind;
 
+        var payloadJson = await WithConfirmedReplyTargetAsync(
+            connection, transaction, conversation.Id, request.TerminalEvent.PayloadJson, ct);
+
         // #847. The agent's reply files, bound to the seq this terminal is about to take and
         // written onto it. Bound before the append so the descriptors are the rows that actually
         // bound; undone below if the append writes nothing new (a replayed event id, or a
         // submission that is already terminal), so a row is never bound to an event it is not on.
-        var payloadJson = request.TerminalEvent.PayloadJson;
         IReadOnlyList<AttachmentMetadata> boundFiles = [];
 
         if (request.AttachmentIds is { Count: > 0 } attachmentIds)
@@ -318,6 +321,28 @@ public sealed partial class MySqlConversationStore
             RecoveredAnswer = lateTerminal,
             PrincipalId = conversation.PrincipalId,
         };
+    }
+
+    /// <summary>
+    /// A terminal's payload, without its <c>replyToEventId</c> (#934) unless that names a message of this
+    /// conversation: the check a person's reply gets at accept. There a wrong id refuses the
+    /// submission; here the agent has already answered, so only the reference is dropped.
+    /// </summary>
+    private static async Task<string?> WithConfirmedReplyTargetAsync(
+        MySqlConnection connection, MySqlTransaction transaction,
+        string conversationId, string? payloadJson, CancellationToken ct)
+    {
+        if (payloadJson is null || JsonNode.Parse(payloadJson) is not JsonObject payload
+            || !payload.TryGetPropertyValue("replyToEventId", out var target))
+            return payloadJson;
+
+        // The shape first: event_id is an ascii column, and MySQL fails a comparison with other text.
+        if (target is JsonValue value && value.TryGetValue(out string? eventId) && AttachmentStore.IsSafeId(eventId)
+            && await ReadReplyTargetAsync(connection, transaction, conversationId, eventId, ct) is not null)
+            return payloadJson;
+
+        payload.Remove("replyToEventId");
+        return payload.ToJsonString();
     }
 
     // ────────────────────────────────────────────────────────────── staged append

@@ -487,6 +487,24 @@ test('a reply knows what it answers: the agent’s words, the person’s own, pi
   assert.equal(excerpt('  spaced \n\n out  '), 'spaced out')
 })
 
+test('an answer that quotes a message says which, also one recovered from an earlier turn (#934)', () => {
+  const t = fold(
+    ev(1, 'submission.text', 'A', { text: 'first question' }),
+    ev(2, 'turn.final', 'A', { text: 'An answer.', completion: 'completed', replyToEventId: 'e1' }),
+    ev(3, 'turn.recovered_answer', 'A', { text: 'A late one.', replyToEventId: 'e2' }),
+    ev(4, 'turn.final', 'B', { text: 'To something gone.', completion: 'completed', replyToEventId: 'e-expired' }),
+    ev(5, 'turn.final', 'C', { text: 'To nothing.', completion: 'completed' }),
+  )
+  const byKey = new Map(t.entries.map(e => [e.key, e]))
+  assert.deepEqual(['e2', 'e3', 'e4', 'e5'].map(key => quotedBy(byKey.get(key)!, byKey)), [
+    { key: 'e1', who: 'you', text: 'first question' },
+    { key: 'e2', who: 'agent', text: 'An answer.' },
+    { key: 'e-expired', who: 'agent', text: '' },
+    null,
+  ])
+  assert.equal('replyTo' in byKey.get('e5')!, false)
+})
+
 test('a message that was only files is named by what they are', () => {
   const image = { attachmentId: 'a', kind: 'image', contentType: 'image/png', byteSize: 1, fileName: 'a.png' }
   const file = { attachmentId: 'b', kind: 'other', contentType: 'application/pdf', byteSize: 1, fileName: 'b.pdf' }

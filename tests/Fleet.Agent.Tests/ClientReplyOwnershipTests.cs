@@ -133,6 +133,27 @@ public sealed class ClientReplyOwnershipTests
         Assert.DoesNotContain(Stale, Assert.Single(h.Completions).Text);
     }
 
+    /// <summary>#934: a turn a queued follow-up continues quotes its own message, and the continuation its own.</summary>
+    [Fact]
+    public async Task RefusedInjection_InboxContinuation_EachFinalQuotesItsOwnMessage()
+    {
+        const string First = "01JEXAMP1E0000000000000001", Second = "01JEXAMP1E0000000000000002";
+        await using var h = new Harness();
+        h.Executor.InjectionResult = MidTurnInjectionResult.NoActiveTurn();
+        await h.SubmitAsync("s_host");
+        await h.Executor.WaitForTurnsAsync(1);
+        Assert.Equal(TaskDispatchOutcome.Queued, await h.SubmitAsync("s_child"));
+        h.Executor.Release(0, Result($"[reply_to: {First}] {Owned}"));
+        await h.Executor.WaitForTurnsAsync(2);
+        h.Executor.Release(1, Result($"SYNTHETIC_CONTINUATION [reply_to: {Second}]"));
+        await h.WaitIdleAsync();
+        await h.Pump.DrainOnceAsync(default);
+
+        Assert.Equal([(Owned, First), ("SYNTHETIC_CONTINUATION", Second)],
+            h.Adapter.Events.Where(e => e.Kind == ConversationEventKind.TurnFinal)
+                .Select(e => e.PayloadAs<TurnFinalPayload>()!).Select(p => (p.Text, p.ReplyToEventId!)));
+    }
+
     /// <summary>
     /// #847: the turn a queued follow-up continues still carries its reply file, and a refused
     /// marker its fixed sentence, on its own terminal. The continuation's terminal carries neither.

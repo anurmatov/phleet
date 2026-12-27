@@ -446,13 +446,13 @@ internal sealed class TurnRun(
                     if (pending.Priority == TaskPriority.PrimaryHuman && pending.TelegramMessageId > 0)
                         _primaryDedup.Dispatched(chatId, pending.TelegramMessageId);
 
-                var continuationImages = _turnImages;
-                PreserveReactionReplyFiles();
+                var (continuationText, continuationTruncated, continuationFiles, continuationReplyTo) =
+                    await PrepareFinalReplyAsync(_lastResult ?? "", _turnImages);
+                var idle = ShouldEndIdle(continuationText, continuationFiles);
                 // Deliver the completed turn's result before starting the next merged turn.
-                if (_lastResult is not null && !_errorResult
-                    && !_lastResult.Trim().Equals("IDLE", StringComparison.OrdinalIgnoreCase))
+                if (_lastResult is not null && !_errorResult && !idle)
                 {
-                    await SendWithStatsAsync($"{Prefix()}{_lastResult}", isReply: true, images: continuationImages);
+                    await SendWithStatsAsync($"{Prefix()}{_lastResult}", isReply: true, images: _turnImages);
                 }
                 _turnImages = null;
                 // ...then any injected message Claude answered in a turn of its own, so the
@@ -465,10 +465,8 @@ internal sealed class TurnRun(
                 // really did answer its submissions; without this the client sees
                 // submission.accepted for them and then nothing, because the next terminal
                 // event belongs to a different turn and lists a different submission set.
-                if (!ProtocolSanitizer.IsIdleMarker(_lastResult))
+                if (!idle)
                 {
-                    var (continuationText, continuationTruncated, continuationFiles, continuationReplyTo) =
-                        await PrepareFinalReplyAsync(_lastResult ?? "", continuationImages);
                     deps.Activity?.ObserveAnswer(_lastResult ?? "");
                     PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                         new TurnFinalPayload
@@ -562,23 +560,23 @@ internal sealed class TurnRun(
 
     private bool IsSilentReaction => (_reacted || _identity.IsInboundReaction) && !_errorResult;
 
-    // IDLE with files is not a no-op: publish the files but never the literal marker.
-    private void PreserveReactionReplyFiles()
-    {
-        if (_identity.IsInboundReaction && _turnImages is { Count: > 0 }
-            && ProtocolSanitizer.IsIdleMarker(_lastResult))
-            _lastResult = string.Empty;
-    }
+    // Decided before anything is sent. First-party chat gets the prepared text and the files its markers
+    // name, never an image a tool returned and the answer left out. Any other channel is sent the raw
+    // text, where a marker alone can still be a file or a failure.
+    private bool ShouldEndIdle(string text, IReadOnlyList<ReplyMedia>? files) =>
+        ProtocolSanitizer.IsIdleMarker(_lastResult)
+        || (IsSilentReaction && _lastError is null && files is not { Count: > 0 }
+            && string.IsNullOrWhiteSpace(_identity.ChannelId == ConversationSouthAdapter.ClientChannel ? text : _lastResult));
 
     /// <summary>The closed turn's result: the chat reply, the relay callback and the terminal event, in that order.</summary>
     private async Task DeliverOutcomeAsync()
     {
-        PreserveReactionReplyFiles();
+        var (finalText, finalTruncated, replyFiles, replyTo) = await PrepareFinalReplyAsync(_lastResult ?? "", _turnImages);
         // IDLE is an internal contract marker — never deliver it to chat,
         // regardless of which task source emitted it.
-        if (_lastResult is not null && _lastResult.Trim().Equals("IDLE", StringComparison.OrdinalIgnoreCase))
+        if (ShouldEndIdle(finalText, replyFiles))
         {
-            _logger.LogInformation("Result is IDLE-only, suppressing output for chat {ChatId} (source={Source})", chatId, source);
+            _logger.LogInformation("Turn is idle, suppressing output for chat {ChatId} (source={Source})", chatId, source);
             await DiscardSteeringTurnAnswersAsync();
             // Relay/bridge callers have a delegate step waiting — fire OnTaskCompleted with
             // CompletionKind.Idle so the workflow can advance instead of hanging to retry exhaustion.
@@ -638,7 +636,6 @@ internal sealed class TurnRun(
             // reply path delivers. The concatenated all-texts form above stays exclusive to
             // the relay callback — the two genuinely differ, and collapsing them into one
             // canonical string would silently change one of the two consumers.
-            var (finalText, finalTruncated, replyFiles, replyTo) = await PrepareFinalReplyAsync(_lastResult, finalImages);
             deps.Activity?.ObserveAnswer(_lastResult);
             PublishTerminal(chatId, taskId, ConversationEventKind.TurnFinal, _identity,
                 new TurnFinalPayload

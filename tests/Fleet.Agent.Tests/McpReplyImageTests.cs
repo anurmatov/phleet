@@ -98,8 +98,10 @@ public sealed class McpReplyImageTests : IDisposable
         Assert.DoesNotContain("[IMAGE:", sent.Text);
     }
 
-    [Fact]
-    public async Task NewCommandStreamsOnePhotoToTheOriginatingChat()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // #930: a photo alone is an answer, also after the agent reacted to a message
+    public async Task NewCommandStreamsOnePhotoToTheOriginatingChat(bool reacted)
     {
         var rig = ReplyRig.Build(_root);
         var uploads = new List<byte[]>();
@@ -107,7 +109,7 @@ public sealed class McpReplyImageTests : IDisposable
         await rig.RunTurnAsync(GoldenRow.Chat, [new AgentProgress
         {
             Summary = "capture ready", EventType = "result", FinalResult = "[IMAGE:mcp]",
-            McpImages = [new([1, 2, 3], "mcp-image.png")],
+            McpImages = [new([1, 2, 3], "mcp-image.png")], Reacted = reacted,
         }], source: TaskSource.NewCommand);
 
         Assert.Equal(GoldenRow.Chat, Assert.Single(rig.Bot.Calls, call => call.Method == "sendPhoto").ChatId);

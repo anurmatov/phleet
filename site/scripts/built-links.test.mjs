@@ -29,7 +29,8 @@ test('visitors can reach the example and walkthrough from the README and site', 
   assert.ok(readme.includes('docs/first-workflow.md'))
   assert.ok(read('llms.txt').includes('https://phleet.org/docs/first-workflow.html'))
   const video = 'https://youtu.be/DIx7Y3GfmGc'
-  assert.ok(readme.includes(video) && home.includes(`href="${video}"`))
+  assert.ok(!readme.includes(video))
+  assert.ok(home.includes(`href="${video}"`))
 })
 
 test('the intro uses a self-hosted poster and does not embed YouTube before play', () => {

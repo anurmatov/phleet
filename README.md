@@ -31,7 +31,7 @@ Phleet runs in Docker on your own machine. Use an existing **Claude, Codex or Ge
 | Trip planner | “Our friends have two ideas for the weekend. Compare them and draft a poll for the group.” |
 | Developer and reviewer | “Add CSV export. Have a second agent review the change and wait for my approval before merging.” |
 
-You define these roles. Start with one conversation, then [add agents](docs/agents.md), [schedule recurring tasks](docs/agents.md#agent-managed-schedules) or [build a workflow](docs/workflows.md). For a multi-agent coding example, [follow a pull request step by step](docs/first-workflow.md) or [watch the five-minute demo](https://youtu.be/DIx7Y3GfmGc).
+You define these roles. Start with one conversation, then [add agents](docs/agents.md), [schedule recurring tasks](docs/agents.md#agent-managed-schedules) or [build a workflow](docs/workflows.md). For a multi-agent coding example, [follow a pull request step by step](docs/first-workflow.md).
 
 <p align="center">
   <img src=".github/assets/phleet-dashboard.png" alt="Phleet dashboard showing agent activity and workflows awaiting approval" width="900">

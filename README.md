@@ -11,7 +11,7 @@
 
 Phleet runs in Docker on your own machine. Use an existing **Claude, Codex or Gemini subscription**, connect **Ollama or LM Studio**, or mix models across agents. Provider sign-in runs inside a container and Phleet schedules OAuth refresh every 30 minutes. Your provider’s plan limits apply.
 
-[**Watch the 80s intro**](https://youtu.be/hH6Pya5ltv4) · [**Try the interactive examples**](https://phleet.org/#demo) · [**Quickstart**](#quickstart) · [**Create an agent**](docs/agents.md#give-an-agent-a-role) · [**iOS app**](https://apps.apple.com/app/phleet-console/id6812988884) · [**Documentation**](https://phleet.org/docs/)
+[**Watch the 80s intro**](https://youtu.be/hH6Pya5ltv4) · [**Quickstart**](#quickstart) · [**Create an agent**](docs/agents.md#give-an-agent-a-role) · [**iOS app**](https://apps.apple.com/app/phleet-console/id6812988884) · [**Documentation**](https://phleet.org/docs/)
 
 <p align="center">
   <a href="https://youtu.be/hH6Pya5ltv4">
@@ -73,7 +73,7 @@ Run `phleet open` to reopen the dashboard, `phleet doctor` to check the installa
   </picture>
 </p>
 
-Chat with one agent directly or have several work together. [Follow a weekend trip from request to itinerary](https://phleet.org/#collaboration) or [explore the services behind Phleet](docs/architecture.md).
+Chat with one agent directly or have several work together. [Explore the services behind Phleet](docs/architecture.md).
 
 Each agent runs in its own container with a persistent provider session and [tools you grant](docs/agent-identity.md). RabbitMQ delivers tasks. Temporal keeps the workflow state across restarts, including decisions waiting for you. Agents can share [searchable memory](docs/memory-search.md) across sessions.
 

@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { withBase } from 'vitepress'
-import TripWorkflow from './TripWorkflow.vue'
-import AgentExamples from './AgentExamples.vue'
 
 const installSnippet =
   'curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/install.sh | bash\nphleet init'
@@ -35,30 +33,18 @@ async function copyInstall() {
           <span class="ph-eyebrow">Open source · Self-hosted AI agents</span>
           <h1 class="ph-h1">Run your own <span>team of AI agents.</span></h1>
           <p class="ph-lead">
-            Give each agent a role, a personality, and tools. Compare spending in Web Chat,
-            host a quiz in your family’s Telegram group, or ask two agents to write and review code together.
+            Give each agent a role and tools. Talk to one in Web Chat or Telegram, or let several work together.
           </p>
           <p class="ph-lead">
-            Run Phleet in Docker with your existing Claude, Codex, or Gemini subscription.
-            You can also use local models through Ollama or LM Studio.
+            Run in Docker with Claude, Codex, or Gemini, or use local models via Ollama or LM Studio.
           </p>
           <div class="ph-cta-row">
             <a class="ph-btn ph-btn-primary" href="#quickstart">Get started</a>
-            <a class="ph-btn ph-btn-secondary" href="#demo">Try the examples</a>
+            <a class="ph-btn ph-btn-secondary" href="https://github.com/anurmatov/phleet">View on GitHub</a>
           </div>
           <a class="ph-text-link" :href="withBase('/docs/agents.html#give-an-agent-a-role')">Give an agent a role →</a>
-          <a class="ph-text-link ph-intro-video-link" href="#video">Watch 80s intro →</a>
         </div>
-        <AgentExamples />
-      </div>
-    </section>
-
-    <section id="video" class="ph-section">
-      <div class="ph-container">
-        <div class="ph-video">
-          <div class="ph-section-head">
-            <h2 class="ph-h2">Watch the 80-second Phleet intro.</h2>
-          </div>
+        <div id="video">
           <div class="ph-video-frame">
             <iframe
               v-if="playingIntro"
@@ -75,7 +61,7 @@ async function copyInstall() {
               aria-label="Play 80-second Phleet intro video"
               @click="playingIntro = true"
             >
-              <img :src="withBase('/phleet-intro-poster.jpg')" width="1920" height="1080" alt="" loading="lazy" />
+              <img :src="withBase('/phleet-intro-poster.jpg')" width="1920" height="1080" alt="" />
               <span aria-hidden="true">▶</span>
             </button>
           </div>
@@ -170,16 +156,6 @@ async function copyInstall() {
         <div class="ph-center-link">
           <a :href="withBase('/docs/architecture.html')">Explore the system architecture →</a>
         </div>
-
-        <div id="collaboration" class="ph-section-head">
-          <span class="ph-eyebrow">Interactive example</span>
-          <h2 class="ph-h2">One trip, three agents.</h2>
-          <p class="ph-section-sub">
-            Each agent builds on the previous result. Change the group budget to see how the
-            plan changes. The sample prices are fictional.
-          </p>
-        </div>
-        <TripWorkflow />
       </div>
     </section>
 
@@ -343,7 +319,7 @@ async function copyInstall() {
 .ph-hero-inner {
   position: relative;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: clamp(36px, 6vw, 82px);
   align-items: center;
 }
@@ -595,8 +571,6 @@ async function copyInstall() {
   font-weight: 650;
 }
 
-#collaboration { margin-top: 64px; scroll-margin-top: 90px; }
-
 .ph-diagram-frame {
   border-radius: 14px;
   overflow: hidden;
@@ -709,11 +683,13 @@ async function copyInstall() {
   .ph-container { padding: 0 18px; }
   .ph-btn { padding: 0 12px; }
   .ph-cta-row { gap: 8px; }
-  .ph-hero { padding: 34px 0; }
+  .ph-hero { padding: 28px 0; }
+  .ph-hero-inner { gap: 20px; }
   .ph-h1 { font-size: clamp(2.25rem, 10.4vw, 3rem); }
 }
 @media (max-width: 374px) {
   .ph-eyebrow { font-size: 11px; letter-spacing: 0.04em; }
   .ph-btn { flex: 1 0 100%; }
+  .ph-intro .ph-btn { flex: 0 0 auto; }
 }
 </style>

@@ -145,17 +145,8 @@ html.dark .ph-theme-light {
 }
 
 /* Homepage intro video */
-.ph-intro-video-link {
-  margin-inline-start: 18px;
-}
-
 #video {
   scroll-margin-top: var(--vp-nav-height);
-}
-
-.ph-video {
-  max-width: 900px;
-  margin: 0 auto;
 }
 
 .ph-video-frame {

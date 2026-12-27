@@ -431,6 +431,9 @@ public sealed class ContainerProvisioningService(
             return ProvisionResult.Fail(agentName,
                 $"container '{agent.ContainerName}' not found — nothing to deprovision") with { Failure = ProvisionFailure.ContainerNotFound };
 
+        using var inspected = JsonDocument.Parse(existing);
+        var containerId = inspected.RootElement.TryGetProperty("Id", out var id) ? id.GetString() : null;
+
         logger.LogInformation("Deprovisioning '{Agent}' (container='{Container}')", agentName, agent.ContainerName);
 
         // Stop first (graceful), then remove with force
@@ -443,13 +446,7 @@ public sealed class ContainerProvisioningService(
             return ProvisionResult.Fail(agentName,
                 $"failed to remove container '{agent.ContainerName}' — check orchestrator logs");
 
-        if (!replacing)
-        {
-            registry?.MarkNotProvisioned(agent.Name);
-            // Heartbeats carry the short name, so that is where the live entry is when the two differ.
-            if (!string.Equals(agent.ShortName, agent.Name, StringComparison.OrdinalIgnoreCase))
-                registry?.MarkNotProvisioned(agent.ShortName);
-        }
+        registry?.ContainerRemoved(agent.ContainerName, containerId, replacing);
 
         // The container is gone, and its placeholders with it: the forwarder forgets them now. If it
         // could not be told, that is not a clean deprovision: say so rather than report success while

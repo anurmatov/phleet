@@ -592,7 +592,7 @@ public class SecretPlaceholderProvisioningTests
         var path = harness.SecretState.StatePath!;
         Assert.Equal(2, State(harness).Grants.Count);
         harness.ContainerExists = true;
-        harness.Registry.UpdateAgent(new AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow));
+        harness.Registry.UpdateAgent(new AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow, ContainerName: "0123456789ab"));
         ForceWriteFailure(harness);
 
         var result = await harness.Service.DeprovisionAsync("agent1");

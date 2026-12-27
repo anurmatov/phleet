@@ -207,6 +207,29 @@ public sealed class AgentRegistry
     }
 
     /// <summary>
+    /// An agent's container was removed: its entries go back to not provisioned, or with
+    /// <paramref name="replacing"/> keep their live status for the container that follows. They are
+    /// found by container, not by agent name: heartbeats use the short name the container started
+    /// with, which may since have been changed, or be another agent's by now.
+    /// </summary>
+    public void ContainerRemoved(string containerName, string? containerId, bool replacing)
+    {
+        foreach (var state in _agents.Values)
+        {
+            // An entry from the DB has the container's name; a heartbeat reports its hostname, which
+            // is Docker's short id unless CONTAINER_NAME is set.
+            var reported = state.ContainerName;
+            if (reported != containerName
+                && !(reported is { Length: >= 12 } && containerId?.StartsWith(reported, StringComparison.OrdinalIgnoreCase) == true))
+                continue;
+
+            // The id is gone. The name still finds this entry if the next container never reports.
+            state.ContainerName = containerName;
+            if (!replacing) MarkNotProvisioned(state.AgentName);
+        }
+    }
+
+    /// <summary>
     /// The agent's container was removed on purpose: its entry goes back to what
     /// <see cref="PreloadFromDbConfig"/> makes for an agent with no container, so its silence never
     /// reads as "dead". Its next heartbeat makes it live again. No-ops if agent not found.

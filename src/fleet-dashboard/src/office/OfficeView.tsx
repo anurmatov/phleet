@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AgentConfig, AgentState, WorkflowSummary } from '../types'
-import { apiGet } from '../utils'
+import { cpu, memory, status, useContainerActions, useContainers, verbs, type Container } from '../components/ContainersView'
+import { serverKey, serverRacks } from './walkLayout'
+import { apiGet, formatUptime } from '../utils'
 import ChatView from '../components/ChatView'
 import ActivityStream from '../components/ActivityStream'
 import { avatarSrc } from '../avatar'
@@ -31,6 +33,8 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
   const [fullscreen, setFullscreen] = useState(false)
   const page = useRef<HTMLElement>(null)
   const office = officeLayout(Object.values(agents), [...state.working, ...state.pinned, ...state.feed], waiting, showOffline)
+  const { rows, refresh } = useContainers()
+  const server = rows?.find(row => serverKey(row.id) === selected)
   const inspected = office.agents.find(a => a.agent.agentName === selected)
 
   useEffect(() => {
@@ -56,7 +60,7 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
   const idle = office.agents.filter(a => a.mode === 'lounge').length
   return (
     <section ref={page} className={'office-page' + (fullscreen ? ' office-full' : '')} aria-label="Office">
-      <WalkView agents={office.agents} inspecting={!!inspected} inspect={setSelected}
+      <WalkView agents={office.agents} servers={serverRacks(rows ?? [])} inspecting={!!inspected || !!server} inspect={setSelected}
         running={running} waiting={waiting} onBoard={() => onWorkflows(waiting[0])} />
       <header className="office-hud">
         <span className={state.live ? 'office-live' : ''} title={state.live ? 'Live activity' : 'Activity disconnected'}>
@@ -77,6 +81,7 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
           if (page.current) void toggleFullscreen(page.current,fullscreen).then(setFullscreen)
         }}>{fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
       </header>
+      {server && <ServerDrawer key={server.id} row={server} refresh={refresh} close={() => setSelected(null)} />}
       {inspected && (
         <aside key={inspected.agent.agentName} className="office-drawer" aria-label="Monitor inspector">
           <button type="button" autoFocus aria-label="Close monitor" className="office-close" onClick={() => setSelected(null)}>×</button>
@@ -158,4 +163,27 @@ function MonitorDetails({ agent }: { agent: Pick<AgentState,'agentName' | 'model
 function MonitorLogs({ name, close }: { name: string; close: () => void }) {
   const log = useLogViewer('agent', name)
   return <LogViewer agentName={name} log={{ ...log, close }} />
+}
+
+function ServerDrawer({ row, refresh, close }: { row: Container; refresh: () => void; close: () => void }) {
+  const log = useLogViewer('container')
+  const { pending, setPending, note, confirmation } = useContainerActions([row], refresh)
+  return (
+    <aside className="office-drawer" aria-label="Server inspector">
+      <button autoFocus aria-label="Close server" className="office-close" onClick={close}>×</button>
+      <strong>{row.name}</strong>
+      <div><b className="office-server-group">{row.group}</b> {status(row)}</div>
+      <span>CPU {cpu(row.cpuPercent)} · RAM {memory(row.memoryBytes)}</span>
+      <span>Uptime {formatUptime(row.startedAt) ?? '—'} · Restarts {row.restartCount}</span>
+      <div className="office-actions">
+        <button aria-pressed={!!log.agent} onClick={() => log.toggle(row.id)}>Logs</button>
+        {!row.actions.length && <small>Read only</small>}
+        {!pending && row.actions.map(action =>
+          <button key={action} onClick={() => setPending({ row, action })}>{verbs[action]}</button>)}
+      </div>
+      {confirmation}
+      {!pending && note && <div role="status">{note}</div>}
+      {log.agent && <LogViewer agentName={row.name} log={log} />}
+    </aside>
+  )
 }

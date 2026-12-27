@@ -6,10 +6,10 @@ import LogViewer from './LogViewer'
 import Modal from './Modal'
 
 const groups = ['Core', 'Infrastructure', 'Optional', 'Agents', 'Setup'] as const
-const verbs = { start: 'Start', stop: 'Stop', restart: 'Restart' }
+export const verbs = { start: 'Start', stop: 'Stop', restart: 'Restart' }
 type Action = keyof typeof verbs
 
-interface Container {
+export interface Container {
   id: string
   name: string
   group: typeof groups[number]
@@ -23,19 +23,19 @@ interface Container {
   actions: Action[]
 }
 
-function status(row: Container) {
+export function status(row: Container) {
   if (row.state === 'running') return row.health || 'running'
   if (row.group === 'Setup' && row.state === 'exited') return 'exited'
   return row.state === 'exited' ? 'stopped' : row.state
 }
 
-function memory(bytes: number | null) {
+export function memory(bytes: number | null) {
   if (bytes == null) return '—'
   const mib = bytes / 1048576
   return mib >= 1024 ? `${(mib / 1024).toFixed(2)} GiB` : `${Math.round(mib)} MiB`
 }
 
-function cpu(percent: number | null) {
+export function cpu(percent: number | null) {
   return percent == null ? '—' : `${percent.toFixed(1)}%`
 }
 
@@ -70,19 +70,11 @@ function impact(row: Container, action: Action) {
   return 'Active requests may be interrupted. Features that use this service will be unavailable until it is running again.'
 }
 
-export default function ContainersView() {
+export function useContainers() {
   const [rows, setRows] = useState<Container[] | null>(null)
-  const [query, setQuery] = useState('')
-  const [group, setGroup] = useState('')
-  const [state, setState] = useState('')
   const [error, setError] = useState('')
-  const [note, setNote] = useState('')
   const [updated, setUpdated] = useState('')
   const [revision, setRevision] = useState(0)
-  const [pending, setPending] = useState<{ row: Container, action: Action } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const log = useLogViewer('container')
-
   useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout>
@@ -109,6 +101,14 @@ export default function ContainersView() {
     return () => { clearTimeout(timer); controller.abort() }
   }, [revision])
 
+  return { rows, updated, error, refresh: () => setRevision(r => r + 1) }
+}
+
+export function useContainerActions(rows: Container[] | null, refresh: () => void) {
+  const [note, setNote] = useState('')
+  const [pending, setPending] = useState<{ row: Container, action: Action } | null>(null)
+  const [busy, setBusy] = useState(false)
+
   async function confirm() {
     if (!pending || busy) return
     const { row, action } = pending
@@ -122,23 +122,48 @@ export default function ContainersView() {
     } finally {
       setBusy(false)
       setPending(null)
-      setRevision(r => r + 1)
+      refresh()
     }
   }
+
+  const current = rows?.find(row => row.id === pending?.row.id)
+
+  const confirmation = pending && (
+    <>
+      <h2>{verbs[pending.action]} {pending.row.name}?</h2>
+      <p>{impact(pending.row, pending.action)}</p>
+      {!busy && !current?.actions.includes(pending.action) && <p role="alert">Container state changed. Reopen this action.</p>}
+      <div className="ct-buttons">
+        <button className="btn" disabled={busy} onClick={() => setPending(null)}>Cancel</button>
+        <button className={pending.action === 'stop' ? 'btn btn-danger' : 'btn btn-primary'}
+          disabled={busy || !current?.actions.includes(pending.action)} onClick={() => void confirm()}>
+          {busy ? 'Working…' : verbs[pending.action]}
+        </button>
+      </div>
+    </>
+  )
+  return { pending, setPending, busy, note, confirmation }
+}
+
+export default function ContainersView() {
+  const { rows, updated, error, refresh } = useContainers()
+  const { pending, setPending, busy, note, confirmation } = useContainerActions(rows, refresh)
+  const [query, setQuery] = useState('')
+  const [group, setGroup] = useState('')
+  const [state, setState] = useState('')
+  const log = useLogViewer('container')
 
   const visible = (rows ?? []).filter(row =>
     (!state || (state === 'running' ? row.state === state : status(row) === state)) &&
     (!group || row.group === group) &&
     `${row.name} ${row.image}`.toLowerCase().includes(query.trim().toLowerCase()))
   const states = new Set(['running', 'healthy', 'unhealthy', 'stopped', ...(rows ?? []).map(status)])
-  const current = rows?.find(row => row.id === pending?.row.id)
-
   return (
     <div className="view-page ct-page">
       <div className="view-page-header">
         <h1 className="view-page-title">Containers{rows && <span className="section-count">{rows.length}</span>}</h1>
         {rows && <span className="ct-updated">Updated {updated} · every 10s</span>}
-        <button className="btn" onClick={() => setRevision(r => r + 1)}><Icon name="refresh" size={16} />Refresh</button>
+        <button className="btn" onClick={refresh}><Icon name="refresh" size={16} />Refresh</button>
       </div>
       {note && <p className="ct-note" role="status">{note}</p>}
       {error && <p role="alert" className="ct-note ct-warn">{error}</p>}
@@ -185,16 +210,7 @@ export default function ContainersView() {
       </>}
       {pending && <Modal label={`${verbs[pending.action]} ${pending.row.name}`} overlayClassName="ct-overlay" className="ct-confirm"
         onClose={() => { if (!busy) setPending(null) }}>
-        <h2>{verbs[pending.action]} {pending.row.name}?</h2>
-        <p>{impact(pending.row, pending.action)}</p>
-        {!busy && !current?.actions.includes(pending.action) && <p role="alert">Container state changed. Reopen this action.</p>}
-        <div className="ct-buttons">
-          <button className="btn" disabled={busy} onClick={() => setPending(null)}>Cancel</button>
-          <button className={pending.action === 'stop' ? 'btn btn-danger' : 'btn btn-primary'}
-            disabled={busy || !current?.actions.includes(pending.action)} onClick={() => void confirm()}>
-            {busy ? 'Working…' : verbs[pending.action]}
-          </button>
-        </div>
+        {confirmation}
       </Modal>}
       {log.agent && <LogViewer agentName={rows?.find(row => row.id === log.agent)?.name ?? 'Container'} log={log} />}
     </div>

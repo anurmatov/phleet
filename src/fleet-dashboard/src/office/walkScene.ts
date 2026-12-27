@@ -15,7 +15,7 @@ import {
   SRGBColorSpace,
   type Vector3,
 } from 'three'
-import { board, entrance, type Floor } from './walkLayout'
+import { board, type Floor } from './walkLayout'
 import type { WorkflowSummary } from '../types'
 import { formatElapsed } from '../chatTranscript'
 import { furnishLounge } from './lounge'
@@ -92,6 +92,7 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       box(x + i * 0.18, 0.8, z + i * 0.13, 0.22, 1.1 - Math.abs(i) * 0.46, 0.24, ['#2f977d', '#76c777', '#489967'][i + 1])
     }
   }
+  const entrance = floor.front
   const length = entrance - floor.back,
     center = entrance - length / 2
   box(0, -0.08, center, 12.4, 0.16, length, '#485b71')
@@ -100,14 +101,14 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     box(side * 6.3, 1.8, center, 0.2, 3.6, length, '#668099')
     box(side * 1.57, 0.009, center, 0.038, 0.012, length, teal, lit)
     box(side * 1.57, 3.56, center, 0.075, 0.08, length, trim)
-    plant(side * 5.6, 0.68)
-    if (side > 0) {
+    if (side < 0 || !floor.racks.length) plant(side * 5.6, 0.68)
+    if (side > 0 && !floor.racks.length) {
       plant(2.55, 0.65)
       box(2.55, 0.01, 0.65, 0.78, 0.02, 0.78, trim)
     }
     plant(side * 5.65, floor.back + 0.65)
   }
-  for (let z = 6; z > floor.back; z -= 2) {
+  for (let z = entrance - 1.5; z > floor.back; z -= 2) {
     box(0, 0.003, z, 12.4, 0.005, 0.018, trim)
     for (const x of [-4, 0, 4]) {
       box(x, 3.57, z, 1.75, 0.06, 0.64, trim)
@@ -140,6 +141,39 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     sign(bay.title, side * 3.95, 2.88, bay.z + bay.depth / 2 + 0.065, 0, 3.55, 0.54, color)
     for (let z = bay.z - bay.depth / 2 + 0.3; z < bay.z + bay.depth / 2; z += 0.45) {
       box(side * 6.13, 1.8, z, 0.12, 3.6, 0.13, '#3e5169')
+    }
+  }
+
+  if (floor.racks.length) {
+    const cyan = '#61eaff'
+    const yaw = -Math.PI / 2
+    const mid = entrance / 2
+    box(4, 0.01, mid, 4.3, 0.02, entrance - 0.2, '#193e60')
+    box(1.8, 3, mid, 0.12, 0.84, 2, trim)
+    sign('SERVER ROOM', 1.73, 3, mid, yaw, 1.96, 0.42, cyan)
+    sign('SERVER ROOM', 3.7, 2.95, 0.08, 0, 3.1, 0.48, cyan)
+    for (const y of [0.03, 3.48]) box(4.45, y, mid, 0.07, 0.02, entrance - 0.2, cyan, lit)
+    for (const rack of floor.racks) {
+      const { x, z, width, depth } = rack
+      box(x, 1.56, z, width, 3.12, depth, '#0b1726')
+      sign(rack.group, 4.79, 2.92, z, yaw, 1.32, 0.26, cyan)
+      for (const side of [-1, 1]) box(4.79, 1.55, z + side * 0.71, 0.06, 3.1, 0.04, cyan, lit)
+      for (const { name, light, y } of rack.blades) {
+        const { ctx } = surface(4.79, y, z, yaw, 1.32, 0.26)
+        const h = ctx.canvas.height
+        ctx.fillStyle = light === 'off' ? '#10151c' : '#1b334a'
+        ctx.fillRect(0, 0, 512, h)
+        ctx.fillStyle = light === 'off' ? '#95a0ae' : '#e0f8ff'
+        ctx.font = 'bold 36px monospace'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(shortLabel(name, 24), 24, h / 2, 384)
+        const led = new Mesh(plane, new MeshBasicMaterial({ color: light === 'off' ? '#526072' : '#36ffa1' }))
+        led.position.set(4.785, y, z + 0.52)
+        led.rotation.y = yaw
+        led.scale.set(0.16, 0.065, 1)
+        scene.add(led)
+        if (light === 'warning') animate.push(t => led.material.color.setRGB(1, 0.16 + 0.15 * Math.sin(t * 5), 0.01))
+      }
     }
   }
 

@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState, type MouseEvent } from 'react'
-import type { AgentConfig, AgentState, WorkflowSummary } from '../types'
+import type { ActivityItem, AgentConfig, AgentState, WorkflowSummary } from '../types'
 import { apiGet } from '../utils'
-import { useActivity } from '../hooks/useActivity'
+import ChatView from '../components/ChatView'
+import { Elapsed, Step } from '../components/ActivityCard'
+import { useActivity, type Activity } from '../hooks/useActivity'
 import { useLogViewer } from '../hooks/useLogViewer'
 import { delegationPulses, fitRoom, monitorTail, toggleFullscreen, hitTest, officeLayout, type Gate, type OfficeHit, type Point, type Turn } from './officeState'
 import { drawOffice } from './drawOffice'
@@ -10,7 +12,8 @@ import './office.css'
 const WalkView = lazy(() => import('./WalkView'))
 
 interface Props {
-  agents: readonly AgentState[]
+  principalId: string
+  agents: Record<string, AgentState>
   waiting: readonly WorkflowSummary[]
   chatAgents: ReadonlySet<string>
   onAgents: (name: string) => void
@@ -18,8 +21,9 @@ interface Props {
   onWorkflows: (gate?: Gate) => void
 }
 
-export default function OfficeView({ agents, waiting, chatAgents, onAgents, onChat, onWorkflows }: Props) {
-  const { state } = useActivity('all', '', 'cards')
+export default function OfficeView({ principalId, agents, waiting, chatAgents, onAgents, onChat, onWorkflows }: Props) {
+  const activity = useActivity('all', '', 'cards')
+  const { state } = activity
   const [selected, setSelected] = useState<string | null>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const [walk, setWalk] = useState(false)
@@ -33,16 +37,16 @@ export default function OfficeView({ agents, waiting, chatAgents, onAgents, onCh
   const previous = useRef<readonly Turn[] | null>(null)
   const clock = useRef(0)
   const flights = useRef<{ from: Point; to: Point; start: number }[]>([])
-  const office = officeLayout(agents, [...state.working, ...state.pinned, ...state.feed], waiting, showOffline)
+  const office = officeLayout(Object.values(agents), [...state.working, ...state.pinned, ...state.feed], waiting, showOffline)
   const inspected = office.agents.find(a => a.agent.agentName === selected)
 
   useEffect(() => {
     const changed = () => setFullscreen(document.fullscreenElement === page.current)
     const key = (event: KeyboardEvent) => {
-      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+      if (event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
       if (event.key === 'Escape' && selected) setSelected(null)
       else if (page.current && (event.key.toLowerCase() === 'f' || (event.key === 'Escape' && fullscreen))) {
-        if (event.key !== 'Escape' && event.target instanceof HTMLElement && event.target.matches('input, textarea, select, [contenteditable]')) return
+        if (event.key !== 'Escape' && event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.matches('input, textarea, select'))) return
         void toggleFullscreen(page.current, fullscreen).then(setFullscreen)
       }
     }
@@ -159,6 +163,7 @@ export default function OfficeView({ agents, waiting, chatAgents, onAgents, onCh
     else setSelected(hit?.name ?? null)
   }
 
+  const chat = !!selected && chatAgents.has(selected)
   const working = office.agents.filter(a => a.mode === 'work').length
   const idle = office.agents.filter(a => a.mode === 'lounge').length
   return (
@@ -198,17 +203,73 @@ export default function OfficeView({ agents, waiting, chatAgents, onAgents, onCh
           <div><b className={inspected.gate ? 'office-wait' : ''}>
             {inspected.gate ? 'Awaiting decision' : inspected.mode === 'work' ? 'Working' : inspected.agent.effectiveStatus}
           </b> {inspected.task}</div>
-          <h2>Monitor · last 20 lines</h2>
-          {inspected.mode === 'away' ? <p>Agent offline. Logs unavailable.</p>
-            : <MonitorTail name={inspected.agent.agentName} />}
           <div className="office-actions">
-            {chatAgents.has(inspected.agent.agentName) && <button type="button" onClick={() => onChat(inspected.agent.agentName)}>Open Chat</button>}
             {inspected.gate && <button type="button" onClick={() => onWorkflows(inspected.gate)}>Review Approval</button>}
             <button type="button" onClick={() => onAgents(inspected.agent.agentName)}>View Agent</button>
+            {chat && <button type="button" onClick={() => onChat(inspected.agent.agentName)}>Open full chat</button>}
           </div>
+          <MonitorTabs activity={activity} name={inspected.agent.agentName} agents={agents}
+            chat={chat} offline={inspected.mode === 'away'}
+            principalId={principalId} onAgents={onAgents} />
         </aside>
       )}
     </section>
+  )
+}
+
+function MonitorTabs({ activity, name, agents, chat, offline, principalId, onAgents }: Pick<Props, 'agents' | 'principalId' | 'onAgents'> & {
+  activity: Activity
+  name: string
+  chat: boolean
+  offline: boolean
+}) {
+  const [tab, setTab] = useState('Activity')
+  const active = !chat && tab === 'Chat' ? 'Activity' : tab
+  const { working, pinned, feed } = activity.state
+  const matches = (item: ActivityItem) => item.kind === 'turn' && item.agent?.toLowerCase() === name.toLowerCase()
+  const turns = [...working, ...pinned].filter(matches).concat(feed.filter(matches).slice(0, 5))
+  const recent = new Map(turns.map(turn => [turn.id, turn]))
+  return (
+    <>
+      <div className="office-actions" role="tablist" aria-label="Monitor">
+        {['Activity', 'Chat', 'Logs'].filter(label => chat || label !== 'Chat').map(label =>
+          <button key={label} type="button" role="tab" aria-selected={active === label} onClick={() => setTab(label)}>{label}</button>)}
+      </div>
+      {active === 'Chat' ? (
+        <ChatView embedded initialAgent={name} fleetAgents={agents} principalId={principalId} onOpenAgent={onAgents} />
+      ) : active === 'Logs' ? (
+        offline ? <p>Agent offline. Logs unavailable.</p> : <MonitorTail name={name} />
+      ) : (
+        <div className="office-activity">
+          {!recent.size && <p>{activity.state.loading ? 'Loading activity…' : 'No recent activity.'}</p>}
+          {Array.from(recent.values(), turn => <MonitorTurn key={turn.id} turn={turn} activity={activity} />)}
+        </div>
+      )}
+    </>
+  )
+}
+
+function MonitorTurn({ turn, activity: { state, toggle } }: { turn: ActivityItem; activity: Activity }) {
+  const { id, origin, status, startedAt, endedAt } = turn
+  const privateTurn = origin === 'chat' || origin === 'telegram'
+  // The existing feed follows revisions while a card is open. Keep private messages out of the office.
+  useEffect(() => {
+    if (privateTurn) return
+    toggle(id)
+    return () => toggle(id)
+  }, [id, privateTurn, toggle])
+  const detail = privateTurn ? undefined : state.details.get(id)
+  return (
+    <article>
+      <div>{status} · <Elapsed from={startedAt} to={endedAt} /></div>
+      <h3>{privateTurn ? 'Chat message' : turn.title || origin}</h3>
+      {detail?.error && <p role="alert">{detail.error}</p>}
+      <ol className="act-steps">
+        {detail?.steps.map(step => (
+          <Step key={step.seq} kind={step.kind} at={step.at}>{step.text}{step.truncated && ' (shortened)'}</Step>
+        ))}
+      </ol>
+    </article>
   )
 }
 
@@ -231,5 +292,5 @@ function MonitorTail({ name }: { name: string }) {
   useEffect(() => {
     if (terminal.current) terminal.current.scrollTop = terminal.current.scrollHeight
   }, [lines])
-  return <pre ref={terminal} tabIndex={0}>{monitorTail(lines) || 'No logs available.'}</pre>
+  return <pre aria-label="Last 20 log lines" ref={terminal} tabIndex={0}>{monitorTail(lines) || 'No logs available.'}</pre>
 }

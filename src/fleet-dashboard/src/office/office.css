@@ -42,7 +42,7 @@
   box-shadow: 0 0 8px #72ebc1;
   border-radius: 50%;
 }
-.office-page button, .office-hud select {
+.office-page button:where(:not(.chat-view *)), .office-hud select {
   cursor: pointer;
   font: inherit;
   color: #e5edff;
@@ -52,28 +52,39 @@
   padding: 6px 9px;
 }
 .office-hud select { max-width: 110px; }
-.office-page button:hover, .office-page button[aria-pressed=true] { background: #365569; border-color: #76dbc5; }
+.office-page button:where(:not(.chat-view *)):is(:hover, [aria-pressed=true], [aria-selected=true]) { background: #365569; border-color: #76dbc5; }
 .office-empty { position: absolute; bottom: 1em; align-self: center; }
 .office-drawer {
   position: absolute;
   inset: 0 0 0 auto;
-  width: min(400px, 100%);
+  width: min(456px, 100%);
   background: #141a2cf7;
   border-left: 1px solid #445172;
   box-shadow: -15px 0 45px #07092166;
-  padding: 20px;
+  padding: 14px;
   overflow: auto;
   overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 9px;
 }
-.office-drawer strong { font-size: 20px; padding-right: 36px; }
-.office-drawer span, .office-drawer h2 { color: #aebdda; }
-.office-drawer h2 { margin: 10px 0 0; font: 600 12px monospace; text-transform: uppercase; letter-spacing: .09em; }
-.office-drawer b { display: inline-block; color: #86ebce; margin-right: 6px; }
-.office-drawer .office-wait { color: #ffd289; }
-.office-drawer pre {
+.office-drawer > strong { font-size: 20px; padding-right: 36px; }
+.office-drawer > span { color: #aebdda; }
+.office-actions[role=tablist] button { flex: 1; }
+.office-drawer .chat-view { min-height: 240px; color: var(--text); }
+.office-activity { overflow: auto; }
+.office-activity article {
+  padding: 12px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+}
+.office-activity article > div { color: var(--text-2); }
+.office-activity h3 { margin: 6px 0; font-size: 14px; }
+.office-drawer > div > b { display: inline-block; color: #86ebce; margin-right: 6px; }
+.office-drawer b.office-wait { color: #ffd289; }
+.office-drawer > pre {
   flex: 1;
   min-height: 110px;
   margin: 0;

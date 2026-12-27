@@ -84,7 +84,6 @@ public sealed class DelegationRelayParityTests : IDisposable
     private static TemporalBridgeOptions Bridge(string orchestratorUrl, int agentTimeoutSeconds = 30) => new()
     {
         AgentTimeoutSeconds = agentTimeoutSeconds,
-        GroupChatId = -100123,
         OrchestratorUrl = orchestratorUrl,
         OrchestratorAuthToken = orchestratorUrl.Length > 0 ? "token-for-the-test" : "",
     };
@@ -140,6 +139,8 @@ public sealed class DelegationRelayParityTests : IDisposable
 
         Assert.Equal(legacy.Published, durable.Published);
         Assert.Equal("reviewer-one", durable.Published[0].RoutingKey);
+        // Headless: a workflow directive names no Telegram chat.
+        Assert.Contains("\"ChatId\":0,", durable.Published[0].Body);
         Assert.True(durable.Published[0].Persistent);
     }
 

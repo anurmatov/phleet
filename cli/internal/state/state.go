@@ -214,9 +214,6 @@ func BootstrapEnv(env *envfile.File, stateDir string, isFresh bool) error {
 	if _, err := env.SetIfAbsent("FLEET_PRIMARY_HUMAN_USER_ID", ""); err != nil {
 		return err
 	}
-	if _, err := env.SetIfAbsent("FLEET_GROUP_CHAT_ID", ""); err != nil {
-		return err
-	}
 
 	if isFresh {
 		// Database & Orchestrator tokens
@@ -293,7 +290,7 @@ func BootstrapEnv(env *envfile.File, stateDir string, isFresh bool) error {
 		selected := "telegram"
 		if !isFresh {
 			selected = "voice,browser,temporal-ui"
-			if env.IsConfigured("TELEGRAM_CTO_BOT_TOKEN") && env.IsConfigured("TELEGRAM_NOTIFIER_BOT_TOKEN") {
+			if env.IsConfigured("TELEGRAM_CTO_BOT_TOKEN") {
 				selected += ",telegram"
 			}
 		}

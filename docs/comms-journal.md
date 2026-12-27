@@ -242,9 +242,6 @@ one message accepted, `fleet-telegram` publishes one receipt:
 - fire-and-forget through a 1,000-entry queue. A full queue, a broker error, a 10 s publish timeout
   or shutdown drops the receipt and counts it. **The tool result never waits on the broker.**
 
-Sends through the notifier fallback bot are never recorded: that bot is not in the agent's
-conversation.
-
 **The agent's queue.** An agent with the journal on declares the durable queue
 `fleet.journal.tool-sends.<name>` (24 h TTL, 10,000 messages, `drop-head`), bound with its
 lower-cased name, and consumes it on its broker connection with prefetch 32 and manual ack. A
@@ -269,7 +266,7 @@ The agent decides each receipt on arrival:
    known id.
 3. Otherwise each message goes through the capture path as an outbound `agent_tool` record and the
    receipt counts `tool_send_captured`. Classifier rules 1, 3 and 4 still apply to every message:
-   chat id 0 → `no_chat`; an excluded chat (including the coordination group) →
+   chat id 0 → `no_chat`; an excluded chat →
    `operational_chat`; not in the allowlist → `unauthorized_chat`; a channel or unknown kind →
    `unsupported_chat`. Rule 2 (`system_origin`) keeps governing runtime relay and bridge replies
    only. A split send of 2 to 64 messages shares one `sendGroup`.
@@ -294,8 +291,7 @@ A receipt is trusted because of where it can come from:
    be typed by any caller on the network, so this step is only as strong as that setting.
 3. The agent consumes only its own queue `fleet.journal.tool-sends.<name>`.
 4. The agent drops a receipt whose `agent` is not its own name (`receipt_invalid`, reason `agent`)
-   and one whose `botId` is not its own bot (`tool_send_foreign_bot`). The notifier fallback bot
-   never produces a receipt.
+   and one whose `botId` is not its own bot (`tool_send_foreign_bot`).
 5. **Boundary:** the broker is a trusted internal service. Any client holding broker credentials can
    publish a forged receipt, as it can already publish relay directives; broker authentication is
    out of scope. A forged receipt with a fresh message id becomes a row **undetected**. Only one
@@ -309,7 +305,7 @@ A receipt is trusted because of where it can come from:
 
 | Stage | What is kept | Failure → outcome |
 |---|---|---|
-| Bot API (`fleet-telegram`) | each own-bot `Message` returned | error, timeout or ambiguous result → no `Message`, nothing recorded, tool result unchanged. Partial multi-chunk → accepted chunks only. Notifier fallback → never recorded |
+| Bot API (`fleet-telegram`) | each own-bot `Message` returned | error, timeout or ambiguous result → no `Message`, nothing recorded, tool result unchanged. Partial multi-chunk → accepted chunks only. |
 | receipt publish (`fleet-telegram`) | in-memory channel of 1,000; one publish attempt, 10 s timeout | overflow, broker error, timeout or shutdown → receipt dropped, `journal_receipts_dropped` counted and warned. A crash before publish → lost, uncounted. No retry |
 | broker queue | durable per-agent queue: 24 h TTL, 10,000 messages, `drop-head`, no dead-letter exchange | agent down → receipts wait. TTL, overflow, journal-off startup deleting the queue, or no queue (journal off) → lost |
 | agent consume | prefetch 32, manual ack after the spool write returns | invalid or foreign → acked and dropped, counted. Ack failure or crash before ack → redelivered → captured again → `duplicate`. Spool full or write error → counted (`journal_spool_dropped{reason=full}` / `journal_capture_failed`), acked, record lost |
@@ -343,7 +339,7 @@ the old key and recreate again. Its tokens then answer `401`.
 | `FLEET_COMMS_JOURNAL_ENABLED` | `Comms__Journal__Enabled` | `false` |
 | `FLEET_COMMS_JOURNAL_BIND` | `Comms__Journal__Url` | `http://0.0.0.0:8083` |
 | `FLEET_COMMS_JOURNAL_KEY` | `Comms__Journal__TokenKeys` (`fleet-comms` and `fleet-comms-ops` only) | empty |
-| `FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS` | `Comms__Journal__ExcludedChatIds=${FLEET_GROUP_CHAT_ID},${…}` | empty |
+| `FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS` | `Comms__Journal__ExcludedChatIds` (`fleet-comms`) and `Journal__ExcludedChatIds` (`fleet-orchestrator`) | empty |
 | `FLEET_COMMS_JOURNAL_RETENTION` | `Comms__Journal__MessageRetention` | `365.00:00:00`, minimum `1.00:00:00` |
 | `FLEET_COMMS_MEDIA_ENDPOINT` | `Journal:MediaEnabled` **on each agent** (see below) | `false` |
 | `FLEET_COMMS_JOURNAL_ENABLED` | `Journal__ToolSendReceipts` on `fleet-telegram` (see [Tool sends](#tool-sends-slice-5)) | `false` |
@@ -386,9 +382,8 @@ Every `FLEET_COMMS_JOURNAL_` key is denied by the orchestrator config API: it is
 `/api/config/all` or `/api/config/values` and cannot be written by `set_config_values`. Edit `.env`.
 
 The exclusion list is split on `,` and trimmed. Empty elements and `0` are ignored — `0` names no
-chat and is the legacy “no group” value for `FLEET_GROUP_CHAT_ID` — and
+chat and is the “no group” value older installs saved — and
 duplicates collapse. An element that is not an integer, or more than 256 distinct ids, is invalid.
-The compose file always prepends `FLEET_GROUP_CHAT_ID`, the workflow-activity group.
 
 Startup refuses, exiting 1 with a message that never contains a key: `journal_requires_conversations`,
 `journal_key_invalid`, `journal_excluded_ids_invalid`, `journal_url_invalid`,

@@ -340,7 +340,7 @@ services:
       - ORCHESTRATOR_CONFIG_TOKEN=${ORCHESTRATOR_CONFIG_TOKEN}
       - RABBITMQ_URL=amqp://rabbitmq
       # Literal keys to fetch from orchestrator on startup and re-fetch on config.changed events.
-      - PEER_CONFIG_KEYS=FLEET_CTO_AGENT,TELEGRAM_CTO_BOT_TOKEN,TELEGRAM_NOTIFIER_BOT_TOKEN,TELEGRAM_USER_ID
+      - PEER_CONFIG_KEYS=FLEET_CTO_AGENT,TELEGRAM_CTO_BOT_TOKEN,TELEGRAM_USER_ID
       # Template keys: {SHORTNAME} is expanded per-agent to pull per-agent bot tokens
       # (for non-CTO agents that need their own dedicated bot).
       - PEER_AGENT_DERIVED_KEYS=TELEGRAM_{SHORTNAME}_BOT_TOKEN
@@ -377,7 +377,7 @@ services:
       - ORCHESTRATOR_CONFIG_TOKEN=${ORCHESTRATOR_CONFIG_TOKEN}
       - RABBITMQ_URL=amqp://rabbitmq
       # Keys to self-update when config.changed is broadcast.
-      - PEER_CONFIG_KEYS=TELEGRAM_NOTIFIER_BOT_TOKEN
+      - PEER_CONFIG_KEYS=TELEGRAM_CTO_BOT_TOKEN
     mem_limit: 256m
     restart: unless-stopped
     depends_on:
@@ -434,9 +434,8 @@ services:
       - RABBITMQ_URL=amqp://rabbitmq
       # Dynamic keys fetched from orchestrator at startup and live-updated on config.changed events.
       # FLEET_CTO_AGENT       — CTO agent name for UWE {{config.CtoAgent}} and {{config.EscalationTarget}} template expressions
-      # FLEET_GROUP_CHAT_ID   — Telegram group chat ID for activity directives (replaces static TemporalBridge__GroupChatId)
       # AUTHTOKENREFRESH__*   — OAuth client IDs for provider token refresh (applied on restart)
-      - PEER_CONFIG_KEYS=FLEET_CTO_AGENT,FLEET_GROUP_CHAT_ID,AUTHTOKENREFRESH__CLAUDECLIENTID,AUTHTOKENREFRESH__CODEXCLIENTID,AUTHTOKENREFRESH__GEMINICLIENTID,AUTHTOKENREFRESH__GEMINICLIENTSECRET
+      - PEER_CONFIG_KEYS=FLEET_CTO_AGENT,AUTHTOKENREFRESH__CLAUDECLIENTID,AUTHTOKENREFRESH__CODEXCLIENTID,AUTHTOKENREFRESH__GEMINICLIENTID,AUTHTOKENREFRESH__GEMINICLIENTSECRET
       # OAuth client IDs for provider token refresh workflow (optional — also set as static fallback).
       # Set only if you want the fleet to auto-refresh Claude/Codex/Gemini tokens.
       - AuthTokenRefresh__ClaudeClientId=${AUTHTOKENREFRESH__CLAUDECLIENTID:-}
@@ -515,7 +514,7 @@ services:
       # Agent identity: signs each agent's token, and verifies it on this service's own MCP endpoint.
       # See docs/agent-identity.md.
       - AgentIdentity__Key=${FLEET_AGENT_IDENTITY_KEY:-}
-      - Journal__ExcludedChatIds=${FLEET_GROUP_CHAT_ID:-},${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}
+      - Journal__ExcludedChatIds=${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}
       # Push notifications to the iOS app: off unless FLEET_PUSH_ENABLED=true with either
       # FLEET_PUSH_RELAY_URL (relay mode) or all four direct APNs values. See docs/push-notifications.md.
       - Push__Enabled=${FLEET_PUSH_ENABLED:-false}
@@ -655,8 +654,7 @@ services:
       - Comms__KokoroVoice=${FLEET_COMMS_KOKORO_VOICE:-af_heart}
       # ── Conversation journal (opt-in, needs the conversation feature) ────────
       # Off unless FLEET_COMMS_JOURNAL_ENABLED=true. Its listener is on the Docker network only and
-      # is NEVER in the `ports:` block above: publishers are containers on fleet-net. The workflow
-      # activity group is always excluded; the extra list is appended to it.
+      # is NEVER in the `ports:` block above: publishers are containers on fleet-net.
       #
       # The key below is read whether or not the journal is on: chat sign-in checks and agent
       # tokens use it too (#530).
@@ -664,7 +662,7 @@ services:
       - Comms__Journal__Enabled=${FLEET_COMMS_JOURNAL_ENABLED:-false}
       - Comms__Journal__Url=${FLEET_COMMS_JOURNAL_BIND:-http://0.0.0.0:8083}
       - Comms__Journal__TokenKeys=${FLEET_COMMS_JOURNAL_KEY:-}
-      - Comms__Journal__ExcludedChatIds=${FLEET_GROUP_CHAT_ID:-},${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}
+      - Comms__Journal__ExcludedChatIds=${FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS:-}
       - Comms__Journal__MessageRetention=${FLEET_COMMS_JOURNAL_RETENTION:-365.00:00:00}
       # Read-token subjects that may read EVERY journaled message through the read tools; everyone
       # else reads only what its own runtime observed. Blank by default.

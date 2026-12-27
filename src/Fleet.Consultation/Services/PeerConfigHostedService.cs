@@ -37,7 +37,7 @@ public sealed class PeerConfigHostedService : BackgroundService, IAsyncDisposabl
 
     private Task OnConfigSnapshotReceived(ConfigSnapshot snapshot)
     {
-        if (snapshot.Literals.TryGetValue("TELEGRAM_NOTIFIER_BOT_TOKEN", out var token))
+        if (snapshot.Literals.TryGetValue("TELEGRAM_CTO_BOT_TOKEN", out var token))
             _notifier.UpdateBotToken(token);
         return Task.CompletedTask;
     }

@@ -252,7 +252,7 @@ public sealed class ProviderCredentialsInspectorTests : IDisposable
         Assert.Equal(HttpStatusCode.Conflict, devResp.StatusCode);
         Assert.Equal("cto_required_first", (await devResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetString());
 
-        // First co-cto agent succeeds without Telegram and does NOT seed TELEGRAM_NOTIFIER_BOT_TOKEN.
+        // First co-cto agent succeeds without Telegram and gets no bot token ref.
         var ctoResp = await client.PostAsJsonAsync("/api/agents", new
         {
             name = "cto",
@@ -267,7 +267,7 @@ public sealed class ProviderCredentialsInspectorTests : IDisposable
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
             var stored = await db.Agents.Include(a => a.EnvRefs).SingleAsync(a => a.Name == "cto");
-            Assert.DoesNotContain(stored.EnvRefs, r => r.EnvKeyName == AgentCreator.DefaultBotTokenRef);
+            Assert.DoesNotContain(stored.EnvRefs, r => JournalGrants.IsBotRef(r.EnvKeyName));
         }
     }
 }

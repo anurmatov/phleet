@@ -75,6 +75,9 @@ func TestBootstrapFreshEnablesCommsAndGeneratesSecrets(t *testing.T) {
 			t.Fatalf("expected %s to be generated and non-placeholder", key)
 		}
 	}
+	if env.Has("FLEET_GROUP_CHAT_ID") {
+		t.Fatal("the retired FLEET_GROUP_CHAT_ID must not be seeded")
+	}
 	if env.Get("FLEET_COMMS_ENABLED") != "true" {
 		t.Fatalf("expected FLEET_COMMS_ENABLED=true on fresh init, got %q", env.Get("FLEET_COMMS_ENABLED"))
 	}
@@ -213,7 +216,6 @@ func TestUpgradePreservesPasswordsAndMigratesOnlyAbsentProfiles(t *testing.T) {
 		"FLEET_COMMS_JOURNAL_KEY":         strings.Repeat("B", 43),
 		"FLEET_COMMS_ENABLED":             "true",
 		"TELEGRAM_CTO_BOT_TOKEN":          "fixture-a",
-		"TELEGRAM_NOTIFIER_BOT_TOKEN":     "fixture-b",
 	} {
 		if err := e.Set(key, value); err != nil {
 			t.Fatal(err)

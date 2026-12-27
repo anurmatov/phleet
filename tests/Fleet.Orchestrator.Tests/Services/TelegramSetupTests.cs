@@ -12,7 +12,6 @@ namespace Fleet.Orchestrator.Tests.Services;
 public sealed class TelegramSetupTests : IDisposable
 {
     private static readonly string CtoToken = "12345:" + new string('a', 35);
-    private static readonly string NotifierToken = "67890:" + new string('b', 35);
     private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("telegram-setup-");
     private readonly ServiceProvider _services = new ServiceCollection().BuildServiceProvider();
     private string EnvPath => Path.Combine(_dir.FullName, ".env");
@@ -41,10 +40,9 @@ public sealed class TelegramSetupTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null, false)]
-    [InlineData("  ", false)]
-    [InlineData(null, true)]
-    public async Task SavingOneBotConnectsTelegramWithoutExposingEitherToken(string? notifier, bool useExample)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SavingTheCtoBotConnectsTelegramWithoutExposingItsToken(bool useExample)
     {
         if (useExample)
         {
@@ -54,47 +52,47 @@ public sealed class TelegramSetupTests : IDisposable
             File.Copy(Path.Combine(root.FullName, ".env.example"), EnvPath);
         }
         var (setup, config) = Create();
-        var req = new TelegramSetupRequest(CtoToken, notifier, "-123", "456");
+        var req = new TelegramSetupRequest(CtoToken, "456");
         var handler = new TelegramHandler();
         using var http = new HttpClient(handler);
 
         Assert.True((await setup.ValidateTelegramAsync(req, http, CancellationToken.None)).Valid);
-        Assert.Equal(new[] { $"/bot{CtoToken}/getMe", $"/bot{CtoToken}/getChat?chat_id=-123" }, handler.Requests);
+        Assert.Equal($"/bot{CtoToken}/getMe", Assert.Single(handler.Requests));
         await setup.SaveTelegramAsync(req, config, CancellationToken.None);
 
         var env = EnvFile.Read(EnvPath);
         Assert.Equal(CtoToken, env["TELEGRAM_CTO_BOT_TOKEN"]);
-        Assert.Equal(CtoToken, env["TELEGRAM_NOTIFIER_BOT_TOKEN"]);
+        Assert.DoesNotContain("TELEGRAM_NOTIFIER_BOT_TOKEN", env.Keys);
+        Assert.DoesNotContain("FLEET_GROUP_CHAT_ID", env.Keys);
         Assert.True(setup.GetStatus().Telegram.Configured);
         var rich = setup.GetRichConnectionsStatus().Telegram;
         Assert.True(rich.Configured);
         Assert.Equal("•••aaaa", rich.MaskedCtoBotToken);
-        Assert.Equal("•••aaaa", rich.MaskedNotifierBotToken);
-        Assert.Equal("-123", rich.GroupChatId);
         Assert.Equal("456", rich.UserId);
         Assert.DoesNotContain(CtoToken, JsonSerializer.Serialize(rich));
     }
 
+    /// <summary>An upgraded .env can still hold the retired keys: they are neither checked nor changed.</summary>
     [Fact]
-    public async Task ValidateAndSaveAnEditWithoutResendingSavedTokens()
+    public async Task AnEditReusesTheSavedToken_AndIgnoresRetiredKeys()
     {
         await File.WriteAllTextAsync(EnvPath,
-            $"TELEGRAM_CTO_BOT_TOKEN={CtoToken}\nTELEGRAM_NOTIFIER_BOT_TOKEN={NotifierToken}\nFLEET_GROUP_CHAT_ID=-123\n");
+            $"TELEGRAM_CTO_BOT_TOKEN={CtoToken}\nTELEGRAM_NOTIFIER_BOT_TOKEN=malformed\nFLEET_GROUP_CHAT_ID=not-a-number\n");
         var (setup, config) = Create();
-        var req = new TelegramSetupRequest(null, " ", "-321", "456");
+        Assert.True(setup.GetStatus().Telegram.Configured);
+        var req = new TelegramSetupRequest(null, "456");
 
         var handler = new TelegramHandler();
         using var http = new HttpClient(handler);
         var result = await setup.ValidateTelegramAsync(req, http, CancellationToken.None);
         Assert.True(result.Valid);
-        Assert.Equal(new[] { $"/bot{CtoToken}/getMe", $"/bot{NotifierToken}/getMe",
-            $"/bot{CtoToken}/getChat?chat_id=-321" }, handler.Requests);
+        Assert.Equal($"/bot{CtoToken}/getMe", Assert.Single(handler.Requests));
 
         await setup.SaveTelegramAsync(req, config, CancellationToken.None);
         var env = EnvFile.Read(EnvPath);
         Assert.Equal(CtoToken, env["TELEGRAM_CTO_BOT_TOKEN"]);
-        Assert.Equal(NotifierToken, env["TELEGRAM_NOTIFIER_BOT_TOKEN"]);
-        Assert.Equal("-321", env["FLEET_GROUP_CHAT_ID"]);
+        Assert.Equal("malformed", env["TELEGRAM_NOTIFIER_BOT_TOKEN"]);
+        Assert.Equal("not-a-number", env["FLEET_GROUP_CHAT_ID"]);
         Assert.Equal("456", env["TELEGRAM_USER_ID"]);
     }
 

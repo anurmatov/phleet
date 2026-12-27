@@ -21,7 +21,7 @@ public sealed class SendToCeoTool(
     public const string ToolName = "send_to_ceo";
 
     [McpServerTool(Name = ToolName)]
-    [Description("Send a direct message to the CEO. The CEO's chat ID and sending bot are resolved server-side — neither appears in agent context or logs. Supports a permissive Markdown-like subset (**bold**, `inline code`, fenced code blocks, [label](url) links) — automatically escaped and rendered as Telegram HTML. Returns {\"ok\":true,\"message_id\":N} on success, with optional flags: \"fallback\":true (notifier bot used), \"format_fallback\":true (formatting rejected by API, resent as plain text), \"rich_fallback\":true (sendRichMessage failed, fell back to LegacyHtml or PlainText).")]
+    [Description("Send a direct message to the CEO. The CEO's chat ID and sending bot are resolved server-side — neither appears in agent context or logs. Supports a permissive Markdown-like subset (**bold**, `inline code`, fenced code blocks, [label](url) links) — automatically escaped and rendered as Telegram HTML. Returns {\"ok\":true,\"message_id\":N} on success, with optional flags: \"format_fallback\":true (formatting rejected by API, resent as plain text), \"rich_fallback\":true (sendRichMessage failed, fell back to LegacyHtml or PlainText).")]
     public async Task<string> SendAsync(
         [Description("Message text. Supports **bold**, `inline code`, fenced code blocks, and [label](url) links.")] string text,
         [Description("Parse mode override. Omit or empty for auto-detect (converts recognized Markdown subset to HTML). \"PLAIN\" disables all formatting. Legacy values HTML/MARKDOWN/MARKDOWNV2 are accepted but treated as auto-detect.")] string parse_mode = "",
@@ -36,12 +36,11 @@ public sealed class SendToCeoTool(
         byte.TryParse(formattingModeRaw, out var formattingModeByte);
         var formattingMode = (Fleet.Shared.FormattingMode)Math.Clamp((int)formattingModeByte, 0, 2);
 
-        var client = factory.GetClient(agent_name, out var isAgentBot);
+        var client = factory.GetClient(agent_name);
         if (client is null)
         {
-            const string err = "No bot client available — notifier bot token not configured";
-            logger.LogError(err);
-            return JsonSerializer.Serialize(new { ok = false, error = err });
+            logger.LogError("{Error}", BotClientFactory.NoBotConfigured);
+            return JsonSerializer.Serialize(new { ok = false, error = BotClientFactory.NoBotConfigured });
         }
 
         // F4: empty message guard (mirrors SendMessageTool:41)
@@ -49,7 +48,7 @@ public sealed class SendToCeoTool(
             return JsonSerializer.Serialize(new { ok = false, error = "empty message" });
 
         // One receipt for this call, published when it ends (#394); requestedAt is taken here.
-        using var call = sender.BeginCall(ToolName, agent_name, client, isAgentBot);
+        using var call = sender.BeginCall(ToolName, agent_name, client);
 
         bool forcePlain = parse_mode?.Trim().Equals("PLAIN", StringComparison.OrdinalIgnoreCase) == true;
 
@@ -90,7 +89,6 @@ public sealed class SendToCeoTool(
         ParseMode? pm = usingHtml ? ParseMode.Html : null;
 
         int lastMessageId = 0;
-        bool usedFallback = false;
         bool usedFormatFallback = false;
 
         for (int idx = 0; idx < chunks.Count; idx++)
@@ -119,7 +117,6 @@ public sealed class SendToCeoTool(
                     if (!pr.ok)
                         return JsonSerializer.Serialize(new { ok = false, error = pr.error });
                     lastMessageId = pr.messageId;
-                    if (pr.fallback) usedFallback = true;
                 }
                 break;
             }
@@ -128,13 +125,8 @@ public sealed class SendToCeoTool(
                 return JsonSerializer.Serialize(new { ok = false, error = result.error });
 
             lastMessageId = result.messageId;
-            if (result.fallback) usedFallback = true;
         }
 
-        if (usedFallback && usedFormatFallback)
-            return JsonSerializer.Serialize(new { ok = true, message_id = lastMessageId, fallback = true, format_fallback = true });
-        if (usedFallback)
-            return JsonSerializer.Serialize(new { ok = true, message_id = lastMessageId, fallback = true });
         if (usedFormatFallback)
             return JsonSerializer.Serialize(new { ok = true, message_id = lastMessageId, format_fallback = true });
 
@@ -146,7 +138,6 @@ public sealed class SendToCeoTool(
         string agentName, CancellationToken ct)
     {
         int lastMessageId = 0;
-        bool usedFallback = false;
         bool richFallback = false;
 
         // ── Try sendRichMessage ─────────────────────────────────────────────
@@ -177,7 +168,6 @@ public sealed class SendToCeoTool(
                 if (!result.ok)
                     return JsonSerializer.Serialize(new { ok = false, error = result.error });
                 lastMessageId = result.messageId;
-                if (result.fallback) usedFallback = true;
             }
         }
         catch (Exception ex)
@@ -199,7 +189,6 @@ public sealed class SendToCeoTool(
                 if (!result.ok)
                     return JsonSerializer.Serialize(new { ok = false, error = result.error });
                 lastMessageId = result.messageId;
-                if (result.fallback) usedFallback = true;
             }
         }
 
@@ -209,11 +198,10 @@ public sealed class SendToCeoTool(
             ["message_id"] = lastMessageId,
             ["rich_fallback"] = richFallback,
         };
-        if (usedFallback) resp["fallback"] = true;
         return JsonSerializer.Serialize(resp);
     }
 
-    private async Task<(bool ok, int messageId, string error, bool fallback, bool parseEntitiesError)> TrySendAsync(
+    private async Task<(bool ok, int messageId, string error, bool parseEntitiesError)> TrySendAsync(
         ToolSendCall call,
         long chatId,
         string text,
@@ -224,41 +212,22 @@ public sealed class SendToCeoTool(
         try
         {
             var msg = await sender.SendTextAsync(call, chatId, text, parseMode, replyParameters: null, ct);
-            return (true, msg.Id, string.Empty, false, false);
+            return (true, msg.Id, string.Empty, false);
         }
         catch (Exception ex) when (IsParseEntitiesError(ex))
         {
             logger.LogWarning(ex, "Bot API parse-entities error sending to CEO");
-            return (false, 0, ex.Message, false, true);
+            return (false, 0, ex.Message, true);
         }
         catch (Exception ex) when (Is403(ex))
         {
-            var fallback = factory.GetFallbackClient();
-            if (fallback is not null && fallback != call.Client)
-            {
-                logger.LogWarning(
-                    "Bot for agent '{AgentName}' got 403 sending to CEO — retrying with fallback bot",
-                    agentName);
-                try
-                {
-                    // Not recorded: the notifier bot is not in the agent's conversation (#394).
-                    var msg = await sender.SendTextUnrecordedAsync(fallback, chatId, text, parseMode, ct);
-                    return (true, msg.Id, string.Empty, true, false);
-                }
-                catch (Exception fbEx)
-                {
-                    logger.LogError(fbEx, "Fallback bot also failed sending to CEO");
-                    return (false, 0, fbEx.Message, true, false);
-                }
-            }
-
             logger.LogError(ex, "Bot for agent '{AgentName}' got 403 sending to CEO", agentName);
-            return (false, 0, ex.Message, false, false);
+            return (false, 0, ex.Message, false);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Failed to send message to CEO");
-            return (false, 0, ex.Message, false, false);
+            return (false, 0, ex.Message, false);
         }
     }
 

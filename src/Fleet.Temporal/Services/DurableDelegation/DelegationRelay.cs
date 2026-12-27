@@ -88,9 +88,6 @@ public sealed class DelegationRelay : IDelegationRelay
         _logger = logger;
     }
 
-    private long EffectiveGroupChatId =>
-        FleetWorkflowConfig.GroupChatId != 0 ? FleetWorkflowConfig.GroupChatId : _bridgeConfig.GroupChatId;
-
     public bool Ready
     {
         get
@@ -278,7 +275,7 @@ public sealed class DelegationRelay : IDelegationRelay
             cancellationToken: ct);
 
         var message = new RelayMessage(
-            ChatId: EffectiveGroupChatId,
+            ChatId: 0, // headless: a workflow directive has no Telegram destination
             Sender: BridgeSender,
             Text: instruction,
             Timestamp: DateTimeOffset.UtcNow,

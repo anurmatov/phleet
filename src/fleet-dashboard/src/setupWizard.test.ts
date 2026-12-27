@@ -16,7 +16,7 @@ import {
 } from './setupWizard.ts'
 
 const disconnected: SetupStatus = {
-  telegram: { configured: false, groupChatEnabled: false },
+  telegram: { configured: false },
   gitHub: { configured: false },
   chatAvailable: true,
   providers: {
@@ -139,7 +139,7 @@ test('buildFirstAgentRequest strips Telegram and GitHub refs when unconfigured',
 test('buildFirstAgentRequest keeps Telegram and GitHub refs when configured and formats local Codex model', () => {
   const wiredStatus: SetupStatus = {
     ...disconnected,
-    telegram: { configured: true, groupChatEnabled: false },
+    telegram: { configured: true },
     gitHub: { configured: true },
   }
   const built = buildFirstAgentRequest({

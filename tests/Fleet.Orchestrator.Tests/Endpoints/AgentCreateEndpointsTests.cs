@@ -181,7 +181,7 @@ public sealed class AgentCreateEndpointsTests : IAsyncLifetime
     {
         var token = "123456:" + new string('A', 35);
         await File.WriteAllTextAsync(_app.Configuration["Provisioning:EnvFilePath"]!,
-            $"TELEGRAM_CTO_BOT_TOKEN={token}\nTELEGRAM_NOTIFIER_BOT_TOKEN={token}\n");
+            $"TELEGRAM_CTO_BOT_TOKEN={token}\n");
         await using (var scope = _app.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();

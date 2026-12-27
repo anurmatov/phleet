@@ -11,7 +11,6 @@ namespace Fleet.Temporal.Services;
 ///
 /// Literal keys fetched (declared via PEER_CONFIG_KEYS env var):
 ///   FLEET_CTO_AGENT                   — updates <see cref="FleetWorkflowConfig.Instance"/>.CtoAgent
-///   FLEET_GROUP_CHAT_ID               — updates <see cref="FleetWorkflowConfig.GroupChatId"/>
 ///   AUTHTOKENREFRESH__CLAUDECLIENTID  — logged; underlying provider reads from compose env at startup
 ///   AUTHTOKENREFRESH__CODEXCLIENTID   — logged; underlying provider reads from compose env at startup
 /// </summary>
@@ -64,13 +63,6 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
         {
             FleetWorkflowConfig.UpdateCtoAgent(ctoAgent);
             _logger.LogInformation("FleetWorkflowConfig.CtoAgent updated to '{Agent}'", ctoAgent);
-        }
-
-        if (snapshot.Literals.TryGetValue("FLEET_GROUP_CHAT_ID", out var chatIdStr) &&
-            long.TryParse(chatIdStr, out var chatId) && chatId != 0)
-        {
-            FleetWorkflowConfig.UpdateGroupChatId(chatId);
-            _logger.LogInformation("FleetWorkflowConfig.GroupChatId updated to {ChatId}", chatId);
         }
 
         // AUTHTOKENREFRESH keys: log receipt for observability; underlying AuthTokenRefreshOptions

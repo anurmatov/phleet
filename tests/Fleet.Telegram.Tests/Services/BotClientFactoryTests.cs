@@ -22,23 +22,15 @@ public class BotClientFactoryTests
 
     // ── GetClient — null/whitespace agentName ─────────────────────────────────
 
-    [Fact]
-    public void GetClient_NullAgentName_ReturnsNotifier()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("   ")]
+    public void GetClient_NoAgentName_ReturnsNull(string? agentName)
     {
         var factory = CreateFactory();
-        var notifier = Substitute.For<ITelegramBotClient>();
-        factory.ApplyNotifierToken_Direct(notifier);
+        factory.ApplyAgentTokens(new Dictionary<string, string> { ["agent1"] = "token-a" });
 
-        var result = factory.GetClient(null);
-
-        Assert.Same(notifier, result);
-    }
-
-    [Fact]
-    public void GetClient_WhitespaceAgentName_ReturnsNotifier()
-    {
-        var factory = CreateFactory();
-        Assert.Null(factory.GetClient("   "));
+        Assert.Null(factory.GetClient(agentName));
     }
 
     // ── GetClient — agent in _tokensByAgent ───────────────────────────────────
@@ -86,16 +78,13 @@ public class BotClientFactoryTests
     // ── GetClient — agent NOT in _tokensByAgent ───────────────────────────────
 
     [Fact]
-    public void GetClient_UnknownAgent_ReturnsNotifier()
+    public void GetClient_UnknownAgent_ReturnsNull()
     {
         var logger = new CapturingLogger<BotClientFactory>();
         var factory = CreateFactory(logger);
-        var notifier = Substitute.For<ITelegramBotClient>();
-        factory.ApplyNotifierToken_Direct(notifier);
+        factory.ApplyAgentTokens(new Dictionary<string, string> { ["agent1"] = "token-a" });
 
-        var result = factory.GetClient("unknown-agent");
-
-        Assert.Same(notifier, result);
+        Assert.Null(factory.GetClient("unknown-agent"));
         Assert.True(logger.HasWarning("no_bot_token_configured"),
             "Expected a Warning log with reason=no_bot_token_configured");
     }
@@ -138,7 +127,7 @@ public class BotClientFactoryTests
         var factory = CreateFactory(logger);
         factory.ApplyAgentTokens(new Dictionary<string, string> { ["agent1"] = "" });
 
-        // Agent not registered — should fall back to notifier
+        // Agent not registered
         Assert.False(factory.HasClient("agent1"));
         Assert.Null(factory.GetClient("agent1"));
         Assert.True(logger.HasError("empty_token"),
@@ -190,24 +179,4 @@ file sealed class CapturingLogger<T> : ILogger<T>
 
     public bool IsEnabled(LogLevel logLevel) => true;
     public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
-}
-
-/// <summary>
-/// Test helper extension — exposes the notifier setter without a real token string.
-/// </summary>
-file static class BotClientFactoryTestExtensions
-{
-    public static void ApplyNotifierToken_Direct(this BotClientFactory factory, ITelegramBotClient client)
-    {
-        // BotClientFactory.ApplyNotifierToken calls _createClient(token); for tests we
-        // want to inject a pre-built mock directly. Use a unique sentinel token so the
-        // injected factory lambda returns the provided mock.
-        // Because the _createClient lambda is captured from construction and returns a
-        // fresh Substitute each call, we can't set the notifier via ApplyNotifierToken
-        // without getting a different instance. Instead, reflectively set the backing field.
-        var field = typeof(BotClientFactory)
-            .GetField("_notifierClient",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        field.SetValue(factory, client);
-    }
 }

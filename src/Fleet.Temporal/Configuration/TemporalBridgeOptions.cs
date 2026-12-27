@@ -26,9 +26,6 @@ public sealed class TemporalBridgeOptions
     /// <summary>Default timeout in seconds to wait for an agent response before failing the activity.</summary>
     public int AgentTimeoutSeconds { get; set; } = 600; // 10 min
 
-    /// <summary>Telegram group chat ID to use as the ChatId in workflow-delegated directives.</summary>
-    public long GroupChatId { get; set; }
-
     /// <summary>
     /// Base URL of the Fleet Orchestrator REST API (e.g. http://host.docker.internal:3600).
     /// Used by DelegateToAgentActivity to cancel tasks via POST /api/agents/{name}/cancel.

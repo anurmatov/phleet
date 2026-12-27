@@ -18,7 +18,6 @@ public class SendToCeoToolTests
 {
     private static SendToCeoTool CreateTool(
         FakeBotClient agentBot,
-        FakeBotClient? fallbackBot = null,
         long ceoChatId = 123456789)
     {
         const string agentToken = "tok:agent";
@@ -28,14 +27,6 @@ public class SendToCeoToolTests
 
         factory.ApplyAgentTokens(new Dictionary<string, string>
             { ["testagent"] = agentToken });
-
-        if (fallbackBot is not null)
-        {
-            var field = typeof(BotClientFactory)
-                .GetField("_notifierClient",
-                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-            field.SetValue(factory, fallbackBot);
-        }
 
         var httpContext = new DefaultHttpContext();
         // The identity middleware does this in the service; a tool test stands in for it.
@@ -232,28 +223,29 @@ public class SendToCeoToolTests
         Assert.False(doc.TryGetProperty("error", out _));
     }
 
-    // ── notifier fallback still fires on 403 ─────────────────────────────────
+    // ── a 403 is reported, not resent through another bot ─────────────────────
 
     [Fact]
-    public async Task FallbackBot_UsedOn403_FlagPresent()
+    public async Task Forbidden_IsReportedAfterOneAttempt()
     {
-        var agent = new FakeBotClient(_ =>
-            throw new ApiRequestException("Forbidden: bot was blocked by the user", 403));
-        var fallback = new FakeBotClient(_ =>
-            new Message { Id = 55, Chat = new Chat { Id = 1 } });
-
-        var tool = CreateTool(agent, fallback);
+        var requests = 0;
+        var tool = CreateTool(new FakeBotClient(_ =>
+        {
+            requests++;
+            throw new ApiRequestException("Forbidden: bot was blocked by the user", 403);
+        }));
         var json = await tool.SendAsync("escalation message");
         var doc = JsonDocument.Parse(json).RootElement;
 
-        Assert.True(doc.GetProperty("ok").GetBoolean());
-        Assert.True(doc.GetProperty("fallback").GetBoolean());
+        Assert.False(doc.GetProperty("ok").GetBoolean());
+        Assert.Contains("Forbidden", doc.GetProperty("error").GetString());
+        Assert.Equal(1, requests);
     }
 
-    // ── both format_fallback and fallback can fire together ───────────────────
+    // ── a 403 on the plain-text resend is reported too ────────────────────────
 
     [Fact]
-    public async Task FormatFallback_ThenFallbackBot_BothFlagsSet()
+    public async Task FormatFallback_ThenForbidden_IsReported()
     {
         bool firstCall = true;
         var agent = new FakeBotClient(req =>
@@ -265,16 +257,13 @@ public class SendToCeoToolTests
             }
             throw new ApiRequestException("Forbidden: bot was blocked by the user", 403);
         });
-        var fallbackBot = new FakeBotClient(_ =>
-            new Message { Id = 77, Chat = new Chat { Id = 1 } });
 
-        var tool = CreateTool(agent, fallbackBot);
+        var tool = CreateTool(agent);
         var json = await tool.SendAsync("**test**");
         var doc = JsonDocument.Parse(json).RootElement;
 
-        Assert.True(doc.GetProperty("ok").GetBoolean());
-        Assert.True(doc.GetProperty("format_fallback").GetBoolean());
-        Assert.True(doc.GetProperty("fallback").GetBoolean());
+        Assert.False(doc.GetProperty("ok").GetBoolean());
+        Assert.Contains("Forbidden", doc.GetProperty("error").GetString());
     }
 
     // ── success returns message_id ────────────────────────────────────────────

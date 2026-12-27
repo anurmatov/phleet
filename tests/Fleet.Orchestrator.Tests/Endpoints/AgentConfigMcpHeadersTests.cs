@@ -51,7 +51,7 @@ public sealed class AgentConfigMcpHeadersTests : IAsyncLifetime
         // A configured Telegram for create, and a value that must never appear in any answer.
         var token = "123456:" + new string('A', 35);
         await File.WriteAllTextAsync(_envFile,
-            $"TELEGRAM_CTO_BOT_TOKEN={token}\nTELEGRAM_NOTIFIER_BOT_TOKEN={token}\nEXAMPLE_KEY={KeyValue}\n");
+            $"TELEGRAM_CTO_BOT_TOKEN={token}\nEXAMPLE_KEY={KeyValue}\n");
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseTestServer();
@@ -276,7 +276,7 @@ public sealed class AgentConfigMcpHeadersTests : IAsyncLifetime
         { """[{"headerName":"Host","envRefName":"EXAMPLE_KEY"}]""", McpHeaderMappings.Invalid },
         { """[{"headerName":"Cookie","envRefName":"EXAMPLE_KEY"}]""", McpHeaderMappings.Invalid },
         { """[{"headerName":"X-Example-Key","envRefName":"1BAD"}]""", McpHeaderMappings.Invalid },
-        { """[{"headerName":"X-Example-Key","envRefName":"TELEGRAM_NOTIFIER_BOT_TOKEN"}]""", McpHeaderMappings.Invalid },
+        { """[{"headerName":"X-Example-Key","envRefName":"TELEGRAM_CTO_BOT_TOKEN"}]""", McpHeaderMappings.Invalid },
         { """[{"headerName":"X-Example-Key","envRefName":"ZAI_CODING_PLAN_API_KEY"}]""", McpHeaderMappings.Invalid },
         { """[{"headerName":"X-Example-Key","envRefName":"EXAMPLE_KEY"},{"headerName":"x-example-key","envRefName":"EXAMPLE_SECRET"}]""", McpHeaderMappings.Invalid },
         { """[{"headerName":"X-Example-Key","envRefName":"MISSING_KEY"}]""", McpHeaderMappings.RefMissing },

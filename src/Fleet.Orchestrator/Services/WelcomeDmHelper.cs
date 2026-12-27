@@ -17,9 +17,10 @@ public static class WelcomeDmHelper
     /// - The agent is being provisioned (provision=true, the default)
     /// - WelcomeSentAt has not been set yet (primary idempotency gate)
     /// - The CEO Telegram user ID is configured
+    /// - The agent has a bot token attached: it sends the DM through its own bot or not at all
     /// </summary>
     public static bool ShouldTrigger(Agent agent, bool provision, long? ceoUserId) =>
-        provision && agent.WelcomeSentAt is null && ceoUserId.HasValue;
+        provision && agent.WelcomeSentAt is null && ceoUserId.HasValue && JournalGrants.HasBot(agent);
 
     /// <summary>
     /// <see cref="ShouldTrigger"/>, and fleet-telegram answers (#804). The welcome is a Telegram DM:

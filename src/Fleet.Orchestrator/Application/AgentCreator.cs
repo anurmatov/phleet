@@ -91,9 +91,6 @@ public sealed class AgentCreator(
     AgentHostPorts hostPorts,
     ILogger<AgentCreator> logger)
 {
-    /// <summary>The bot-token reference an agent gets when the caller names none; without one its transport never starts.</summary>
-    public const string DefaultBotTokenRef = "TELEGRAM_NOTIFIER_BOT_TOKEN";
-
     public async Task<WriteOutcome<AgentCreated>> CreateAsync(
         NewAgent request, WriteCaller caller, CancellationToken ct = default)
     {
@@ -201,8 +198,8 @@ public sealed class AgentCreator(
         foreach (var project in projects)
             agent.Projects.Add(new AgentProject { ProjectName = project });
 
-        // #593: a new endpoint maps only Env Refs this request itself supplies; never the default bot
-        // token added below, a global key or another agent's reference.
+        // #593: a new endpoint maps only Env Refs this request itself supplies; never a global key or
+        // another agent's reference.
         var suppliedRefs = Clean(request.EnvRefs);
         // The key that signs agent identities is attached by nobody, the operator's create included.
         if (suppliedRefs.FirstOrDefault(ContainerSpecBuilder.IsNeverDelivered) is { } reserved)
@@ -228,15 +225,9 @@ public sealed class AgentCreator(
         foreach (var network in networks)
             agent.Networks.Add(new AgentNetwork { NetworkName = network });
 
-        // When Telegram is configured, seed the default notifier bot token ref if the caller named
-        // no *_BOT_TOKEN-shaped key so the Telegram transport starts. On chat-only deployments
-        // without Telegram, omit it so AgentTransport stays cleanly unconfigured.
-        var envRefs = Clean(request.EnvRefs);
-        if (telegram.IsConfigured
-            && !envRefs.Any(k => k.StartsWith("TELEGRAM_", StringComparison.OrdinalIgnoreCase)
-                              && k.EndsWith("_BOT_TOKEN", StringComparison.OrdinalIgnoreCase)))
-            envRefs.Add(DefaultBotTokenRef);
-        foreach (var key in envRefs)
+        // A bot token is attached only when the caller names one: an agent without its own bot is
+        // reached through Web Chat.
+        foreach (var key in suppliedRefs)
             agent.EnvRefs.Add(new AgentEnvRef { EnvKeyName = key });
 
         // The owner is on every allowlist from the start.
@@ -318,7 +309,7 @@ public sealed class AgentCreator(
 
         return WriteOutcome<AgentCreated>.Ok(new AgentCreated(
             name, role, model, agent.ContainerName, agent.MemoryLimitMb, agent.HostPort!.Value,
-            networks, envRefs, request.Provision, provisionFailure));
+            networks, suppliedRefs, request.Provision, provisionFailure));
     }
 
     /// <summary>
@@ -359,6 +350,8 @@ public sealed class AgentCreator(
             {
                 if (!telegram.IsConfigured)
                     logger.LogDebug("Welcome DM skipped: Telegram is not configured.");
+                else if (!JournalGrants.HasBot(agent))
+                    logger.LogInformation("Welcome DM skipped: the agent has no Telegram bot token attached.");
                 else if (ownerId is null)
                     logger.LogWarning("Welcome DM skipped: CEO Telegram user ID not configured.");
                 else

@@ -7,7 +7,7 @@ import { credentialProfileError, type SetupStatus } from './setupWizard.ts'
 const ok = { connected: true, expired: false, expiresAt: '2030-01-01T00:00:00Z' }
 const none = { connected: false, expired: false, expiresAt: null }
 const status = (providers: NonNullable<SetupStatus['providers']>): SetupStatus =>
-  ({ telegram: { configured: true, groupChatEnabled: false }, gitHub: { configured: true }, providers })
+  ({ telegram: { configured: true }, gitHub: { configured: true }, providers })
 const failed = (provider: string, error = 'invalid_grant'): ProviderRefreshOutcome =>
   ({ provider, failed: true, error, at: '2026-01-02T03:04:05Z', workflowId: 'wf-1' })
 

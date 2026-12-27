@@ -26,8 +26,7 @@ namespace Fleet.Telegram.Tests.Tools;
 public class SendMessageToolTests
 {
     private static SendMessageTool CreateTool(
-        FakeBotClient agentBot,
-        FakeBotClient? fallbackBot = null)
+        FakeBotClient agentBot)
     {
         const string agentToken = "tok:agent";
         var factory = new BotClientFactory(
@@ -36,14 +35,6 @@ public class SendMessageToolTests
 
         factory.ApplyAgentTokens(new Dictionary<string, string>
             { ["testagent"] = agentToken });
-
-        if (fallbackBot is not null)
-        {
-            var field = typeof(BotClientFactory)
-                .GetField("_notifierClient",
-                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-            field.SetValue(factory, fallbackBot);
-        }
 
         var httpContext = new DefaultHttpContext();
         // The identity middleware does this in the service; a tool test stands in for it.
@@ -235,35 +226,23 @@ public class SendMessageToolTests
         Assert.Equal(77, captured!.ReplyParameters!.MessageId);
     }
 
-    // ── Test 11b: 403 fallback-bot path preserved ─────────────────────────────
+    // ── Test 11b: a 403 is reported, not resent through another bot ───────────
 
     [Fact]
-    public async Task FallbackBot_UsedOn403_FlagPresent()
+    public async Task Forbidden_IsReportedAfterOneAttempt()
     {
-        var agent = new FakeBotClient(_ =>
-            throw new ApiRequestException("Forbidden: bot was blocked by the user", 403));
-        var fallback = new FakeBotClient(_ =>
-            new Message { Id = 55, Chat = new Chat { Id = 1 } });
-
-        var tool = CreateTool(agent, fallback);
+        var requests = 0;
+        var tool = CreateTool(new FakeBotClient(_ =>
+        {
+            requests++;
+            throw new ApiRequestException("Forbidden: bot was blocked by the user", 403);
+        }));
         var json = await tool.SendAsync("123", "plain message");
         var doc = JsonDocument.Parse(json).RootElement;
 
-        Assert.True(doc.GetProperty("ok").GetBoolean());
-        Assert.True(doc.GetProperty("fallback").GetBoolean());
-    }
-
-    // ── Test 11c: format_fallback distinct from fallback/reply_fallback ────────
-
-    [Fact]
-    public void FlagNamesDontCollide()
-    {
-        const string f1 = "fallback";
-        const string f2 = "reply_fallback";
-        const string f3 = "format_fallback";
-        Assert.NotEqual(f1, f2);
-        Assert.NotEqual(f1, f3);
-        Assert.NotEqual(f2, f3);
+        Assert.False(doc.GetProperty("ok").GetBoolean());
+        Assert.Contains("Forbidden", doc.GetProperty("error").GetString());
+        Assert.Equal(1, requests);
     }
 
     // ── Backward compat: plain-text caller unchanged ──────────────────────────
@@ -284,7 +263,6 @@ public class SendMessageToolTests
 
         Assert.True(doc.GetProperty("ok").GetBoolean());
         Assert.False(doc.TryGetProperty("format_fallback", out _));
-        Assert.False(doc.TryGetProperty("fallback", out _));
         Assert.False(doc.TryGetProperty("reply_fallback", out _));
         Assert.NotNull(captured);
         Assert.Equal("hello world", captured!.Text);

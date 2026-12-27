@@ -13,34 +13,44 @@ namespace Fleet.Orchestrator.Tests;
 /// </summary>
 public class WelcomeDmGuardTests
 {
+    private static List<AgentEnvRef> Bot => [new() { EnvKeyName = "TELEGRAM_CTO_BOT_TOKEN" }];
+
     // ── ShouldTrigger ─────────────────────────────────────────────────────────
 
     [Fact]
     public void ShouldTrigger_WhenAllConditionsMet_ReturnsTrue()
     {
-        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto" };
+        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", EnvRefs = Bot };
         Assert.True(WelcomeDmHelper.ShouldTrigger(agent, provision: true, ceoUserId: 12345));
     }
 
     [Fact]
     public void ShouldTrigger_WhenProvisionFalse_ReturnsFalse()
     {
-        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto" };
+        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", EnvRefs = Bot };
         Assert.False(WelcomeDmHelper.ShouldTrigger(agent, provision: false, ceoUserId: 12345));
     }
 
     [Fact]
     public void ShouldTrigger_WhenWelcomeSentAtAlreadySet_ReturnsFalse()
     {
-        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", WelcomeSentAt = DateTime.UtcNow.AddHours(-1) };
+        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", EnvRefs = Bot, WelcomeSentAt = DateTime.UtcNow.AddHours(-1) };
         Assert.False(WelcomeDmHelper.ShouldTrigger(agent, provision: true, ceoUserId: 12345));
     }
 
     [Fact]
     public void ShouldTrigger_WhenCeoUserIdIsNull_ReturnsFalse()
     {
-        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto" };
+        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", EnvRefs = Bot };
         Assert.False(WelcomeDmHelper.ShouldTrigger(agent, provision: true, ceoUserId: null));
+    }
+
+    /// <summary>There is no shared bot to send it through: an agent without its own is not asked to.</summary>
+    [Fact]
+    public void ShouldTrigger_WithoutABotOfItsOwn_ReturnsFalse()
+    {
+        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", EnvRefs = [new() { EnvKeyName = "GH_TOKEN" }] };
+        Assert.False(WelcomeDmHelper.ShouldTrigger(agent, provision: true, ceoUserId: 12345));
     }
 
     // ── ShouldTriggerAsync (#804): the welcome is a Telegram DM ───────────────
@@ -50,7 +60,7 @@ public class WelcomeDmGuardTests
     [InlineData(false)]
     public async Task ShouldTriggerAsync_FollowsWhetherFleetTelegramRuns(bool running)
     {
-        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto" };
+        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", EnvRefs = Bot };
         var probes = 0;
         var result = await WelcomeDmHelper.ShouldTriggerAsync(agent, provision: true, ceoUserId: 12345,
             () => { probes++; return Task.FromResult(running); });
@@ -61,8 +71,8 @@ public class WelcomeDmGuardTests
     [Fact]
     public async Task ShouldTriggerAsync_DoesNotProbeWhenAnotherConditionFails()
     {
-        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto" };
-        var sent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", WelcomeSentAt = DateTime.UtcNow };
+        var agent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", EnvRefs = Bot };
+        var sent = new Agent { Name = "cto", DisplayName = "CTO", Role = "co-cto", Model = "claude-sonnet-4-6", ContainerName = "fleet-cto", EnvRefs = Bot, WelcomeSentAt = DateTime.UtcNow };
         var probes = 0;
         Task<bool> Probe() { probes++; return Task.FromResult(true); }
         Assert.False(await WelcomeDmHelper.ShouldTriggerAsync(agent, provision: true, ceoUserId: null, Probe));

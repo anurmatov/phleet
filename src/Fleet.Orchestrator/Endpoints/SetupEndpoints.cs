@@ -144,7 +144,7 @@ public static class SetupEndpoints
             if (!result.Valid)
                 return Results.BadRequest(new { error = result.ErrorCode, detail = result.ErrorDetail });
             await setup.UpdateTelegramLastValidatedAsync();
-            return Results.Ok(new { valid = true, ctoBot = result.CtoBot, notifierBot = result.NotifierBot, groupChat = result.GroupChat, warnings = result.Warnings });
+            return Results.Ok(new { valid = true, ctoBot = result.CtoBot, warnings = result.Warnings });
         });
 
         app.MapPost("/api/setup/telegram/save", async (

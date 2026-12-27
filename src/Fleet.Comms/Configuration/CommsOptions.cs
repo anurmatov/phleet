@@ -360,8 +360,8 @@ public sealed class JournalOptions
 
     /// <summary>
     /// Chat ids that are never journaled, comma-separated. Blank elements and <c>0</c> are ignored,
-    /// so the compose default <c>${FLEET_GROUP_CHAT_ID},</c> is valid with an empty tail and with the
-    /// installer's "no group" value <c>0</c>.
+    /// so the older compose default <c>${FLEET_GROUP_CHAT_ID},</c> stays valid with an empty tail and
+    /// with the installer's "no group" value <c>0</c>.
     /// </summary>
     public string ExcludedChatIds { get; set; } = "";
 

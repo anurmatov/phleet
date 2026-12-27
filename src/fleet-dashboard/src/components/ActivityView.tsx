@@ -10,10 +10,10 @@ import WorkflowHistoryPanel from './WorkflowHistoryPanel'
 import WorkingNow from './WorkingNow'
 
 const LAYOUT_KEY = 'fleet.activity.layout'
-const LAYOUTS: { id: ActivityLayout; label: string }[] = [{ id: 'cards', label: 'Cards' }, { id: 'stream', label: 'Live stream' }]
+const LAYOUTS: { id: ActivityLayout; label: string }[] = [{ id: 'stream', label: 'Live stream' }, { id: 'cards', label: 'Cards' }]
 
 function readLayout(): ActivityLayout {
-  try { return localStorage.getItem(LAYOUT_KEY) === 'stream' ? 'stream' : 'cards' } catch { return 'cards' }
+  try { return localStorage.getItem(LAYOUT_KEY) === 'cards' ? 'cards' : 'stream' } catch { return 'stream' }
 }
 
 interface ActivityViewProps {

@@ -150,8 +150,16 @@ func storeValidated(stateDir string, p creds.Provider, raw []byte) error {
 	return creds.WriteCredentialFile(dest, raw)
 }
 
+// Temporal can still be warming up right after `phleet init`, when creating a schedule is slow or
+// fails for a moment. Variables only so tests need not wait.
+var (
+	scheduleAttemptTimeout = 15 * time.Second
+	scheduleRetryDelays    = []time.Duration{2 * time.Second, 4 * time.Second}
+)
+
 // RegisterRefreshSchedule ensures the 30-minute AuthTokenRefreshWorkflow Temporal
-// schedule exists for provider p on the running orchestrator.
+// schedule exists for provider p on the running orchestrator. Timeouts, network errors and
+// HTTP 5xx are retried; any other refusal is final.
 func RegisterRefreshSchedule(orchestratorURL, authToken string, p creds.Provider) (created bool, err error) {
 	scheduleID := fmt.Sprintf("auth-token-refresh-%s-30m", p)
 	inputJSON := fmt.Sprintf(`{"Providers":[%q]}`, string(p))
@@ -166,31 +174,45 @@ func RegisterRefreshSchedule(orchestratorURL, authToken string, p creds.Provider
 		"paused":         false,
 	})
 
+	for attempt := 0; ; attempt++ {
+		created, retry, err := postSchedule(orchestratorURL, authToken, body)
+		if err == nil || !retry || attempt == len(scheduleRetryDelays) {
+			return created, err
+		}
+		time.Sleep(scheduleRetryDelays[attempt])
+	}
+}
+
+// postSchedule makes one attempt; retry reports whether its error may be transient.
+func postSchedule(orchestratorURL, authToken string, body []byte) (created, retry bool, err error) {
 	req, err := http.NewRequest(http.MethodPost, strings.TrimRight(orchestratorURL, "/")+"/api/schedules", bytes.NewReader(body))
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if authToken != "" {
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	}
 
-	client := &http.Client{Timeout: 10 * time.Second}
+	client := &http.Client{Timeout: scheduleAttemptTimeout}
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, err
+		return false, true, err
 	}
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return true, nil
+		return true, false, nil
 	}
+	// The orchestrator reports a duplicate as HTTP 500 with Temporal's "Schedule already running". An
+	// attempt that timed out here may still have created it, so this must be read before the status.
 	lower := strings.ToLower(string(respBody))
-	if strings.Contains(lower, "already exists") || strings.Contains(lower, "already_exists") {
-		return false, nil
+	if strings.Contains(lower, "already exists") || strings.Contains(lower, "already_exists") ||
+		strings.Contains(lower, "schedule already running") {
+		return false, false, nil
 	}
-	return false, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	return false, resp.StatusCode >= 500, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 }
 
 // TriggerForceRefresh starts AuthTokenRefreshWorkflow with ForceRefresh for provider p on the

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,5 +187,66 @@ func TestTriggerForceRefresh(t *testing.T) {
 	defer refusing.Close()
 	if err := TriggerForceRefresh(refusing.URL, "tok123", creds.Codex); err == nil || err.Error() != "HTTP 503" {
 		t.Fatalf("expected HTTP 503, got %v", err)
+	}
+}
+
+// #914: right after `phleet init` Temporal is still starting, so the first attempts can time out or fail.
+func TestRegisterRefreshScheduleRetriesOnlyTransientFailures(t *testing.T) {
+	oldTimeout, oldDelays := scheduleAttemptTimeout, scheduleRetryDelays
+	defer func() { scheduleAttemptTimeout, scheduleRetryDelays = oldTimeout, oldDelays }()
+	scheduleAttemptTimeout = 500 * time.Millisecond
+	scheduleRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+
+	const duplicate = `{"error":"Failed to create schedule: Schedule already running"}`
+	type reply struct {
+		status int // 0 never answers, so the attempt times out
+		body   string
+	}
+	for _, tt := range []struct {
+		name        string
+		replies     []reply
+		wantCalls   int32
+		wantCreated bool
+		wantErr     string
+	}{
+		{"timeout then created", []reply{{}, {status: 201}}, 2, true, ""},
+		{"5xx twice then created", []reply{{status: 500}, {status: 503}, {status: 201}}, 3, true, ""},
+		{"timed-out attempt had created it", []reply{{}, {500, duplicate}}, 2, false, ""},
+		{"existing schedule is not retried", []reply{{500, duplicate}}, 1, false, ""},
+		{"5xx gives up after two retries", []reply{{500, "one"}, {500, "two"}, {503, "three"}}, 3, false, "HTTP 503: three"},
+		{"4xx is final", []reply{{400, "bad cron"}}, 1, false, "HTTP 400: bad cron"},
+		{"401 is final", []reply{{401, "no"}}, 1, false, "HTTP 401: no"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := int(calls.Add(1))
+				var body map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body["scheduleId"] != "auth-token-refresh-claude-30m" {
+					t.Errorf("attempt %d sent body %v (%v)", n, body, err)
+				}
+				if n > len(tt.replies) {
+					w.WriteHeader(http.StatusTeapot)
+					return
+				}
+				if tt.replies[n-1].status == 0 {
+					<-release
+					return
+				}
+				w.WriteHeader(tt.replies[n-1].status)
+				_, _ = w.Write([]byte(tt.replies[n-1].body))
+			}))
+			defer srv.Close()
+			defer close(release)
+
+			created, err := RegisterRefreshSchedule(srv.URL, "tok123", creds.Claude)
+			if calls.Load() != tt.wantCalls || created != tt.wantCreated {
+				t.Fatalf("calls=%d created=%v err=%v", calls.Load(), created, err)
+			}
+			if (tt.wantErr == "") != (err == nil) || (err != nil && err.Error() != tt.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tt.wantErr)
+			}
+		})
 	}
 }

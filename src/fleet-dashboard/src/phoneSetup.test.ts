@@ -31,6 +31,12 @@ const problemOf = (f: PhoneSetupForm, token = 'synthetic-enrollment-code') => {
 
 test('the form starts from the address this page was opened at', () => {
   assert.deepEqual(emptyPhoneSetupForm('https://fleet.example.test'), form())
+  assert.deepEqual(emptyPhoneSetupForm('HTTPS://fleet.example.test'), form({ origin: 'HTTPS://fleet.example.test' }))
+})
+
+test('the form starts blank when the page is opened over plain HTTP', () => {
+  assert.deepEqual(emptyPhoneSetupForm('http://localhost:3700'), form({ origin: '' }))
+  assert.equal(emptyPhoneSetupForm('').origin, '')
 })
 
 test('a full code carries the kind, the version and every part, in a fixed order', () => {
@@ -215,7 +221,7 @@ test('DevicesSection and UsersView iOS setup sheets show the App Store link and 
   const origFetch = globalThis.fetch
 
   Object.defineProperty(globalThis, 'window', {
-    value: { location: { origin: 'https://fleet.example' }, setTimeout, clearTimeout, addEventListener: () => {}, removeEventListener: () => {} },
+    value: { location: { origin: 'https://fleet.example', protocol: 'https:' }, setTimeout, clearTimeout, addEventListener: () => {}, removeEventListener: () => {} },
     configurable: true,
   })
   Object.defineProperty(globalThis, 'document', {
@@ -277,10 +283,11 @@ test('DevicesSection and UsersView iOS setup sheets show the App Store link and 
     }
   }
 
-  type El = ReactElement<{ children?: unknown; onClick?: () => void; href?: string; target?: string; rel?: string }>
+  type El = ReactElement<{ children?: unknown; onClick?: () => void; href?: string; target?: string; rel?: string; placeholder?: string; value?: string; id?: string }>
   const walked = (n: unknown): n is El => React.isValidElement(n) && (typeof n.type === 'string' || n.type === React.Fragment)
   const elements = (n: unknown): El[] => Array.isArray(n) ? n.flatMap(elements) : walked(n) ? [n, ...elements(n.props.children)] : []
   const textOf = (n: unknown): string => Array.isArray(n) ? n.map(textOf).join('') : typeof n === 'string' || typeof n === 'number' ? String(n) : walked(n) ? textOf(n.props.children) : ''
+  const deepElements = (n: unknown): ReactElement[] => Array.isArray(n) ? n.flatMap(deepElements) : React.isValidElement(n) ? [n, ...deepElements((n as ReactElement<{ children?: unknown }>).props.children)] : []
   const tick = () => new Promise<void>(resolve => setTimeout(resolve, 10))
 
   function assertHintAndLink(tree: ReactElement, label: string) {
@@ -294,6 +301,13 @@ test('DevicesSection and UsersView iOS setup sheets show the App Store link and 
     assert.match(text, /no open router ports/i, `${label} missing router ports hint`)
   }
 
+  function assertAddressPlaceholder(tree: ReactElement, label: string) {
+    const input = elements(tree).find(e => e.type === 'input' && e.props.id === 'phone-setup-origin')
+    assert.ok(input, `${label} missing address input`)
+    assert.equal(input.props.placeholder, 'https://your-host.ts.net', `${label} address placeholder`)
+    return input
+  }
+
   try {
     const { default: DevicesSection } = await server.ssrLoadModule('/src/components/DevicesSection.tsx')
     const devicesView = mount(DevicesSection)
@@ -304,7 +318,34 @@ test('DevicesSection and UsersView iOS setup sheets show the App Store link and 
     connectBtn.props.onClick?.()
     tree = devicesView.render({})
     assertHintAndLink(tree, 'DevicesSection')
+    assertAddressPlaceholder(tree, 'DevicesSection')
+    assert.ok(!textOf(tree).includes('tailscale serve --bg 3700'), 'HTTPS page should not show the Tailscale command')
     devicesView.unmount()
+
+    // Opened over plain HTTP: the address starts blank, with a one-line Tailscale HTTPS hint.
+    Object.defineProperty(globalThis, 'window', {
+      value: { location: { origin: 'http://localhost:3700', protocol: 'http:' }, setTimeout, clearTimeout, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
+    const httpView = mount(DevicesSection)
+    tree = httpView.render({})
+    httpView.flush()
+    const httpConnectBtn = elements(tree).find(e => e.type === 'button' && /Connect a phone/.test(textOf(e)))
+    assert.ok(httpConnectBtn, 'expected Connect a phone button')
+    httpConnectBtn.props.onClick?.()
+    tree = httpView.render({})
+    assertHintAndLink(tree, 'DevicesSection (HTTP)')
+    const httpInput = assertAddressPlaceholder(tree, 'DevicesSection (HTTP)')
+    assert.equal(httpInput.props.value, '', 'plain HTTP page should leave the address blank')
+    assert.match(textOf(tree), /tailscale serve --bg 3700/, 'missing Tailscale HTTPS command')
+    const copyButton = deepElements(tree).find(e => typeof e.type === 'function' && (e.props as { text?: string }).text === 'tailscale serve --bg 3700')
+    assert.ok(copyButton, 'missing copy button for the Tailscale command')
+    httpView.unmount()
+
+    Object.defineProperty(globalThis, 'window', {
+      value: { location: { origin: 'https://fleet.example', protocol: 'https:' }, setTimeout, clearTimeout, addEventListener: () => {}, removeEventListener: () => {} },
+      configurable: true,
+    })
 
     const { default: UsersView } = await server.ssrLoadModule('/src/components/UsersView.tsx')
     const usersView = mount(UsersView)

@@ -129,6 +129,9 @@ public sealed record TurnRecoveredAnswerPayload
     /// <c>true</c> is ever written; anything else is null and omitted.
     /// </summary>
     public bool? Proactive { get; init; }
+
+    /// <summary>As <see cref="TurnFinalPayload.ReplyToEventId"/>, on an answer that came after its turn was given up on.</summary>
+    public string? ReplyToEventId { get; init; }
 }
 
 /// <summary>
@@ -171,6 +174,13 @@ public sealed record TurnFinalPayload
     /// <c>true</c> is ever written; anything else is null and omitted.
     /// </summary>
     public bool? ReactionOnly { get; init; }
+
+    /// <summary>
+    /// The message this answer quotes (#934): the <c>eventId</c> of an earlier message of the same
+    /// conversation, which the agent named with <c>[reply_to: EVENT_ID]</c>. The store keeps it only when
+    /// it is one, and the answer either way. Null and omitted when the answer quotes nothing.
+    /// </summary>
+    public string? ReplyToEventId { get; init; }
 
     /// <summary>
     /// The reply's accepted attachments, in marker order, carried in-process to the south consumer.

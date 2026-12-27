@@ -378,6 +378,7 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
     return (
       <div className="chat-row chat-row--agent" id={entryElementId(entry.key)}>
         {sender && <Sender from={sender} avatar={avatar} inRoom={entry.from !== undefined} />}
+        {quoted && <Quote quoted={quoted} label={quotedName(quoted, agentLabel, principalId)} onGoTo={onGoTo} />}
         {!empty && (
           <div className={`chat-bubble chat-bubble--agent chat-markdown${entry.interim ? ' chat-bubble--interim' : ''}`}>
             {!entry.from && <span className="chat-sr-only">Agent: </span>}

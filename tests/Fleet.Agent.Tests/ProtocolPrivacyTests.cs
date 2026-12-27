@@ -52,6 +52,27 @@ public class ProtocolPrivacyTests
         Assert.Equal("answering that", result);
     }
 
+    /// <summary>
+    /// #934: the marker with an event id names the message an answer quotes and leaves the text. A
+    /// Telegram id quotes nothing here, and brackets that hold no ULID are the agent's own words.
+    /// </summary>
+    [Theory]
+    [InlineData("[reply_to: 01JEXAMP1E0000000000000001] yes", "01JEXAMP1E0000000000000001", "yes")]
+    [InlineData("yes\n[Reply_To:01jexamp1e0000000000000001]", "01JEXAMP1E0000000000000001", "yes")]
+    [InlineData("[reply_to: 01JEXAMP1E0000000000000001]a[reply_to: 01JEXAMP1E0000000000000002]", "01JEXAMP1E0000000000000001", "a")]
+    [InlineData("[reply_to: 42] [reply_to: 01JEXAMP1E0000000000000001] yes", "01JEXAMP1E0000000000000001", "yes")]
+    [InlineData("[reply_to: 42] yes", null, "yes")]
+    [InlineData("yes", null, "yes")]
+    [InlineData("[reply_to: EVENT_ID] yes", null, "[reply_to: EVENT_ID] yes")]
+    [InlineData("[reply_to: 01JEXAMP1E000000000000000] yes", null, "[reply_to: 01JEXAMP1E000000000000000] yes")]
+    [InlineData("[reply_to: 01JEXAMPLE0000000000000001] yes", null, "[reply_to: 01JEXAMPLE0000000000000001] yes")]
+    [InlineData("[see 01JEXAMP1E0000000000000001] yes", null, "[see 01JEXAMP1E0000000000000001] yes")]
+    public void ReplyToEventMarker_IsReadAndRemoved_AndProseIsKept(string reply, string? eventId, string text)
+    {
+        Assert.Equal(eventId, ProtocolSanitizer.FindReplyToEventId(reply));
+        Assert.Equal(text, ProtocolSanitizer.Sanitize(reply));
+    }
+
     [Fact]
     public void TaskFailedMarker_IsRemoved()
     {

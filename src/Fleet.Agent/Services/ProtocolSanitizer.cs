@@ -26,8 +26,19 @@ public static partial class ProtocolSanitizer
     [GeneratedRegex(@"\[reply_to:\s*-?\d+\]", RegexOptions.IgnoreCase)]
     private static partial Regex ReplyToMarker();
 
+    // #934: the same marker with a message's event id, a ULID. Anything else in the brackets is prose.
+    [GeneratedRegex(@"\[(?i:reply_to):\s*([0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26})\]")]
+    private static partial Regex ReplyToEventMarker();
+
     [GeneratedRegex(@"\[TASK_FAILED:[^\]]*\]", RegexOptions.IgnoreCase)]
     private static partial Regex TaskFailedMarker();
+
+    /// <summary>
+    /// The message a reply quotes: the id in its first <c>[reply_to: EVENT_ID]</c>, as stored (upper
+    /// case), or null. Read from the raw reply, because <see cref="Sanitize"/> removes the marker.
+    /// </summary>
+    public static string? FindReplyToEventId(string text) =>
+        ReplyToEventMarker().Match(text) is { Success: true } marker ? marker.Groups[1].Value.ToUpperInvariant() : null;
 
     /// <summary>
     /// Remove control markers and redact any occurrence of the configured attachment directory.
@@ -45,6 +56,7 @@ public static partial class ProtocolSanitizer
         var result = ImageMarker().Replace(text, "");
         result = LocalFileMarker().Replace(result, "");
         result = ReplyToMarker().Replace(result, "");
+        result = ReplyToEventMarker().Replace(result, "");
         result = TaskFailedMarker().Replace(result, "");
 
         if (!string.IsNullOrWhiteSpace(attachmentDirectory))

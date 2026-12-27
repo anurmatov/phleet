@@ -37,7 +37,12 @@ export type PhoneSetupProblem =
 export type PhoneSetupResult = { code: string } | { problem: PhoneSetupProblem }
 
 export function emptyPhoneSetupForm(pageOrigin: string): PhoneSetupForm {
-  return { origin: pageOrigin, deviceName: '', accessClientId: '', accessClientSecret: '' }
+  // Only an HTTPS page address can be reached by the phone; a plain-HTTP page leaves it blank
+  // so the operator is asked for the address the phone will actually use.
+  return {
+    origin: /^https:\/\//i.test(pageOrigin) ? pageOrigin : '',
+    deviceName: '', accessClientId: '', accessClientSecret: '',
+  }
 }
 
 /** The address as the app stores it: https only, no credentials in it, no trailing slash. */

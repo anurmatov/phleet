@@ -9,7 +9,11 @@ import { useTick } from '../hooks/useTick'
 import { bumpSessionVersion, deviceTitle, readDevices, type DeviceRow } from '../session'
 import { clearChatMemory } from './ChatView'
 import Icon from './Icon'
+import CopyButton from './CopyButton'
 import QrCode from './QrCode'
+
+/** The one-line command that serves this dashboard over HTTPS on a Tailscale tailnet. */
+const TAILSCALE_SERVE_COMMAND = 'tailscale serve --bg 3700'
 
 
 /** How long a setup code stays on screen before it hides itself. */
@@ -218,9 +222,22 @@ export default function DevicesSection({ onToast }: { onToast?: (message: string
           <div className="config-row">
             <label className="config-label" htmlFor="phone-setup-origin">Address the phone will use</label>
             <input id="phone-setup-origin" className="config-input"
+              placeholder="https://your-host.ts.net"
               value={form.origin} onChange={e => change({ origin: e.target.value })}
               autoComplete="off" spellCheck={false} />
           </div>
+          {window.location.protocol !== 'https:' && (
+            <div className="phone-setup-https-hint">
+              <p className="cred-note">
+                This page is open over HTTP, so a phone cannot connect to it. Serve the dashboard
+                over HTTPS with Tailscale or an HTTPS reverse proxy:
+              </p>
+              <div className="wizard-cmd-row">
+                <code className="wizard-cmd">{TAILSCALE_SERVE_COMMAND}</code>
+                <CopyButton text={TAILSCALE_SERVE_COMMAND} label="Copy Tailscale HTTPS command" className="wizard-copy-btn" />
+              </div>
+            </div>
+          )}
           <p className="cred-note">
             Remote phones connect directly over your Tailscale HTTPS address or Cloudflare Tunnel with no open router ports.{' '}
             <a href={PHLEET_CONSOLE_APP_STORE_URL} target="_blank" rel="noopener noreferrer">Get Phleet Console on the App Store</a>.

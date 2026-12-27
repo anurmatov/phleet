@@ -9,6 +9,8 @@ Conventional Commits in the tagged history.
 
 - **Setup wizard:** First-agent heartbeat polling no longer overlaps, and the first Co-CTO only receives browser tools when Playwright is reachable.
 
+- **Connect a phone over plain HTTP:** When the dashboard is opened over `http://`, the **Address the phone will use** field now starts blank with a Tailscale HTTPS hint and copyable `tailscale serve --bg 3700` command; strict HTTPS-only pairing validation is unchanged. Upgrade the dashboard; no migration.
+
 - **Features:** Usage shows the five highest reported turns for the selected model group and metric when the receiver supplies them.
 
 - **Inline video in Telegram `send_message`:** `file_type="video"`, or `auto` for `.mp4`/`.mov`/`.m4v`/`.webm`, sends attachments up to 50 MiB as a streaming video instead of a file card. Upgrade `fleet-telegram`; no migration.

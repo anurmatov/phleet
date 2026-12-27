@@ -1,4 +1,5 @@
 import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshBasicMaterial, MeshLambertMaterial, type Object3D } from 'three'
+import type { Journey } from './walkMotion'
 import type { OfficeAgent } from './officeState'
 import type { Floor, Seat } from './walkLayout'
 
@@ -65,7 +66,42 @@ export function furnishLounge(scene: Object3D, floor: Floor, cube: BoxGeometry, 
     part(nook, i * 1.43, 1.78, -1.65, 1.37, 2.8, 0.05, '#71bdd8')
     part(nook, i * 1.43, 1.28, -1.59, 1.43, 0.07, 0.1, navy)
   }
-  function relax(seat: Seat, agent: OfficeAgent) {
+  function walk(j: Journey, agent: OfficeAgent) {
+    const body = group(scene, j.x, 0, j.z)
+    const skin = ['#ffc594', '#b57456', '#ea9c74'][agent.seed % 3]
+    part(body, 0, 0.26, 0, 0.5, 0.62, 0.36, agent.color)
+    part(body, 0, 0.82, 0, 0.43, 0.44, 0.42, skin)
+    part(body, 0, 1.04, 0, 0.47, 0.14, 0.46, '#49314a')
+    const limbs = [-1, 1].map(side => {
+      part(body, side * 0.1, 0.82, 0.215, 0.055, 0.06, 0.02, navy)
+      const leg = group(body, side * 0.14, 0, 0)
+      part(leg, 0, -0.17, 0, 0.21, 0.34, 0.23, navy)
+      const knee = group(leg, 0, -0.34, 0)
+      part(knee, 0, -0.2, 0, 0.2, 0.4, 0.21, navy)
+      const arm = group(body, side * 0.31, 0.5, 0)
+      part(arm, 0, -0.24, 0, 0.14, 0.48, 0.18, agent.color)
+      return { side, arm, leg, knee }
+    })
+    animate.push(() => {
+      body.visible = j.next < j.path.length
+      if (!body.visible) return
+      const { rise, settle } = j
+      const pose = rise ? j.from : j.mode === 'work' ? 'sit' : j.seat.pose
+      const blend = rise + settle
+      const sit = pose === 'sit' || pose === 'cafe' ? blend : 0
+      const nap = pose === 'nap' ? blend : 0
+      const swing = Math.sin(j.stride * 5) * (1 - blend)
+      body.position.set(j.x, 0.74 + 0.16 * nap - 0.1 * sit + 0.05 * swing * swing, j.z)
+      const turn = j.facing - j.yaw
+      body.rotation.set(0, j.yaw + settle * Math.atan2(Math.sin(turn), Math.cos(turn)), nap * Math.PI / 2, 'YXZ')
+      for (const { side, arm, leg, knee } of limbs) {
+        arm.rotation.x = side * swing * 0.55
+        leg.rotation.x = -side * swing * 0.65 - sit * Math.PI / 2
+        knee.rotation.x = sit * Math.PI / 2
+      }
+    })
+  }
+  function relax(seat: Seat, agent: OfficeAgent, typing = false) {
     const { x, z, yaw, pose } = seat
     const body = group(scene, x, 0, z, yaw)
     const skin = ['#ffc594', '#b57456', '#ea9c74'][agent.seed % 3]
@@ -77,7 +113,7 @@ export function furnishLounge(scene: Object3D, floor: Floor, cube: BoxGeometry, 
       torso.rotation.z = Math.PI / 2
       torso.position.y = 0.9
       animate.push(t => { torso.position.y = 0.9 + Math.sin(t * 1.7 + phase) * 0.018 })
-    } else torso.rotation.x = pose === 'sit' ? -0.23 : pose === 'bar' ? 0.24 : 0.04
+    } else torso.rotation.x = typing ? 0.14 : pose === 'sit' ? -0.23 : pose === 'bar' ? 0.24 : 0.04
     part(torso, 0, 0.26, 0, 0.5, 0.62, 0.36, agent.color)
     const head = group(torso, 0, 0.82, 0)
     part(head, 0, 0, 0, 0.43, 0.44, 0.42, skin)
@@ -90,7 +126,12 @@ export function furnishLounge(scene: Object3D, floor: Floor, cube: BoxGeometry, 
         part(body, side * 0.14, 0.3, 0.47, 0.2, 0.6, 0.2, navy)
       } else if (nap) part(torso, side * 0.14, -0.37, 0, 0.21, 0.74, 0.23, navy)
       else part(body, side * 0.14, 0.37, 0, 0.21, 0.74, 0.23, navy)
-      part(torso, side * 0.31, 0.33, 0, 0.14, 0.43, 0.18, agent.color)
+      if (typing) {
+        const arm = group(torso, side * 0.26, 0.35, 0)
+        part(arm, 0, 0, 0.28, 0.15, 0.14, 0.56, agent.color)
+        part(arm, 0, 0, 0.59, 0.16, 0.12, 0.15, skin)
+        animate.push(t => { arm.rotation.x = 0.1 + side * 0.06 * Math.sin(t * 18 + phase) })
+      } else part(torso, side * 0.31, 0.33, 0, 0.14, 0.43, 0.18, agent.color)
     }
     if (pose === 'smoke') {
       part(head, 0, -0.12, 0.32, 0.04, 0.04, 0.24, cream)
@@ -108,6 +149,7 @@ export function furnishLounge(scene: Object3D, floor: Floor, cube: BoxGeometry, 
         mug.rotation.x = -arm.rotation.x * 0.8
       })
     }
+    return body
   }
-  return { relax, drum }
+  return { relax, walk, drum }
 }

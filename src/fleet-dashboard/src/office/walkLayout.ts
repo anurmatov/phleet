@@ -12,7 +12,8 @@ interface Bay extends Spot {
   title: string
   depth: number
 }
-interface Desk extends Spot {
+export interface Desk extends Spot {
+  door: Spot
   name: string
   lounge: Seat
 }
@@ -54,14 +55,14 @@ function loungeLayout(start: number, count: number) {
   for (const side of [-1, 1]) {
     const yaw = -side * Math.PI / 2
     seats.push({ x: side * 5.4, z: start - 2.5, yaw, pose: 'nap' })
-    seats.push(...ring(tables[side < 0 ? 0 : 1], 'cafe', side * 0.35))
+    seats.push(...ring(tables[side < 0 ? 0 : 1], 'cafe', 0))
     seats.push({ x: -3 + side * 0.9, z: bar.z + 1, yaw: Math.PI + side * 0.32, pose: 'bar' })
     seats.push({ x: 3.6 + side * 0.95, z: back + 1.8, yaw: yaw - side * 0.48, pose: 'smoke' })
     for (const dz of [-0.78, 0.78]) seats.push({ x: side * 5.36, z: start - 6.6 + dz, yaw, pose: 'sit' })
   }
-  seats.push(...ring(tables[2], 'cafe', 0.7))
+  seats.push(...ring(tables[2], 'cafe', 0))
   for (let row = 0; seats.length < count; row++) {
-    for (const side of [-1, 1]) seats.push(...ring({ x: side * 2.9, z: start - 10.5 - row * 3.6 }, 'talk', side * (row + 1)))
+    for (const side of [-1, 1]) seats.push(...ring({ x: side * 2.9, z: start - 10.5 - row * 3.6 }, 'talk', Math.PI / 4))
   }
   return { seats, tables, sofas, bar, back }
 }
@@ -153,8 +154,9 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
         const name = a.agent.agentName
         const deskZ = z + ((members.length - 1) / 2 - j) * 2.4
         const lounge = assigned.get(name)!
-        desks.push({ name, x: side * 5, z: deskZ, lounge })
-        solids.push({ x: side * 4.6, z: deskZ, width: 1.8, depth: 1.94 })
+        desks.push({ name, door: { x, z }, x: side * 5, z: deskZ, lounge })
+        solids.push({ x: side * 5, z: deskZ, width: 0.92, depth: 1.96 },
+          { x: side * 4.14, z: deskZ + 0.53, width: 0.6, depth: 0.58 })
         targets.push({
           name,
           bounds: new Box3().setFromCenterAndSize(new Vector3(side * 4.7, 1.15, deskZ), new Vector3(1.65, 2.3, 2)),
@@ -196,12 +198,11 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
     ...seats.filter(s => s.pose === 'cafe').map(seat => ({ ...seat, width: 0.64, depth: 0.64 })),
     { ...board, depth: 0.18 }, { x: 3.6, z: back + 1.8, width: 0.5, depth: 0.5 }]
   function clear({ x, z }: Spot) {
-    return (
-      Math.abs(x) < 5.95 &&
-      z > back + 0.25 &&
-      z < front - 0.25 &&
-      !obstacles.some((b) => Math.abs(x - b.x) < b.width / 2 + 0.24 && Math.abs(z - b.z) < b.depth / 2 + 0.24)
-    )
+    if (Math.abs(x) >= 5.95 || z <= back + 0.25 || z >= front - 0.25) return false
+    for (const b of obstacles) {
+      if (Math.abs(x - b.x) < b.width / 2 + 0.24 && Math.abs(z - b.z) < b.depth / 2 + 0.24) return false
+    }
+    return true
   }
   const clickTargets = targets.filter(t => t.lounge || t.name === board.name || t.name.startsWith('#server:'))
   return { front, racks, bays, desks, glass, targets, clickTargets, back, loungeStart, bar, sofas, tables, seats, clear }
@@ -220,11 +221,11 @@ export function deskView(desk: Spot) {
 }
 
 // Touch can pick a visible desk across the room. Keyboard interaction is local.
+const hit = new Vector3()
 export function targetAt(targets: readonly Target[], ray: Ray, range = 2.6) {
-  const hit = new Vector3()
   let name: string | null = null
   for (const target of targets) {
-    if (!ray.intersectBox(target.bounds, hit)) continue
+    if (target.bounds.isEmpty() || !ray.intersectBox(target.bounds, hit)) continue
     const distance = ray.origin.distanceTo(hit)
     if (distance > range) continue
     range = distance

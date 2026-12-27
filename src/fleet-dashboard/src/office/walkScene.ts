@@ -18,6 +18,7 @@ import {
 import { board, type Floor } from './walkLayout'
 import type { WorkflowSummary } from '../types'
 import { formatElapsed } from '../chatTranscript'
+import { deskPath, type Journey } from './walkMotion'
 import { furnishLounge } from './lounge'
 import { shortLabel, type OfficeAgent } from './officeState'
 
@@ -26,7 +27,7 @@ const trim = '#203248',
   amber = '#ffc565',
   oak = '#da9961'
 
-export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent>) {
+export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent>, journeys: Map<string, Journey>) {
   const scene = new Scene()
   scene.background = new Color('#253955')
   scene.fog = new Fog('#304260', 12, 52)
@@ -221,7 +222,8 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     panel.texture.needsUpdate = true
   }
 
-  const { relax, drum } = furnishLounge(scene, floor, cube, animate)
+  const walkers: Journey[] = []
+  const { relax, walk, drum } = furnishLounge(scene, floor, cube, animate)
   const tags: Mesh[] = []
   const { bar } = floor
   box(0, 0.013, floor.loungeStart, 12.4, 0.02, 0.07, amber, lit)
@@ -233,19 +235,13 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
   box(-3, 1.44, bar.z, 1.1, 0.7, 0.64, trim)
   box(-3, 1.56, bar.z + 0.31, 0.98, 0.16, 0.11, '#d0dae8')
   for (const x of [-4, -3.2, -2.8, -1.8]) box(x, 1.2, bar.z + 0.39, 0.16, 0.22, 0.16, '#ffead0')
-  function worker(x: number, z: number, a: OfficeAgent, facing: number) {
-    const y = 0.17
-    const skin = ['#ffc594', '#b57456', '#ea9c74'][a.seed % 3]
-    box(x, 0.96 - y, z, 0.51, 0.61, 0.32, a.color)
-    box(x, 1.5 - y, z, 0.42, 0.44, 0.41, skin)
-    box(x, 1.72 - y, z, 0.47, 0.16, 0.45, ['#452b34', '#46285f', '#edaa65'][a.seed % 3])
-    for (const s of [-1, 1]) {
-      box(x + s * 0.12, 0.36 - y / 2, z, 0.18, 0.72 - y, 0.23, trim)
-      box(x + facing * 0.21, 1.53 - y, z + s * 0.09, 0.02, 0.055, 0.045, trim)
-      box(x + s * 0.29, 1 - y, z, 0.13, 0.35, 0.17, a.color)
+  for (const desk of floor.desks) {
+    const { x, z, name, lounge } = desk
+    const j = journeys.get(name)!
+    if (j.next < j.path.length) {
+      walkers.push(j)
+      walk(j, agents.get(name)!)
     }
-  }
-  for (const { x, z, name, lounge } of floor.desks) {
     const a = agents.get(name)!
     const side = Math.sign(x),
       yaw = (-side * Math.PI) / 2
@@ -261,20 +257,40 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     box(chair, 0.46, z + 0.53, 0.56, 0.12, 0.58, trim)
     box(chair, 0.23, z + 0.53, 0.1, 0.46, 0.1, trim)
     box(chair - side * 0.26, 0.77, z + 0.53, 0.1, 0.69, 0.55, trim)
-    if (a.mode === 'work' || a.gate) {
-      box(x - side * 0.07, 0.83, z, 0.025, 0.02, 1.22, a.gate ? amber : teal, lit)
+    if (a.mode !== 'away') {
+      const work = a.mode === 'work'
+      const body = work
+        ? relax({ x: chair, z: z + 0.53, yaw: -yaw, pose: 'sit' }, a, true)
+        : relax(lounge, a)
+      animate.push(() => { body.visible = j.next === j.path.length })
     }
-    if (a.mode === 'work') {
-      worker(chair, z + 0.53, a, side)
-      const hands = new Mesh(cube, new MeshLambertMaterial({ color: '#f8bb82' }))
-      hands.scale.set(0.32, 0.1, 0.18)
-      hands.position.set(x - side * 0.48, 0.94, z + 0.28)
-      scene.add(hands)
-      animate.push((t) => {
-        hands.position.y = 0.94 + 0.045 * Math.sin(t * 18 + a.seed)
-      })
-    } else if (a.mode === 'lounge') {
-      relax(lounge, a)
+    if (a.handoff) {
+      const source = floor.desks.find(d => d.name === a.handoff)
+      if (source) {
+        const route = [...deskPath(source).reverse(), ...deskPath(desk)]
+        let length = 0
+        const distances = route.map((p, i) => {
+          if (i) length += Math.hypot(p.x - route[i - 1].x, p.z - route[i - 1].z)
+          return length
+        })
+        const packet = new Mesh(cube, new MeshBasicMaterial({ color: '#edffff' }))
+        const halo = new Mesh(cube, new MeshBasicMaterial({ color: teal, transparent: true, opacity: 0.4 }))
+        packet.scale.setScalar(0.18)
+        halo.scale.setScalar(1.9)
+        packet.add(halo)
+        scene.add(packet)
+        animate.push(t => {
+          const distance = (t * 4) % length
+          let i = 1
+          while (distances[i] <= distance) i++
+          const f = (distance - distances[i - 1]) / (distances[i] - distances[i - 1])
+          const a = route[i - 1], b = route[i]
+          packet.position.set(a.x + f * (b.x - a.x), 2.28, a.z + f * (b.z - a.z))
+          packet.rotation.set(t, t * 2, t)
+        })
+      }
+    }
+    if (a.mode === 'lounge') {
       if (lounge.pose === 'nap') {
         // The sleeper's head is on the negative local X end of the sofa.
         const headZ = lounge.z + Math.sin(lounge.yaw) * 0.82
@@ -290,11 +306,19 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
             const age = (time * 0.23 + i / 3) % 1
             mesh.position.y = 1.19 + age * 0.85
             mesh.position.z = headZ + 0.12 * Math.sin(age * 6)
-            mesh.material.opacity = 1 - age
+            mesh.material.opacity = j.next < j.path.length ? 0 : 1 - age
           })
         }
       }
-      tags.push(sign(name, lounge.x, lounge.pose === 'nap' ? 1.5 : 2.06, lounge.z, 0, 1.12, 0.25, color))
+    }
+    if (a.mode === 'lounge' || j.next < j.path.length) {
+      const tag = sign(name, j.x, 2.06, j.z, 0, 1.12, 0.25, color)
+      tags.push(tag)
+      animate.push(() => {
+        const moving = j.next < j.path.length
+        tag.material.visible = moving || a.mode === 'lounge'
+        tag.position.set(j.x, !moving && lounge.pose === 'nap' ? 1.5 : 2.06, j.z)
+      })
     }
     sign(name, x, 2.12, z, yaw, 1.76, 0.42, color, [a.agent.role, a.agent.model].filter(Boolean).join(' / '))
     if (a.gate) {
@@ -306,7 +330,7 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     const { ctx, texture } = surface(x - side * 0.061, 1.36, z, yaw, 1.22, 0.69, 384)
     displays.push((live, tick) => {
       const current = live.get(name)!
-      const active = current.gate || current.mode === 'work'
+      const active = current.gate || (current.mode === 'work' && j.next === j.path.length)
       const accent = current.gate ? amber : teal
       ctx.fillStyle = active ? '#082536' : '#121f34'
       ctx.fillRect(0, 0, 384, 220)
@@ -315,7 +339,7 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       const heading = current.mode === 'work' ? '> ' + current.task : 'phleet / ' + current.mode
       ctx.fillText(current.gate ? '● APPROVAL' : heading, 14, 30, 354)
       ctx.font = '16px monospace'
-      if (active || current.trail.length) {
+      if (active || current.mode === 'work' || current.trail.length) {
         ctx.fillStyle = '#81cdec'
         const session = '$ ' + name + ' / ' + (current.agent.model || 'session')
         ctx.fillText(current.gate && current.mode === 'work' ? heading : session, 14, 62, 350)
@@ -339,9 +363,10 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
   let lastTick = -1
   let lastLive = agents
   return {
-    scene,
+    scene, walkers,
     update(time: number, night: boolean, live: ReadonlyMap<string, OfficeAgent>,
       running: readonly WorkflowSummary[], waiting: readonly WorkflowSummary[], eye: Vector3) {
+      for (const fn of animate) fn(time)
       for (const tag of tags) {
         tag.visible = tag.position.distanceToSquared(eye) < 16
         if (tag.visible) tag.lookAt(eye)
@@ -349,7 +374,6 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       sky.intensity = night ? 0.48 : 2.1
       sun.intensity = night ? 0.35 : 1.55
       ceiling.color.set(night ? '#7286bd' : '#fffce6')
-      for (const fn of animate) fn(time)
       const tick = Math.floor(time * 3)
       const second = Math.floor(Date.now() / 1000)
       if (boardSecond !== second) {

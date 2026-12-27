@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ActivityItem, AgentConfig, AgentState, WorkflowSummary } from '../types'
+import type { AgentConfig, AgentState, WorkflowSummary } from '../types'
 import { apiGet } from '../utils'
 import ChatView from '../components/ChatView'
-import { Elapsed, Step } from '../components/ActivityCard'
-import { useActivity, type Activity } from '../hooks/useActivity'
+import ActivityStream from '../components/ActivityStream'
+import { avatarSrc } from '../avatar'
+import { useTick } from '../hooks/useTick'
+import { useActivity } from '../hooks/useActivity'
 import { useLogViewer } from '../hooks/useLogViewer'
 import LogViewer from '../components/LogViewer'
 import { toggleFullscreen, officeLayout, type Gate } from './officeState'
@@ -22,8 +24,8 @@ interface Props {
 }
 
 export default function OfficeView({ principalId, agents, running, waiting, chatAgents, onAgents, onChat, onWorkflows }: Props) {
-  const activity = useActivity('all', '', 'cards')
-  const { state } = activity
+  useTick(15_000)
+  const { state } = useActivity('all', '', 'cards')
   const [selected, setSelected] = useState<string | null>(null)
   const [showOffline, setShowOffline] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
@@ -81,14 +83,14 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
           <strong>{inspected.agent.displayName || inspected.agent.agentName}</strong>
           <MonitorDetails agent={inspected.agent} />
           <div><b className={inspected.gate ? 'office-wait' : ''}>
-            {inspected.gate ? 'Awaiting decision' : inspected.mode === 'work' ? 'Working' : inspected.agent.effectiveStatus}
+            {inspected.gate ? 'Awaiting decision' : inspected.mode === 'work' ? 'Working' : inspected.idleLabel || inspected.agent.effectiveStatus}
           </b> {inspected.task}</div>
           <div className="office-actions">
             {inspected.gate && <button type="button" onClick={() => onWorkflows(inspected.gate)}>Review Approval</button>}
             <button type="button" onClick={() => onAgents(inspected.agent.agentName)}>View Agent</button>
             {chat && <button type="button" onClick={() => onChat(inspected.agent.agentName)}>Open full chat</button>}
           </div>
-          <MonitorTabs activity={activity} name={inspected.agent.agentName} agents={agents}
+          <MonitorTabs onWorkflows={onWorkflows} name={inspected.agent.agentName} agents={agents}
             chat={chat} offline={inspected.mode === 'away'}
             principalId={principalId} onAgents={onAgents} />
         </aside>
@@ -97,18 +99,13 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
   )
 }
 
-function MonitorTabs({ activity, name, agents, chat, offline, principalId, onAgents }: Pick<Props, 'agents' | 'principalId' | 'onAgents'> & {
-  activity: Activity
+function MonitorTabs({ onWorkflows, name, agents, chat, offline, principalId, onAgents }: Pick<Props, 'agents' | 'principalId' | 'onAgents' | 'onWorkflows'> & {
   name: string
   chat: boolean
   offline: boolean
 }) {
   const [tab, setTab] = useState('Activity')
   const active = !chat && tab === 'Chat' ? 'Activity' : tab
-  const { working, pinned, feed } = activity.state
-  const matches = (item: ActivityItem) => item.kind === 'turn' && item.agent?.toLowerCase() === name.toLowerCase()
-  const turns = [...working, ...pinned].filter(matches).concat(feed.filter(matches).slice(0, 5))
-  const recent = new Map(turns.map(turn => [turn.id, turn]))
   return (
     <>
       <div className="office-actions" role="tablist" aria-label="Monitor">
@@ -120,36 +117,28 @@ function MonitorTabs({ activity, name, agents, chat, offline, principalId, onAge
       ) : active === 'Logs' ? (
         offline ? <p>Agent offline. Logs unavailable.</p> : <MonitorLogs name={name} close={() => setTab('Activity')} />
       ) : (
-        <div className="office-activity">
-          {!recent.size && <p>{activity.state.loading ? 'Loading activity…' : 'No recent activity.'}</p>}
-          {Array.from(recent.values(), turn => <MonitorTurn key={turn.id} turn={turn} activity={activity} />)}
-        </div>
+        <MonitorStream name={name} agents={agents} onWorkflows={onWorkflows} onLogs={() => setTab('Logs')} />
       )}
     </>
   )
 }
 
-function MonitorTurn({ turn, activity: { state, toggle } }: { turn: ActivityItem; activity: Activity }) {
-  const { id, origin, status, startedAt, endedAt } = turn
-  const privateTurn = origin === 'chat' || origin === 'telegram'
-  // The existing feed follows revisions while a card is open. Keep private messages out of the office.
-  useEffect(() => {
-    if (privateTurn) return
-    toggle(id)
-    return () => toggle(id)
-  }, [id, privateTurn, toggle])
-  const detail = privateTurn ? undefined : state.details.get(id)
+function MonitorStream({ name, agents, onWorkflows, onLogs }: Pick<Props, 'agents' | 'onWorkflows'> & {
+  name: string
+  onLogs: () => void
+}) {
+  const { state, loadMore, trim } = useActivity('all', name, 'stream')
+  if (state.loading) return <p>Loading activity…</p>
+  if (state.error) return <p role="alert">{state.error}</p>
+  if (!state.steps.length && !state.more) return <p>No recent activity.</p>
   return (
-    <article>
-      <div>{status} · <Elapsed from={startedAt} to={endedAt} /></div>
-      <h3>{privateTurn ? 'Chat message' : turn.title || origin}</h3>
-      {detail?.error && <p role="alert">{detail.error}</p>}
-      <ol className="act-steps">
-        {detail?.steps.map(step => (
-          <Step key={step.seq} kind={step.kind} at={step.at}>{step.text}{step.truncated && ' (shortened)'}</Step>
-        ))}
-      </ol>
-    </article>
+    <ActivityStream state={state} onLoadOlder={loadMore} onAtEnd={trim}
+      avatarOf={id => avatarSrc({ kind: 'agent', id }, agents[id]?.avatarVersion)}
+      onViewLogs={onLogs}
+      onOpenRun={({ namespace, workflowId, runId }) => onWorkflows(
+        namespace && workflowId && runId ? { namespace, workflowId, runId } : undefined
+      )}
+    />
   )
 }
 

@@ -69,7 +69,9 @@ test.describe('office: WebGL controls', () => {
     await page.keyboard.press('Tab')
     await page.getByRole('button', { name: 'beta', exact: true }).click()
     await expect(page.locator('.walk-inspect')).toContainText('Inspect beta')
-    await page.locator('.walk-host canvas').click()
+    // Lock at the viewport center so Chromium's pointer recentering cannot move the aim.
+    const viewport = page.viewportSize()!
+    await page.mouse.click(viewport.width / 2, viewport.height / 2)
     await expect.poll(() => page.evaluate(() => !!document.pointerLockElement)).toBe(true)
     await page.keyboard.press('g')
     await page.keyboard.press('e')
@@ -127,14 +129,16 @@ test.describe('office: WebGL controls', () => {
   test('clicking a reclining lounge agent opens its inspector', async ({ page }) => {
     const fleet = new FakeFleet()
     fleet.agents = fleet.agents.slice(0, 1)
+    fleet.activity = [activityCard(1, { endedAt: new Date(Date.now() - 4 * 3600_000).toISOString() })]
     await fleet.install(page)
     await page.addInitScript(() => {
       localStorage.setItem('phleet.office.pose.v1', JSON.stringify({ x: -4, z: -5.9, yaw: Math.PI / 2, pitch: -0.42, night: false }))
     })
     await page.goto('/#office')
-    await expect(page.locator('.walk-inspect')).toContainText('Inspect alpha')
+    await expect(page.locator('.walk-inspect')).toContainText('Inspect alpha · Idle · 4h')
     await page.locator('.walk-host canvas').click()
     await expect(page.locator('.office-drawer strong')).toHaveText('alpha')
+    await expect(page.locator('.office-drawer')).toContainText('Idle · 4h')
   })
 
   test('embedded chat keeps typing in the composer and switches desks without navigating', async ({ page }) => {

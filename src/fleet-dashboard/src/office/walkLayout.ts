@@ -29,6 +29,14 @@ export const board = { name: '#workflows', x: -3.98, z: 0.15, width: 4.12, heigh
 
 export type Seat = Spot & { yaw: number; pose: 'nap' | 'sit' | 'cafe' | 'bar' | 'smoke' | 'talk' }
 
+export function loungeTier(minutes: number | null) {
+  if (minutes === null) return null
+  if (minutes < 10) return 'bar'
+  if (minutes < 45) return 'cafe'
+  if (minutes < 180) return 'smoke'
+  return 'nap'
+}
+
 function loungeLayout(start: number, count: number) {
   // Six sofa spots, twelve café chairs, two at the bar and two by the window.
   const back = start - 13 - Math.ceil(Math.max(0, count - 22) / 8) * 3.6
@@ -75,8 +83,27 @@ export function walkLayout(agents: readonly OfficeAgent[]) {
   const rowDepth = (i: number) => 1 + 2.4 * Math.max(teams[i].members.length, teams[i + 1]?.members.length ?? 0)
   const loungeStart = -teams.reduce((sum, _, i) => (i % 2 ? sum : sum + rowDepth(i)), 0)
   const { seats, tables, sofas, bar, back } = loungeLayout(loungeStart, agents.length)
-  // Reserve a seat by stable roster order even while its owner is working.
-  const assigned = new Map(agents.map((a, i) => [a.agent.agentName, seats[i]]))
+  // Give every tier first pick before overflow or agents without a clock take spare places.
+  const free = [...seats]
+  const assigned = new Map<string, Seat>()
+  function take(a: OfficeAgent, seat: Seat) {
+    assigned.set(a.agent.agentName, seat)
+    free.splice(free.indexOf(seat), 1)
+  }
+  for (const a of agents) {
+    const tier = loungeTier(a.idleMinutes)
+    const seat = free.find(s => s.pose === tier)
+    if (seat) take(a, seat)
+  }
+  for (const a of agents) {
+    const tier = loungeTier(a.idleMinutes)
+    if (!tier || assigned.has(a.agent.agentName)) continue
+    const nearby = tier === 'bar' ? 'cafe' : 'sit'
+    take(a, free.find(s => s.pose === nearby) ?? free.find(s => s.pose === 'talk' || s.pose === 'cafe') ?? free[0])
+  }
+  agents.forEach((a, i) => {
+    if (!assigned.has(a.agent.agentName)) take(a, free.includes(seats[i]) ? seats[i] : free[0])
+  })
   targets.push({
     name: board.name,
     bounds: new Box3().setFromCenterAndSize(new Vector3(board.x, 1.55, board.z), new Vector3(board.width, board.height, 0.1)),
@@ -108,6 +135,7 @@ export function walkLayout(agents: readonly OfficeAgent[]) {
           bounds: new Box3().setFromCenterAndSize(new Vector3(side * 4.7, 1.15, deskZ), new Vector3(1.65, 2.3, 2)),
         })
         if (a.mode === 'lounge') {
+          if (lounge.pose !== 'cafe') solids.push({ ...lounge, width: 0.64, depth: 0.64 })
           const nap = lounge.pose === 'nap'
           targets.push({
             name, lounge: true,
@@ -120,7 +148,7 @@ export function walkLayout(agents: readonly OfficeAgent[]) {
   }
   const obstacles = [...glass, ...solids, bar, ...sofas,
     ...tables.map(t => ({ ...t, width: 1.5, depth: 1.5 })),
-    ...seats.filter((s, i) => s.pose === 'cafe' || agents[i]?.mode === 'lounge').map(seat => ({ ...seat, width: 0.64, depth: 0.64 })),
+    ...seats.filter(s => s.pose === 'cafe').map(seat => ({ ...seat, width: 0.64, depth: 0.64 })),
     { ...board, depth: 0.18 }, { x: 3.6, z: back + 1.8, width: 0.5, depth: 0.5 }]
   function clear({ x, z }: Spot) {
     return (

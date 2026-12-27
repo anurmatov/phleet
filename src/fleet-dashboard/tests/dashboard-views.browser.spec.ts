@@ -853,6 +853,11 @@ test('office: the live roster keeps chat private and jumps to the matching appro
       agent: 'beta', sender: 'alpha', status: 'done', origin: 'workflow',
       namespace: 'fleet', runId: 'run-wf-review-1', workflowId: 'wf-review-1',
     })]
+    f.activitySteps[1] = [step(0, 'request', 'Private request'), step(1, 'tool', 'Read manifest')]
+    f.activity.push(activityCard(2, { agent: 'beta', origin: 'chat', status: 'running', endedAt: null,
+      title: 'private chat title', lastStep: 'private chat text' }))
+    f.activity.push(activityCard(3, { agent: 'gamma' }))
+    f.activitySteps[3] = [step(1, 'tool', 'Different desk')]
   })
   const office = page.getByRole('region', { name: 'Office' })
   const drawer = office.getByRole('complementary', { name: 'Monitor inspector' })
@@ -866,22 +871,17 @@ test('office: the live roster keeps chat private and jumps to the matching appro
   await roster.selectOption('beta')
   await expect(drawer.getByRole('tab', { name: 'Activity' })).toHaveAttribute('aria-selected', 'true')
   await expect(drawer.getByRole('tab', { name: 'Chat' })).toHaveCount(0)
-  await expect(drawer).toContainText('Card 1')
-  await expect(drawer).toContainText('Working...')
-  await expect(office).not.toContainText('Implement the review step')
-
-  fleet.pushActivity(2, { agent: 'beta', origin: 'chat', status: 'running', title: 'private chat title', lastStep: 'private chat text' })
+  const live = stream(page)
+  await expect(live).toContainText('Read manifest')
+  await expect(live).not.toContainText('Different desk')
+  await expect(live).not.toContainText('Private request')
   await expect(drawer).toContainText('Chatting...')
   await expect(office).not.toContainText('private chat')
-  fleet.activitySteps[2] = [step(0, 'request', 'Inspect the build'), step(1, 'tool', 'Read manifest')]
-  fleet.pushActivity(2, { origin: 'workflow', title: 'Check build', lastStep: 'Read: [redacted]' })
-  await expect(drawer).toContainText('Inspect the build')
-  await expect(drawer).toContainText('Read manifest')
-  await expect(drawer).toContainText('Read: [redacted]')
-
-  fleet.activitySteps[2].push(step(2, 'result', 'Build passed'))
-  fleet.pushActivity(2, { status: 'done' })
-  await expect(drawer).toContainText('Build passed')
+  await expect(office).not.toContainText('Implement the review step')
+  fleet.pushStep(3, step(2, 'result', 'Other result'))
+  fleet.pushStep(1, step(2, 'result', 'Build **passed**'))
+  await expect(live.locator('strong')).toHaveText('passed')
+  await expect(live).not.toContainText('Other result')
   expect(fleet.logSocket).toBeUndefined()
   await page.keyboard.press('Escape')
   await expect(drawer).toHaveCount(0)

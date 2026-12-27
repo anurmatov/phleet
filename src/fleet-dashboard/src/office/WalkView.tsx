@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { PerspectiveCamera, Raycaster, Vector2, WebGLRenderer } from 'three'
 import type { OfficeAgent } from './officeState'
-import { board, deskView, move, targetAt, walkLayout, type Floor } from './walkLayout'
+import { board, deskView, loungeTier, move, targetAt, walkLayout, type Floor } from './walkLayout'
 import { buildScene } from './walkScene'
 import type { WorkflowSummary } from '../types'
 import { readPose, restorePose, savePose, spawn } from './walkPose'
@@ -92,6 +92,7 @@ export default function WalkView({ agents, inspecting, inspect, running, waiting
     el.style.setProperty('--dy', controls.stick.y * 34 + 'px')
   }
 
+  const idle = agents.find(a => a.agent.agentName === target)?.idleLabel
   if (failed)
     return (
       <div className="walk-fallback" role="status">
@@ -108,7 +109,7 @@ export default function WalkView({ agents, inspecting, inspect, running, waiting
           <div className={'walk-dot' + (target ? ' aimed' : '')} />
           {target && (
             <button className="walk-inspect" onClick={() => engine.current?.select(target)}>
-              <span>Press E · </span>{target === board.name ? 'Open Workflows' : 'Inspect ' + target}
+              <span>Press E · </span>{target === board.name ? 'Open Workflows' : 'Inspect ' + target}{idle && ' · ' + idle}
             </button>
           )}
           <div className="walk-hints">WASD Walk · Shift Run · E Interact · G Lights · Tab Directory</div>
@@ -322,7 +323,7 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
       runs = running
       gates = waiting
       live = new Map(agents.map((a) => [a.agent.agentName, a]))
-      const next = JSON.stringify(agents.map((a) => [a.agent.agentName, a.agent.role, a.agent.model, a.mode, !!a.gate]))
+      const next = JSON.stringify(agents.map((a) => [a.agent.agentName, a.agent.role, a.agent.model, a.mode, loungeTier(a.idleMinutes), !!a.gate]))
       if (next === roster) return
       roster = next
       world?.dispose()

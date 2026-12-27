@@ -24,6 +24,7 @@ export const NAV_GROUPS: readonly NavGroup[] = [
     items: [
       { view: 'agents', label: 'Agents', icon: 'agents' },
       { view: 'activity', label: 'Activity', icon: 'activity' },
+      { view: 'office', label: 'Office', icon: 'office' },
       { view: 'projects', label: 'Projects', icon: 'contexts' },
       { view: 'workflows', label: 'Workflows', icon: 'workflows' },
       { view: 'chat', label: 'Chat', icon: 'chat' },

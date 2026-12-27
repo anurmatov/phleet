@@ -29,6 +29,7 @@ import Sidenav from './components/Sidenav'
 import TabBar from './components/TabBar'
 import AgentsView from './components/AgentsView'
 import ActivityView from './components/ActivityView'
+import OfficeView from './office/OfficeView'
 import WorkflowsView from './components/WorkflowsView'
 import InstructionsView from './components/InstructionsView'
 import { useSkills } from './hooks/useSkills'
@@ -632,6 +633,18 @@ function OwnerApp({ session }: { session: ActiveSession }) {
             workflowActions={wfActions}
             onViewLogs={log.toggle}
             onEditDefinition={wfDefs.openEditor}
+          />
+        )}
+
+        {activeView === 'office' && (
+          <OfficeView
+            agents={sorted}
+            waiting={workflows.filter(wf => !isScheduledRun(wf, now) && awaitsDecision(wf))}
+            chatAgents={chatAgentNames}
+            onAgents={name => { setActiveView('agents'); onHighlight(name) }}
+            onActivity={() => setActiveView('activity')}
+            onChat={openChat}
+            onWorkflows={gate => { setActiveView('workflows'); setHighlightedEntityId(gate ? `${gate.namespace}/${gate.runId}` : null) }}
           />
         )}
 

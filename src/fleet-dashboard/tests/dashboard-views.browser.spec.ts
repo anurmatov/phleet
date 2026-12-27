@@ -811,6 +811,47 @@ test('activity: every agent at work is in the strip, and pressing one shows only
   await expect(workers(page)).toHaveCount(0)
 })
 
+test('office: the live roster keeps chat private and jumps to the matching approval', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const fleet = await open(page, 'office', f => {
+    f.activity = [activityCard(1, {
+      agent: 'beta', sender: 'alpha', status: 'done', origin: 'workflow',
+      namespace: 'fleet', runId: 'run-wf-review-1', workflowId: 'wf-review-1',
+    })]
+  })
+  const office = page.getByRole('region', { name: 'Office' })
+  const hud = office.locator('.office-hud')
+  const roster = office.getByRole('group', { name: 'Office roster' })
+  await expect(office.getByText('Live activity')).toBeVisible()
+  await expect(office.locator('canvas')).toBeVisible()
+  await expect(roster.getByRole('button', { name: 'alpha !' })).toBeVisible()
+  await expect(hud).toContainText('Awaiting decision')
+
+  const beta = roster.getByRole('button', { name: 'beta', exact: true })
+  await beta.focus()
+  await beta.press('Enter')
+  await expect(beta).toHaveAttribute('aria-pressed', 'true')
+  await expect(hud).toContainText('Working...')
+  await expect(office).not.toContainText('Implement the review step')
+
+  fleet.pushActivity(2, { agent: 'beta', origin: 'chat', status: 'running', title: 'private chat title', lastStep: 'private chat text' })
+  await expect(hud).toContainText('Chatting...')
+  await expect(office).not.toContainText('private chat')
+  fleet.pushActivity(2, { origin: 'workflow', lastStep: 'Read: [redacted]' })
+  await expect(hud).toContainText('Read: [redacted]')
+
+  const canvas = office.locator('canvas')
+  const scale = await canvas.evaluate(el => el.clientWidth / (el as HTMLCanvasElement).width)
+  // With reduced motion, the first idle sprite is at the first lounge seat.
+  await canvas.click({ position: { x: 29 * scale, y: 92 * scale } })
+  await expect(roster.getByRole('button', { name: 'alpha !' })).toHaveAttribute('aria-pressed', 'true')
+  await hud.getByRole('button', { name: 'Workflows' }).click()
+  await expect(page).toHaveURL(/#workflows$/)
+  const approval = page.locator('.attention-card').filter({ hasText: 'ReviewWorkflow' })
+  await expect(approval.getByRole('button', { name: 'Approve' })).toBeVisible()
+  await expect(approval).toHaveClass(/highlight-flash/)
+})
+
 test('activity: the live stream shows tools, results and phases in order, and is remembered', async ({ page }) => {
   const run = { origin: 'workflow', namespace: 'fleet', workflowId: 'wf-review-1', runId: 'run-wf-review-1', sender: null } as const
   const long = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`).join('\n')

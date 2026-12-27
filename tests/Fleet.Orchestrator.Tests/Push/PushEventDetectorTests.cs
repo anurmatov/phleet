@@ -1,8 +1,10 @@
 using System.Text;
 using System.Text.Json;
 using Fleet.Orchestrator.Models;
+using Fleet.Orchestrator.Services;
 using Fleet.Orchestrator.Services.Push;
 using Fleet.Shared.Push;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Fleet.Orchestrator.Tests.Push;
 
@@ -244,6 +246,31 @@ public class PushEventDetectorTests
         Observe(detector, agents: [Agent("builder", TimeSpan.Zero)]);
         Assert.False(stops.Contains("builder"));
         Assert.Single(Observe(detector, agents: [Agent("builder", TimeSpan.FromMinutes(6))]));
+    }
+
+    [Fact]
+    public void ADeprovisionedAgent_IsNotDown_UntilItHasRunAgain()
+    {
+        var (detector, _) = NewDetector();
+        var registry = new AgentRegistry(new TaskHistoryStore(), NullLogger<AgentRegistry>.Instance);
+        IReadOnlyList<PushMessage> Look() => Observe(detector, agents: [.. registry.GetAll()]);
+        void Heartbeat(TimeSpan ago) => registry.UpdateAgent(new AgentHeartbeat("builder", "idle", DateTimeOffset.UtcNow - ago));
+        Heartbeat(TimeSpan.Zero);
+        Look();
+        Heartbeat(TimeSpan.FromMinutes(6));
+        var down = Assert.Single(Look());
+
+        // Already announced as down, then deprovisioned: that announcement is no longer true.
+        registry.MarkNotProvisioned("builder");
+        Assert.Empty(Look());
+        Assert.False(detector.IsCurrent(down.Key));
+
+        // Silent for as long as it likes. Once it has run again, its next silence is news.
+        Assert.Empty(Observe(detector, agents: [.. registry.GetAll()], now: DateTimeOffset.UtcNow.AddHours(2)));
+        Heartbeat(TimeSpan.Zero);
+        Assert.Empty(Look());
+        Heartbeat(TimeSpan.FromMinutes(6));
+        Assert.Single(Look());
     }
 
     [Fact]

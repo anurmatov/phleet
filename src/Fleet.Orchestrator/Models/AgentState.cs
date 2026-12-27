@@ -47,7 +47,10 @@ public sealed class AgentState
     /// <summary>The version of the agent's picture (#878), or null when it has none. Not from a heartbeat.</summary>
     public string? AvatarVersion { get; set; }
 
-    /// <summary>True when this entry was synthesized from DB config and has never sent a heartbeat.</summary>
+    /// <summary>
+    /// True when this entry stands for an agent with no container: synthesized from DB config with
+    /// no heartbeat yet, or deprovisioned since its last one.
+    /// </summary>
     public bool IsDbOnly { get; set; }
 
     /// <summary>Host port allocated to this agent for cancel-request proxying (127.0.0.1:{HostPort}:8080).</summary>

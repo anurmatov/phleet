@@ -206,6 +206,58 @@ public sealed class AgentRegistry
         if (_agents.TryGetValue(agentName, out var state)) state.Capabilities = null;
     }
 
+    /// <summary>
+    /// An agent's container was removed: its entries go back to not provisioned, or with
+    /// <paramref name="replacing"/> keep their live status for the container that follows. They are
+    /// found by container, not by agent name: heartbeats use the short name the container started
+    /// with, which may since have been changed, or be another agent's by now.
+    /// </summary>
+    public void ContainerRemoved(string containerName, string? containerId, bool replacing)
+    {
+        foreach (var state in _agents.Values)
+        {
+            // An entry from the DB has the container's name; a heartbeat reports its hostname, which
+            // is Docker's short id unless CONTAINER_NAME is set.
+            var reported = state.ContainerName;
+            if (reported != containerName
+                && !(reported is { Length: >= 12 } && containerId?.StartsWith(reported, StringComparison.OrdinalIgnoreCase) == true))
+                continue;
+
+            // The id is gone. The name still finds this entry if the next container never reports.
+            state.ContainerName = containerName;
+            if (!replacing) MarkNotProvisioned(state.AgentName);
+        }
+    }
+
+    /// <summary>
+    /// The agent's container was removed on purpose: its entry goes back to what
+    /// <see cref="PreloadFromDbConfig"/> makes for an agent with no container, so its silence never
+    /// reads as "dead". Its next heartbeat makes it live again. No-ops if agent not found.
+    /// </summary>
+    public void MarkNotProvisioned(string agentName)
+    {
+        if (!_agents.TryGetValue(agentName, out var state)) return;
+
+        // First: with LastSeen cleared, a reader would otherwise see "dead" for a moment.
+        state.IsDbOnly            = true;
+        state.ReportedStatus      = "not_provisioned";
+        state.LastSeen            = DateTimeOffset.MinValue;
+        state.CurrentTask         = null;
+        state.CurrentTaskId       = null;
+        state.TaskStartedAt       = null;
+        state.Version             = null;
+        state.Endpoint            = null;
+        state.Capabilities        = null;
+        state.ContainerStartedAt  = null;
+        state.QueuedCount         = 0;
+        state.PriorityQueuedCount = 0;
+        state.QueuedMessages      = null;
+        state.BackgroundTasks     = null;
+        state.Journal             = null;
+        state.StartedPlanSha256   = null;
+        BroadcastIfChanged(state, force: true);
+    }
+
     /// <summary>Removes an agent from the in-memory registry. Called after DB deletion to prevent ghost entries.</summary>
     public void Remove(string agentName) =>
         _agents.TryRemove(agentName, out _);

@@ -29,6 +29,7 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
     /// <summary>The open in-memory database, for a test host that needs its own context over the same rows.</summary>
     public SqliteConnection Connection => _connection;
     public ContainerProvisioningService Service { get; }
+    public AgentRegistry Registry { get; } = new(new TaskHistoryStore(), NullLogger<AgentRegistry>.Instance);
     public ProvisioningLogSink Logs { get; } = new();
     public int DockerRequestCount => _dockerApi.RequestCount;
 
@@ -113,7 +114,8 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
 
         Service = new ContainerProvisioningService(
             Services.GetRequiredService<IServiceScopeFactory>(), docker, config,
-            new JournalTokenService(config), Logs.For<ContainerProvisioningService>(), SecretSettings, SecretState);
+            new JournalTokenService(config), Logs.For<ContainerProvisioningService>(), SecretSettings, SecretState,
+            Registry);
     }
 
     public static ProvisioningHarness Create(IReadOnlyDictionary<string, string?>? extraConfig = null) => new(extraConfig);

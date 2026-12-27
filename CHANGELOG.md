@@ -21,6 +21,8 @@ Conventional Commits in the tagged history.
 
 - **Inline video in Telegram `send_message`:** `file_type="video"`, or `auto` for `.mp4`/`.mov`/`.m4v`/`.webm`, sends attachments up to 50 MiB as a streaming video instead of a file card. Upgrade `fleet-telegram`; no migration.
 
+- **Fixes:** An agent you deprovision goes back to `not_provisioned` at once. It used to turn `dead` after 90 seconds, which kept `system_health` at `DEGRADED` and could send an "agent went down" notification until the orchestrator restarted. Upgrade the orchestrator; no migration.
+
 - **Fixes:** Telegram `set_reaction` accepts emoji sent with the U+FE0F presentation selector, such as `❤️` and `🤷‍♂️`. Upgrade `fleet-telegram`; no migration.
 
 - **Fixes:** `phleet init` checks Docker's free disk space before it starts the stack: it stops below 2 GiB with cleanup commands and warns below 5 GiB. `phleet auth <provider>` retries creating the refresh schedule while Temporal starts up, and no longer reports an existing schedule as a failure. Upgrade the CLI; no migration.

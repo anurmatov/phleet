@@ -149,6 +149,26 @@ public class AgentRegistrySocketTests
         }
     }
 
+    [Fact]
+    public async Task ADeprovisionedAgent_IsPushedAsNotProvisioned_AndTheMonitorNeverPushesItAsDead()
+    {
+        var registry = NewRegistry();
+        registry.UpdateAgent(new AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow.AddMinutes(-10)));
+        var socket = new FakeSocket();
+        registry.AddSocket(socket);
+
+        registry.MarkNotProvisioned("agent1");
+        await new AgentStateMonitorService(
+            registry,
+            new DockerService(NullLogger<DockerService>.Instance, new HttpClient { BaseAddress = new Uri("http://localhost") }),
+            NullLogger<AgentStateMonitorService>.Instance).CheckOnceAsync(CancellationToken.None);
+        await registry.BroadcastRawAsync("end");
+
+        Assert.Equal(2, socket.Received.Count);
+        Assert.Contains("\"effectiveStatus\":\"not_provisioned\"", socket.Received[0]);
+        Assert.Equal("end", socket.Received[1]);
+    }
+
     private sealed class FakeSocket : WebSocket
     {
         private readonly List<string> _received = [];

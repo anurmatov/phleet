@@ -240,7 +240,8 @@ export default function WorkflowsView({
             {attentionWorkflows.map(wf => {
               const sigDefs = getSignalDefs(wf)
               return (
-                <div key={`attention-${wf.namespace}/${wf.workflowId}`} className="attention-card">
+                <div key={`attention-${wf.namespace}/${wf.workflowId}`} className="attention-card"
+                  ref={el => setRowRef(`${wf.namespace}/${wf.runId}`, el)}>
                   <div className="attention-card-meta">
                     <span className="attention-wf-type" onClick={() => onWfClick(wf)} title="Click to view execution history">
                       {wf.workflowType}

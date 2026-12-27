@@ -206,6 +206,35 @@ public sealed class AgentRegistry
         if (_agents.TryGetValue(agentName, out var state)) state.Capabilities = null;
     }
 
+    /// <summary>
+    /// The agent's container was removed on purpose: its entry goes back to what
+    /// <see cref="PreloadFromDbConfig"/> makes for an agent with no container, so its silence never
+    /// reads as "dead". Its next heartbeat makes it live again. No-ops if agent not found.
+    /// </summary>
+    public void MarkNotProvisioned(string agentName)
+    {
+        if (!_agents.TryGetValue(agentName, out var state)) return;
+
+        // First: with LastSeen cleared, a reader would otherwise see "dead" for a moment.
+        state.IsDbOnly            = true;
+        state.ReportedStatus      = "not_provisioned";
+        state.LastSeen            = DateTimeOffset.MinValue;
+        state.CurrentTask         = null;
+        state.CurrentTaskId       = null;
+        state.TaskStartedAt       = null;
+        state.Version             = null;
+        state.Endpoint            = null;
+        state.Capabilities        = null;
+        state.ContainerStartedAt  = null;
+        state.QueuedCount         = 0;
+        state.PriorityQueuedCount = 0;
+        state.QueuedMessages      = null;
+        state.BackgroundTasks     = null;
+        state.Journal             = null;
+        state.StartedPlanSha256   = null;
+        BroadcastIfChanged(state, force: true);
+    }
+
     /// <summary>Removes an agent from the in-memory registry. Called after DB deletion to prevent ghost entries.</summary>
     public void Remove(string agentName) =>
         _agents.TryRemove(agentName, out _);

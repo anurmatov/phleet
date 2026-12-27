@@ -592,12 +592,15 @@ public class SecretPlaceholderProvisioningTests
         var path = harness.SecretState.StatePath!;
         Assert.Equal(2, State(harness).Grants.Count);
         harness.ContainerExists = true;
+        harness.Registry.UpdateAgent(new AgentHeartbeat("agent1", "idle", DateTimeOffset.UtcNow));
         ForceWriteFailure(harness);
 
         var result = await harness.Service.DeprovisionAsync("agent1");
 
         // Not "stopped and removed": the revocation did not reach the forwarder.
         Assert.False(result.Success);
+        // But the container is gone all the same (#942).
+        Assert.Equal("not_provisioned", harness.Registry.Get("agent1")!.EffectiveStatus);
         Assert.Contains("secret_proxy_state_write_failed", result.Message);
         Assert.Contains("not revoked", result.Message);
         // The old file authorised the grant. It is gone, so the forwarder refuses everything.

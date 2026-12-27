@@ -26,7 +26,8 @@ public sealed class ContainerProvisioningService(
     JournalTokenService journalTokens,
     ILogger<ContainerProvisioningService> logger,
     SecretProxySettings? secretSettings = null,
-    SecretProxyStateWriter? secretState = null)
+    SecretProxyStateWriter? secretState = null,
+    AgentRegistry? registry = null)
 {
     private readonly SecretProxySettings _secretSettings = secretSettings ?? SecretProxySettings.Disabled;
     private readonly ProvisioningPolicy _policy = new(config, journalTokens);
@@ -405,11 +406,15 @@ public sealed class ContainerProvisioningService(
     public async Task<ProvisionResult> DeprovisionAsync(string agentName, CancellationToken ct = default)
     {
         using var held = await _agentOperations.AcquireAsync(agentName, ct);
-        return await RemoveAsync(agentName, ct);
+        return await RemoveAsync(agentName, replacing: false, ct);
     }
 
-    /// <summary><see cref="DeprovisionAsync"/> for a caller that already holds the agent's lock.</summary>
-    private async Task<ProvisionResult> RemoveAsync(string agentName, CancellationToken ct)
+    /// <summary>
+    /// <see cref="DeprovisionAsync"/> for a caller that already holds the agent's lock. With
+    /// <paramref name="replacing"/> a new container follows at once, so the agent keeps its live
+    /// status: should that container never come up, the agent is down, not deprovisioned.
+    /// </summary>
+    private async Task<ProvisionResult> RemoveAsync(string agentName, bool replacing, CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
@@ -437,6 +442,14 @@ public sealed class ContainerProvisioningService(
         if (!removed)
             return ProvisionResult.Fail(agentName,
                 $"failed to remove container '{agent.ContainerName}' — check orchestrator logs");
+
+        if (!replacing)
+        {
+            registry?.MarkNotProvisioned(agent.Name);
+            // Heartbeats carry the short name, so that is where the live entry is when the two differ.
+            if (!string.Equals(agent.ShortName, agent.Name, StringComparison.OrdinalIgnoreCase))
+                registry?.MarkNotProvisioned(agent.ShortName);
+        }
 
         // The container is gone, and its placeholders with it: the forwarder forgets them now. If it
         // could not be told, that is not a clean deprovision: say so rather than report success while
@@ -581,7 +594,7 @@ public sealed class ContainerProvisioningService(
         if (prepared is null)
             return refusal!;
 
-        var deprovision = await RemoveAsync(agentName, ct);
+        var deprovision = await RemoveAsync(agentName, replacing: true, ct);
         if (!deprovision.Success)
         {
             // If the container simply doesn't exist, skip deprovision and go straight to provision.

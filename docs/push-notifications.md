@@ -134,7 +134,8 @@ only, and `phleet.kind` is `room`.
   crashed one the same way, so a stop through `POST /api/agents/{name}/stop` or the `stop_agent`
   tool records that it was asked for,
   and the sender stays quiet until that agent has run again. That record is in memory: after an
-  orchestrator restart nothing already down is announced anyway.
+  orchestrator restart nothing already down is announced anyway. A deprovisioned agent is not down
+  either: it goes back to `not_provisioned` until its next heartbeat.
 - **Only an agent seen alive can go down.** An agent that was never provisioned, or that this
   orchestrator process never heard from, is not reported.
 - **A device Apple says is gone is forgotten.** When Apple answers that a token is no longer

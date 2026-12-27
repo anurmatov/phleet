@@ -279,3 +279,23 @@ test.describe('office: mobile server room', () => {
     await expect(page.getByRole('button', { name: 'Stop', exact: true })).toHaveCount(0)
   })
 })
+
+test('office: a live turn walks into the hallway reticle and E opens the correct drawer', async ({ page }) => {
+  const fleet = new FakeFleet()
+  fleet.agents = fleet.agents.slice(0, 1)
+  fleet.workflows = []
+  fleet.activity = []
+  await fleet.install(page)
+  // Look along the center aisle; neither the sofa nor the desk is on this ray.
+  await page.addInitScript(() => {
+    localStorage.setItem('phleet.office.pose.v1', JSON.stringify({ x: 0, z: -1.4, yaw: 0, pitch: -0.12, night: false }))
+  })
+  await page.goto('/#office')
+  await expect(page.getByTitle('Live activity')).toBeVisible()
+  await expect(page.locator('.walk-stage')).toHaveAttribute('aria-busy', 'false')
+  await expect(page.locator('.walk-inspect')).toHaveCount(0)
+  fleet.pushActivity(2, { status: 'running', lastStep: 'Build', endedAt: null })
+  await expect(page.locator('.walk-inspect')).toContainText('Inspect alpha', { timeout: 20000 })
+  await page.keyboard.press('e')
+  await expect(page.locator('.office-drawer strong')).toHaveText('alpha')
+})

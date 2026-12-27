@@ -60,7 +60,7 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
   const idle = office.agents.filter(a => a.mode === 'lounge').length
   return (
     <section ref={page} className={'office-page' + (fullscreen ? ' office-full' : '')} aria-label="Office">
-      <WalkView agents={office.agents} servers={serverRacks(rows ?? [])} inspecting={!!inspected || !!server} inspect={setSelected}
+      <WalkView ready={!state.loading} agents={office.agents} servers={serverRacks(rows ?? [])} inspecting={!!inspected || !!server} inspect={setSelected}
         running={running} waiting={waiting} onBoard={() => onWorkflows(waiting[0])} />
       <header className="office-hud">
         <span className={state.live ? 'office-live' : ''} title={state.live ? 'Live activity' : 'Activity disconnected'}>

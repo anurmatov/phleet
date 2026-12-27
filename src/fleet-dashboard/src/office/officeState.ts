@@ -56,6 +56,7 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
     trails.set(name, trail)
   }
   const known = new Map(ordered.map(agent => [agent.agentName.toLowerCase(), agent.agentName]))
+  const peers = new Map(provisioned.map(agent => [agent.agentName.toLowerCase(), agent.agentName]))
   const approvals = new Map<string, Gate>()
   for (const gate of gates) {
     const related = newest.filter(turn => turn.runId === gate.runId && turn.namespace === gate.namespace)
@@ -71,6 +72,16 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
       const key = agent.agentName.toLowerCase()
       const gate = approvals.get(key)
       const turn = active.get(key)
+      // Only link provisioned peers, never a chat sender or arbitrary card text.
+      let handoff: string | undefined
+      if (turn && (turn.origin === 'workflow' || turn.origin === 'relay' || turn.origin === 'consultation')) {
+        handoff = peers.get(turn.sender?.toLowerCase() ?? '')
+        if (!handoff && turn.runId) {
+          const prior = newest.find(t => t.id < turn.id && t.runId === turn.runId &&
+            t.namespace === turn.namespace && t.agent?.toLowerCase() !== key)
+          handoff = peers.get(prior?.agent?.toLowerCase() ?? '')
+        }
+      }
       const status = agent.effectiveStatus.toLowerCase()
       const mode = status !== 'idle' && status !== 'busy' ? 'away' : turn || status === 'busy' ? 'work' : 'lounge'
       const since = completed.get(key) ?? (Date.parse(agent.registeredAt ?? '') || Date.parse(agent.containerStartedAt ?? ''))
@@ -80,6 +91,7 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
       const color = palette[agentAccent(provider + ':' + agent.role) % palette.length]
       return {
         agent, mode, gate, seed, color,
+        handoff: mode === 'work' && handoff !== agent.agentName ? handoff : null,
         idleMinutes: minutes,
         idleLabel: minutes === null ? '' : 'Idle · ' + (minutes < 60 ? minutes + 'm' : Math.floor(minutes / 60) + 'h'),
         trail: trails.get(key) ?? [],

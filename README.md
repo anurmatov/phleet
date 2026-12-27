@@ -11,7 +11,15 @@
 
 Phleet runs in Docker on your own machine. Use an existing **Claude, Codex or Gemini subscription**, connect **Ollama or LM Studio**, or mix models across agents. Provider sign-in runs inside a container and Phleet schedules OAuth refresh every 30 minutes. Your provider’s plan limits apply.
 
-[**Try the interactive examples**](https://phleet.org/#demo) · [**Quickstart**](#quickstart) · [**Create an agent**](docs/agents.md#give-an-agent-a-role) · [**iOS app**](https://apps.apple.com/app/phleet-console/id6812988884) · [**Documentation**](https://phleet.org/docs/)
+[**Watch the 80s intro**](https://youtu.be/hH6Pya5ltv4) · [**Try the interactive examples**](https://phleet.org/#demo) · [**Quickstart**](#quickstart) · [**Create an agent**](docs/agents.md#give-an-agent-a-role) · [**iOS app**](https://apps.apple.com/app/phleet-console/id6812988884) · [**Documentation**](https://phleet.org/docs/)
+
+<p align="center">
+  <a href="https://youtu.be/hH6Pya5ltv4">
+    <img src=".github/assets/phleet-intro-poster.jpg" alt="Phleet: Self-hosted home for persistent AI agents" width="900">
+    <br>
+    <strong>Watch the 80-second Phleet intro on YouTube</strong>
+  </a>
+</p>
 
 ## What you do with it
 

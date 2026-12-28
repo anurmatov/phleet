@@ -243,3 +243,18 @@ test('homepage tells the five-part story and publishes the screenshot gallery', 
   }
   assert.match(sections[4][2], /install\.sh \| bash[\s\S]*phleet init/)
 })
+
+test('iOS previews publish full-height transparent phone frames at their declared size', () => {
+  const dist = path.join(SITE_DIR, 'dist')
+  const home = fs.readFileSync(path.join(dist, 'index.html'), 'utf8')
+  for (const file of ['ios-chat.webp', 'ios-setup.webp']) {
+    const image = fs.readFileSync(path.join(dist, 'media', 'home', file))
+    assert.equal(image.toString('ascii', 8, 16), 'WEBPVP8X')
+    assert.ok(image[20] & 0x10, file + ' needs transparent corners')
+    // VP8X stores the canvas width and height minus one as 24-bit integers.
+    const width = image.readUIntLE(24, 3) + 1
+    const height = image.readUIntLE(27, 3) + 1
+    assert.deepEqual([width, height], [1016, 2160], file)
+    assert.ok(home.includes(`src="/media/home/${file}" width="${width}" height="${height}"`))
+  }
+})

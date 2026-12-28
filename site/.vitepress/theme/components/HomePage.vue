@@ -227,6 +227,7 @@ async function copyInstall() {
           <a :href="withBase('/docs/changelog.html')">Changelog</a>
           <a href="https://github.com/anurmatov/phleet/releases" target="_blank" rel="noreferrer">Releases</a>
           <a href="https://github.com/anurmatov/phleet" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://x.com/phleetorg" target="_blank" rel="noopener noreferrer">X</a>
           <a :href="withBase('/support.html')">Support</a>
           <a :href="withBase('/privacy.html')">Privacy</a>
         </nav>

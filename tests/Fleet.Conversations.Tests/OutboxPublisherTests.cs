@@ -250,13 +250,14 @@ public sealed class OutboxPublisherTests(MySqlFixture fixture)
         });
 
         var transport = new FakeTransport();
-        var confirmed = await EventPublisher(transport).DrainOnceAsync();
+        var confirmed = 0;
+        for (int drained; (drained = await EventPublisher(transport).DrainOnceAsync()) > 0;) confirmed += drained;
 
         // Scoped to THIS conversation. The drain takes whatever is pending in the database, and the
         // class shares one with every other class in this collection — so a global count is a
         // function of which test ran first, not of what this test is about. That was the third
-        // instance of the same mistake in this file; the batch bound (100) is far above what any
-        // one class leaves behind, so the three are present whatever else is.
+        // instance of the same mistake in this file. Drained until nothing is pending, because the
+        // other classes can leave more behind than one batch (100) holds.
         var mine = transport.Published
             .Where(m => m.RoutingKey == conversation.ConversationId)
             .ToArray();

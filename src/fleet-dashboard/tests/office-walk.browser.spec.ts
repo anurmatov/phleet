@@ -132,7 +132,7 @@ test.describe('office: WebGL controls', () => {
     fleet.activity = [activityCard(1, { endedAt: new Date(Date.now() - 4 * 3600_000).toISOString() })]
     await fleet.install(page)
     await page.addInitScript(() => {
-      localStorage.setItem('phleet.office.pose.v1', JSON.stringify({ x: -4, z: -5.9, yaw: Math.PI / 2, pitch: -0.42, night: false }))
+      localStorage.setItem('phleet.office.pose.v1', JSON.stringify({ x: -4, z: -13.4, yaw: Math.PI / 2, pitch: -0.42, night: false }))
     })
     await page.goto('/#office')
     await expect(page.locator('.walk-inspect')).toContainText('Inspect alpha · Idle · 4h')
@@ -324,4 +324,28 @@ test('office: lounge controls toggle, stay per agent and clear on work', async (
   await expect(bar).toHaveCount(0)
   fleet.pushAgent('alpha', { effectiveStatus: 'idle', reportedStatus: 'idle' })
   await expect(smoke).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('office: the lounge board opens the same waiting approval on click', async ({ page }) => {
+  const fleet = new FakeFleet()
+  fleet.agents = fleet.agents.slice(0, 1)
+  await fleet.install(page)
+  await page.addInitScript(() => {
+    localStorage.setItem('phleet.office.pose.v1', JSON.stringify({ x: -0.4, z: -21.7, yaw: 0, pitch: 0.4, night: false }))
+  })
+  await page.goto('/#office')
+  await expect(page.locator('.walk-inspect')).toContainText('Open Workflows')
+  await page.locator('.walk-host canvas').click()
+  await expect(page.locator('.attention-card.highlight-flash')).toContainText('ReviewWorkflow')
+})
+
+test('office: Inspect jumps to the server racks just before the lounge', async ({ page }) => {
+  await new FakeFleet().install(page)
+  const rows = Array.from({ length: 4 }, (_, i) => ({ ...server, id: String(i), name: 'service-' + i }))
+  await page.route('**/api/containers', route => route.fulfill({ json: rows }))
+  await page.goto('/#office')
+  await page.getByLabel('Inspect agent').selectOption({ label: 'Server Room' })
+  await expect(page.locator('.walk-inspect')).toContainText('Inspect service-3')
+  await page.keyboard.press('e')
+  await expect(page.getByLabel('Server inspector')).toContainText('service-3')
 })

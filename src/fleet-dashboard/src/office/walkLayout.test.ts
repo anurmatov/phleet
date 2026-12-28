@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Euler, Ray, Vector3 } from 'three'
 import { restorePose, spawn } from './walkPose.ts'
 import { officeLayout } from './officeState.ts'
-import { deskView, idleOverrides, move, targetAt, walkLayout } from './walkLayout.ts'
+import { board, deskView, idleOverrides, move, targetAt, walkLayout } from './walkLayout.ts'
 
 const agents = Array.from({ length: 23 }, (_, i) => ({
   agentName: 'agent-' + i,
@@ -35,10 +35,10 @@ test('the corridor and every entrance are passable; glass and the building bound
     assert.ok(Math.abs(p.x) > 2.7)
     assert.equal(floor.clear({ x: bay.x, z: bay.z + 1.2 }), false)
   }
-  const p = { x: 0, z: floor.back + 0.3 }
+  const p = { x: 2, z: floor.back + 0.3 }
   move(floor, p, 0.1, -0.2)
   assert.equal(p.z, floor.back + 0.3)
-  assert.equal(p.x, 0.1)
+  assert.equal(p.x, 2.1)
 })
 
 test('teleport aims at its own desk, range limits E, and looking away clears the reticle', () => {
@@ -83,7 +83,7 @@ test('large lounges have distinct stable seats and inspectable agents in every p
   const seats = room.desks.map(d => d.lounge)
   assert.equal(new Set(seats.map(s => [s.x, s.z].join())).size, roster.length)
   assert.deepEqual(new Set(seats.map(s => s.pose)), new Set(['bar', 'smoke', 'sit', 'nap', 'cafe', 'talk']))
-  assert.equal(room.targets.length, 2 * roster.length + 1)
+  assert.equal(room.targets.length, 2 * roster.length + 2)
   roster[0].effectiveStatus = 'busy'
   assert.deepEqual(walkLayout(officeLayout(roster.reverse(), [], []).agents).desks.map(d => d.lounge), seats)
 })
@@ -161,4 +161,20 @@ test('work clears only the busy agent’s choice and it stays cleared on return'
   const kept = idleOverrides(busy, choices)
   assert.deepEqual(kept, { second: 'cafe' })
   assert.deepEqual(walkLayout(idle, [], kept).desks.map(d => d.lounge.pose), ['bar', 'cafe'])
+})
+
+test('both workflow boards are reachable by reticle and click, with room by the lounge window', () => {
+  const rear = floor.loungeBoard
+  assert.ok(rear.z > floor.back && rear.z < floor.bar.z)
+  assert.ok(rear.x + rear.width / 2 < 1.48)
+  for (const panel of [board, rear]) {
+    const eye = new Vector3(panel.x, 1.58, panel.z + 2)
+    assert.ok(floor.clear(eye))
+    assert.ok(!floor.clear(panel))
+    const ray = new Ray(eye, new Vector3(0, panel.y - eye.y, -2).normalize())
+    for (const targets of [floor.targets, floor.clickTargets]) {
+      assert.equal(targets.filter(t => t.name === board.name).length, 2)
+      assert.equal(targetAt(targets, ray), board.name)
+    }
+  }
 })

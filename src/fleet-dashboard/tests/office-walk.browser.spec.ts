@@ -267,6 +267,20 @@ test('office: server inspection confirms actions, refreshes state and streams on
 
 test.describe('office: mobile server room', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 800 } })
+  test('tap the health panel and keep it above the drawer in portrait', async ({ page }) => {
+    await new FakeFleet().install(page)
+    await page.route('**/api/containers', route => route.fulfill({ json: [server] }))
+    await page.goto('/#office')
+    await page.getByRole('button', { name: 'Directory' }).tap()
+    await page.getByRole('button', { name: 'Server Room' }).tap()
+    await expect(page.locator('.walk-inspect')).toContainText('Server health')
+    const canvas = page.locator('.walk-host canvas')
+    await canvas.tap()
+    const drawer = page.getByRole('complementary', { name: 'Server Room' })
+    await expect(drawer).toContainText('queue')
+    const box = (await canvas.boundingBox())!
+    expect(box.y + box.height).toBeLessThanOrEqual((await drawer.boundingBox())!.y + 1)
+  })
   test('tap opens a read-only blade', async ({ page }) => {
     await new FakeFleet().install(page)
     await page.route('**/api/containers', route => route.fulfill({ json: [{ ...server, actions: [] }] }))
@@ -339,15 +353,46 @@ test('office: the lounge board opens the same waiting approval on click', async 
   await expect(page.locator('.attention-card.highlight-flash')).toContainText('ReviewWorkflow')
 })
 
-test('office: Inspect jumps to the server racks just before the lounge', async ({ page }) => {
+test('office: server health wall opens service and agent inspectors from the same inventory', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   await new FakeFleet().install(page)
-  const rows = Array.from({ length: 4 }, (_, i) => ({ ...server, id: String(i), name: 'service-' + i }))
+  await page.addInitScript(() => {
+    const draw = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+      draw.call(this, text, x, y, maxWidth)
+      if (this.canvas.width === 1536 && text.endsWith(' running')) document.body.dataset.serverBoard = text
+    }
+  })
+  const rows = [server, { ...server, group: 'Agents', name: 'fleet-beta', id: 'b', cpuPercent: 25, memoryBytes: 1024 },
+    { ...server, group: 'Agents', name: 'unmatched', id: 'c', cpuPercent: null, memoryBytes: null, health: 'unhealthy' }]
   await page.route('**/api/containers', route => route.fulfill({ json: rows }))
   await page.goto('/#office')
   await page.getByLabel('Inspect agent').selectOption({ label: 'Server Room' })
-  await expect(page.locator('.walk-inspect')).toContainText('Inspect service-3')
+  await expect(page.locator('.walk-inspect')).toContainText('Server health')
+  await expect(page.locator('body')).toHaveAttribute('data-server-board', '3/3 running')
+  const canvas = page.locator('.walk-host canvas')
+  await canvas.click()
+  const drawer = page.getByRole('complementary', { name: 'Server Room' })
+  await expect(drawer).toContainText('3/3 running')
+  await expect(drawer).toContainText('Health check failing')
+  await expect(drawer.locator('.office-container').first()).toContainText('fleet-beta')
+  await drawer.getByRole('button', { name: 'RAM', exact: true }).click()
+  await expect(drawer.locator('.office-container').first()).toContainText('queue')
+  await drawer.getByRole('button', { name: /queue/ }).click()
+  await expect(page.getByLabel('Server inspector')).toContainText('queue')
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('Tab')
+  await page.getByRole('button', { name: 'Server health' }).click()
+  await drawer.getByRole('button', { name: /fleet-beta/ }).click()
+  await expect(page.getByLabel('Monitor inspector')).toContainText('beta')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.walk-inspect')).toContainText('Server health')
   await page.keyboard.press('e')
-  await expect(page.getByLabel('Server inspector')).toContainText('service-3')
+  await drawer.getByRole('button', { name: /Health check failing/ }).click()
+  await expect(page.getByLabel('Server inspector')).toContainText('unmatched')
+  expect(errors).toEqual([])
 })
 
 test('office: inspect usage from the directory, expand turns and refresh without leaving the floor', async ({ page }) => {

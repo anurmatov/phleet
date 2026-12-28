@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Server Room:** Inspect service and agent health, restarts, CPU and memory from the Office wall board. Upgrade the dashboard; no migration.
+
 - **Office workflow titles:** Busy agents show their active workflow title on the desk nameplate and monitor. Upgrade the dashboard; no migration.
 
 - **Office:** Inspect provider quotas, token usage and top turns at the new Usage & Quotas lobby board. Upgrade the dashboard; no migration.

@@ -15,6 +15,7 @@ import {
   SRGBColorSpace,
   type Vector3,
 } from 'three'
+import { drawServerBoard, type ServerSummary } from './serverBoard'
 import { drawUsage, type UsageBoardData } from './usageBoard'
 import { board, usageBoard, entrance, type Floor } from './walkLayout'
 import type { WorkflowSummary } from '../types'
@@ -182,8 +183,14 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     }
   }
 
+  let healthPanel: ReturnType<typeof surface> | undefined
+  let lastInventory: ServerSummary | undefined
   if (floor.racks.length) {
     const cyan = '#61eaff'
+    const panel = floor.serverBoard
+    box(panel.x, panel.y, panel.z - 0.05, panel.width + 0.12, panel.height + 0.12, 0.09, trim)
+    box(panel.x, panel.y + panel.height / 2 + 0.025, panel.z, panel.width, 0.018, 0.01, cyan, lit)
+    healthPanel = surface(panel.x, panel.y, panel.z, 0, panel.width, panel.height, 1536)
     const yaw = -Math.PI / 2
     const { z: mid, depth } = floor.serverBay
     box(4, 0.01, mid, 4.3, 0.02, depth - 0.2, '#193e60')
@@ -420,7 +427,7 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
   return {
     scene, walkers,
     update(time: number, night: boolean, live: ReadonlyMap<string, OfficeAgent>,
-      running: readonly WorkflowSummary[], waiting: readonly WorkflowSummary[], usage: UsageBoardData, eye: Vector3) {
+      running: readonly WorkflowSummary[], waiting: readonly WorkflowSummary[], usage: UsageBoardData, inventory: ServerSummary, eye: Vector3) {
       for (const fn of animate) fn(time)
       for (const tag of tags) {
         tag.visible = tag.position.distanceToSquared(eye) < 16
@@ -431,6 +438,11 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       ceiling.color.set(night ? '#7286bd' : '#fffce6')
       const tick = Math.floor(time * 3)
       const second = Math.floor(Date.now() / 1000)
+      if (healthPanel && lastInventory !== inventory) {
+        drawServerBoard(healthPanel.ctx, inventory)
+        healthPanel.texture.needsUpdate = true
+        lastInventory = inventory
+      }
       if (boardSecond !== second) {
         boardSecond = second
         updateBoard(running, waiting)

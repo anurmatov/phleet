@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { PerspectiveCamera, Raycaster, Vector2, WebGLRenderer } from 'three'
 import type { OfficeAgent } from './officeState'
-import { board, usageBoard, usageView, deskView, loungeTier, move, type serverRacks, serverRoom, serverView, targetAt, walkLayout, type Floor, type LoungeOverrides } from './walkLayout'
+import { board, usageBoard, usageView, deskView, loungeTier, move, type serverRacks, serverBoard, serverBoardView, serverDoorView, serverRoom, serverView, targetAt, walkLayout, type Floor, type LoungeOverrides } from './walkLayout'
 import { advance, syncJourneys, type Journey } from './walkMotion'
 import { buildScene } from './walkScene'
 import type { WorkflowSummary } from '../types'
 import { readPose, restorePose, savePose, spawn } from './walkPose'
+import type { ServerSummary } from './serverBoard'
 import type { UsageBoardData } from './usageBoard'
 import './walk.css'
 
@@ -14,16 +15,18 @@ interface Props {
   ready: boolean
   agents: readonly OfficeAgent[]
   servers: ReturnType<typeof serverRacks>
+  roomOpen: boolean
   jumpToServers: boolean
   inspecting: boolean
   inspect: (name: string | null) => void
   running: readonly WorkflowSummary[]
   waiting: readonly WorkflowSummary[]
+  inventory: ServerSummary
   usage: UsageBoardData
   onBoard: () => void
 }
 
-export default function WalkView({ ready, agents, overrides, servers, jumpToServers, inspecting, inspect, running, waiting, usage, onBoard }: Props) {
+export default function WalkView({ ready, agents, overrides, servers, roomOpen, jumpToServers, inspecting, inspect, running, waiting, usage, inventory, onBoard }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const [failed, setFailed] = useState(false)
   const [directory, setDirectory] = useState(false)
@@ -47,8 +50,8 @@ export default function WalkView({ ready, agents, overrides, servers, jumpToServ
   }, [failed, initial, inspect])
 
   useEffect(() => {
-    engine.current?.sync(ready, agents, overrides, servers, running, waiting, usage, onBoard)
-  }, [ready, agents, overrides, servers, running, waiting, usage, onBoard])
+    engine.current?.sync(ready, agents, overrides, servers, running, waiting, usage, inventory, onBoard)
+  }, [ready, agents, overrides, servers, running, waiting, usage, inventory, onBoard])
   useEffect(() => {
     if (jumpToServers) {
       engine.current?.teleport(serverRoom)
@@ -60,6 +63,8 @@ export default function WalkView({ ready, agents, overrides, servers, jumpToServ
     const game = engine.current
     if (!game) return
     game.setNight(night)
+    game.controls.roomOpen = roomOpen
+    if (roomOpen) game.framePanel()
     game.controls.paused = directory || inspecting
     if (game.controls.paused) game.release()
     if (inspecting) setDirectory(false)
@@ -86,7 +91,7 @@ export default function WalkView({ ready, agents, overrides, servers, jumpToServ
     }
     window.addEventListener('keydown', keyboard, true)
     return () => window.removeEventListener('keydown', keyboard, true)
-  }, [directory, inspecting, night, failed])
+  }, [directory, inspecting, roomOpen, night, failed])
 
   function stick(event: PointerEvent<HTMLDivElement>) {
     const el = event.currentTarget
@@ -128,7 +133,7 @@ export default function WalkView({ ready, agents, overrides, servers, jumpToServ
           <div className={'walk-dot' + (target ? ' aimed' : '')} />
           {target && (
             <button className="walk-inspect" onClick={() => engine.current?.select(target)}>
-              <span>Press E · </span>{target === board.name ? 'Open Workflows' : target === usageBoard.name ? 'Usage & Quotas' : 'Inspect ' + (blade?.name ?? target)}{idle && ' · ' + idle}
+              <span>Press E · </span>{target === board.name ? 'Open Workflows' : target === usageBoard.name ? 'Usage & Quotas' : target === serverBoard.name ? 'Server health' : 'Inspect ' + (blade?.name ?? target)}{idle && ' · ' + idle}
             </button>
           )}
           <div className="walk-hints">WASD Walk · Shift Run · E Interact · G Lights · Tab Directory</div>
@@ -155,6 +160,7 @@ export default function WalkView({ ready, agents, overrides, servers, jumpToServ
             </button>
           ))}
           {servers.length > 0 && <button onClick={() => teleport(serverRoom)}>Server Room</button>}
+          {servers.length > 0 && <button onClick={() => engine.current?.select(serverBoard.name)}>Server health</button>}
           {servers.map(({ group, blades }, i) => (
             <Fragment key={blades[0].key}>
               {servers[i - 1]?.group !== group && <strong>{group}</strong>}
@@ -177,7 +183,7 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
   const ray = new Raycaster()
   const center = new Vector2()
   const cameraPos = { ...initial }
-  const controls = { keys: new Set<string>(), stick: new Vector2(), paused: false, target: null as string | null }
+  const controls = { keys: new Set<string>(), stick: new Vector2(), paused: false, roomOpen: false, target: null as string | null }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   let journeys = new Map<string, Journey>()
   let layout = ''
@@ -187,6 +193,7 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
   let roster = ''
   let openBoard: Props['onBoard']
   let usage: UsageBoardData
+  let inventory: ServerSummary
   let runs: Props['running'], gates: Props['waiting']
   function select(name: string | null) {
     if (name === board.name) openBoard()
@@ -282,7 +289,7 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
         camera,
       )
       const mouse = e.pointerType === 'mouse'
-      const picked = targetAt(mouse ? floor.clickTargets : floor.targets, ray.ray, mouse ? 4 : Infinity)
+      const picked = targetAt(mouse ? floor.clickTargets : floor.targets, ray.ray, mouse ? 4 : Infinity, floor.serverBay.depth)
       if (mouse && !picked) {
         try {
           canvas.requestPointerLock?.()?.catch(() => {})
@@ -293,11 +300,15 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
     },
     options,
   )
+  function framePanel() {
+    Object.assign(cameraPos, serverBoardView(floor.serverBoard.z, camera.aspect, camera.fov))
+  }
   const resize = new ResizeObserver(() => {
     if (!host.clientWidth || !host.clientHeight) return
     camera.aspect = host.clientWidth / host.clientHeight
     camera.fov = camera.aspect < 0.8 ? 88 : 72
     camera.updateProjectionMatrix()
+    if (floor && controls.roomOpen) framePanel()
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio))
     renderer.setSize(host.clientWidth, host.clientHeight, false)
   })
@@ -332,24 +343,26 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
     for (const j of world.walkers) {
       if (j.next < j.path.length) advance(j, dt, reduced.matches)
     }
-    const target = targetAt(floor.targets, ray.ray)
+    const target = targetAt(floor.targets, ray.ray, 2.6, floor.serverBay.depth)
     if (target !== controls.target) {
       controls.target = target
       aim(target)
     }
-    world.update(reduced.matches ? 0 : now / 1000, cameraPos.night, live, runs, gates, usage, camera.position)
+    world.update(reduced.matches ? 0 : now / 1000, cameraPos.night, live, runs, gates, usage, inventory, camera.position)
     renderer.render(world.scene, camera)
   })
   return {
     controls,
     release,
+    framePanel,
     select,
     setNight(night: boolean) {
       if (cameraPos.night === night) return
       cameraPos.night = night
       persist()
     },
-    sync(ready: boolean, agents: readonly OfficeAgent[], overrides: LoungeOverrides, servers: Props['servers'], running: Props['running'], waiting: Props['waiting'], data: UsageBoardData, onBoard: Props['onBoard']) {
+    sync(ready: boolean, agents: readonly OfficeAgent[], overrides: LoungeOverrides, servers: Props['servers'], running: Props['running'], waiting: Props['waiting'], data: UsageBoardData, summary: ServerSummary, onBoard: Props['onBoard']) {
+      inventory = summary
       usage = data
       openBoard = onBoard
       runs = running
@@ -362,6 +375,7 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
       world?.dispose()
       const previousStart = floor?.loungeStart
       floor = walkLayout(agents, servers, overrides)
+      if (controls.roomOpen) framePanel()
       if (!floor.clear(cameraPos)) Object.assign(cameraPos, spawn, { night: cameraPos.night })
       journeys = syncJourneys(floor, live, layout === geometry && previousStart === floor.loungeStart ? journeys : undefined)
       layout = ready ? geometry : ''
@@ -369,7 +383,7 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
     },
     teleport(name: string) {
       if (name === usageBoard.name) Object.assign(cameraPos, usageView)
-      if (name === serverRoom) Object.assign(cameraPos, serverView(floor.serverBay.z))
+      if (name === serverRoom) Object.assign(cameraPos, serverDoorView(floor.serverBay, camera.aspect))
       for (const rack of floor.racks) {
         const blade = rack.blades.find(b => b.key === name)
         if (blade) Object.assign(cameraPos, serverView(rack.z, blade.y))

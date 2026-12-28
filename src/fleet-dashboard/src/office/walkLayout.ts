@@ -78,6 +78,13 @@ function loungeLayout(start: number, count: number) {
   return { seats, tables, sofas, bar, back }
 }
 
+export const serverBoard = { name: '#server-board', x: 3.3, y: 1.66, width: 2.72, height: 1.36 }
+
+export function serverBoardView(z: number, aspect: number, fov: number) {
+  const distance = Math.max(1.5, (serverBoard.width / 2 + 0.16) / (aspect * Math.tan(fov * Math.PI / 360)))
+  return { x: serverBoard.x, z: z + distance, yaw: 0, pitch: Math.atan2(serverBoard.y - 1.58, distance) }
+}
+
 export const serverRoom = '#servers'
 export const serverKey = (id: string) => '#server:' + id
 
@@ -98,10 +105,16 @@ export function serverRacks(rows: readonly Pick<Container, 'id' | 'name' | 'grou
   })
 }
 
-export function serverView(z: number, y?: number) {
-  // Frame the rack headers from the doorway; step closer for a specific blade.
-  const x = y === undefined ? 2.3 : 3
-  return { x, z, yaw: -Math.PI / 2, pitch: Math.atan2((y ?? 1.58) - 1.58, 4.8 - x) }
+export function serverDoorView(bay: { z: number; depth: number }, aspect: number) {
+  // Look diagonally through the doorway, keeping the wall and first rack in view.
+  // Step back along the glass in portrait to fit the rack beside the panel.
+  const offset = aspect < 0.8 ? 2.55 : 0.55
+  const yaw = -Math.min(Math.atan2(2, bay.depth / 2 + offset - 0.15), aspect * 0.77)
+  return { x: 2.1, z: bay.z + offset, yaw, pitch: 0.02 }
+}
+
+export function serverView(z: number, y: number) {
+  return { x: 3, z, yaw: -Math.PI / 2, pitch: Math.atan2(y - 1.58, 1.8) }
 }
 
 export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<typeof serverRacks> = [], overrides: LoungeOverrides = {}) {
@@ -158,8 +171,9 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
   agents.forEach((a, i) => {
     if (!assigned.has(a.agent.agentName)) take(a, free.includes(seats[i]) ? seats[i] : free[0])
   })
+  const panel = { ...serverBoard, z: loungeStart + 0.15 }
   const loungeBoard = { name: board.name, x: -0.4, y: 2.45, z: back + 0.24, width: 3.44, height: 1.72 }
-  for (const { name, x, y, z, width, height } of [board, usageBoard, loungeBoard]) {
+  for (const { name, x, y, z, width, height } of [board, usageBoard, loungeBoard, ...(servers.length ? [panel] : [])]) {
     targets.push({ name, bounds: new Box3().setFromCenterAndSize(new Vector3(x, y, z), new Vector3(width, height, 0.1)) })
     solids.push({ x, z, width, depth: 0.18 })
   }
@@ -233,8 +247,8 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
     }
     return true
   }
-  const clickTargets = targets.filter(t => t.lounge || t.name === board.name || t.name === usageBoard.name || t.name.startsWith('#server:'))
-  return { loungeBoard, serverBay, racks, bays, desks, glass, targets, clickTargets, back, loungeStart, bar, sofas, tables, seats, clear }
+  const clickTargets = targets.filter(t => t.lounge || t.name === board.name || t.name === usageBoard.name || t.name === serverBoard.name || t.name.startsWith('#server:'))
+  return { loungeBoard, serverBoard: panel, serverBay, racks, bays, desks, glass, targets, clickTargets, back, loungeStart, bar, sofas, tables, seats, clear }
 }
 
 export type Floor = ReturnType<typeof walkLayout>
@@ -251,13 +265,15 @@ export function deskView(desk: Spot) {
 
 // Touch can pick a visible desk across the room. Keyboard interaction is local.
 const hit = new Vector3()
-export function targetAt(targets: readonly Target[], ray: Ray, range = 2.6) {
+export function targetAt(targets: readonly Target[], ray: Ray, range = 2.6, boardRange = range) {
   let name: string | null = null
+  let nearest = Infinity
   for (const target of targets) {
     if (target.bounds.isEmpty() || !ray.intersectBox(target.bounds, hit)) continue
     const distance = ray.origin.distanceTo(hit)
-    if (distance > range) continue
-    range = distance
+    if (target.name === serverBoard.name && ray.direction.z >= 0) continue
+    if (distance > nearest || distance > (target.name === serverBoard.name ? boardRange : range)) continue
+    nearest = distance
     name = target.name
   }
   return name

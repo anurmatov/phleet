@@ -89,3 +89,15 @@
 .office-usage details { background: #203149; border-radius: 8px; padding: 10px; }
 .office-usage summary { cursor: pointer; font-weight: 600; }
 .office-usage a { color: #86ebce; }
+
+.office-room button:not(.office-close) { text-align: left; line-height: 1.5; }
+.office-room button b { color: #ffc565; }
+.office-container strong { color: #61eaff; }
+/* Keep the board visible above the drawer on phones and beside it on wider screens. */
+.office-page:has(.office-room) { container-type: inline-size; }
+@container (min-width: 840px) {
+  .office-page:has(.office-room) .walk-stage { margin-right: 456px; }
+}
+@container (width < 840px) {
+  .office-room { position: relative; flex: 0 0 56%; width: 100%; }
+}

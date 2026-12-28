@@ -2832,6 +2832,8 @@ test('chat: a long thread opens at its end and reads older messages above withou
   // Read a little way up, then ask for the page above: what was on screen stays where it was.
   const log = page.locator('.chat-scroll')
   await log.evaluate(el => { el.scrollTop = 400 })
+  // scrollTop changes before onScroll records the reading position and unpins the tail.
+  await expect(page.locator('.chat-latest')).toBeVisible()
   const anchor = bubble('question 103')
   const before = (await anchor.boundingBox())!.y
   await page.evaluate(() => (document.querySelector('.chat-older button') as HTMLButtonElement).click())

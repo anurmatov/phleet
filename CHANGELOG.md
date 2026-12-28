@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Fixes:** Videos sent with Telegram `send_message` keep their shape on iOS. MP4 and MOV files are now sent with their width, height and duration; without them, a widescreen video was drawn as a near-square. Upgrade `fleet-telegram`; no migration.
+
 ## [0.6.0] - 2026-12-28
 
 - **Agents can quote a message in their answer:** An agent that writes `[reply_to: EVENT_ID]` in a direct chat or room answer replies to that message, and web chat shows the quote above the answer as it does for people. An id that is not a message of the same conversation is dropped and the answer is kept. Telegram's `[reply_to: N]` is unchanged. Upgrade Comms, then the dashboard, then the agents; no migration.

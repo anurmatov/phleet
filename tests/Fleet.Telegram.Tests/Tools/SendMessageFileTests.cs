@@ -4,6 +4,7 @@ using System.Text.Json;
 using Fleet.Shared;
 using Fleet.Shared.Mcp;
 using Fleet.Telegram.Services;
+using Fleet.Telegram.Tests.Services;
 using Fleet.Telegram.Tools;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
@@ -335,6 +336,43 @@ public sealed class SendMessageFileTests
         Assert.Equal(ParseMode.Html, video.ParseMode);
         Assert.Equal(7, video.ReplyParameters?.MessageId);
         Assert.Equal("clip.mp4", Assert.IsType<InputFileStream>(video.Video).FileName);
+    }
+
+    [Fact]
+    public async Task Mp4_IsSentWithItsSizeAndDuration_AlsoWhenResent()
+    {
+        var requests = new List<object>();
+        var bot = new FakeBotClient(req =>
+        {
+            requests.Add(req);
+            if (requests.Count == 1) throw new ApiRequestException("Bad Request: message to be replied not found");
+            return new Message { Id = 78, Chat = new Chat { Id = 123 } };
+        });
+        var minio = CreateFetcher(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(Mp4MetadataReaderTests.Movie()),
+        });
+
+        await CreateTool(bot, minio).SendAsync("123", reply_to_message_id: 7, file_url: "share/agent1/clip.mp4");
+
+        Assert.Equal(2, requests.Count);
+        Assert.All(requests, r =>
+        {
+            var video = Assert.IsType<SendVideoRequest>(r);
+            Assert.Equal((1920, 1080, 5), (video.Width, video.Height, video.Duration));
+        });
+    }
+
+    [Fact]
+    public async Task VideoWithoutReadableHeader_IsSentWithoutSize()
+    {
+        var requests = new List<object>();
+
+        await CreateTool(RecordingBot(requests), SmallFile()).SendAsync("123", file_url: "share/agent1/clip.webm");
+
+        var video = Assert.IsType<SendVideoRequest>(Assert.Single(requests));
+        Assert.Equal((null, null, null), (video.Width, video.Height, video.Duration));
+        Assert.True(video.SupportsStreaming);
     }
 
     [Fact]

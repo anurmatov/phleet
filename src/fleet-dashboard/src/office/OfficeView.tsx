@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AgentConfig, AgentState, WorkflowSummary } from '../types'
 import { cpu, memory, status, useContainerActions, useContainers, verbs, type Container } from '../components/ContainersView'
-import { idleOverrides, serverKey, serverRacks, type LoungeOverrides } from './walkLayout'
+import { idleOverrides, serverKey, serverRacks, serverRoom, type LoungeOverrides } from './walkLayout'
 import { apiGet, formatUptime } from '../utils'
 import ChatView from '../components/ChatView'
 import ActivityStream from '../components/ActivityStream'
@@ -37,6 +37,7 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
   const page = useRef<HTMLElement>(null)
   const office = officeLayout(Object.values(agents), [...state.working, ...state.pinned, ...state.feed], waiting, showOffline)
   const { rows, refresh } = useContainers()
+  const servers = serverRacks(rows ?? [])
   const server = rows?.find(row => serverKey(row.id) === selected)
   const inspected = office.agents.find(a => a.agent.agentName === selected)
 
@@ -66,15 +67,20 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
   const idle = office.agents.filter(a => a.mode === 'lounge').length
   return (
     <section ref={page} className={'office-page' + (fullscreen ? ' office-full' : '')} aria-label="Office">
-      <WalkView overrides={active} ready={!state.loading} agents={office.agents} servers={serverRacks(rows ?? [])} inspecting={!!inspected || !!server} inspect={setSelected}
+      <WalkView overrides={active} ready={!state.loading} agents={office.agents} servers={servers}
+        jumpToServers={selected === serverRoom} inspecting={!!inspected || !!server} inspect={setSelected}
         running={running} waiting={waiting} onBoard={() => onWorkflows(waiting[0])} />
       <header className="office-hud">
         <span className={state.live ? 'office-live' : ''} title={state.live ? 'Live activity' : 'Activity disconnected'}>
           {working} working · {idle} idle · {waiting.length} waiting
         </span>
         <select aria-label="Inspect agent" value={inspected?.agent.agentName ?? ''}
-          onChange={e => setSelected(e.target.value || null)}>
+          onChange={e => {
+            setSelected(e.target.value || null)
+            if (e.target.value === serverRoom) e.target.blur()
+          }}>
           <option value="">Inspect</option>
+          {servers.length > 0 && <option value={serverRoom}>Server Room</option>}
           {office.agents.map(({agent,gate}) => <option key={agent.agentName} value={agent.agentName}>
             {agent.displayName || agent.agentName}{gate ? ' !' : ''}
           </option>)}

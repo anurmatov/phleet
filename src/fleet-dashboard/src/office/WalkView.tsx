@@ -13,6 +13,7 @@ interface Props {
   ready: boolean
   agents: readonly OfficeAgent[]
   servers: ReturnType<typeof serverRacks>
+  jumpToServers: boolean
   inspecting: boolean
   inspect: (name: string | null) => void
   running: readonly WorkflowSummary[]
@@ -20,7 +21,7 @@ interface Props {
   onBoard: () => void
 }
 
-export default function WalkView({ ready, agents, overrides, servers, inspecting, inspect, running, waiting, onBoard }: Props) {
+export default function WalkView({ ready, agents, overrides, servers, jumpToServers, inspecting, inspect, running, waiting, onBoard }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const [failed, setFailed] = useState(false)
   const [directory, setDirectory] = useState(false)
@@ -46,6 +47,13 @@ export default function WalkView({ ready, agents, overrides, servers, inspecting
   useEffect(() => {
     engine.current?.sync(ready, agents, overrides, servers, running, waiting, onBoard)
   }, [ready, agents, overrides, servers, running, waiting, onBoard])
+  useEffect(() => {
+    if (jumpToServers) {
+      engine.current?.teleport(serverRoom)
+      setDirectory(false)
+      inspect(null)
+    }
+  }, [jumpToServers, inspect])
   useEffect(() => {
     const game = engine.current
     if (!game) return
@@ -347,14 +355,15 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
       if (next === roster) return
       roster = next
       world?.dispose()
+      const previousStart = floor?.loungeStart
       floor = walkLayout(agents, servers, overrides)
       if (!floor.clear(cameraPos)) Object.assign(cameraPos, spawn, { night: cameraPos.night })
-      journeys = syncJourneys(floor, live, layout === geometry ? journeys : undefined)
+      journeys = syncJourneys(floor, live, layout === geometry && previousStart === floor.loungeStart ? journeys : undefined)
       layout = ready ? geometry : ''
       world = buildScene(floor, live, journeys)
     },
     teleport(name: string) {
-      if (name === serverRoom) Object.assign(cameraPos, serverView(floor.front / 2))
+      if (name === serverRoom) Object.assign(cameraPos, serverView(floor.serverBay.z))
       for (const rack of floor.racks) {
         const blade = rack.blades.find(b => b.key === name)
         if (blade) Object.assign(cameraPos, serverView(rack.z, blade.y))

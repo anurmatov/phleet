@@ -27,7 +27,7 @@ interface Block extends Spot {
   depth: number
 }
 
-export const board = { name: '#workflows', x: -3.98, z: 0.15, width: 4.12, height: 2.06 }
+export const board = { name: '#workflows', x: -3.98, y: 1.55, z: 0.15, width: 4.12, height: 2.06 }
 
 export type Seat = Spot & { yaw: number; pose: 'nap' | 'sit' | 'cafe' | 'bar' | 'smoke' | 'talk' }
 
@@ -95,8 +95,10 @@ export function serverRacks(rows: readonly Pick<Container, 'id' | 'name' | 'grou
   })
 }
 
-export function serverView(z: number, y = 1.58) {
-  return { x: 3, z, yaw: -Math.PI / 2, pitch: Math.atan2(y - 1.58, 1.8) }
+export function serverView(z: number, y?: number) {
+  // Frame the rack headers from the doorway; step closer for a specific blade.
+  const x = y === undefined ? 2.3 : 3
+  return { x, z, yaw: -Math.PI / 2, pitch: Math.atan2((y ?? 1.58) - 1.58, 4.8 - x) }
 }
 
 export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<typeof serverRacks> = [], overrides: LoungeOverrides = {}) {
@@ -115,7 +117,11 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
   const solids: Block[] = []
   const targets: Target[] = []
   const rowDepth = (i: number) => 1 + 2.4 * Math.max(teams[i].members.length, teams[i + 1]?.members.length ?? 0)
-  const loungeStart = -teams.reduce((sum, _, i) => (i % 2 ? sum : sum + rowDepth(i)), 0)
+  const serverStart = -teams.reduce((sum, _, i) => (i % 2 ? sum : sum + rowDepth(i)), 0)
+  // Reserve the last hallway bay while the container inventory loads.
+  const depth = Math.max(7.5, servers.length * 1.65 + 0.6)
+  const serverBay = { z: serverStart - depth / 2, depth }
+  const loungeStart = serverStart - depth
   // Size for a full roster without the two smoke spots so the room never resizes as agents go idle.
   const { seats, tables, sofas, bar, back } = loungeLayout(loungeStart, agents.length + 2)
   // Explicit idle choices get first pick, then automatic tiers, then overflow.
@@ -149,10 +155,11 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
   agents.forEach((a, i) => {
     if (!assigned.has(a.agent.agentName)) take(a, free.includes(seats[i]) ? seats[i] : free[0])
   })
-  targets.push({
-    name: board.name,
-    bounds: new Box3().setFromCenterAndSize(new Vector3(board.x, 1.55, board.z), new Vector3(board.width, board.height, 0.1)),
-  })
+  const loungeBoard = { name: board.name, x: -0.4, y: 2.45, z: back + 0.24, width: 3.44, height: 1.72 }
+  for (const { name, x, y, z, width, height } of [board, loungeBoard]) {
+    targets.push({ name, bounds: new Box3().setFromCenterAndSize(new Vector3(x, y, z), new Vector3(width, height, 0.1)) })
+    solids.push({ x, z, width, depth: 0.18 })
+  }
   let start = 0
   for (let i = 0; i < teams.length; i += 2) {
     const depth = rowDepth(i)
@@ -192,15 +199,15 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
     }
     start -= depth
   }
-  // Reserve the right side of the lobby. Extend the front wall for larger installations.
-  const front = Math.max(entrance, servers.length * 1.65 + 0.6)
   const racks = servers.map((rack, i) => ({
-    ...rack, x: 5.4, z: front / 2 + (i - (servers.length - 1) / 2) * 1.65, width: 1.2, depth: 1.5,
+    ...rack, x: 5.4, z: serverBay.z + (i - (servers.length - 1) / 2) * 1.65, width: 1.2, depth: 1.5,
   }))
   if (racks.length) {
-    if (!teams[1]) glass.push({ x: 4, z: 0, width: 4.4, depth: 0.08 })
+    // A right-hand team in the final row already supplies the shared partition.
+    if (!teams.length || teams.length % 2) glass.push({ x: 4, z: serverStart, width: 4.4, depth: 0.08 })
+    glass.push({ x: 4, z: loungeStart, width: 4.4, depth: 0.08 })
     for (const side of [-1, 1]) {
-      glass.push({ x: 1.8, z: front / 2 + side * (front + 2) / 4, width: 0.08, depth: (front - 2) / 2 })
+      glass.push({ x: 1.8, z: serverBay.z + side * (depth + 2) / 4, width: 0.08, depth: (depth - 2) / 2 })
     }
     for (const rack of racks) {
       solids.push(rack)
@@ -215,16 +222,16 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
   const obstacles = [...glass, ...solids, bar, ...sofas,
     ...tables.map(t => ({ ...t, width: 1.5, depth: 1.5 })),
     ...seats.filter(s => s.pose === 'cafe').map(seat => ({ ...seat, width: 0.64, depth: 0.64 })),
-    { ...board, depth: 0.18 }, { x: 3.6, z: back + 1.8, width: 0.5, depth: 0.5 }]
+    { x: 3.6, z: back + 1.8, width: 0.5, depth: 0.5 }]
   function clear({ x, z }: Spot) {
-    if (Math.abs(x) >= 5.95 || z <= back + 0.25 || z >= front - 0.25) return false
+    if (Math.abs(x) >= 5.95 || z <= back + 0.25 || z >= entrance - 0.25) return false
     for (const b of obstacles) {
       if (Math.abs(x - b.x) < b.width / 2 + 0.24 && Math.abs(z - b.z) < b.depth / 2 + 0.24) return false
     }
     return true
   }
   const clickTargets = targets.filter(t => t.lounge || t.name === board.name || t.name.startsWith('#server:'))
-  return { front, racks, bays, desks, glass, targets, clickTargets, back, loungeStart, bar, sofas, tables, seats, clear }
+  return { loungeBoard, serverBay, racks, bays, desks, glass, targets, clickTargets, back, loungeStart, bar, sofas, tables, seats, clear }
 }
 
 export type Floor = ReturnType<typeof walkLayout>

@@ -15,7 +15,7 @@ import {
   SRGBColorSpace,
   type Vector3,
 } from 'three'
-import { board, type Floor } from './walkLayout'
+import { board, entrance, type Floor } from './walkLayout'
 import type { WorkflowSummary } from '../types'
 import { formatElapsed } from '../chatTranscript'
 import { deskPath, type Journey } from './walkMotion'
@@ -93,7 +93,6 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       box(x + i * 0.18, 0.8, z + i * 0.13, 0.22, 1.1 - Math.abs(i) * 0.46, 0.24, ['#2f977d', '#76c777', '#489967'][i + 1])
     }
   }
-  const entrance = floor.front
   const length = entrance - floor.back,
     center = entrance - length / 2
   box(0, -0.08, center, 12.4, 0.16, length, '#485b71')
@@ -102,11 +101,7 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     box(side * 6.3, 1.8, center, 0.2, 3.6, length, '#668099')
     box(side * 1.57, 0.009, center, 0.038, 0.012, length, teal, lit)
     box(side * 1.57, 3.56, center, 0.075, 0.08, length, trim)
-    if (side < 0 || !floor.racks.length) plant(side * 5.6, 0.68)
-    if (side > 0 && !floor.racks.length) {
-      plant(2.55, 0.65)
-      box(2.55, 0.01, 0.65, 0.78, 0.02, 0.78, trim)
-    }
+    plant(side * 5.6, 0.68)
     plant(side * 5.65, floor.back + 0.65)
   }
   for (let z = entrance - 1.5; z > floor.back; z -= 2) {
@@ -117,10 +112,8 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     }
   }
   for (const z of [entrance, floor.back]) box(0, 1.8, z, 12.4, 3.6, 0.16, '#314661')
-  for (const z of [entrance - 0.12, floor.back + 0.12]) {
-    sign('phleet', 0, 2.05, z, z > 0 ? Math.PI : 0, 2.5, 0.84)
-    box(0, 1.54, z, 2.5, 0.04, 0.04, teal, lit)
-  }
+  sign('phleet', 0, 2.05, entrance - 0.12, Math.PI, 2.5, 0.84)
+  box(0, 1.54, entrance - 0.12, 2.5, 0.04, 0.04, teal, lit)
   // Lobby canopy faces the entrance.
   sign('phleet', 0, 2.92, 0, 0, 2.25, 0.6)
   box(0, 3.44, 0, 2.42, 0.05, 0.18, teal, lit)
@@ -148,12 +141,12 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
   if (floor.racks.length) {
     const cyan = '#61eaff'
     const yaw = -Math.PI / 2
-    const mid = entrance / 2
-    box(4, 0.01, mid, 4.3, 0.02, entrance - 0.2, '#193e60')
+    const { z: mid, depth } = floor.serverBay
+    box(4, 0.01, mid, 4.3, 0.02, depth - 0.2, '#193e60')
     box(1.8, 3, mid, 0.12, 0.84, 2, trim)
     sign('SERVER ROOM', 1.73, 3, mid, yaw, 1.96, 0.42, cyan)
-    sign('SERVER ROOM', 3.7, 2.95, 0.08, 0, 3.1, 0.48, cyan)
-    for (const y of [0.03, 3.48]) box(4.45, y, mid, 0.07, 0.02, entrance - 0.2, cyan, lit)
+    sign('SERVER ROOM', 3.7, 2.95, mid + depth / 2 + 0.08, 0, 3.1, 0.48, cyan)
+    for (const y of [0.03, 3.48]) box(4.45, y, mid, 0.07, 0.02, depth - 0.2, cyan, lit)
     for (const rack of floor.racks) {
       const { x, z, width, depth } = rack
       box(x, 1.56, z, width, 3.12, depth, '#0b1726')
@@ -178,9 +171,16 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
     }
   }
 
-  box(board.x, 1.55, board.z - 0.08, board.width + 0.16, board.height + 0.16, 0.12, trim)
-  box(board.x, 2.62, board.z, board.width, 0.04, 0.06, teal, lit)
-  const panel = surface(board.x, 1.55, board.z, 0, board.width, board.height, 1536)
+  const rear = floor.loungeBoard
+  for (const { x, y, z, width, height } of [board, rear]) {
+    box(x, y, z - 0.08, width + 0.16, height + 0.16, 0.12, trim)
+    box(x, y + height / 2 + 0.04, z, width, 0.04, 0.06, teal, lit)
+  }
+  const panel = surface(board.x, board.y, board.z, 0, board.width, board.height, 1536)
+  const mirror = new Mesh(plane, new MeshBasicMaterial({ map: panel.texture }))
+  mirror.position.set(rear.x, rear.y, rear.z)
+  mirror.scale.set(rear.width, rear.height, 1)
+  scene.add(mirror)
   function updateBoard(running: readonly WorkflowSummary[], waiting: readonly WorkflowSummary[]) {
     const rows = [...waiting, ...running]
     const page = Math.floor(Date.now() / 8000) % Math.max(1, Math.ceil(rows.length / 7))

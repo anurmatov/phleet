@@ -83,3 +83,9 @@
   .office-drawer { animation: office-enter .18s ease-out; }
   @keyframes office-enter { from { transform: translateX(100%); } }
 }
+
+.office-usage { --text: #e5edff; --text-2: #cedfff; --text-3: #aebdda; }
+.office-usage h3 { margin: 8px 0 0; }
+.office-usage details { background: #203149; border-radius: 8px; padding: 10px; }
+.office-usage summary { cursor: pointer; font-weight: 600; }
+.office-usage a { color: #86ebce; }

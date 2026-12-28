@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Office:** Inspect provider quotas, token usage and top turns at the new Usage & Quotas lobby board. Upgrade the dashboard; no migration.
+
 - **Fixes:** Videos sent with Telegram `send_message` keep their shape on iOS. MP4 and MOV files are now sent with their width, height and duration; without them, a widescreen video was drawn as a near-square. Upgrade `fleet-telegram`; no migration.
 
 ## [0.6.0] - 2026-12-28

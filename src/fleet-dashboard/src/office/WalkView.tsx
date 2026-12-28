@@ -1,11 +1,12 @@
 import { Fragment, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { PerspectiveCamera, Raycaster, Vector2, WebGLRenderer } from 'three'
 import type { OfficeAgent } from './officeState'
-import { board, deskView, loungeTier, move, type serverRacks, serverRoom, serverView, targetAt, walkLayout, type Floor, type LoungeOverrides } from './walkLayout'
+import { board, usageBoard, usageView, deskView, loungeTier, move, type serverRacks, serverRoom, serverView, targetAt, walkLayout, type Floor, type LoungeOverrides } from './walkLayout'
 import { advance, syncJourneys, type Journey } from './walkMotion'
 import { buildScene } from './walkScene'
 import type { WorkflowSummary } from '../types'
 import { readPose, restorePose, savePose, spawn } from './walkPose'
+import type { UsageBoardData } from './usageBoard'
 import './walk.css'
 
 interface Props {
@@ -18,10 +19,11 @@ interface Props {
   inspect: (name: string | null) => void
   running: readonly WorkflowSummary[]
   waiting: readonly WorkflowSummary[]
+  usage: UsageBoardData
   onBoard: () => void
 }
 
-export default function WalkView({ ready, agents, overrides, servers, jumpToServers, inspecting, inspect, running, waiting, onBoard }: Props) {
+export default function WalkView({ ready, agents, overrides, servers, jumpToServers, inspecting, inspect, running, waiting, usage, onBoard }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const [failed, setFailed] = useState(false)
   const [directory, setDirectory] = useState(false)
@@ -45,8 +47,8 @@ export default function WalkView({ ready, agents, overrides, servers, jumpToServ
   }, [failed, initial, inspect])
 
   useEffect(() => {
-    engine.current?.sync(ready, agents, overrides, servers, running, waiting, onBoard)
-  }, [ready, agents, overrides, servers, running, waiting, onBoard])
+    engine.current?.sync(ready, agents, overrides, servers, running, waiting, usage, onBoard)
+  }, [ready, agents, overrides, servers, running, waiting, usage, onBoard])
   useEffect(() => {
     if (jumpToServers) {
       engine.current?.teleport(serverRoom)
@@ -126,7 +128,7 @@ export default function WalkView({ ready, agents, overrides, servers, jumpToServ
           <div className={'walk-dot' + (target ? ' aimed' : '')} />
           {target && (
             <button className="walk-inspect" onClick={() => engine.current?.select(target)}>
-              <span>Press E · </span>{target === board.name ? 'Open Workflows' : 'Inspect ' + (blade?.name ?? target)}{idle && ' · ' + idle}
+              <span>Press E · </span>{target === board.name ? 'Open Workflows' : target === usageBoard.name ? 'Usage & Quotas' : 'Inspect ' + (blade?.name ?? target)}{idle && ' · ' + idle}
             </button>
           )}
           <div className="walk-hints">WASD Walk · Shift Run · E Interact · G Lights · Tab Directory</div>
@@ -142,6 +144,7 @@ export default function WalkView({ ready, agents, overrides, servers, jumpToServ
       {directory && (
         <div className="walk-directory" role="region" aria-label="Desk directory">
           <button onClick={() => setDirectory(false)}>Close directory</button>
+          <button onClick={() => teleport(usageBoard.name)}>Usage &amp; Quotas</button>
           {agents.map(({ agent, gate }) => (
             <button
               key={agent.agentName}
@@ -183,6 +186,7 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
   let live = new Map<string, OfficeAgent>()
   let roster = ''
   let openBoard: Props['onBoard']
+  let usage: UsageBoardData
   let runs: Props['running'], gates: Props['waiting']
   function select(name: string | null) {
     if (name === board.name) openBoard()
@@ -333,7 +337,7 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
       controls.target = target
       aim(target)
     }
-    world.update(reduced.matches ? 0 : now / 1000, cameraPos.night, live, runs, gates, camera.position)
+    world.update(reduced.matches ? 0 : now / 1000, cameraPos.night, live, runs, gates, usage, camera.position)
     renderer.render(world.scene, camera)
   })
   return {
@@ -345,7 +349,8 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
       cameraPos.night = night
       persist()
     },
-    sync(ready: boolean, agents: readonly OfficeAgent[], overrides: LoungeOverrides, servers: Props['servers'], running: Props['running'], waiting: Props['waiting'], onBoard: Props['onBoard']) {
+    sync(ready: boolean, agents: readonly OfficeAgent[], overrides: LoungeOverrides, servers: Props['servers'], running: Props['running'], waiting: Props['waiting'], data: UsageBoardData, onBoard: Props['onBoard']) {
+      usage = data
       openBoard = onBoard
       runs = running
       gates = waiting
@@ -363,6 +368,7 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
       world = buildScene(floor, live, journeys)
     },
     teleport(name: string) {
+      if (name === usageBoard.name) Object.assign(cameraPos, usageView)
       if (name === serverRoom) Object.assign(cameraPos, serverView(floor.serverBay.z))
       for (const rack of floor.racks) {
         const blade = rack.blades.find(b => b.key === name)

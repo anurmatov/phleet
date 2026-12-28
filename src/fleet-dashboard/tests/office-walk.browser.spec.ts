@@ -349,3 +349,48 @@ test('office: Inspect jumps to the server racks just before the lounge', async (
   await page.keyboard.press('e')
   await expect(page.getByLabel('Server inspector')).toContainText('service-3')
 })
+
+test('office: inspect usage from the directory, expand turns and refresh without leaving the floor', async ({ page }) => {
+  await new FakeFleet().install(page)
+  const now = new Date().toISOString()
+  await page.route('**/api/setup/providers/quota', route => route.fulfill({ json: [{
+    provider: 'codex', status: 'ok', observedAt: now, windows: [{ kind: 'primary', usedPercent: 20, resetsAt: null }],
+  }] }))
+  let disabled = false
+  await page.route('**/api/usage?*', route => {
+    if (disabled) return route.fulfill({ status: 503, json: { error: 'usage_disabled' } })
+    const query = new URL(route.request().url()).searchParams
+    const from = query.get('from')!, to = query.get('to')!
+    const days = (Date.parse(to) - Date.parse(from)) / 86400000
+    return route.fulfill({ json: {
+      from, to, metric: query.get('metric'), bucket_seconds: 3600, matched_groups: 1, groups_shown: 1, truncated: false,
+      groups: [{
+        agent: 'builder', model: 'fast', provider: 'codex', reported_value: String(days * 100),
+        eligible_turns: 1, measured_turns: 1, reset_excluded: 0, buckets: [],
+        top_turns: [{ turn_id: 'turn', turn_started_at: now, reported_value: '100', duration_ms: 2500, workflow_id: 'review/one' }],
+      }],
+    } })
+  })
+  await page.goto('/#office')
+  await expect(page.locator('.walk-host canvas')).toBeVisible()
+  await page.keyboard.press('Tab')
+  await page.getByRole('button', { name: 'Usage & Quotas' }).click()
+  await expect(page.locator('.walk-inspect')).toContainText('Usage & Quotas')
+  await page.keyboard.press('e')
+  const drawer = page.getByRole('complementary', { name: 'Usage & Quotas' })
+  await expect(drawer).toContainText('80%')
+  await drawer.locator('summary').click()
+  await expect(drawer).toContainText('2.5s')
+  await expect(drawer.getByRole('link')).toHaveAttribute('href', '#workflows/review%2Fone')
+  await drawer.getByText('7d').click()
+  await drawer.getByLabel('Usage metric').selectOption('cost_usd')
+  await expect(drawer.locator('summary')).toContainText('$700')
+  disabled = true
+  await drawer.getByText('Refresh', { exact: true }).click()
+  await expect(drawer).toContainText('Usage collection is off')
+  await expect(page).toHaveURL(/#office$/)
+  await page.keyboard.press('Escape')
+  await page.locator('.walk-host canvas').click()
+  await drawer.getByText('Open Usage').click()
+  await expect(page).toHaveURL(/#usage$/)
+})

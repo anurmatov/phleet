@@ -15,7 +15,8 @@ import {
   SRGBColorSpace,
   type Vector3,
 } from 'three'
-import { board, entrance, type Floor } from './walkLayout'
+import { drawUsage, type UsageBoardData } from './usageBoard'
+import { board, usageBoard, entrance, type Floor } from './walkLayout'
 import type { WorkflowSummary } from '../types'
 import { formatElapsed } from '../chatTranscript'
 import { deskPath, type Journey } from './walkMotion'
@@ -172,10 +173,11 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
   }
 
   const rear = floor.loungeBoard
-  for (const { x, y, z, width, height } of [board, rear]) {
+  for (const { x, y, z, width, height } of [board, usageBoard, rear]) {
     box(x, y, z - 0.08, width + 0.16, height + 0.16, 0.12, trim)
     box(x, y + height / 2 + 0.04, z, width, 0.04, 0.06, teal, lit)
   }
+  const usagePanel = surface(usageBoard.x, usageBoard.y, usageBoard.z, 0, usageBoard.width, usageBoard.height, 1536)
   const panel = surface(board.x, board.y, board.z, 0, board.width, board.height, 1536)
   const mirror = new Mesh(plane, new MeshBasicMaterial({ map: panel.texture }))
   mirror.position.set(rear.x, rear.y, rear.z)
@@ -365,7 +367,7 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
   return {
     scene, walkers,
     update(time: number, night: boolean, live: ReadonlyMap<string, OfficeAgent>,
-      running: readonly WorkflowSummary[], waiting: readonly WorkflowSummary[], eye: Vector3) {
+      running: readonly WorkflowSummary[], waiting: readonly WorkflowSummary[], usage: UsageBoardData, eye: Vector3) {
       for (const fn of animate) fn(time)
       for (const tag of tags) {
         tag.visible = tag.position.distanceToSquared(eye) < 16
@@ -379,6 +381,8 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       if (boardSecond !== second) {
         boardSecond = second
         updateBoard(running, waiting)
+        drawUsage(usagePanel.ctx, usage, Date.now())
+        usagePanel.texture.needsUpdate = true
       }
       if (tick !== lastTick || lastLive !== live) {
         lastLive = live

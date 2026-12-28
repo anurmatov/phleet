@@ -381,10 +381,10 @@ function OwnerApp({ session }: { session: ActiveSession }) {
   }, [connect])
 
   // #700: provider token health stays current while it can be shown: read again on entering Agents or
-  // Credentials and every minute there, so a scheduled refresh failure or a sync shows without a reload.
+  // Credentials or Office and every minute there, so a scheduled refresh failure or a sync shows without a reload.
   const loadProviderHealth = catalog.loadSetupStatus
   useEffect(() => {
-    if (activeView !== 'agents' && activeView !== 'credentials') return
+    if (activeView !== 'agents' && activeView !== 'credentials' && activeView !== 'office') return
     loadProviderHealth()
     const timer = window.setInterval(loadProviderHealth, 60_000)
     return () => window.clearInterval(timer)
@@ -646,6 +646,9 @@ function OwnerApp({ session }: { session: ActiveSession }) {
         {activeView === 'office' && agentsLoaded && (
           <Suspense fallback={null}>
             <OfficeView
+              quotas={catalog.providerQuota}
+              refreshQuotas={loadProviderHealth}
+              onUsage={() => setActiveView('usage')}
               principalId={principalId}
               agents={agents}
               running={workflows.filter(wf => wf.status === 'Running' && !isScheduledRun(wf, now) && !awaitsDecision(wf))}

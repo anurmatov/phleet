@@ -29,6 +29,9 @@ interface Block extends Spot {
 
 export const board = { name: '#workflows', x: -3.98, y: 1.55, z: 0.15, width: 4.12, height: 2.06 }
 
+export const usageBoard = { ...board, name: '#usage', x: -board.x }
+export const usageView = { x: usageBoard.x, z: usageBoard.z + 2.5, yaw: 0, pitch: 0 }
+
 export type Seat = Spot & { yaw: number; pose: 'nap' | 'sit' | 'cafe' | 'bar' | 'smoke' | 'talk' }
 
 export function loungeTier(minutes: number | null) {
@@ -156,7 +159,7 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
     if (!assigned.has(a.agent.agentName)) take(a, free.includes(seats[i]) ? seats[i] : free[0])
   })
   const loungeBoard = { name: board.name, x: -0.4, y: 2.45, z: back + 0.24, width: 3.44, height: 1.72 }
-  for (const { name, x, y, z, width, height } of [board, loungeBoard]) {
+  for (const { name, x, y, z, width, height } of [board, usageBoard, loungeBoard]) {
     targets.push({ name, bounds: new Box3().setFromCenterAndSize(new Vector3(x, y, z), new Vector3(width, height, 0.1)) })
     solids.push({ x, z, width, depth: 0.18 })
   }
@@ -230,7 +233,7 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
     }
     return true
   }
-  const clickTargets = targets.filter(t => t.lounge || t.name === board.name || t.name.startsWith('#server:'))
+  const clickTargets = targets.filter(t => t.lounge || t.name === board.name || t.name === usageBoard.name || t.name.startsWith('#server:'))
   return { loungeBoard, serverBay, racks, bays, desks, glass, targets, clickTargets, back, loungeStart, bar, sofas, tables, seats, clear }
 }
 

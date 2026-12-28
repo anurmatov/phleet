@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentConfig, AgentState, WorkflowSummary } from '../types'
 import { cpu, memory, status, useContainerActions, useContainers, verbs, type Container } from '../components/ContainersView'
-import { idleOverrides, serverKey, serverRacks, serverRoom, type LoungeOverrides } from './walkLayout'
+import { idleOverrides, usageBoard, serverKey, serverRacks, serverRoom, type LoungeOverrides } from './walkLayout'
 import { apiGet, formatUptime } from '../utils'
 import ChatView from '../components/ChatView'
 import ActivityStream from '../components/ActivityStream'
@@ -12,11 +12,19 @@ import { useLogViewer } from '../hooks/useLogViewer'
 import LogViewer from '../components/LogViewer'
 import { toggleFullscreen, officeLayout, type Gate } from './officeState'
 import WalkView from './WalkView'
+import { useUsage } from '../hooks/useUsage'
+import { DEFAULT_USAGE_FILTERS } from '../usage'
+import type { ProviderQuota } from '../providerQuota'
+import UsageDrawer from './UsageDrawer'
+import { usageSummary } from './usageBoard'
 import './office.css'
 
 const loungeChoices = [['bar', 'Espresso'], ['cafe', 'Snacks'], ['smoke', 'Smoke'], ['nap', 'Nap']] as const
 
 interface Props {
+  quotas: readonly ProviderQuota[]
+  refreshQuotas: () => void
+  onUsage: () => void
   principalId: string
   agents: Record<string, AgentState>
   running: readonly WorkflowSummary[]
@@ -27,7 +35,7 @@ interface Props {
   onWorkflows: (gate?: Gate) => void
 }
 
-export default function OfficeView({ principalId, agents, running, waiting, chatAgents, onAgents, onChat, onWorkflows }: Props) {
+export default function OfficeView({ quotas, refreshQuotas, onUsage, principalId, agents, running, waiting, chatAgents, onAgents, onChat, onWorkflows }: Props) {
   useTick(15_000)
   const { state } = useActivity('all', '', 'cards')
   const [overrides, setOverrides] = useState<LoungeOverrides>({})
@@ -37,6 +45,14 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
   const page = useRef<HTMLElement>(null)
   const office = officeLayout(Object.values(agents), [...state.working, ...state.pinned, ...state.feed], waiting, showOffline)
   const { rows, refresh } = useContainers()
+  const usage = useUsage(DEFAULT_USAGE_FILTERS)
+  const { state: usageState, reload } = usage
+  useEffect(() => {
+    const timer = window.setInterval(reload, 60_000)
+    return () => window.clearInterval(timer)
+  }, [reload])
+  const summary = useMemo(() => usageSummary(usageState), [usageState])
+  const showUsage = selected === usageBoard.name
   const servers = serverRacks(rows ?? [])
   const server = rows?.find(row => serverKey(row.id) === selected)
   const inspected = office.agents.find(a => a.agent.agentName === selected)
@@ -68,7 +84,7 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
   return (
     <section ref={page} className={'office-page' + (fullscreen ? ' office-full' : '')} aria-label="Office">
       <WalkView overrides={active} ready={!state.loading} agents={office.agents} servers={servers}
-        jumpToServers={selected === serverRoom} inspecting={!!inspected || !!server} inspect={setSelected}
+        jumpToServers={selected === serverRoom} usage={{ quotas, summary }} inspecting={showUsage || !!inspected || !!server} inspect={setSelected}
         running={running} waiting={waiting} onBoard={() => onWorkflows(waiting[0])} />
       <header className="office-hud">
         <span className={state.live ? 'office-live' : ''} title={state.live ? 'Live activity' : 'Activity disconnected'}>
@@ -93,6 +109,8 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
           if (page.current) void toggleFullscreen(page.current,fullscreen).then(setFullscreen)
         }}>{fullscreen ? 'Exit fullscreen' : 'Fullscreen'}</button>
       </header>
+      {showUsage && <UsageDrawer quotas={quotas} refreshQuotas={refreshQuotas} usage={usage}
+        close={() => setSelected(null)} open={onUsage} />}
       {server && <ServerDrawer key={server.id} row={server} refresh={refresh} close={() => setSelected(null)} />}
       {inspected && (
         <aside key={inspected.agent.agentName} className="office-drawer" aria-label="Monitor inspector">

@@ -83,7 +83,7 @@ test('large lounges have distinct stable seats and inspectable agents in every p
   const seats = room.desks.map(d => d.lounge)
   assert.equal(new Set(seats.map(s => [s.x, s.z].join())).size, roster.length)
   assert.deepEqual(new Set(seats.map(s => s.pose)), new Set(['bar', 'smoke', 'sit', 'nap', 'cafe', 'talk']))
-  assert.equal(room.targets.length, 2 * roster.length + 2)
+  assert.equal(room.targets.length, 2 * roster.length + 3) // two targets per agent and three boards
   roster[0].effectiveStatus = 'busy'
   assert.deepEqual(walkLayout(officeLayout(roster.reverse(), [], []).agents).desks.map(d => d.lounge), seats)
 })

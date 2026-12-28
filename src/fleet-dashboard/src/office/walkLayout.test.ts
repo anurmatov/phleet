@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Euler, Ray, Vector3 } from 'three'
 import { restorePose, spawn } from './walkPose.ts'
 import { officeLayout } from './officeState.ts'
-import { deskView, move, targetAt, walkLayout } from './walkLayout.ts'
+import { deskView, idleOverrides, move, targetAt, walkLayout } from './walkLayout.ts'
 
 const agents = Array.from({ length: 23 }, (_, i) => ({
   agentName: 'agent-' + i,
@@ -140,4 +140,25 @@ test('bar overflow prefers the café and never uses the smoking nook, even at ca
   const poses = idlePoses(Array(22).fill(2))
   assert.deepEqual(poses.slice(0, 3), ['bar', 'bar', 'cafe'])
   assert.ok(!poses.includes('smoke'))
+})
+
+test('explicit lounge choices take seats before matching automatic tiers', () => {
+  const roster = [60, 90, 200, 220, 2, 3].map((minutes, i) =>
+    ({ ...agents[0], agentName: 'guest-' + i, registeredAt: ago(minutes) }))
+  const idle = officeLayout(roster, [], [], false, now).agents
+  const automatic = walkLayout(idle)
+  assert.deepEqual(automatic.desks.map(d => d.lounge.pose), ['smoke', 'smoke', 'nap', 'nap', 'bar', 'bar'])
+  const { desks } = walkLayout(idle, [], { 'guest-4': 'smoke', 'guest-5': 'nap' })
+  assert.deepEqual(desks.map(d => d.lounge.pose), ['smoke', 'sit', 'nap', 'sit', 'smoke', 'nap'])
+  assert.equal(new Set(desks.map(d => d.lounge)).size, desks.length)
+})
+
+test('work clears only the busy agent’s choice and it stays cleared on return', () => {
+  const roster = ['first', 'second'].map(agentName => ({ ...agents[0], agentName, registeredAt: ago(3) }))
+  const idle = officeLayout(roster, [], [], false, now).agents
+  const choices = { first: 'nap', second: 'cafe' } as const
+  const busy = officeLayout([{ ...roster[0], effectiveStatus: 'busy' }, roster[1]], [], [], false, now).agents
+  const kept = idleOverrides(busy, choices)
+  assert.deepEqual(kept, { second: 'cafe' })
+  assert.deepEqual(walkLayout(idle, [], kept).desks.map(d => d.lounge.pose), ['bar', 'cafe'])
 })

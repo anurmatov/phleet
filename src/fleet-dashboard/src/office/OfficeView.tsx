@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AgentConfig, AgentState, WorkflowSummary } from '../types'
 import { cpu, memory, status, useContainerActions, useContainers, verbs, type Container } from '../components/ContainersView'
-import { serverKey, serverRacks } from './walkLayout'
+import { idleOverrides, serverKey, serverRacks, type LoungeOverrides } from './walkLayout'
 import { apiGet, formatUptime } from '../utils'
 import ChatView from '../components/ChatView'
 import ActivityStream from '../components/ActivityStream'
@@ -13,6 +13,8 @@ import LogViewer from '../components/LogViewer'
 import { toggleFullscreen, officeLayout, type Gate } from './officeState'
 import WalkView from './WalkView'
 import './office.css'
+
+const loungeChoices = [['bar', 'Espresso'], ['cafe', 'Snacks'], ['smoke', 'Smoke'], ['nap', 'Nap']] as const
 
 interface Props {
   principalId: string
@@ -28,6 +30,7 @@ interface Props {
 export default function OfficeView({ principalId, agents, running, waiting, chatAgents, onAgents, onChat, onWorkflows }: Props) {
   useTick(15_000)
   const { state } = useActivity('all', '', 'cards')
+  const [overrides, setOverrides] = useState<LoungeOverrides>({})
   const [selected, setSelected] = useState<string | null>(null)
   const [showOffline, setShowOffline] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
@@ -55,12 +58,15 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
     }
   }, [fullscreen, selected])
 
+  const active = idleOverrides(office.agents, overrides)
+  if (active !== overrides) setOverrides(active)
+
   const chat = !!selected && chatAgents.has(selected)
   const working = office.agents.filter(a => a.mode === 'work').length
   const idle = office.agents.filter(a => a.mode === 'lounge').length
   return (
     <section ref={page} className={'office-page' + (fullscreen ? ' office-full' : '')} aria-label="Office">
-      <WalkView ready={!state.loading} agents={office.agents} servers={serverRacks(rows ?? [])} inspecting={!!inspected || !!server} inspect={setSelected}
+      <WalkView overrides={active} ready={!state.loading} agents={office.agents} servers={serverRacks(rows ?? [])} inspecting={!!inspected || !!server} inspect={setSelected}
         running={running} waiting={waiting} onBoard={() => onWorkflows(waiting[0])} />
       <header className="office-hud">
         <span className={state.live ? 'office-live' : ''} title={state.live ? 'Live activity' : 'Activity disconnected'}>
@@ -90,6 +96,21 @@ export default function OfficeView({ principalId, agents, running, waiting, chat
           <div><b className={inspected.gate ? 'office-wait' : ''}>
             {inspected.gate ? 'Awaiting decision' : inspected.mode === 'work' ? 'Working' : inspected.idleLabel || inspected.agent.effectiveStatus}
           </b> {inspected.task}</div>
+          {inspected.mode === 'lounge' && (
+            <div className="office-actions office-lounge" role="group" aria-label="Lounge activity">
+              {loungeChoices.map(([pose, label]) => {
+                const name = inspected.agent.agentName
+                const pressed = overrides[name] === pose
+                return <button key={pose} type="button" aria-pressed={pressed}
+                  title={pressed ? 'Return to automatic placement' : label} onClick={() => {
+                    const next = { ...overrides }
+                    if (pressed) delete next[name]
+                    else next[name] = pose
+                    setOverrides(next)
+                  }}>{label}</button>
+              })}
+            </div>
+          )}
           <div className="office-actions">
             {inspected.gate && <button type="button" onClick={() => onWorkflows(inspected.gate)}>Review Approval</button>}
             <button type="button" onClick={() => onAgents(inspected.agent.agentName)}>View Agent</button>

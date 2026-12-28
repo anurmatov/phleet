@@ -69,6 +69,7 @@
 }
 .office-drawer > strong { font-size: 20px; padding-right: 36px; }
 .office-drawer > span { color: #aebdda; }
+.office-lounge button { border-radius: 999px; }
 .office-actions[role=tablist] button { flex: 1; }
 .office-drawer .chat-view { min-height: 240px; color: var(--text); }
 .office-drawer .act-stream-frame { position: relative; display: flex; flex: 1; min-height: 180px; color: var(--text); background: var(--bg); }

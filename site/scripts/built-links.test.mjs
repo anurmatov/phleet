@@ -258,3 +258,17 @@ test('iOS previews publish full-height transparent phone frames at their declare
     assert.ok(home.includes(`src="/media/home/${file}" width="${width}" height="${height}"`))
   }
 })
+
+test('the navbar, both footers and README link to Phleet on X', () => {
+  const url = 'https://x.com/phleetorg'
+  for (const page of ['index.html', 'support.html', 'privacy.html']) {
+    const html = fs.readFileSync(path.join(SITE_DIR, 'dist', page), 'utf8')
+    assert.match(html, /<a [^>]*href="https:\/\/x\.com\/phleetorg"[^>]*><span class="vpi-social-x">/)
+    const footers = [...html.matchAll(/<footer\b[^>]*>([\s\S]*?)<\/footer>/g)]
+    assert.ok(footers.some(([, footer]) => footer.includes('href="https://x.com/phleetorg" target="_blank" rel="noopener noreferrer"')), page)
+  }
+  assert.match(fs.readFileSync(path.join(SITE_DIR, 'dist', 'vp-icons.css'), 'utf8'), /\.vpi-social-x\b/)
+  const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+  assert.ok(readme.includes(`[**X**](${url})`))
+  assert.ok(readme.includes(`[@phleetorg on X](${url})`))
+})

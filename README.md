@@ -11,7 +11,7 @@
 
 Phleet runs in Docker on your own machine. Use an existing **Claude, Codex or Gemini subscription**, connect **Ollama or LM Studio**, or mix models across agents. Provider sign-in runs inside a container and Phleet schedules OAuth refresh every 30 minutes. Your provider’s plan limits apply.
 
-[**Watch the 80s intro**](https://youtu.be/hH6Pya5ltv4) · [**Quickstart**](#quickstart) · [**Create an agent**](docs/agents.md#give-an-agent-a-role) · [**iOS app**](https://apps.apple.com/app/phleet-console/id6812988884) · [**Documentation**](https://phleet.org/docs/)
+[**Watch the 80s intro**](https://youtu.be/hH6Pya5ltv4) · [**Quickstart**](#quickstart) · [**Create an agent**](docs/agents.md#give-an-agent-a-role) · [**iOS app**](https://apps.apple.com/app/phleet-console/id6812988884) · [**Documentation**](https://phleet.org/docs/) · [**X**](https://x.com/phleetorg)
 
 <p align="center">
   <a href="https://youtu.be/hH6Pya5ltv4">
@@ -125,7 +125,7 @@ See [provider quotas and billing](docs/providers/README.md#quotas-usage--billing
 
 ## Community
 
-Join the [public Telegram group](https://t.me/phleet) or [open a GitHub issue](https://github.com/anurmatov/phleet/issues).
+Follow [@phleetorg on X](https://x.com/phleetorg), join the [public Telegram group](https://t.me/phleet) or [open a GitHub issue](https://github.com/anurmatov/phleet/issues).
 
 ## Contributing and license
 

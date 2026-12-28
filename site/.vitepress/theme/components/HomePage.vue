@@ -142,11 +142,11 @@ async function copyInstall() {
         </div>
         <div class="ph-phones">
           <a :href="withBase('/media/home/ios-chat.webp')" target="_blank" rel="noopener noreferrer">
-            <img :src="withBase('/media/home/ios-chat.webp')" width="972" height="1836" loading="lazy"
+            <img :src="withBase('/media/home/ios-chat.webp')" width="1016" height="2160" loading="lazy"
               alt="Chat with an attachment button and a release review waiting for merge approval" />
           </a>
           <a :href="withBase('/media/home/ios-setup.webp')" target="_blank" rel="noopener noreferrer">
-            <img :src="withBase('/media/home/ios-setup.webp')" width="972" height="1836" loading="lazy"
+            <img :src="withBase('/media/home/ios-setup.webp')" width="1016" height="2160" loading="lazy"
               alt="Phleet Console setup with Scan setup code and Preview demo" />
           </a>
         </div>
@@ -522,13 +522,12 @@ async function copyInstall() {
 
 .ph-phones { gap: 18px; }
 .ph-phones img {
+  display: block;
   width: 100%;
+  height: auto;
   cursor: zoom-in;
-  border-radius: 9% / 5%;
-  border: 5px solid #252a32;
-  box-shadow: var(--ph-shadow-2);
+  filter: drop-shadow(0 10px 14px rgb(0 0 0 / 18%));
 }
-.ph-phones a:last-child { margin-top: 44px; }
 
 .ph-providers {
   gap: 10px 28px;

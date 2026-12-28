@@ -61,11 +61,16 @@ export type Journey = Spot & {
   junction: number
   next: number
   stride: number
+  phoneSeconds: number
   rise: number
   settle: number
   from: Seat['pose']
   facing: number
   bounds: Box3
+}
+
+export function phoneVisible(j: Journey) {
+  return j.next < j.path.length && !j.rise && !j.settle && (j.mode === 'work' || j.phoneSeconds > 0)
 }
 
 export function journey(desk: Desk, start: number, mode: Mode, previous?: Journey): Journey {
@@ -75,7 +80,10 @@ export function journey(desk: Desk, start: number, mode: Mode, previous?: Journe
   const yaw = work ? Math.sign(desk.x) * Math.PI / 2 : desk.lounge.yaw
   const bounds = new Box3()
   if (!previous || mode === 'away' || previous.mode === 'away') {
-    return { x: end.x, z: end.z, mode, seat: desk.lounge, yaw, bounds, from: desk.lounge.pose, facing: yaw, path: [], next: 0, junction: 0, stride: 0, rise: 0, settle: 0 }
+    return {
+      x: end.x, z: end.z, mode, seat: desk.lounge, yaw, bounds, from: desk.lounge.pose, facing: yaw,
+      path: [], next: 0, junction: 0, stride: 0, phoneSeconds: 0, rise: 0, settle: 0,
+    }
   }
   const { path, next, junction, seat } = previous
   const moving = next < path.length
@@ -86,6 +94,8 @@ export function journey(desk: Desk, start: number, mode: Mode, previous?: Journe
     : (previous.mode === 'work' ? deskPath(desk) : loungePath(start, seat)).reverse().slice(1)
   return {
     ...previous, mode, seat: desk.lounge, facing: yaw, stride: 0, rise: moving ? 0 : 1, settle: 0,
+    // Finish a short reply in place before starting the return trip.
+    phoneSeconds: work ? 0 : previous.mode === 'work' && moving && !previous.settle ? 2 : previous.phoneSeconds,
     from: moving ? 'talk' : previous.mode === 'work' ? 'sit' : seat.pose, next: 0, junction: approach.length, bounds,
     path: [...approach, { x: 0, z: start - 0.85 }, ...destination],
   }
@@ -93,6 +103,9 @@ export function journey(desk: Desk, start: number, mode: Mode, previous?: Journe
 
 export function advance(j: Journey, dt: number, reduced: boolean) {
   j.rise = reduced ? 0 : Math.max(0, j.rise - dt * 4)
+  const hold = Math.min(dt, j.phoneSeconds)
+  j.phoneSeconds = reduced ? 0 : j.phoneSeconds - hold
+  dt -= hold
   let remaining = reduced ? Infinity : j.rise ? 0 : dt * 2.4
   while (j.next < j.path.length) {
     const point = j.path[j.next]

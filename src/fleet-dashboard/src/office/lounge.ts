@@ -1,5 +1,5 @@
 import { BoxGeometry, CylinderGeometry, Group, Mesh, MeshBasicMaterial, MeshLambertMaterial, type Object3D } from 'three'
-import type { Journey } from './walkMotion'
+import { phoneVisible, type Journey } from './walkMotion'
 import type { OfficeAgent } from './officeState'
 import type { Floor, Seat } from './walkLayout'
 
@@ -70,10 +70,11 @@ export function furnishLounge(scene: Object3D, floor: Floor, cube: BoxGeometry, 
     const body = group(scene, j.x, 0, j.z)
     const skin = ['#ffc594', '#b57456', '#ea9c74'][agent.seed % 3]
     part(body, 0, 0.26, 0, 0.5, 0.62, 0.36, agent.color)
-    part(body, 0, 0.82, 0, 0.43, 0.44, 0.42, skin)
-    part(body, 0, 1.04, 0, 0.47, 0.14, 0.46, '#49314a')
+    const head = group(body, 0, 0.82, 0)
+    part(head, 0, 0, 0, 0.43, 0.44, 0.42, skin)
+    part(head, 0, 0.22, 0, 0.47, 0.14, 0.46, '#49314a')
     const limbs = [-1, 1].map(side => {
-      part(body, side * 0.1, 0.82, 0.215, 0.055, 0.06, 0.02, navy)
+      part(head, side * 0.1, 0, 0.215, 0.055, 0.06, 0.02, navy)
       const leg = group(body, side * 0.14, 0, 0)
       part(leg, 0, -0.17, 0, 0.21, 0.34, 0.23, navy)
       const knee = group(leg, 0, -0.34, 0)
@@ -82,9 +83,17 @@ export function furnishLounge(scene: Object3D, floor: Floor, cube: BoxGeometry, 
       part(arm, 0, -0.24, 0, 0.14, 0.48, 0.18, agent.color)
       return { side, arm, leg, knee }
     })
+    const phone = group(limbs[1].arm, 0, -0.52, 0)
+    phone.rotation.x = 2.15
+    phone.rotation.y = 0.45
+    part(phone, 0, -0.08, 0, 0.14, 0.13, 0.12, skin)
+    part(phone, 0, 0.04, 0, 0.19, 0.32, 0.045, '#101928')
+    part(phone, 0, 0.04, -0.024, 0.192, 0.30, 0.022, '#0acaff').material.emissive.set('#33dcff')
     animate.push(() => {
       body.visible = j.next < j.path.length
       if (!body.visible) return
+      phone.visible = phoneVisible(j)
+      head.rotation.set(phone.visible ? 0.27 : 0, phone.visible ? 0.24 : 0, 0)
       const { rise, settle } = j
       const pose = rise ? j.from : j.mode === 'work' ? 'sit' : j.seat.pose
       const blend = rise + settle
@@ -95,7 +104,7 @@ export function furnishLounge(scene: Object3D, floor: Floor, cube: BoxGeometry, 
       const turn = j.facing - j.yaw
       body.rotation.set(0, j.yaw + settle * Math.atan2(Math.sin(turn), Math.cos(turn)), nap * Math.PI / 2, 'YXZ')
       for (const { side, arm, leg, knee } of limbs) {
-        arm.rotation.x = side * swing * 0.55
+        arm.rotation.x = side === 1 && phone.visible ? -1.75 : side * swing * 0.55
         leg.rotation.x = -side * swing * 0.65 - sit * Math.PI / 2
         knee.rotation.x = sit * Math.PI / 2
       }

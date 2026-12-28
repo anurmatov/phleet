@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Ray, Vector3 } from 'three'
 import { officeLayout, type Turn } from './officeState.ts'
 import { targetAt, walkLayout } from './walkLayout.ts'
-import { advance, journey, syncJourneys } from './walkMotion.ts'
+import { advance, journey, phoneVisible, syncJourneys } from './walkMotion.ts'
 
 const roster = Array.from({ length: 38 }, (_, i) => ({
   agentName: 'agent-' + i, role: 'team-' + Math.floor(i / 7), effectiveStatus: 'idle', model: null, currentTaskId: null,
@@ -92,4 +92,43 @@ test('handoffs use active peer senders or the preceding peer in the same workflo
   assert.ok(!cue(review, { ...prior, namespace: 'other' }))
   assert.ok(!cue({ ...turn, origin: 'chat' }))
   assert.ok(!cue({ ...turn, status: 'done' }))
+})
+
+test('only the outbound walker uses a phone, never the lounge or seated worker', () => {
+  for (const desk of room.desks) {
+    const home = journey(desk, room.loungeStart, 'lounge')
+    assert.equal(phoneVisible(home), false)
+    const work = journey(desk, room.loungeStart, 'work', home)
+    assert.equal(phoneVisible(work), false) // Still rising.
+    advance(work, 1, false)
+    assert.equal(phoneVisible(work), true)
+    advance(work, 100, false)
+    assert.equal(phoneVisible(work), false)
+    const back = journey(desk, room.loungeStart, 'lounge', work)
+    advance(back, 0.5, false)
+    assert.equal(phoneVisible(back), false)
+    assert.ok(back.stride > 0)
+    advance(back, 100, false)
+    assert.equal(phoneVisible(back), false)
+  }
+})
+
+test('a quick reply holds position and phone for two seconds, then returns hands free', () => {
+  const desk = room.desks[0]
+  const home = journey(desk, room.loungeStart, 'lounge')
+  const work = journey(desk, room.loungeStart, 'work', home)
+  advance(work, 1.2, false)
+  const back = journey(desk, room.loungeStart, 'lounge', work)
+  advance(back, 1.9, false)
+  assert.equal(phoneVisible(back), true)
+  assert.deepEqual([back.x, back.z, back.yaw], [work.x, work.z, work.yaw])
+  assert.ok(back.bounds.containsPoint(new Vector3(work.x, 1, work.z)))
+  assert.equal(journey(desk, room.loungeStart, 'lounge', back), back)
+  advance(back, 0.2, false)
+  assert.equal(phoneVisible(back), false)
+  assert.ok(back.stride > 0)
+  const reduced = journey(desk, room.loungeStart, 'lounge', work)
+  advance(reduced, 0, true)
+  assert.equal(phoneVisible(reduced), false)
+  assert.equal(reduced.next, reduced.path.length)
 })

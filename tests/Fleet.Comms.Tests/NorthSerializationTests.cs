@@ -237,6 +237,9 @@ public class NorthSerializationTests
                 ProtocolErrorCode.ReactionTargetNotFound,
                 ProtocolErrorCode.InvalidEmoji,
                 ProtocolErrorCode.ReactionLimit,
+
+                // Appended for links to a message (#978).
+                ProtocolErrorCode.EventNotFound,
             ],
             Enum.GetValues<ProtocolErrorCode>());
     }
@@ -265,6 +268,7 @@ public class NorthSerializationTests
     [InlineData(ProtocolErrorCode.AttachmentGone, "\"attachment_gone\"")]
     [InlineData(ProtocolErrorCode.AgentUnavailable, "\"agent_unavailable\"")]
     [InlineData(ProtocolErrorCode.ReplyUnavailable, "\"reply_unavailable\"")]
+    [InlineData(ProtocolErrorCode.EventNotFound, "\"event_not_found\"")]
     public void ConversationErrorCodes_HaveFixedMessagesAndWireForms(ProtocolErrorCode code, string wire)
     {
         Assert.Equal(wire, JsonSerializer.Serialize(code, FleetProtocolJson.Options));

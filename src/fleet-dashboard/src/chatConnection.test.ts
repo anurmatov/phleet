@@ -104,9 +104,13 @@ function chatService(history: unknown[] = []) {
 function eventsAnswer(history: unknown[], url: string) {
   const query = new URL(url, 'http://x').searchParams
   const seqOf = (e: unknown) => (e as { seq: number }).seq
-  // A window around one seq (#833): half the limit below it, the rest from it.
-  if (query.has('aroundSeq')) {
-    const around = Number(query.get('aroundSeq'))
+  // A window around one seq (#833) or event (#978): half the limit below it, the rest from it.
+  const eventId = query.get('aroundEventId')
+  if (eventId !== null && !history.some(e => (e as { eventId: string }).eventId === eventId)) {
+    return { status: 404, body: { protocol: PROTOCOL, code: 'event_not_found' } }
+  }
+  if (eventId !== null || query.has('aroundSeq')) {
+    const around = Number(eventId?.slice(1) ?? query.get('aroundSeq'))
     const limit = Number(query.get('limit'))
     const below = history.filter(e => seqOf(e) < around)
     const from = history.filter(e => seqOf(e) >= around)
@@ -755,6 +759,81 @@ test('a window that cannot be read changes nothing and says so', async () => {
   assert.equal(await chat.jumpTo(40), 'failed')
   assert.equal(last().jump, null)
   assert.equal(last().transcript, before)
+  chat.dispose()
+})
+
+test('#978: a linked message the page holds is shown where it is; an older one is read as a window by its id', async () => {
+  const server = chatService(longHistory())
+  const { chat, last } = await live(server)
+
+  assert.equal(await chat.openMessage('e200'), true)
+  assert.equal(last().jump, null)
+  assert.equal(server.callsTo('GET', /around/).length, 0)
+
+  assert.equal(await chat.openMessage('e40'), true)
+  assert.deepEqual(server.callsTo('GET', /around/).map(c => c.url.split('?')[1]), ['aroundEventId=e40&limit=100'])
+  const jump = last().jump!
+  assert.deepEqual([jump.transcript.firstSeq, jump.transcript.lastSeq, jump.hasNewer], [1, 89, true])
+
+  // In the stretch shown: nothing read. Back in the live end: the stretch is left.
+  assert.equal(await chat.openMessage('e60'), true)
+  assert.equal(await chat.openMessage('e250'), true)
+  assert.equal(server.callsTo('GET', /around/).length, 1)
+  assert.equal(last().jump, null)
+  assert.equal(last().notice, null)
+  chat.dispose()
+})
+
+test('#978: a linked message the thread does not have leaves it as it is, with a notice the next link clears', async () => {
+  // e40 is a turn starting: an event of the thread, and no message of it.
+  const history = longHistory().map((e, i) => (i === 39 ? event(40, 'turn.started', 'S40') : e))
+  const server = chatService(history)
+  const { chat, last } = await live(server)
+  const before = last().transcript
+
+  for (const gone of ['e999', 'e40']) {
+    assert.equal(await chat.openMessage(gone), false)
+    assert.equal(last().notice, 'Message not found in this thread.')
+    assert.equal(last().jump, null)
+    assert.equal(last().transcript, before)
+    assert.equal(last().phase, 'live')
+    chat.dismissNotice()
+  }
+  // What the link names is no event id.
+  server.on('GET', /aroundEventId/, { status: 400, body: { code: 'invalid_cursor' } })
+  assert.equal(await chat.openMessage('not an id'), false)
+  assert.equal(last().notice, 'Message not found in this thread.')
+  assert.equal(await chat.openMessage('e200'), true)
+  assert.equal(last().notice, null)
+  chat.dispose()
+})
+
+test('#978: a linked message that could not be read, or a chat service that cannot look one up, says so', async () => {
+  const server = chatService(longHistory())
+  const { chat, last } = await live(server)
+  // From before aroundEventId: the parameter is ignored, and the first page is the answer.
+  for (const answer of [{ status: 503 }, catchUp(longHistory().slice(0, 100), true)]) {
+    server.on('GET', /aroundEventId/, answer)
+    assert.equal(await chat.openMessage('e40'), false)
+    assert.match(last().notice!, /could not be loaded/)
+    assert.equal(last().jump, null)
+    assert.equal(last().transcript.firstSeq, 151)
+  }
+  chat.dispose()
+})
+
+test('#978: a linked message on its way is dropped, without a notice, when the person goes elsewhere', async () => {
+  let release: (reply: Reply) => void = () => {}
+  const server = chatService(longHistory()).on('GET', /aroundEventId/, () => new Promise<Reply>(resolve => { release = resolve }))
+  const { chat, last } = await live(server)
+
+  const opening = chat.openMessage('e40')
+  await settle()
+  chat.leaveJump()
+  release({ status: 404, body: { code: 'event_not_found' } })
+  assert.equal(await opening, false)
+  assert.equal(last().jump, null)
+  assert.equal(last().notice, null)
   chat.dispose()
 })
 

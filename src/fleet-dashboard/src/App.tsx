@@ -11,7 +11,7 @@ import type {
 import { apiGet } from './utils'
 import { humanInputIdentity } from './humanInputRequest'
 import { DEFAULT_CREATE_FORM } from './agentCreate'
-import { parseViewHash } from './activeViews'
+import { parseViewHash, type ViewHash } from './activeViews'
 import { reconcileAgents } from './agentList'
 import { KeyedTimers, afterClose } from './reconnect'
 import { useFleetCatalog } from './hooks/useFleetCatalog'
@@ -94,6 +94,12 @@ export default function App() {
   return <OwnerApp session={session} />
 }
 
+/** The address, when it names the Chat page. */
+function chatLink(): ViewHash | undefined {
+  const parsed = parseViewHash(window.location.hash)
+  return parsed?.view === 'chat' ? parsed : undefined
+}
+
 function MemberApp({ session, onSignOut }: {
   session: Extract<ActiveSession, { status: 'signed-in' }>
   onSignOut: () => Promise<boolean>
@@ -102,9 +108,11 @@ function MemberApp({ session, onSignOut }: {
   const [signOutError, setSignOutError] = useState('')
   const [avatarVersion, setAvatarVersion] = useState(session.avatarVersion)
   const [avatarOpen, setAvatarOpen] = useState(false)
-  const initialAgent = useMemo(() => {
-    const parsed = parseViewHash(window.location.hash)
-    return parsed?.view === 'chat' ? parsed.param : ''
+  const [link, setLink] = useState(chatLink)
+  useEffect(() => {
+    const onHashChange = () => setLink(held => chatLink() ?? held)
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
   useChatActivityRefresh(session.userId)
   const chatActivity = useChatActivity(session.userId)
@@ -149,7 +157,8 @@ function MemberApp({ session, onSignOut }: {
       </header>
       <main className="member-main">
         <ChatView
-          initialAgent={initialAgent}
+          initialAgent={link?.param ?? ''}
+          link={link}
           fleetAgents={{}}
           principalId={session.userId}
           isMember
@@ -193,29 +202,26 @@ function OwnerApp({ session }: { session: ActiveSession }) {
   useEffect(() => () => timers.cancelAll(), [timers])
 
   // ── Navigation, synced with the URL hash ────────────────────────────────────────────────────
-  // The hash is `#view` or `#view/param` (activeViews.ts). Null for anything unrecognised, which
-  // leaves the current view alone.
+  // The hash is `#view`, `#view/param` or a link to a chat message (activeViews.ts). Null for
+  // anything unrecognised, which leaves the current view alone. A new object for each one
+  // followed, so the same link works twice.
   const parseHash = () => parseViewHash(window.location.hash)
-  const [activeView, setActiveViewState] = useState<ActiveView>(() => parseHash()?.view ?? 'agents')
-  const [viewParam, setViewParam] = useState<string>(() => parseHash()?.param ?? '')
+  const [route, setRoute] = useState<ViewHash>(() => parseHash() ?? { view: 'agents', param: '' })
+  const { view: activeView, param: viewParam } = route
   const setActiveView = useCallback((view: ActiveView) => {
-    setActiveViewState(view)
-    setViewParam('')
+    setRoute({ view, param: '' })
     window.history.replaceState(null, '', `#${view}`)
   }, [])
   useEffect(() => {
     function onHashChange() {
       const parsed = parseHash()
-      if (!parsed) return
-      setActiveViewState(parsed.view)
-      setViewParam(parsed.param)
+      if (parsed) setRoute(parsed)
     }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
   }, [])
   const openChat = useCallback((agentName: string) => {
-    setActiveViewState('chat')
-    setViewParam(agentName)
+    setRoute({ view: 'chat', param: agentName })
     window.history.replaceState(null, '', `#chat/${encodeURIComponent(agentName)}`)
   }, [])
   const [navOpen, setNavOpen] = useState(false)
@@ -398,7 +404,7 @@ function OwnerApp({ session }: { session: ActiveSession }) {
   useEffect(() => {
     if (activeView !== 'wf-definitions' || !viewParam) return
     openDefinitionEditor(viewParam)
-    setViewParam('')
+    setRoute({ view: activeView, param: '' })
     window.history.replaceState(null, '', '#wf-definitions')
   }, [activeView, viewParam, openDefinitionEditor])
 
@@ -667,6 +673,7 @@ function OwnerApp({ session }: { session: ActiveSession }) {
         {activeView === 'chat' && (
           <ChatView
             initialAgent={viewParam}
+            link={route}
             fleetAgents={agents}
             principalId={principalId}
             autoWelcomeAgent={pendingWelcomeAgent}

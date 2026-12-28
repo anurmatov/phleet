@@ -196,10 +196,13 @@ export class FakeChat {
         if (!m[1].startsWith('c-') && !this.rooms[m[1]]) return json(404, { code: 'conversation_not_found' })
         const list = this.events[m[1]] ?? []
         const page = (value: Record<string, unknown>) => json(200, { ...value, reactions: this.reactionsOf(m![1]), reactionsAsOfSeq: list.length })
-        // A window around one seq (#833): half the limit below it, the rest from it.
-        if (url.searchParams.has('aroundSeq')) {
+        // A window around one seq (#833) or event (#978): half the limit below it, the rest from it.
+        const aroundEventId = url.searchParams.get('aroundEventId')
+        if (aroundEventId !== null || url.searchParams.has('aroundSeq')) {
           if (this.aroundGate) await this.aroundGate
-          const around = Number(url.searchParams.get('aroundSeq'))
+          const named = list.find(e => e.eventId === aroundEventId)
+          if (aroundEventId !== null && !named) return json(404, { code: 'event_not_found' })
+          const around = Number(named?.seq ?? url.searchParams.get('aroundSeq'))
           const limit = Number(url.searchParams.get('limit') ?? 200)
           const below = list.filter(e => (e.seq as number) < around)
           const from = list.filter(e => (e.seq as number) >= around)

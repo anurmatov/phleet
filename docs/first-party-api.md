@@ -393,7 +393,8 @@ whether more lies on either side; `nextAfterSeq` is the window's last `seq`, the
 down from. It lets a client jump to an old message without reading everything between it and the
 end. `aroundSeq` with `afterSeq` or `beforeSeq`, or one that names no event (`0`, at or above
 `nextSeq`, not an unsigned integer), is `400 invalid_cursor`. `hasOlder` and `hasNewer` appear only on
-a window.
+a window. `aroundEventId=<eventId>` (#978) reads the same window around the event with that id, for a
+link to a message: see [conversation-protocol.md](conversation-protocol.md).
 
 **Search (#833).**
 
@@ -788,6 +789,7 @@ appear inside a terminal event payload and have no status at all.
 | `unsupported_media_type` § | **415** | a reservation declaring anything but the four accepted image types |
 | `attachment_gone` § | **410** | the row survives and its bytes do not |
 | `invalid_cursor` † | **400** | catch-up, cursor write |
+| `event_not_found` (#978) | **404** | catch-up with an `aroundEventId` that names no event of this conversation |
 | `conversation_not_found` | **404** | every conversation-scoped route |
 | `reply_unavailable` (#581) | **409** | reply submission when the current runtime cannot prove quotation support; remove the quotation before retrying |
 | `agent_unavailable` (#530) | **409** | open, submit, cancel and attachment reservation, when the conversation's agent does not accept chat; creating or changing a room with such an agent |

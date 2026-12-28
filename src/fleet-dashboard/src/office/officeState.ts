@@ -7,6 +7,7 @@ type Agent = Pick<AgentState, 'agentName' | 'displayName' | 'model' | 'role' | '
 }
 export type Turn = Pick<ActivityItem, 'id' | 'kind' | 'agent' | 'sender' | 'status' | 'origin' | 'lastStep' | 'namespace' | 'runId'> & { endedAt?: string | null }
 export type Gate = Pick<WorkflowSummary, 'workflowId' | 'runId' | 'namespace'>
+export type WorkflowRef = Pick<WorkflowSummary, 'workflowId' | 'runId' | 'namespace' | 'title'>
 export const palette = ['#60d5ac', '#f5b77d', '#a6a0ee', '#77beda', '#ef8ca6', '#bad17b']
 
 export function shortLabel(text: string, max: number): string {
@@ -27,7 +28,22 @@ export function agentAccent(name: string): number {
   return seed
 }
 
-export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], gates: readonly Gate[], showOffline = false, now = Date.now()) {
+function matchWorkflow(workflows: readonly WorkflowRef[], turn: Turn | undefined, gate: Gate | undefined, currentTaskId: string | null | undefined) {
+  if (turn && turn.runId && turn.namespace) {
+    const match = workflows.find(wf => wf.runId === turn.runId && wf.namespace === turn.namespace)
+    if (match) return match
+  }
+  if (gate) {
+    const match = workflows.find(wf => wf.runId === gate.runId && wf.namespace === gate.namespace)
+    if (match) return match
+  }
+  if (currentTaskId) {
+    return workflows.find(wf => currentTaskId === wf.workflowId || currentTaskId.startsWith(wf.workflowId + '/'))
+  }
+  return undefined
+}
+
+export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], gates: readonly Gate[], showOffline = false, now = Date.now(), workflows: readonly WorkflowRef[] = []) {
   const provisioned = agents.filter(a => a.effectiveStatus.toLowerCase() !== 'not_provisioned')
   const ordered = (showOffline ? [...agents] : provisioned).sort((a, b) => a.agentName < b.agentName ? -1 : a.agentName === b.agentName ? 0 : 1)
   const newest = [...turns].filter(turn => turn.kind === 'turn' && turn.agent).sort((a, b) => b.id - a.id)
@@ -89,6 +105,8 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
       const provider = agent.credentialProvider || agent.model || ''
       const seed = agentAccent(agent.agentName)
       const color = palette[agentAccent(provider + ':' + agent.role) % palette.length]
+      const privateTurn = turn?.origin === 'chat' || turn?.origin === 'telegram'
+      const matched = mode === 'work' || gate ? (privateTurn ? undefined : matchWorkflow(workflows, turn, gate, agent.currentTaskId)) : undefined
       return {
         agent, mode, gate, seed, color,
         handoff: mode === 'work' && handoff !== agent.agentName ? handoff : null,
@@ -96,6 +114,7 @@ export function officeLayout(agents: readonly Agent[], turns: readonly Turn[], g
         idleLabel: minutes === null ? '' : 'Idle · ' + (minutes < 60 ? minutes + 'm' : Math.floor(minutes / 60) + 'h'),
         trail: trails.get(key) ?? [],
         task: mode === 'work' ? activityLabel(turn) : mode === 'away' ? 'Away from desk' : 'In the Coffee Lounge',
+        workflowTitle: matched ? shortLabel(matched.title?.trim() || matched.workflowId, 34) : undefined,
       } as const
     }),
   }

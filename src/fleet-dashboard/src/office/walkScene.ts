@@ -28,6 +28,49 @@ const trim = '#203248',
   amber = '#ffc565',
   oak = '#da9961'
 
+function fitText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number) {
+  if (ctx.measureText(text).width <= maxWidth) return text
+  const chars = Array.from(text)
+  while (chars.length > 1 && ctx.measureText(chars.join('') + '…').width > maxWidth) chars.pop()
+  return chars.join('') + '…'
+}
+
+function paintNameplate(ctx: CanvasRenderingContext2D, name: string, detail: string, color: string, workflowTitle?: string) {
+  const { width, height } = ctx.canvas
+  ctx.fillStyle = '#0a1627'
+  ctx.fillRect(0, 0, width, height)
+  ctx.fillStyle = color
+  ctx.fillRect(0, 0, 8, height)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  if (workflowTitle) {
+    ctx.fillStyle = color
+    ctx.font = 'bold ' + Math.round(height * 0.28) + 'px sans-serif'
+    ctx.fillText(name, width / 2, height * 0.25, width - 32)
+    if (detail) {
+      ctx.fillStyle = '#dbe8fe'
+      ctx.font = '500 ' + Math.round(height * 0.18) + 'px sans-serif'
+      ctx.fillText(detail, width / 2, height * 0.55, width - 32)
+    }
+    ctx.fillStyle = teal
+    ctx.shadowColor = teal
+    ctx.shadowBlur = 8
+    ctx.font = 'bold ' + Math.round(height * 0.19) + 'px sans-serif'
+    ctx.fillText(fitText(ctx, workflowTitle, width - 32), width / 2, height * 0.82, width - 32)
+    ctx.shadowColor = 'transparent'
+    ctx.shadowBlur = 0
+  } else {
+    ctx.fillStyle = color
+    ctx.font = 'bold ' + Math.round(height * (detail ? 0.42 : 0.56)) + 'px sans-serif'
+    ctx.fillText(name, width / 2, height * (detail ? 0.34 : 0.52), width - 40)
+    if (detail) {
+      ctx.fillStyle = '#dbe8fe'
+      ctx.font = '500 ' + Math.round(height * 0.24) + 'px sans-serif'
+      ctx.fillText(detail, width / 2, height * 0.76, width - 32)
+    }
+  }
+}
+
 export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent>, journeys: Map<string, Journey>) {
   const scene = new Scene()
   scene.background = new Color('#253955')
@@ -322,7 +365,17 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
         tag.position.set(j.x, !moving && lounge.pose === 'nap' ? 1.5 : 2.06, j.z)
       })
     }
-    sign(name, x, 2.12, z, yaw, 1.76, 0.42, color, [a.agent.role, a.agent.model].filter(Boolean).join(' / '))
+    const nameplate = surface(x, 2.12, z, yaw, 1.76, 0.46)
+    const detail = [a.agent.role, a.agent.model].filter(Boolean).join(' / ')
+    let paintedTitle: string | undefined | null = null
+    displays.push((live) => {
+      const current = live.get(name)!
+      const title = current.workflowTitle
+      if (title === paintedTitle) return
+      paintedTitle = title
+      paintNameplate(nameplate.ctx, name, detail, color, title)
+      nameplate.texture.needsUpdate = true
+    })
     if (a.gate) {
       const badge = sign('!', x, 2.65, z, yaw, 0.38, 0.4, amber)
       animate.push((t) => {
@@ -344,7 +397,7 @@ export function buildScene(floor: Floor, agents: ReadonlyMap<string, OfficeAgent
       if (active || current.mode === 'work' || current.trail.length) {
         ctx.fillStyle = '#81cdec'
         const session = '$ ' + name + ' / ' + (current.agent.model || 'session')
-        ctx.fillText(current.gate && current.mode === 'work' ? heading : session, 14, 62, 350)
+        ctx.fillText(current.gate && current.mode === 'work' ? heading : current.workflowTitle ?? session, 14, 62, 350)
         current.trail.forEach((line, i) => ctx.fillText('› ' + line, 14, 90 + i * 26, 350))
         ctx.fillStyle = accent
         ctx.fillRect(14, 198, 356, 2)

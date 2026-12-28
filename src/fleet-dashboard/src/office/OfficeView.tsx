@@ -43,7 +43,7 @@ export default function OfficeView({ quotas, refreshQuotas, onUsage, principalId
   const [showOffline, setShowOffline] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const page = useRef<HTMLElement>(null)
-  const office = officeLayout(Object.values(agents), [...state.working, ...state.pinned, ...state.feed], waiting, showOffline)
+  const office = officeLayout(Object.values(agents), [...state.working, ...state.pinned, ...state.feed], waiting, showOffline, Date.now(), [...running, ...waiting])
   const { rows, refresh } = useContainers()
   const usage = useUsage(DEFAULT_USAGE_FILTERS)
   const { state: usageState, reload } = usage

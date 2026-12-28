@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Office workflow titles:** Busy agents show their active workflow title on the desk nameplate and monitor. Upgrade the dashboard; no migration.
+
 - **Office:** Inspect provider quotas, token usage and top turns at the new Usage & Quotas lobby board. Upgrade the dashboard; no migration.
 
 - **Links to chat messages:** Every message in web chat has a **Copy link** button. The link (`#chat/<agent>/<event-id>`, or `#chat/room:<room-id>/<event-id>` for a room) opens that chat at the message and highlights it, however old it is. Such links work in agents' answers too, and open in the same tab. A message that is gone shows a notice and leaves the chat usable. For clients, `GET /v1/conversations/{id}/events` takes `aroundEventId`. Upgrade fleet-comms, then the dashboard; no migration.

@@ -12,8 +12,10 @@ const idle = officeLayout(roster, [], []).agents
 const room = walkLayout(idle)
 
 test('every lounge route uses the assigned doorway and clears glass, desks and other furniture', () => {
-  assert.equal(room.seats.length, room.desks.length)
-  for (const desk of room.desks) {
+  // Include spare overflow seats as well as every assigned seat.
+  assert.ok(room.seats.length >= room.desks.length)
+  for (const [i, lounge] of room.seats.entries()) {
+    const desk = { ...room.desks[i % room.desks.length], lounge }
     const rest = journey(desk, room.loungeStart, 'lounge')
     const walk = journey(desk, room.loungeStart, 'work', rest)
     assert.ok(walk.path.includes(desk.door))

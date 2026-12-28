@@ -1,13 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseViewHash } from '../activeViews.ts'
-import { toggleFullscreen, activityLabel, officeLayout, type Turn } from './officeState.ts'
+import { toggleFullscreen, activityLabel, officeLayout, shortLabel, type Turn, type WorkflowRef } from './officeState.ts'
 
 const agent = (agentName: string, effectiveStatus = 'idle', currentTaskId: string | null = null) =>
   ({ agentName, effectiveStatus, currentTaskId, model: null, role: null })
 const turn = (over: Partial<Turn> = {}): Turn => ({
   id: 2, agent: 'blue', sender: null, origin: 'workflow', kind: 'turn', status: 'running',
   lastStep: null, namespace: 'example', runId: 'run-a', ...over,
+})
+const workflow = (over: Partial<WorkflowRef> = {}): WorkflowRef => ({
+  workflowId: 'workflow-a', runId: 'run-a', namespace: 'example', title: 'Review PR', ...over,
 })
 
 test('Office routing', () => {
@@ -82,6 +85,53 @@ test('offline toggle only adds unprovisioned records, not duplicate idle or stop
   assert.deepEqual(officeLayout(roster,[],[]).agents.map(a => a.agent.agentName),['paused','ready'])
   assert.equal(officeLayout(roster,[],[]).offline,1)
   assert.equal(officeLayout(roster,[],[],true).agents.length,3)
+})
+
+test('workflow title matches the active turn or pending gate by run and namespace', () => {
+  const [turnDesk] = officeLayout([agent('blue')], [turn()], [], false, 0, [workflow()]).agents
+  assert.equal(turnDesk.workflowTitle, 'Review PR')
+  assert.equal(officeLayout([agent('blue')], [turn({ namespace: 'other' })], [], false, 0, [workflow()]).agents[0].workflowTitle, undefined)
+  assert.equal(officeLayout([agent('blue')], [turn({ runId: 'other-run' })], [], false, 0, [workflow()]).agents[0].workflowTitle, undefined)
+  const gate = { namespace: 'example', runId: 'run-a', workflowId: 'workflow-a' }
+  const [gateDesk] = officeLayout([agent('blue')], [turn({ status: 'done', sender: 'blue' })], [gate], false, 0, [workflow({ title: 'Approve' })]).agents
+  assert.equal(gateDesk.gate, gate)
+  assert.equal(gateDesk.workflowTitle, 'Approve')
+})
+
+test('workflow title falls back to workflowId when the title is empty', () => {
+  for (const title of ['', '   ', null, undefined]) {
+    const [desk] = officeLayout([agent('blue')], [turn()], [], false, 0, [workflow({ title })]).agents
+    assert.equal(desk.workflowTitle, 'workflow-a')
+  }
+})
+
+test('workflow title matches currentTaskId exactly or by workflow prefix', () => {
+  const wf = workflow({ workflowId: 'workflow-a', title: 'Build' })
+  assert.equal(officeLayout([agent('blue', 'busy', 'workflow-a')], [], [], false, 0, [wf]).agents[0].workflowTitle, 'Build')
+  assert.equal(officeLayout([agent('blue', 'busy', 'workflow-a/approval')], [], [], false, 0, [wf]).agents[0].workflowTitle, 'Build')
+  assert.equal(officeLayout([agent('blue', 'busy', 'workflow-ab')], [], [], false, 0, [wf]).agents[0].workflowTitle, undefined)
+})
+
+test('workflow titles are truncated to fit the label width', () => {
+  const long = 'Review the quarterly deployment checklist and summarize findings'
+  const [desk] = officeLayout([agent('blue')], [turn()], [], false, 0, [workflow({ title: long })]).agents
+  assert.equal(desk.workflowTitle, shortLabel(long, 34))
+  assert.equal(desk.workflowTitle?.length, 34)
+  assert.ok(desk.workflowTitle?.endsWith('…'))
+})
+
+test('workflow title never leaks private turns or heartbeat text and stays hidden when idle', () => {
+  const wf = workflow({ title: 'Secret Prompt' })
+  for (const origin of ['chat', 'telegram'] as const) {
+    const [desk] = officeLayout([agent('blue')], [turn({ origin, lastStep: 'private' })], [], false, 0, [wf]).agents
+    assert.equal(desk.workflowTitle, undefined)
+    const [busy] = officeLayout([agent('blue', 'busy', 'workflow-a')], [turn({ origin, lastStep: 'private' })], [], false, 0, [wf]).agents
+    assert.equal(busy.workflowTitle, undefined)
+  }
+  const [idle] = officeLayout([agent('blue')], [], [], false, 0, [wf]).agents
+  assert.equal(idle.workflowTitle, undefined)
+  const heartbeat = { ...agent('blue', 'busy'), currentTask: 'not an office label' }
+  assert.equal(officeLayout([heartbeat], [], [], false, 0, [wf]).agents[0].workflowTitle, undefined)
 })
 
 test('fullscreen falls back when denied and leaves native fullscreen when active', async () => {

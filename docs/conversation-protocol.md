@@ -400,11 +400,29 @@ All additive, all appended, and `protocol` stays `fleet.conversation.v1`.
 | `OutcomeUnknownReason.attempt_abandoned` | the reconciler's reason, and **its only producer**. `turn_reaped` belongs to the agent's own run loop and is stored verbatim rather than produced here |
 | `ProtocolErrorCode.idempotency_conflict` | the same key presented with a different payload fingerprint |
 | `ProtocolErrorCode.invalid_cursor` | a cursor that is negative, non-integral, out of range, or at or beyond `nextSeq` |
+| `ProtocolErrorCode.event_not_found` | a read around an event that is not in the conversation (#978) — see below |
 | kind `submission.text` | the transcript entry, appended in the accept transaction (#305) — see below |
 | kind `conversation.replay_gap` | owed durable history, **synthetic and never stored** — it carries `seq: null` |
 | kinds `conversation.catchup`, `conversation.ack` | the client's catch-up request and cursor advance |
 | optional `idempotencyKey` on `submission.create` | |
 | optional `clientInstanceId` on `conversation.open` | opaque bookkeeping for cursors; **not a credential and not device identity** |
+
+### `aroundEventId` — reading around one message (#978)
+
+A link names a message by its `eventId`, not by its `seq`.
+`GET /v1/conversations/{id}/events?aroundEventId=<eventId>&limit=100` answers with exactly the window
+that `aroundSeq` answers with for that event: the same fields, the same authorization and the same
+half of `limit` on either side ([first-party-api.md](first-party-api.md)).
+
+- With `afterSeq`, `beforeSeq` or `aroundSeq`, or with a value that is not an event id (26 characters,
+  `0-9A-Z`), it is `400 invalid_cursor`.
+- An id this conversation does not hold is `404 event_not_found`. Unknown, expired and in another
+  conversation are one answer, so the route does not say which ids exist elsewhere. The conversation
+  itself is fine: a client says the message is gone and keeps the thread open, unlike for
+  `conversation_not_found`.
+
+The web chat's link to a message is `<origin>/#chat/<target>/<eventId>`, where `<target>` is an agent's
+name or `room:<conversationId>`.
 
 ### `submission.text` — the user's own messages are part of the log (#305)
 

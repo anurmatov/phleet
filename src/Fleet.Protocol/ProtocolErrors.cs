@@ -38,6 +38,7 @@ public static class ProtocolErrors
     public const string ReactionTargetNotFound = "The message being reacted to is not available.";
     public const string InvalidEmoji = "A reaction is exactly one emoji.";
     public const string ReactionLimit = "This message has too many different reactions.";
+    public const string EventNotFound = "The message is not in this conversation.";
 
     /// <summary>Look up the fixed message for a code. Never returns runtime-derived text.</summary>
     public static string MessageFor(ProtocolErrorCode code) => code switch
@@ -68,6 +69,7 @@ public static class ProtocolErrors
         ProtocolErrorCode.ReactionTargetNotFound => ReactionTargetNotFound,
         ProtocolErrorCode.InvalidEmoji => InvalidEmoji,
         ProtocolErrorCode.ReactionLimit => ReactionLimit,
+        ProtocolErrorCode.EventNotFound => EventNotFound,
         _ => Internal,
     };
 }

@@ -128,6 +128,30 @@ test('reactions: chips say who reacted and which are the reader’s; without a w
   } finally { await server.close() }
 })
 
+test('#978: each message someone wrote has Copy link, one said mid-turn too; without a link to give there is none', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: ChatTranscript } = await server.ssrLoadModule('/src/components/ChatTranscript.tsx')
+    const entries: Entry[] = [
+      { type: 'you', key: 'e1', seq: 1, at: null, attachments: [], submissionId: 'S1', text: 'ship it?' },
+      { type: 'turn', key: 'turn:T', at: null, turn: { submissionId: 'T', steps: [{ type: 'agent', key: 'e2', seq: 2, at: null, text: 'looking', note: null, interim: true }], tool: null, startedAt: null, partial: false } },
+      { type: 'agent', key: 'e3', seq: 3, at: null, text: 'shipped', note: null },
+      { type: 'agent', key: 'e4', seq: 4, at: null, text: '', note: null },
+      { type: 'system', key: 'e5', at: null, tone: 'info', text: 'Stopped.' },
+    ]
+    const linked: string[] = []
+    const render = (props: object) => renderToStaticMarkup(createElement(ChatTranscript, {
+      entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, cards: new Map([['turn:T', true]]), ...props,
+    }))
+    const buttons = (html: string) => (html.match(/aria-label="Copy link"/g) ?? []).length
+
+    assert.equal(buttons(render({ linkTo: (key: string) => { linked.push(key); return key } })), 4)
+    assert.deepEqual(linked, ['e1', 'e2', 'e3', 'e4'])
+    assert.equal(buttons(render({})), 0)
+  } finally { await server.close() }
+})
+
 test('a room says who wrote each message, and each running turn has its own card and Stop; a direct thread has none of it', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })

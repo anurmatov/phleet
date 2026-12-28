@@ -298,7 +298,11 @@ internal sealed class FakeConversationStore : IConversationStore
         }
 
         // A window around one seq (#833), as the real store reads it.
-        if (request.AroundSeq is { } around)
+        var aroundSeq = request.AroundEventId is { } eventId
+            ? Events.FirstOrDefault(e => e.EventId == eventId && e.Seq >= RetainedFloorSeq)?.Seq
+                ?? throw new Fleet.Conversations.EventNotFoundException()
+            : request.AroundSeq;
+        if (aroundSeq is { } around)
         {
             if (around < 1 || around >= NextSeq)
                 throw new Fleet.Conversations.InvalidCursorException("aroundSeq is outside this conversation");

@@ -137,9 +137,10 @@ export function olderEventsUrl(conversationId: string, beforeSeq: number, limit:
   return `${conversationPath(conversationId)}/events?beforeSeq=${beforeSeq}&limit=${limit}`
 }
 
-/** A window centred on `aroundSeq` (#833): an old message and what was said either side of it. */
-export function aroundEventsUrl(conversationId: string, aroundSeq: number, limit: number): string {
-  return `${conversationPath(conversationId)}/events?aroundSeq=${aroundSeq}&limit=${limit}`
+/** A window centred on a seq (#833) or an event id (#978): an old message and what was said either side of it. */
+export function aroundEventsUrl(conversationId: string, around: number | string, limit: number): string {
+  const centre = typeof around === 'number' ? `aroundSeq=${around}` : `aroundEventId=${encodeURIComponent(around)}`
+  return `${conversationPath(conversationId)}/events?${centre}&limit=${limit}`
 }
 
 /** Messages of this conversation containing `q`, newest first; the next page is below `beforeSeq`. */

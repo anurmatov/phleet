@@ -1,6 +1,7 @@
-import { Children, createContext, createElement, isValidElement, useContext, type ComponentProps, type ReactNode } from 'react'
+import { Children, createContext, createElement, isValidElement, useContext, type ComponentProps, type MouseEvent, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { messageHash } from '../activeViews'
 import CopyButton from './CopyButton'
 import MemoryText from './MemoryText'
 
@@ -14,8 +15,22 @@ function linkify<Tag extends 'p' | 'li' | 'td' | 'th' | 'blockquote' | 'em' | 's
   }
 }
 
+/** The browser says nothing when a link is to the address already shown. Say it, so the page goes there again. */
+function followAgain(event: MouseEvent<HTMLAnchorElement>) {
+  if (event.currentTarget.hash === window.location.hash) window.dispatchEvent(new HashChangeEvent('hashchange'))
+}
+
+function MarkdownLink({ href, children, ...props }: ComponentProps<'a'>) {
+  if (!href) return <span>{children}</span>
+  const message = messageHash(href, globalThis.location?.origin)
+  return message
+    ? <a {...props} href={message} onClick={followAgain}>{children}</a>
+    : <a {...props} href={href} target="_blank" rel="noopener noreferrer">{children}</a>
+}
+
 /**
- * Links in agent-written text open in a new tab and give that tab no handle back to this one.
+ * Links in agent-written text open in a new tab and give that tab no handle back to this one. Only a
+ * link to a chat message of this dashboard (#978) opens here.
  *
  * Images are shown as links, never loaded: an agent's reply or a stored memory can carry any URL,
  * and loading it would tell that server who is reading and when.
@@ -38,11 +53,7 @@ const MARKDOWN_COMPONENTS: Components = {
   pre: ({ node: _node, children, ...props }) => (
     <PlainText.Provider value><pre {...props}>{children}</pre></PlainText.Provider>
   ),
-  a: ({ node: _node, href, children, ...props }) => (
-    <PlainText.Provider value>
-      {href ? <a {...props} href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <span>{children}</span>}
-    </PlainText.Provider>
-  ),
+  a: ({ node: _node, ...props }) => <PlainText.Provider value><MarkdownLink {...props} /></PlainText.Provider>,
   img: ({ src, alt }) => (src
     ? <a href={src} target="_blank" rel="noopener noreferrer">{alt || 'image'}</a>
     : <>{alt}</>),

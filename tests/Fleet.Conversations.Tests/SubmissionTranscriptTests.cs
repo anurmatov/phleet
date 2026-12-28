@@ -774,6 +774,39 @@ public sealed class SubmissionTranscriptTests(MySqlFixture fixture)
         await Assert.ThrowsAsync<InvalidCursorException>(() => ReadAroundAsync(conversation.ConversationId, nextSeq, 4));
     }
 
+    /// <summary>
+    /// By event id (#978) it is the same window. An id from another conversation, even the caller's
+    /// own, is answered as one that exists nowhere, and so is one beneath the floor whose row remains.
+    /// </summary>
+    [Fact]
+    public async Task AroundEventId_reads_the_same_window_and_finds_only_retained_events_of_this_conversation()
+    {
+        var conversation = await OpenAsync();
+        for (var i = 0; i < 9; i++) await AcceptAsync(conversation.ConversationId, $"m{i}");
+        var events = (await ReadFromAsync(conversation.ConversationId, 0)).Events;
+
+        var bySeq = await ReadAroundAsync(conversation.ConversationId, events[4].Seq, 4);
+        var byId = await ReadAroundAsync(conversation.ConversationId, events[4].EventId, 4);
+        Assert.Equal(["m2", "m3", "m4", "m5"], byId.Events.Select(TextOf));
+        Assert.Equal(
+            (bySeq.HasOlder, bySeq.HasNewer, bySeq.HasMore, bySeq.NextAfterSeq),
+            (byId.HasOlder, byId.HasNewer, byId.HasMore, byId.NextAfterSeq));
+        Assert.True(byId is { HasOlder: true, HasNewer: true });
+
+        var other = await OpenAsync();
+        await AcceptAsync(other.ConversationId, "elsewhere");
+        var elsewhere = (await ReadFromAsync(other.ConversationId, 0)).Events[0].EventId;
+        await Assert.ThrowsAsync<EventNotFoundException>(() => ReadAroundAsync(conversation.ConversationId, elsewhere, 4));
+        await Assert.ThrowsAsync<EventNotFoundException>(() => ReadAroundAsync(conversation.ConversationId, Ulid.NewUlid(), 4));
+        await Assert.ThrowsAsync<ConversationNotFoundException>(
+            () => ReadAroundAsync(conversation.ConversationId, events[4].EventId, 4, principal: "p_someone_else"));
+
+        await fixture.ExecuteAsync(
+            $"UPDATE conversations SET retained_floor_seq = {events[4].Seq} WHERE id = '{conversation.ConversationId}'");
+        await Assert.ThrowsAsync<EventNotFoundException>(() => ReadAroundAsync(conversation.ConversationId, events[3].EventId, 4));
+        Assert.Equal(["m4", "m5"], (await ReadAroundAsync(conversation.ConversationId, events[4].EventId, 4)).Events.Select(TextOf));
+    }
+
     // ── search (#833) ────────────────────────────────────────────────────────
 
     /// <summary>
@@ -820,6 +853,13 @@ public sealed class SubmissionTranscriptTests(MySqlFixture fixture)
         _store.ReadAsync(new ReadConversationRequest
         {
             ConversationId = conversationId, AfterSeq = 0, AroundSeq = aroundSeq, Limit = limit, PrincipalId = Owner,
+        });
+
+    private Task<ReadConversationResult> ReadAroundAsync(
+        string conversationId, string aroundEventId, int limit, string principal = Owner) =>
+        _store.ReadAsync(new ReadConversationRequest
+        {
+            ConversationId = conversationId, AfterSeq = 0, AroundEventId = aroundEventId, Limit = limit, PrincipalId = principal,
         });
 
     private Task<SearchConversationResult> SearchAsync(

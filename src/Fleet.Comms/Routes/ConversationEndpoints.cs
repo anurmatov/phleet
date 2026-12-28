@@ -312,6 +312,17 @@ public static class ConversationEndpoints
             aroundSeq = around;
         }
 
+        // The same window around one event (#978), for a link to a message. Exclusive with all three.
+        string? aroundEventId = null;
+        if (http.Request.Query.ContainsKey("aroundEventId"))
+        {
+            aroundEventId = http.Request.Query["aroundEventId"];
+            if (http.Request.Query.ContainsKey("afterSeq") || http.Request.Query.ContainsKey("beforeSeq")
+                || http.Request.Query.ContainsKey("aroundSeq") || !AttachmentStore.IsSafeId(aroundEventId))
+                return Error(ProtocolErrorCode.InvalidCursor, StatusCodes.Status400BadRequest);
+        }
+        var isWindow = aroundSeq is not null || aroundEventId is not null;
+
         if (!TryParseLimit(http.Request.Query["limit"], out var limit))
             return Error(ProtocolErrorCode.UnsupportedKind, StatusCodes.Status400BadRequest);
 
@@ -330,6 +341,7 @@ public static class ConversationEndpoints
                 AfterSeq = afterSeq,
                 BeforeSeq = beforeSeq,
                 AroundSeq = aroundSeq,
+                AroundEventId = aroundEventId,
                 Limit = limit,
                 PrincipalId = caller.PrincipalId,
             }, ct);
@@ -340,8 +352,8 @@ public static class ConversationEndpoints
                 Events = result.Events.Select(e => ToEnvelope(e, caller.PrincipalId, id)).ToList(),
                 NextAfterSeq = result.NextAfterSeq,
                 HasMore = result.HasMore,
-                HasOlder = aroundSeq is null ? null : result.HasOlder,
-                HasNewer = aroundSeq is null ? null : result.HasNewer,
+                HasOlder = isWindow ? result.HasOlder : null,
+                HasNewer = isWindow ? result.HasNewer : null,
                 Reactions = result.Reactions ?? new Dictionary<string, IReadOnlyList<MessageReaction>>(),
                 ReactionsAsOfSeq = result.NextSeq - 1,
             }, StatusCodes.Status200OK);
@@ -938,6 +950,10 @@ public static class ConversationEndpoints
         catch (InvalidCursorException)
         {
             return Error(ProtocolErrorCode.InvalidCursor, StatusCodes.Status400BadRequest);
+        }
+        catch (EventNotFoundException)
+        {
+            return Error(ProtocolErrorCode.EventNotFound, StatusCodes.Status404NotFound);
         }
         catch (Exception e) when (e is SignInUnavailableException or SignInBusyException)
         {

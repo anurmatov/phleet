@@ -9,6 +9,8 @@ Conventional Commits in the tagged history.
 
 - **Office:** Inspect provider quotas, token usage and top turns at the new Usage & Quotas lobby board. Upgrade the dashboard; no migration.
 
+- **Links to chat messages:** Every message in web chat has a **Copy link** button. The link (`#chat/<agent>/<event-id>`, or `#chat/room:<room-id>/<event-id>` for a room) opens that chat at the message and highlights it, however old it is. Such links work in agents' answers too, and open in the same tab. A message that is gone shows a notice and leaves the chat usable. For clients, `GET /v1/conversations/{id}/events` takes `aroundEventId`. Upgrade fleet-comms, then the dashboard; no migration.
+
 - **Fixes:** Videos sent with Telegram `send_message` keep their shape on iOS. MP4 and MOV files are now sent with their width, height and duration; without them, a widescreen video was drawn as a near-square. Upgrade `fleet-telegram`; no migration.
 
 ## [0.6.0] - 2026-12-28

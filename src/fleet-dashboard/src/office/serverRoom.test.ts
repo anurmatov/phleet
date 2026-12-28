@@ -62,7 +62,7 @@ test('health panel is solid, front-facing and reachable only with racks, includi
   const bounds = floor.clickTargets.find(t => t.name === panel.name)!.bounds
   const back = new Ray(new Vector3(panel.x, panel.y, panel.z - 1), new Vector3(0, 0, 1))
   assert.equal(targetAt(floor.clickTargets, back), null)
-  for (const aspect of [0.4, 0.6, 0.8, 1, 1.6]) {
+  for (const aspect of [0.4, 0.45, 0.6, 0.8, 1, 1.6]) {
     const fov = aspect < 0.8 ? 88 : 72
     for (const view of [serverDoorView(floor.serverBay, aspect), serverBoardView(panel.z, aspect, fov)]) {
       assert.ok(floor.clear(view))
@@ -77,5 +77,19 @@ test('health panel is solid, front-facing and reachable only with racks, includi
         assert.ok(Math.abs(point.x) < 1 && Math.abs(point.y) < 1)
       }
     }
+  }
+})
+
+test('portrait doorway shows the first rack alongside the health board', () => {
+  const room = walkLayout(agents, serverRacks(rows))
+  const view = serverDoorView(room.serverBay, 0.45)
+  const camera = new PerspectiveCamera(88, 0.45, 0.04, 90)
+  camera.position.set(view.x, 1.58, view.z)
+  camera.rotation.set(view.pitch, view.yaw, 0, 'YXZ')
+  camera.updateMatrixWorld()
+  assert.ok(room.clear(view))
+  for (const side of [-1, 1]) {
+    const corner = new Vector3(4.79, 2.92, room.racks[0].z + side * 0.71).project(camera)
+    assert.ok(Math.abs(corner.x) < 1 && Math.abs(corner.y) < 1)
   }
 })

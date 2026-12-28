@@ -107,8 +107,10 @@ export function serverRacks(rows: readonly Pick<Container, 'id' | 'name' | 'grou
 
 export function serverDoorView(bay: { z: number; depth: number }, aspect: number) {
   // Look diagonally through the doorway, keeping the wall and first rack in view.
-  const yaw = -Math.min(Math.atan2(2, bay.depth / 2 + 0.4), aspect * 0.58)
-  return { x: 2.1, z: bay.z + 0.55, yaw, pitch: 0.02 }
+  // Step back along the glass in portrait to fit the rack beside the panel.
+  const offset = aspect < 0.8 ? 2.55 : 0.55
+  const yaw = -Math.min(Math.atan2(2, bay.depth / 2 + offset - 0.15), aspect * 0.77)
+  return { x: 2.1, z: bay.z + offset, yaw, pitch: 0.02 }
 }
 
 export function serverView(z: number, y: number) {

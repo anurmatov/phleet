@@ -358,12 +358,20 @@ test('office: server health wall opens service and agent inspectors from the sam
   page.on('pageerror', error => errors.push(error.message))
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
   await new FakeFleet().install(page)
+  await page.addInitScript(() => {
+    const draw = CanvasRenderingContext2D.prototype.fillText
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, maxWidth) {
+      draw.call(this, text, x, y, maxWidth)
+      if (this.canvas.width === 1536 && text.endsWith(' running')) document.body.dataset.serverBoard = text
+    }
+  })
   const rows = [server, { ...server, group: 'Agents', name: 'fleet-beta', id: 'b', cpuPercent: 25, memoryBytes: 1024 },
     { ...server, group: 'Agents', name: 'unmatched', id: 'c', cpuPercent: null, memoryBytes: null, health: 'unhealthy' }]
   await page.route('**/api/containers', route => route.fulfill({ json: rows }))
   await page.goto('/#office')
   await page.getByLabel('Inspect agent').selectOption({ label: 'Server Room' })
   await expect(page.locator('.walk-inspect')).toContainText('Server health')
+  await expect(page.locator('body')).toHaveAttribute('data-server-board', '3/3 running')
   const canvas = page.locator('.walk-host canvas')
   await canvas.click()
   const drawer = page.getByRole('complementary', { name: 'Server Room' })

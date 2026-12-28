@@ -97,7 +97,7 @@ test('the latest completion, not turn ID or startup time, drives each relaxation
     id: 1, agent: agent.agentName, kind: 'turn', origin: 'workflow', status: 'done',
     namespace: null, runId: null, lastStep: null, sender: null,
   } as const
-  for (const [minutes, pose] of [[0, 'bar'], [9, 'bar'], [10, 'cafe'], [44, 'cafe'], [45, 'smoke'], [179, 'smoke'], [180, 'nap']] as const) {
+  for (const [minutes, pose] of [[0, 'bar'], [9, 'bar'], [10, 'cafe'], [29, 'cafe'], [30, 'smoke'], [179, 'smoke'], [180, 'nap']] as const) {
     const turns = [{ ...done, endedAt: ago(minutes) }, { ...done, id: 2, endedAt: ago(360) }]
     const room = officeLayout([agent], turns, [], false, now)
     assert.equal(room.agents[0].idleMinutes, minutes)
@@ -120,4 +120,24 @@ test('missing timestamps use container startup or a stable seat without inventin
   assert.equal(room.agents[0].idleLabel, '')
   assert.equal(room.agents[1].idleLabel, 'Idle · 42m')
   assert.deepEqual(walkLayout(room.agents).desks, walkLayout(officeLayout(roster.reverse(), [], [], false, now).agents).desks)
+})
+
+function idlePoses(minutes: number[]) {
+  const roster = minutes.map((age, i) => ({
+    ...agents[0], agentName: 'guest-' + String(i).padStart(2, '0'), registeredAt: ago(age),
+  }))
+  return walkLayout(officeLayout(roster, [], [], false, now).agents).desks.map(d => d.lounge.pose)
+}
+
+test('overnight overflow fills sofas, then unclaimed window spots before café seats', () => {
+  const overnight = Array(9).fill(240)
+  assert.deepEqual(idlePoses(overnight), ['nap', 'nap', 'sit', 'sit', 'sit', 'sit', 'smoke', 'smoke', 'cafe'])
+  assert.deepEqual(idlePoses([...overnight, 30]).slice(6), ['smoke', 'cafe', 'cafe', 'smoke'])
+  assert.deepEqual(idlePoses([...overnight, 30, 90]).slice(6), ['cafe', 'cafe', 'cafe', 'smoke', 'smoke'])
+})
+
+test('bar overflow prefers the café and never uses the smoking nook, even at capacity', () => {
+  const poses = idlePoses(Array(22).fill(2))
+  assert.deepEqual(poses.slice(0, 3), ['bar', 'bar', 'cafe'])
+  assert.ok(!poses.includes('smoke'))
 })

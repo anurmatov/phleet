@@ -34,7 +34,7 @@ export type Seat = Spot & { yaw: number; pose: 'nap' | 'sit' | 'cafe' | 'bar' | 
 export function loungeTier(minutes: number | null) {
   if (minutes === null) return null
   if (minutes < 10) return 'bar'
-  if (minutes < 45) return 'cafe'
+  if (minutes < 30) return 'cafe'
   if (minutes < 180) return 'smoke'
   return 'nap'
 }
@@ -108,7 +108,8 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
   const targets: Target[] = []
   const rowDepth = (i: number) => 1 + 2.4 * Math.max(teams[i].members.length, teams[i + 1]?.members.length ?? 0)
   const loungeStart = -teams.reduce((sum, _, i) => (i % 2 ? sum : sum + rowDepth(i)), 0)
-  const { seats, tables, sofas, bar, back } = loungeLayout(loungeStart, agents.length)
+  // Size for a full roster without the two smoke spots so the room never resizes as agents go idle.
+  const { seats, tables, sofas, bar, back } = loungeLayout(loungeStart, agents.length + 2)
   // Give every tier first pick before overflow or agents without a clock take spare places.
   const free = [...seats]
   const assigned = new Map<string, Seat>()
@@ -125,7 +126,10 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
     const tier = loungeTier(a.idleMinutes)
     if (!tier || assigned.has(a.agent.agentName)) continue
     const nearby = tier === 'bar' ? 'cafe' : 'sit'
-    take(a, free.find(s => s.pose === nearby) ?? free.find(s => s.pose === 'talk' || s.pose === 'cafe') ?? free[0])
+    take(a, free.find(s => s.pose === nearby)
+      ?? (tier === 'nap' ? free.find(s => s.pose === 'smoke') : undefined)
+      ?? free.find(s => s.pose === 'talk' || s.pose === 'cafe')
+      ?? free.find(s => s.pose !== 'smoke')!)
   }
   agents.forEach((a, i) => {
     if (!assigned.has(a.agent.agentName)) take(a, free.includes(seats[i]) ? seats[i] : free[0])

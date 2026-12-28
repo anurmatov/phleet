@@ -1279,7 +1279,8 @@ jobs:
           (cd /tmp/mcpin && sha256sum -c mc.sha256sum)
           mv "/tmp/mcpin/mc.${RELEASE}" /tmp/mcpin/mc
           chmod +x /tmp/mcpin/mc
-          /tmp/mcpin/mc --version | grep -q "${RELEASE}"
+          version="$(/tmp/mcpin/mc --version)"
+          grep -qF "${RELEASE}" <<<"${version}"
 
           echo "mc ${RELEASE} verified against its published sha256sum."
 

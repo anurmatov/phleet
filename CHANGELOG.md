@@ -7,9 +7,13 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-28
+
 - **Agents can quote a message in their answer:** An agent that writes `[reply_to: EVENT_ID]` in a direct chat or room answer replies to that message, and web chat shows the quote above the answer as it does for people. An id that is not a message of the same conversation is dropped and the answer is kept. Telegram's `[reply_to: N]` is unchanged. Upgrade Comms, then the dashboard, then the agents; no migration.
 
-- **Dashboard Office:** Watch agents at work in a live pixel-art office, inspect agent status, and jump to pending workflow decisions. Upgrade the dashboard; no migration.
+- **3D Office:** The new **Fleet → Office** page (`#office`) is a live 3D office you walk through, with WASD on a desktop or a thumbstick on a phone. It remembers your position and the lighting. Each working agent's monitor glows with what it is doing; open it for **Activity**, **Chat** and **Logs**. Workflow boards in the lobby and the Coffee Lounge show what is running and open pending decisions. The glass Server Room beside the lounge shows container health and logs, with Start, Stop and Restart behind a confirmation. Idle agents take an espresso, then snacks, a smoke break and at last a sofa nap; **Espresso**, **Snacks**, **Smoke** and **Nap** in an agent's drawer choose for it. Agents walk to their desks with a glowing phone in hand, answer quick turns on the way, and light packets show workflow handoffs. The page needs WebGL 2. Upgrade the dashboard; no migration.
+
+- **Dashboard defaults:** **Activity** opens on **Live stream** unless you chose **Cards** before. **Agents** hides turned-off (`not_provisioned`) agents behind **Show turned off**, and shows them when you pick one in search. Upgrade the dashboard; no migration.
 
 - **Telegram setup needs one bot; the activity group and shared notifier bot are gone:** `FLEET_GROUP_CHAT_ID` and `TELEGRAM_NOTIFIER_BOT_TOKEN` are retired. Telegram counts as configured once `TELEGRAM_CTO_BOT_TOKEN` is set, consultation notices use that bot, workflow directives no longer carry a group chat, and new agents get no bot token by default. **Before upgrading:** an agent without its own `TELEGRAM_<SHORTNAME>_BOT_TOKEN` (or the CTO token) in its Env Refs can no longer send Telegram messages, and its Telegram tools return an error saying so. An agent whose Env Refs still name `TELEGRAM_NOTIFIER_BOT_TOKEN` keeps that bot while the key stays in `.env`; otherwise leftover values are ignored. The old group is no longer left out of the text journal automatically: to keep it out, add its ID to `FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS`. Upgrade `orchestrator`, `temporal-bridge`, `telegram`, `consultation`, `dashboard` and the CLI (`cli`), and refresh `docker-compose.yml`; no DB migration.
 
@@ -23,11 +27,15 @@ Conventional Commits in the tagged history.
 
 - **Fixes:** An agent you deprovision goes back to `not_provisioned` at once. It used to turn `dead` after 90 seconds, which kept `system_health` at `DEGRADED` and could send an "agent went down" notification until the orchestrator restarted. Upgrade the orchestrator; no migration.
 
+- **Fixes:** A turn in which an agent only reacts, or answers a reaction with nothing, no longer leaves an empty chat bubble (`No answer was produced`). Upgrade the agent image; no migration.
+
 - **Fixes:** Telegram `set_reaction` accepts emoji sent with the U+FE0F presentation selector, such as `❤️` and `🤷‍♂️`. Upgrade `fleet-telegram`; no migration.
 
 - **Fixes:** `phleet init` checks Docker's free disk space before it starts the stack: it stops below 2 GiB with cleanup commands and warns below 5 GiB. `phleet auth <provider>` retries creating the refresh schedule while Temporal starts up, and no longer reports an existing schedule as a failure. Upgrade the CLI; no migration.
 
 - **Chat history search for agents:** `search_chat_messages` now finds messages that contain every word of `query` in any order, and takes the optional filters `conversation_id` and `sender` (a name or id, in rooms and direct chats). Upgrade fleet-comms; no migration.
+
+- **New [phleet.org](https://phleet.org) homepage:** Five sections, with an 80-second intro video that loads when you press play, a gallery of the dashboard and the 3D Office, and Phleet Console for iOS. Nothing to upgrade.
 
 ## [0.5.0] - 2026-12-26
 

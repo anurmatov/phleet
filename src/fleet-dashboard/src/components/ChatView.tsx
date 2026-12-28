@@ -237,12 +237,16 @@ export default function ChatView({
   // The "3m" beside a thread moves with the clock, not with anything this page receives.
   useTick(30_000)
 
+  // One turn for each load: an answer for a thread already left must not choose it again.
+  const loadTurn = useRef(0)
   const load = useCallback(async () => {
+    const turn = ++loadTurn.current
     setList({ status: 'loading' })
     try {
       const response = await apiFetch('/api/chat/agents')
       let body: unknown = null
       try { body = await response.json() } catch { /* the status decides */ }
+      if (turn !== loadTurn.current) return
       const answer = readChatAgents(response.status, body)
       if (answer.status === 'error') {
         setList({ status: 'error', message: `The agent list could not be read (HTTP ${answer.httpStatus}).` })
@@ -252,23 +256,23 @@ export default function ChatView({
       const threads = chatActivity(principalId)
       // Only the chat service knows the rooms: asked first where one may have to be shown.
       if (answer.available && (answer.agents.length === 0 || roomIdOf(remembered) !== null)) await threads.refresh()
+      if (turn !== loadTurn.current) return
       setList({ status: 'ok', available: answer.available, agents: answer.agents })
       const names = [...answer.agents.map(a => a.agentName), ...roomsOf(threads.snapshot().threads).map(r => r.agent)]
       // A linked room is opened whether or not it is listed: it says itself when it is closed.
       setChoice(current => (roomIdOf(initialAgent) !== null ? initialAgent : pickAgent(names, initialAgent, current, remembered)))
     } catch {
-      setList({ status: 'error', message: 'The orchestrator did not answer.' })
+      if (turn === loadTurn.current) setList({ status: 'error', message: 'The orchestrator did not answer.' })
     }
   }, [initialAgent, principalId])
 
   useEffect(() => { void load() }, [load])
   // A link followed while the page is open goes to its thread, and to its message once that is
-  // connected (#978). Going to another thread first drops the message.
+  // connected (#978). Going to another thread, or to an address without a message, drops it.
   const [linked, setLinked] = useState<ViewHash | null>(null)
   useEffect(() => {
-    if (!link?.param) return
-    setChoice(link.param)
-    setLinked(link.eventId ? link : null)
+    if (link?.param) setChoice(link.param)
+    setLinked(link?.eventId ? link : null)
   }, [link])
   const linkTaken = useCallback(() => setLinked(null), [])
   // Where each thread stands, for the marks in the list.
@@ -380,7 +384,7 @@ export default function ChatView({
       </nav>}
       {agent
         ? <ChatThread key={`${principalId}:${agent.agentName}`} principalId={principalId} isMember={isMember}
-            agent={agent} room={room} fleetAgent={fleetAgents[agent.agentName]}
+            agent={agent} room={room} fleetAgent={fleetAgents[agent.agentName]} link={link}
             autoWelcome={autoWelcomeAgent === agent.agentName}
             onAutoWelcomeSent={onAutoWelcomeSent}
             linkedMessage={linked?.param === agent.agentName ? linked.eventId : undefined} onLinkTaken={linkTaken}
@@ -402,7 +406,7 @@ export default function ChatView({
 }
 
 function ChatThread({
-  principalId, isMember, agent, room, fleetAgent, autoWelcome, onAutoWelcomeSent, linkedMessage, onLinkTaken, onBack, onOpenAgent, onEditRoom, onRoomGone,
+  principalId, isMember, agent, room, fleetAgent, link, autoWelcome, onAutoWelcomeSent, linkedMessage, onLinkTaken, onBack, onOpenAgent, onEditRoom, onRoomGone,
 }: {
   principalId: string
   isMember: boolean
@@ -410,6 +414,8 @@ function ChatThread({
   agent: ChatAgent
   room?: RoomThread
   fleetAgent: AgentState | undefined
+  /** The page's address, a new object each time it changes. */
+  link?: ViewHash
   autoWelcome: boolean
   onAutoWelcomeSent?: () => void
   /** The event id of the message a followed link names, until the thread goes to it. */
@@ -630,6 +636,11 @@ function ChatThread({
     // A message no longer held is nowhere to go to.
     if (current && linesOf(current.jump?.transcript ?? current.transcript).some(line => line.key === key)) reveal(key, 'smooth')
   }, [reveal])
+  // The address changed, as by Back: a window on its way for the one before must not open now.
+  useEffect(() => {
+    viewTurn.current++
+    connection.current?.cancelJump()
+  }, [link])
   const isLive = state?.phase === 'live'
   useEffect(() => {
     const chat = connection.current

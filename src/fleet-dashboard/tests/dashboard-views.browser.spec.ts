@@ -3370,6 +3370,70 @@ test('chat: choosing another thread before the linked one has connected drops th
   expect(aroundReads(chat)).toHaveLength(0)
 })
 
+test('chat: Back from a link drops its message while it is still being read', async ({ page }) => {
+  let release: () => void = () => {}
+  const { chat } = await openChat(page, 'chat/alpha', manyNeedles)
+  await expect(needleBubble(page, 'answer 150')).toBeInViewport()
+  chat.aroundGate = new Promise<void>(resolve => { release = resolve })
+  await page.evaluate(() => { window.location.hash = '#chat/alpha/c-alpha-e39' })
+  await expect.poll(() => aroundReads(chat).length).toBe(1)
+  await page.goBack()
+  await expect(page).toHaveURL(/#chat\/alpha$/)
+  const late = page.waitForResponse(/aroundEventId=/)
+  release()
+  await late
+  chat.push('alpha', 'turn.recovered_answer', '', { text: 'still here', proactive: true })
+  await expect(needleBubble(page, 'still here')).toBeInViewport()
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0)
+  await expect(page.locator('.chat-row--flash, .chat-notice')).toHaveCount(0)
+})
+
+test('chat: Back to the Chat page drops a link whose thread has not connected yet', async ({ page }) => {
+  let release: () => void = () => {}
+  const connecting = new Promise<void>(resolve => { release = resolve })
+  const { chat } = await openChat(page, 'chat', manyNeedles)
+  await expect(chatAgent(page, 'Alpha')).toBeVisible()
+  let held = 0
+  await page.route('**/conversations', async route => {
+    if (route.request().method() === 'POST') { held++; await connecting }
+    await route.fallback()
+  })
+  await page.evaluate(() => { window.location.hash = '#chat/alpha/c-alpha-e39' })
+  await expect.poll(() => held).toBeGreaterThan(0)
+  await page.goBack()
+  await expect(page).toHaveURL(/#chat$/)
+  release()
+  await expect(needleBubble(page, 'answer 150')).toBeInViewport()
+  await expect(page.locator('.chat-row--flash, .chat-notice')).toHaveCount(0)
+  expect(aroundReads(chat)).toHaveLength(0)
+})
+
+test('chat: an agent list that answers late does not undo a later choice of thread', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', manyNeedles)
+  await inAgentThread(page, 'Alpha')
+  let release: () => void = () => {}
+  const slow = new Promise<void>(resolve => { release = resolve })
+  let holding = true
+  let held = 0
+  await page.route('**/api/chat/agents', async route => {
+    if (holding) { held++; await slow }
+    await route.fallback()
+  })
+  await page.evaluate(() => { window.location.hash = '#chat/beta' })
+  await expect(page.locator('.chat-view-message', { hasText: 'Loading…' })).toBeVisible()
+  await expect.poll(() => held).toBeGreaterThan(0)
+  holding = false
+  await page.evaluate(() => { window.location.hash = '#chat/alpha' })
+  await inAgentThread(page, 'Alpha')
+  const late = page.waitForResponse('**/api/chat/agents')
+  release()
+  await late
+  chat.push('alpha', 'turn.recovered_answer', '', { text: 'still here', proactive: true })
+  await expect(needleBubble(page, 'still here')).toBeInViewport()
+  await inAgentThread(page, 'Alpha')
+  await expect(page).toHaveURL(/#chat\/alpha$/)
+})
+
 test('chat: a link to what was said inside a turn opens its card', async ({ page }) => {
   await openChat(page, 'chat/alpha/c-alpha-e3', c => {
     c.push('alpha', 'submission.text', 's1', { text: 'question 1' })

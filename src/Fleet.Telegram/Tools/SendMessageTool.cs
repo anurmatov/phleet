@@ -282,13 +282,16 @@ public sealed class SendMessageTool(
             ? new ReplyParameters { MessageId = replyToMessageId.Value }
             : null;
 
+        var video = kind == TelegramAttachmentKind.Video ? Mp4MetadataReader.TryRead(bytes) : null;
+
         Task<Message> SendOwn(ReplyParameters? rp)
         {
             var input = InputFile.FromStream(new MemoryStream(bytes, writable: false), fileName);
             return kind switch
             {
                 TelegramAttachmentKind.Photo => sender.SendPhotoAsync(scope.Call, chatId, input, caption, parseMode, rp, ct),
-                TelegramAttachmentKind.Video => sender.SendVideoAsync(scope.Call, chatId, input, caption, parseMode, rp, ct),
+                TelegramAttachmentKind.Video => sender.SendVideoAsync(scope.Call, chatId, input, caption, parseMode, rp, ct,
+                    video?.Width, video?.Height, video?.Duration),
                 _ => sender.SendDocumentAsync(scope.Call, chatId, input, caption, parseMode, rp, ct),
             };
         }

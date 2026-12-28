@@ -80,9 +80,11 @@ public sealed class TelegramSender(ToolSendReceiptPublisher publisher, TimeProvi
     /// <summary><c>sendVideo</c> (streamable) from the call's own bot. The accepted message is recorded.</summary>
     public async Task<Message> SendVideoAsync(
         ToolSendCall call, long chatId, InputFile video, string? caption, ParseMode? parseMode,
-        ReplyParameters? replyParameters, CancellationToken ct)
+        ReplyParameters? replyParameters, CancellationToken ct,
+        int? width = null, int? height = null, int? duration = null)
     {
         var sent = await call.Client.SendVideo(chatId, video, caption: caption, parseMode: parseMode ?? default,
+            width: width, height: height, duration: duration,
             supportsStreaming: true, replyParameters: replyParameters, cancellationToken: ct);
         call.Record(chatId, sent, caption,
             parseMode == ParseMode.Html ? ToolSendTextFormats.Html : ToolSendTextFormats.Plain);

@@ -6,7 +6,9 @@ import Icon from './Icon'
  * A small button that puts text on the clipboard and says whether it went. It never claims
  * "Copied" for a copy the browser refused.
  */
-export default function CopyButton({ text, label, className }: { text: string; label: string; className?: string }) {
+export default function CopyButton({ text, label, className, icon = 'copy' }: {
+  text: string; label: string; className?: string; icon?: 'copy' | 'integrations'
+}) {
   const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timer = useRef<number | null>(null)
 
@@ -23,7 +25,7 @@ export default function CopyButton({ text, label, className }: { text: string; l
   return (
     <button type="button" className={`copy-btn${state !== 'idle' ? ` copy-btn--${state}` : ''}${className ? ` ${className}` : ''}`}
       onClick={() => void copy()} title={said} aria-label={label}>
-      <Icon name={state === 'copied' ? 'check' : state === 'failed' ? 'warning' : 'copy'} size={14} />
+      <Icon name={state === 'copied' ? 'check' : state === 'failed' ? 'warning' : icon} size={14} />
       <span className="copy-btn-said" role="status">{state === 'idle' ? '' : said}</span>
     </button>
   )

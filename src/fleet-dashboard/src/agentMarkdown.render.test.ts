@@ -77,6 +77,29 @@ test('GFM tables keep inline Markdown and the same safety rules as prose', async
   }
 })
 
+test('#978: a link to a chat message of this dashboard opens here; every other link is still a new tab', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  Object.defineProperty(globalThis, 'location', { value: { origin: 'https://fleet.example' }, configurable: true })
+  try {
+    const { default: AgentMarkdown } = await server.ssrLoadModule('/src/components/AgentMarkdown.tsx')
+    const render = (text: string) => renderToStaticMarkup(createElement(AgentMarkdown, { text }))
+
+    assert.equal(render('[there](#chat/agent1/01JEVENT)'), '<p><a href="#chat/agent1/01JEVENT">there</a></p>')
+    assert.equal(render('[there](https://fleet.example/#chat/room%3AC1/01JEVENT)'), '<p><a href="#chat/room%3AC1/01JEVENT">there</a></p>')
+    assert.equal(render('https://fleet.example/#chat/agent1/01JEVENT'),
+      '<p><a href="#chat/agent1/01JEVENT">https://fleet.example/#chat/agent1/01JEVENT</a></p>')
+
+    for (const href of ['https://elsewhere.example/#chat/agent1/01JEVENT', 'https://fleet.example/docs', '#chat/agent1']) {
+      assert.equal(render(`[x](${href})`), `<p><a href="${href}" target="_blank" rel="noopener noreferrer">x</a></p>`)
+    }
+    assert.equal(render('[x](javascript:alert(1)//#chat/agent1/01JEVENT)'), '<p><span>x</span></p>')
+  } finally {
+    Reflect.deleteProperty(globalThis, 'location')
+    await server.close()
+  }
+})
+
 test('nothing but AgentMarkdown turns Markdown into elements', () => {
   // A second, bare <ReactMarkdown> is how memory content came to load remote images while chat
   // refused to. Every view that shows agent-written Markdown goes through the one component.

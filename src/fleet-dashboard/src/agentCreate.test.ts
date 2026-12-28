@@ -6,7 +6,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 import { DEFAULT_CREATE_FORM, createAgentBody, createFormFromConfig, createFormLocalEdits } from './agentCreate.ts'
-import { ACTIVE_VIEWS, parseViewHash } from './activeViews.ts'
+import { ACTIVE_VIEWS, messageHash, messageUrl, parseViewHash } from './activeViews.ts'
 import type { AgentConfig, CreateForm } from './types'
 
 /** `GET /api/agents/{name}/config` for a cloud Claude agent. No role and no display name: the route sends neither. */
@@ -149,6 +149,32 @@ test('every view has a hash, #memory included, and a bad hash never throws', () 
   for (const unknown of ['', '#', '#nope', '#Agents', '#agents-x/1']) assert.equal(parseViewHash(unknown), null)
   // Runs while the page first renders: malformed percent-encoding is kept as written, not thrown.
   assert.deepEqual(parseViewHash('#output-styles/%E0%A4%A'), { view: 'output-styles', param: '%E0%A4%A' })
+})
+
+test('#978: a chat hash can name a message of its thread, and only a chat hash', () => {
+  assert.deepEqual(parseViewHash('#chat/agent1'), { view: 'chat', param: 'agent1' })
+  assert.deepEqual(parseViewHash('#chat/agent1/'), { view: 'chat', param: 'agent1' })
+  assert.deepEqual(parseViewHash('#chat/agent1/01JEVENT'), { view: 'chat', param: 'agent1', eventId: '01JEVENT' })
+  assert.deepEqual(parseViewHash('#chat/room:C1'), { view: 'chat', param: 'room:C1' })
+  for (const room of ['room:C1', 'room%3AC1']) {
+    assert.deepEqual(parseViewHash(`#chat/${room}/01JEVENT`), { view: 'chat', param: 'room:C1', eventId: '01JEVENT' })
+  }
+  assert.deepEqual(parseViewHash('#chat/agent1/%E0%A4%A'), { view: 'chat', param: 'agent1', eventId: '%E0%A4%A' })
+})
+
+test('#978: Copy link gives a full address that reads back as the same message, of an agent or a room', () => {
+  const origin = 'https://fleet.example'
+  assert.equal(messageUrl(origin, 'agent1', '01JEVENT'), 'https://fleet.example/#chat/agent1/01JEVENT')
+  assert.equal(messageUrl(origin, 'room:C1', '01JEVENT'), 'https://fleet.example/#chat/room%3AC1/01JEVENT')
+  const hash = messageHash(messageUrl(origin, 'room:C1', '01JEVENT'), origin)
+  assert.deepEqual(parseViewHash(hash!), { view: 'chat', param: 'room:C1', eventId: '01JEVENT' })
+
+  assert.equal(messageHash('#chat/agent1/01JEVENT', origin), '#chat/agent1/01JEVENT')
+  for (const other of [
+    'https://elsewhere.example/#chat/agent1/01JEVENT', 'http://fleet.example/#chat/agent1/01JEVENT',
+    'https://fleet.example/other#chat/agent1/01JEVENT', 'https://fleet.example/?q=1#chat/agent1/01JEVENT',
+    '#chat/agent1', '#memory/agent1/01JEVENT', 'javascript:alert(1)//#chat/agent1/01JEVENT', 'https://', '',
+  ]) assert.equal(messageHash(other, origin), null, other)
 })
 
 test('#593: copying an agent keeps its MCP header mappings, names only, through to the create body', () => {

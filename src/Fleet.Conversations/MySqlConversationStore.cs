@@ -820,7 +820,10 @@ public sealed partial class MySqlConversationStore : IConversationStore
         if (request.BeforeSeq is { } beforeSeq)
             return await ReadBackwardAsync(connection, transaction, request, conversation, beforeSeq, ct);
 
-        if (request.AroundSeq is { } aroundSeq)
+        var around = request.AroundEventId is { } eventId
+            ? await FindSeqAsync(connection, transaction, conversation, eventId, ct) ?? throw new EventNotFoundException()
+            : request.AroundSeq;
+        if (around is { } aroundSeq)
             return await ReadAroundAsync(connection, transaction, request, conversation, aroundSeq, ct);
 
         // A cursor at or beyond next_seq means client corruption or a restored backup. Rejected,
@@ -958,6 +961,22 @@ public sealed partial class MySqlConversationStore : IConversationStore
             NextSeq = conversation.NextSeq,
             RetainedFloorSeq = conversation.RetainedFloorSeq,
         };
+    }
+
+    /// <summary>Where a retained event of this conversation is, or null when the id names none (#978).</summary>
+    private static async Task<ulong?> FindSeqAsync(
+        MySqlConnection connection, MySqlTransaction transaction, ConversationRow conversation,
+        string eventId, CancellationToken ct)
+    {
+        await using var command = Command(
+            """
+            SELECT seq FROM conversation_events
+            WHERE event_id = @event AND conversation_id = @conv AND seq >= @floor
+            """, connection, transaction);
+        command.Parameters.AddWithValue("@event", eventId);
+        command.Parameters.AddWithValue("@conv", conversation.Id);
+        command.Parameters.AddWithValue("@floor", conversation.RetainedFloorSeq);
+        return await command.ExecuteScalarAsync(ct) is { } seq ? Convert.ToUInt64(seq) : null;
     }
 
     /// <summary>
@@ -1207,3 +1226,6 @@ public sealed class ConversationNotFoundException() : Exception("The conversatio
 
 /// <summary>A cursor or limit that is not a valid position. Never clamped.</summary>
 public sealed class InvalidCursorException(string message) : Exception(message);
+
+/// <summary>A read around an event (#978) named none this conversation holds.</summary>
+public sealed class EventNotFoundException() : Exception("The event is not in this conversation.");

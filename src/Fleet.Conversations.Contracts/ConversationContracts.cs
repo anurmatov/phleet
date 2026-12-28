@@ -614,6 +614,13 @@ public sealed record ReadConversationRequest
     public ulong? AroundSeq { get; init; }
 
     /// <summary>
+    /// The same window, centred on the event with this id (#978): for a link to a message, which
+    /// names it by id. An id that names no retained event of this conversation is not found,
+    /// whether or not it exists in another. When set, no cursor is used.
+    /// </summary>
+    public string? AroundEventId { get; init; }
+
+    /// <summary>
     /// The caller's principal. A conversation belonging to someone else is reported as
     /// not-found, byte-identically to one that does not exist, so there is no existence oracle.
     /// </summary>

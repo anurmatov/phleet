@@ -280,6 +280,87 @@ public class ConversationRouteTests
         await AssertFixedBodyAsync(response, ProtocolErrorCode.InvalidCursor);
     }
 
+    // ── #978: the same window around one event ───────────────────────────────
+
+    [Fact]
+    public async Task AroundEventId_reads_the_window_aroundSeq_reads_for_that_event()
+    {
+        var store = new FakeConversationStore { NextSeq = 31, RetainedFloorSeq = 10 };
+        for (ulong seq = 8; seq <= 30; seq++) store.Events.Add(FakeConversationStore.Stored(seq));
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+        async Task<string> ReadAsync(string around)
+        {
+            var response = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/events?{around}&limit=6", token));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return await response.Content.ReadAsStringAsync();
+        }
+
+        var byId = await ReadAsync($"aroundEventId={FakeConversationStore.Stored(20).EventId}");
+
+        Assert.Equal(await ReadAsync("aroundSeq=20"), byId);
+        var body = JsonNode.Parse(byId)!;
+        Assert.Equal([17L, 18L, 19L, 20L, 21L, 22L], body["events"]!.AsArray().Select(e => e!["seq"]!.GetValue<long>()));
+        Assert.True(body["hasOlder"]!.GetValue<bool>());
+        Assert.True(body["hasNewer"]!.GetValue<bool>());
+        Assert.Equal(OwnerPrincipal(store), store.Reads[0].PrincipalId);
+    }
+
+    /// <summary>Unknown here, whether it aged out or belongs to another conversation: the store's tests tell those apart.</summary>
+    [Theory]
+    [InlineData(8UL)]
+    [InlineData(99UL)]
+    public async Task An_aroundEventId_the_conversation_does_not_hold_is_404_and_not_a_missing_conversation(ulong seq)
+    {
+        var store = new FakeConversationStore { NextSeq = 31, RetainedFloorSeq = 10 };
+        for (ulong held = 8; held <= 30; held++) store.Events.Add(FakeConversationStore.Stored(held));
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var response = await host.Client.SendAsync(
+            Get($"/v1/conversations/{store.ConversationId}/events?aroundEventId={FakeConversationStore.Stored(seq).EventId}", token));
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        await AssertFixedBodyAsync(response, ProtocolErrorCode.EventNotFound);
+    }
+
+    [Theory]
+    [InlineData("aroundEventId=01JEVENT000000000000000020&afterSeq=0")]
+    [InlineData("aroundEventId=01JEVENT000000000000000020&beforeSeq=30")]
+    [InlineData("aroundEventId=01JEVENT000000000000000020&aroundSeq=20")]
+    [InlineData("aroundEventId=")]
+    [InlineData("aroundEventId=20")]
+    [InlineData("aroundEventId=01jevent000000000000000020")]
+    [InlineData("aroundEventId=01JEVENT000000000000000020&aroundEventId=01JEVENT000000000000000021")]
+    public async Task An_aroundEventId_with_a_cursor_or_that_is_no_event_id_is_refused(string query)
+    {
+        var store = new FakeConversationStore();
+        store.Events.Add(FakeConversationStore.Stored(20));
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var response = await host.Client.SendAsync(Get($"/v1/conversations/{store.ConversationId}/events?{query}", token));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        await AssertFixedBodyAsync(response, ProtocolErrorCode.InvalidCursor);
+        Assert.Empty(store.Reads);
+    }
+
+    [Fact]
+    public async Task AroundEventId_in_another_principals_conversation_is_a_conversation_not_found()
+    {
+        var store = new FakeConversationStore { OwnerPrincipalId = "p_somebody_else" };
+        store.Events.Add(FakeConversationStore.Stored(20));
+        await using var host = await NorthTestHost.StartAsync(conversations: store);
+        var token = await AuthorizeAsync(host);
+
+        var response = await host.Client.SendAsync(
+            Get($"/v1/conversations/{store.ConversationId}/events?aroundEventId={FakeConversationStore.Stored(20).EventId}", token));
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        await AssertFixedBodyAsync(response, ProtocolErrorCode.ConversationNotFound);
+    }
+
     // ── #833: search ─────────────────────────────────────────────────────────
 
     [Fact]

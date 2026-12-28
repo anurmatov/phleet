@@ -2929,14 +2929,16 @@ test('chat: Jump to latest leaves an old stretch for the live end at its bottom'
 })
 
 /** A thread of 150 exchanges with a needle in three of them: one on the live page, two further up. */
+function manyNeedles(c: FakeChat) {
+  for (let i = 1; i <= 150; i++) {
+    const question = i === 130 ? 'needle on the live page' : i === 70 ? 'needle in the middle' : i === 20 ? 'needle near the start' : `question ${i}`
+    c.push('alpha', 'submission.text', `s${i}`, { text: question })
+    c.push('alpha', 'turn.final', `s${i}`, { text: `answer ${i}`, completion: 'completed' })
+  }
+}
+
 async function openNeedles(page: Page) {
-  const opened = await openChat(page, 'chat/alpha', c => {
-    for (let i = 1; i <= 150; i++) {
-      const question = i === 130 ? 'needle on the live page' : i === 70 ? 'needle in the middle' : i === 20 ? 'needle near the start' : `question ${i}`
-      c.push('alpha', 'submission.text', `s${i}`, { text: question })
-      c.push('alpha', 'turn.final', `s${i}`, { text: `answer ${i}`, completion: 'completed' })
-    }
-  })
+  const opened = await openChat(page, 'chat/alpha', manyNeedles)
   await page.getByRole('button', { name: 'Search this chat' }).click()
   const input = page.getByRole('searchbox', { name: 'Search this chat' })
   await input.fill('needle')
@@ -3259,6 +3261,146 @@ test('chat: an agent’s row on the Agents page opens its thread; an agent witho
   // And back: the thread's header opens the agent.
   await page.getByRole('button', { name: 'Beta on the Agents page' }).click()
   await expect(page).toHaveURL(/#agents$/)
+})
+
+// ── links to a message (#978) ───────────────────────────────────────────────
+
+const aroundReads = (chat: FakeChat) => chat.calls.filter(c => c.search.startsWith('?aroundEventId=')).map(c => c.search)
+const inAgentThread = (page: Page, name: string) => expect(page.getByLabel(`Message ${name}`)).toBeVisible()
+
+test('chat: a link to an old message opens the stretch around it, lit; one the page holds is shown where it is', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha/c-alpha-e39', manyNeedles)
+  await expect(needleBubble(page, 'needle near the start')).toBeInViewport()
+  await expect(page.locator('.chat-row--flash')).toContainText('needle near the start')
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toBeVisible()
+  expect(aroundReads(chat)).toEqual(['?aroundEventId=c-alpha-e39&limit=100'])
+
+  // Followed while the page is open: it is in the live end, so nothing is read and the stretch is left.
+  await page.evaluate(() => { window.location.hash = '#chat/alpha/c-alpha-e259' })
+  await expect(needleBubble(page, 'needle on the live page')).toBeInViewport()
+  await expect(page.locator('.chat-row--flash')).toContainText('needle on the live page')
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0)
+  expect(aroundReads(chat)).toHaveLength(1)
+})
+
+test('chat: a link to a message that is gone says so, and the thread goes on working', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha/c-alpha-e999', manyNeedles)
+  await expect(page.locator('.chat-notice')).toContainText('Message not found in this thread.')
+  await expect(needleBubble(page, 'answer 150')).toBeInViewport()
+  chat.push('alpha', 'turn.recovered_answer', '', { text: 'still here', proactive: true })
+  await expect(needleBubble(page, 'still here')).toBeInViewport()
+  await page.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(page.locator('.chat-notice')).toHaveCount(0)
+})
+
+test('chat: a link in an answer opens the other thread here, back again, and the same one twice', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/beta', c => {
+    manyNeedles(c)
+    exchange(c, 'beta', 's1', 'where was that?', '[In the other thread](#chat/alpha/c-alpha-e39) and [here](/#chat/beta/c-beta-e1).')
+  })
+  let popups = 0
+  page.context().on('page', () => { popups++ })
+  await page.getByRole('link', { name: 'In the other thread' }).click()
+  await inAgentThread(page, 'Alpha')
+  await expect(needleBubble(page, 'needle near the start')).toBeInViewport()
+  await expect(page).toHaveURL(/#chat\/alpha\/c-alpha-e39$/)
+
+  // Back by the list, and the link that was followed last once more.
+  await chatAgent(page, 'Beta').click()
+  await page.getByRole('link', { name: 'In the other thread' }).click()
+  await inAgentThread(page, 'Alpha')
+  await expect(needleBubble(page, 'needle near the start')).toBeInViewport()
+
+  // Then a link within the thread it is in, twice.
+  await chatAgent(page, 'Beta').click()
+  const lit = page.locator('.chat-row--flash')
+  await expect(page.getByRole('link', { name: 'here', exact: true })).toBeVisible()
+  await expect(lit).toHaveCount(0)
+  for (let i = 0; i < 2; i++) {
+    await page.getByRole('link', { name: 'here', exact: true }).click()
+    await expect(lit).toContainText('where was that?')
+    await lit.evaluate(row => row.classList.remove('chat-row--flash'))
+  }
+  // And to the first one again, from the thread the address last named.
+  await page.getByRole('link', { name: 'In the other thread' }).click()
+  await expect(needleBubble(page, 'needle near the start')).toBeInViewport()
+  expect(popups).toBe(0)
+  expect(aroundReads(chat).length).toBeGreaterThanOrEqual(1)
+})
+
+test('chat: choosing another thread drops a linked message still on its way', async ({ page }) => {
+  let release: () => void = () => {}
+  const { chat } = await openChat(page, 'chat/alpha/c-alpha-e39', c => {
+    manyNeedles(c)
+    exchange(c, 'beta', 's1', 'hello', 'answer two')
+    c.aroundGate = new Promise<void>(resolve => { release = resolve })
+  })
+  await expect.poll(() => aroundReads(chat).length).toBe(1)
+  await chatAgent(page, 'Beta').click()
+  await expect(needleBubble(page, 'answer two')).toBeVisible()
+  release()
+  await chatAgent(page, 'Alpha').click()
+  await expect(needleBubble(page, 'answer 150')).toBeInViewport()
+  await expect(page.getByRole('button', { name: 'Jump to latest' })).toHaveCount(0)
+  await expect(page.locator('.chat-row--flash, .chat-notice')).toHaveCount(0)
+  expect(aroundReads(chat)).toHaveLength(1)
+})
+
+test('chat: choosing another thread before the linked one has connected drops the link', async ({ page }) => {
+  let release: () => void = () => {}
+  const connecting = new Promise<void>(resolve => { release = resolve })
+  const { chat } = await openChat(page, 'chat/beta', c => {
+    manyNeedles(c)
+    exchange(c, 'beta', 's1', 'hello', 'answer two')
+  })
+  await expect(needleBubble(page, 'answer two')).toBeVisible()
+  let held = 0
+  await page.route('**/conversations', async route => {
+    if (route.request().method() === 'POST' && route.request().postDataJSON().agent === 'alpha') { held++; await connecting }
+    await route.fallback()
+  })
+  await page.evaluate(() => { window.location.hash = '#chat/alpha/c-alpha-e39' })
+  await expect.poll(() => held).toBeGreaterThan(0)
+  await chatAgent(page, 'Beta').click()
+  await expect(needleBubble(page, 'answer two')).toBeVisible()
+  release()
+  await chatAgent(page, 'Alpha').click()
+  await expect(needleBubble(page, 'answer 150')).toBeInViewport()
+  await expect(page.locator('.chat-row--flash, .chat-notice')).toHaveCount(0)
+  expect(aroundReads(chat)).toHaveLength(0)
+})
+
+test('chat: a link to what was said inside a turn opens its card', async ({ page }) => {
+  await openChat(page, 'chat/alpha/c-alpha-e3', c => {
+    c.push('alpha', 'submission.text', 's1', { text: 'question 1' })
+    c.push('alpha', 'turn.started', 's1')
+    c.push('alpha', 'turn.message', 's1', { text: 'looking into it' })
+    c.push('alpha', 'turn.progress', 's1', { activity: 'tool', toolName: 'Read' })
+    c.push('alpha', 'turn.final', 's1', { text: 'answer 1', completion: 'completed' })
+  })
+  await expect(page.locator('.act-step', { hasText: 'looking into it' })).toBeInViewport()
+  await expect(page.locator('.chat-row--flash')).toContainText('looking into it')
+})
+
+test('rooms: a member copies a link to a message, and the link opens the room at it', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await openRoomAsMember(page, c => {
+    for (let i = 1; i <= 150; i++) c.pushRoom('R1', memberOne, 'submission.text', `M${i}`, { text: `note ${i}` })
+  })
+  const row = (text: string) => page.locator('.chat-row', { has: needleBubble(page, text) })
+  await row('note 150').hover()
+  await row('note 150').getByRole('button', { name: 'Copy link' }).click()
+  await expect(row('note 150').getByRole('status')).toHaveText('Copied')
+  const copied = await page.evaluate(() => navigator.clipboard.readText())
+  expect(copied).toBe(`${new URL(page.url()).origin}/#chat/room%3AR1/R1-e150`)
+
+  // The member's page follows a link while it is open, and opens with one.
+  await page.evaluate(() => { window.location.hash = '#chat/room:R1/R1-e20' })
+  await expect(row('note 20')).toBeInViewport()
+  await expect(page.locator('.chat-row--flash')).toContainText('note 20')
+  await page.reload()
+  await expect(row('note 20')).toBeInViewport()
+  await expect(page.locator('.chat-row--flash')).toContainText('note 20')
 })
 
 // ── rooms (#877) ────────────────────────────────────────────────────────────

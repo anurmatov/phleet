@@ -129,10 +129,10 @@ public sealed record CatchUpResponse
     public required ulong NextAfterSeq { get; init; }
     public required bool HasMore { get; init; }
 
-    /// <summary>An <c>aroundSeq</c> window only (#833): retained events remain above it.</summary>
+    /// <summary>An <c>aroundSeq</c> or <c>aroundEventId</c> window only (#833): retained events remain above it.</summary>
     public bool? HasOlder { get; init; }
 
-    /// <summary>An <c>aroundSeq</c> window only (#833): events remain below it.</summary>
+    /// <summary>An <c>aroundSeq</c> or <c>aroundEventId</c> window only (#833): events remain below it.</summary>
     public bool? HasNewer { get; init; }
 
     /// <summary>

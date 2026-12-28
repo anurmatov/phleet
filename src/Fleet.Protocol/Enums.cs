@@ -223,6 +223,16 @@ public enum ProtocolErrorCode
 
     /// <summary>The message already has as many different reactions as it may have (#878).</summary>
     ReactionLimit,
+
+    /// <summary>
+    /// A read around an event (#978) named one that is not in its conversation: unknown, aged out, or
+    /// in another conversation. One code for all of them. Appended, never inserted.
+    /// </summary>
+    /// <remarks>
+    /// Distinct from <see cref="ConversationNotFound"/>, which tells a client to open the
+    /// conversation again: here the conversation is fine and only the link is stale.
+    /// </remarks>
+    EventNotFound,
 }
 
 /// <summary>Coarse attachment classification (D14). Metadata only — no bytes, no URL.</summary>

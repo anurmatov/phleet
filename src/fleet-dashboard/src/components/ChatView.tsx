@@ -3,6 +3,7 @@ import {
   type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent,
 } from 'react'
 import { apiFetch } from '../utils'
+import { messageUrl, type ViewHash } from '../activeViews'
 import { avatarSrc, roomAvatarSrc } from '../avatar'
 import {
   MAX_ATTACHMENTS, PROTOCOL, avatarKey, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, roomIdOf, shouldSendOnKey, sizeNote,
@@ -208,11 +209,13 @@ type AgentList =
  * the thread take turns on the screen.
  */
 export default function ChatView({
-  initialAgent, fleetAgents, onOpenAgent, autoWelcomeAgent, onAutoWelcomeSent,
+  initialAgent, link, fleetAgents, onOpenAgent, autoWelcomeAgent, onAutoWelcomeSent,
   principalId = 'owner', isMember = false, embedded = false,
 }: {
   embedded?: boolean
   initialAgent: string
+  /** The page's address: a new object each time one is followed, so the same link works twice. */
+  link?: ViewHash
   /** The fleet as the Agents page shows it, by name: for how each agent is doing. */
   fleetAgents: Record<string, AgentState>
   /** Opens an agent on the Agents page. */
@@ -259,6 +262,15 @@ export default function ChatView({
   }, [initialAgent, principalId])
 
   useEffect(() => { void load() }, [load])
+  // A link followed while the page is open goes to its thread, and to its message once that is
+  // connected (#978). Going to another thread first drops the message.
+  const [linked, setLinked] = useState<ViewHash | null>(null)
+  useEffect(() => {
+    if (!link?.param) return
+    setChoice(link.param)
+    setLinked(link.eventId ? link : null)
+  }, [link])
+  const linkTaken = useCallback(() => setLinked(null), [])
   // Where each thread stands, for the marks in the list.
   useEffect(() => { void chatActivity(principalId).refresh() }, [principalId])
   const sortedAgents = useMemo(
@@ -274,6 +286,7 @@ export default function ChatView({
 
   function choose(agentName: string) {
     setChoice(agentName)
+    setLinked(null)
     if (agentName) {
       writeScopedLastAgent(storage(), principalId, agentName)
     }
@@ -370,6 +383,7 @@ export default function ChatView({
             agent={agent} room={room} fleetAgent={fleetAgents[agent.agentName]}
             autoWelcome={autoWelcomeAgent === agent.agentName}
             onAutoWelcomeSent={onAutoWelcomeSent}
+            linkedMessage={linked?.param === agent.agentName ? linked.eventId : undefined} onLinkTaken={linkTaken}
             onBack={embedded ? undefined : () => choose('')} onOpenAgent={onOpenAgent}
             onEditRoom={() => { if (room) setRoomDialog(room) }} onRoomGone={leaveRoom} />
         : roomId === null
@@ -388,7 +402,7 @@ export default function ChatView({
 }
 
 function ChatThread({
-  principalId, isMember, agent, room, fleetAgent, autoWelcome, onAutoWelcomeSent, onBack, onOpenAgent, onEditRoom, onRoomGone,
+  principalId, isMember, agent, room, fleetAgent, autoWelcome, onAutoWelcomeSent, linkedMessage, onLinkTaken, onBack, onOpenAgent, onEditRoom, onRoomGone,
 }: {
   principalId: string
   isMember: boolean
@@ -398,6 +412,9 @@ function ChatThread({
   fleetAgent: AgentState | undefined
   autoWelcome: boolean
   onAutoWelcomeSent?: () => void
+  /** The event id of the message a followed link names, until the thread goes to it. */
+  linkedMessage?: string
+  onLinkTaken: () => void
   onBack?: () => void
   onOpenAgent: (agentName: string) => void
   onEditRoom: () => void
@@ -613,6 +630,19 @@ function ChatThread({
     // A message no longer held is nowhere to go to.
     if (current && linesOf(current.jump?.transcript ?? current.transcript).some(line => line.key === key)) reveal(key, 'smooth')
   }, [reveal])
+  const isLive = state?.phase === 'live'
+  useEffect(() => {
+    const chat = connection.current
+    if (!linkedMessage || !isLive || !chat) return
+    onLinkTaken()
+    const turn = ++viewTurn.current
+    void chat.openMessage(linkedMessage).then(shown => {
+      if (!shown || turn !== viewTurn.current) return
+      pinned.current = false
+      reveal(linkedMessage, chat.current.jump ? 'auto' : 'smooth')
+    })
+  }, [linkedMessage, isLive, onLinkTaken, reveal])
+  const linkTo = useCallback((key: string) => messageUrl(window.location.origin, agent.agentName, key), [agent.agentName])
   useLayoutEffect(() => {
     const focus = focusTarget.current
     const target = focus ? document.getElementById(entryElementId(focus.key)) : null
@@ -710,7 +740,7 @@ function ChatThread({
     if (!chat || turn !== viewTurn.current) return
     const shown = await chat.jumpTo(match.seq)
     if (turn !== viewTurn.current || shown === 'superseded') return
-    if (shown === 'failed') { setSearch(s => s && { ...s, status: 'failed' }); return }
+    if (shown !== 'shown') { setSearch(s => s && { ...s, status: 'failed' }); return }
     pinned.current = false
     reveal(match.eventId, 'auto')
   }
@@ -993,7 +1023,7 @@ function ChatThread({
             onStop={turn => { if (turn.agent) void chat?.stopRoomTurn({ agent: turn.agent.id, submissionId: turn.submissionId }) }}
             pending={state.jump ? [] : pendingToShow(state.transcript, state.pending, principalId)}
             onRetry={id => chat?.retry(id)} onDiscard={id => chat?.discard(id)} onRemoveReply={id => chat?.removeReply(id)}
-            onReply={canSend && agent.replySupported === true ? startReply : undefined} agentLabel={agent.displayName}
+            onReply={canSend && agent.replySupported === true ? startReply : undefined} linkTo={linkTo} agentLabel={agent.displayName}
             reactions={state.reactions} onReact={canSend && state.canReact ? react : undefined}
             canListen={state.speech.tts} />
           {!state.jump && waitingAgents(state.transcript).map(({ id, name }) => (

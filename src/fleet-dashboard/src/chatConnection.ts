@@ -21,7 +21,7 @@ import type { AttachmentRef, CatchUpPage, ChatLimits, ChatSpeech, FailureAction,
 import { NO_REACTIONS, applyChanges, applyPage, applySnapshot, type Reactions } from './chatReactions.ts'
 import { sha256Hex } from './sha256.ts'
 import {
-  applyEvents, applyGap, emptyTranscript, isTurnRunning, prependEvents, tailTranscript, type Quoted, type Transcript,
+  applyEvents, applyGap, emptyTranscript, isTurnRunning, linesOf, prependEvents, tailTranscript, type Quoted, type Transcript,
 } from './chatTranscript.ts'
 
 /** A stream as the connection uses it. The component adapts a browser WebSocket to this. */
@@ -119,7 +119,7 @@ export interface ChatState {
   stopping: boolean
   /** In a room (#877): the turns a Stop was asked for, by submission id. */
   stoppingTurns: string[]
-  /** A Stop or a reaction that did not go through, in words. */
+  /** A Stop, a reaction or a link to a message that did not go through, in words. */
   notice: string | null
   /** The chat service said it takes no files: the composer stops offering them. */
   filesOff: boolean
@@ -150,9 +150,10 @@ export interface SearchPage {
 /** How many matches a search page holds. */
 export const SEARCH_PAGE = 20
 
-/** Whether a transcript holds the event at `seq`. */
-function holds(transcript: Transcript, seq: number): boolean {
-  return transcript.firstSeq > 0 && seq >= transcript.firstSeq && seq <= transcript.lastSeq
+/** Whether a transcript holds the event at a seq, or shows the message with an event id. */
+function holds(transcript: Transcript, target: number | string): boolean {
+  if (typeof target === 'string') return linesOf(transcript).some(line => line.type !== 'system' && line.key === target)
+  return transcript.firstSeq > 0 && target >= transcript.firstSeq && target <= transcript.lastSeq
 }
 
 /** A hard stop on paging, so an answer that always says `hasMore` cannot spin the page. */
@@ -483,28 +484,46 @@ export class ChatConnection {
   }
 
   /**
-   * Show the message at `seq` (#833). One the page already holds is shown where it is; any other is
-   * read as a window around it, which joins the live end straight away when it reaches it.
-   * `failed` when the window could not be read; `superseded` when another jump, or leaving the
-   * stretch, came first — its window is then dropped, so a slow answer never undoes a later choice.
+   * Show the message a link names (#978), by its event id, or say why it is not shown. The thread
+   * stays as it is then.
    */
-  async jumpTo(seq: number): Promise<'shown' | 'failed' | 'superseded'> {
+  async openMessage(eventId: string): Promise<boolean> {
+    this.dismissNotice()
+    const shown = await this.jumpTo(eventId)
+    if (shown === 'missing') this.update({ notice: 'Message not found in this thread.' })
+    if (shown === 'failed') this.update({ notice: 'The linked message could not be loaded. Open the link again to retry.' })
+    return shown === 'shown'
+  }
+
+  /**
+   * Show the message at a seq (#833) or with an event id (#978). One the page already holds is shown
+   * where it is; any other is read as a window around it, which joins the live end straight away when
+   * it reaches it. `missing` when the thread has no such message; `failed` when the window could not
+   * be read; `superseded` when another jump, or leaving the stretch, came first — its window is then
+   * dropped, so a slow answer never undoes a later choice.
+   */
+  async jumpTo(target: number | string): Promise<'shown' | 'missing' | 'failed' | 'superseded'> {
     const conversationId = this.state.conversationId
     if (this.disposed || !conversationId) return 'failed'
     const generation = ++this.jumpGeneration
-    if (holds(this.state.transcript, seq)) {
+    if (holds(this.state.transcript, target)) {
       if (this.state.jump) this.update({ jump: null, newer: 'idle' })
       return 'shown'
     }
-    if (this.state.jump && holds(this.state.jump.transcript, seq)) return 'shown'
+    if (this.state.jump && holds(this.state.jump.transcript, target)) return 'shown'
 
-    const answer = await this.request(aroundEventsUrl(conversationId, seq, HISTORY_PAGE))
+    const answer = await this.request(aroundEventsUrl(conversationId, target, HISTORY_PAGE))
     if (this.disposed || this.state.conversationId !== conversationId) return 'failed'
     if (generation !== this.jumpGeneration) return 'superseded'
+    // 400: what the link names is no event id at all.
+    if (typeof target === 'string' && (answer.status === 404 || answer.status === 400)) return 'missing'
     const read = answer.status === 200 ? readCatchUp(answer.body) : null
-    if (!read) return 'failed'
-    this.takeReactions(read)
+    // A chat service from before aroundEventId ignores it and answers the first page, which is no window.
+    if (!read || read.hasNewer === null) return 'failed'
     const window = tailTranscript(read.events, read.hasOlder === true)
+    // An event that is no message, such as a tool starting.
+    if (typeof target === 'string' && !holds(window, target)) return 'missing'
+    this.takeReactions(read)
     this.showStretch(window, read.hasNewer === true)
     return 'shown'
   }

@@ -39,6 +39,14 @@ export function loungeTier(minutes: number | null) {
   return 'nap'
 }
 
+export type LoungeOverrides = Record<string, NonNullable<ReturnType<typeof loungeTier>>>
+
+export function idleOverrides(agents: readonly OfficeAgent[], overrides: LoungeOverrides) {
+  const entries = Object.entries(overrides)
+  const idle = entries.filter(([name]) => agents.some(a => a.agent.agentName === name && a.mode === 'lounge'))
+  return idle.length === entries.length ? overrides : Object.fromEntries(idle)
+}
+
 function loungeLayout(start: number, count: number) {
   // Six sofa spots, twelve café chairs, two at the bar and two by the window.
   const back = start - 13 - Math.ceil(Math.max(0, count - 22) / 8) * 3.6
@@ -91,7 +99,7 @@ export function serverView(z: number, y = 1.58) {
   return { x: 3, z, yaw: -Math.PI / 2, pitch: Math.atan2(y - 1.58, 1.8) }
 }
 
-export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<typeof serverRacks> = []) {
+export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<typeof serverRacks> = [], overrides: LoungeOverrides = {}) {
   const groups = new Map<string, OfficeAgent[]>()
   for (const a of agents) {
     const role = a.agent.role?.trim().toUpperCase() || 'TEAM'
@@ -110,7 +118,7 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
   const loungeStart = -teams.reduce((sum, _, i) => (i % 2 ? sum : sum + rowDepth(i)), 0)
   // Size for a full roster without the two smoke spots so the room never resizes as agents go idle.
   const { seats, tables, sofas, bar, back } = loungeLayout(loungeStart, agents.length + 2)
-  // Give every tier first pick before overflow or agents without a clock take spare places.
+  // Explicit idle choices get first pick, then automatic tiers, then overflow.
   const free = [...seats]
   const assigned = new Map<string, Seat>()
   function take(a: OfficeAgent, seat: Seat) {
@@ -118,6 +126,13 @@ export function walkLayout(agents: readonly OfficeAgent[], servers: ReturnType<t
     free.splice(free.indexOf(seat), 1)
   }
   for (const a of agents) {
+    const pose = overrides[a.agent.agentName]
+    if (a.mode !== 'lounge' || !pose) continue
+    const seat = free.find(s => s.pose === pose)
+    if (seat) take(a, seat)
+  }
+  for (const a of agents) {
+    if (assigned.has(a.agent.agentName)) continue
     const tier = loungeTier(a.idleMinutes)
     const seat = free.find(s => s.pose === tier)
     if (seat) take(a, seat)

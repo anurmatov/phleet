@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type PointerEvent } from 'react'
 import { PerspectiveCamera, Raycaster, Vector2, WebGLRenderer } from 'three'
 import type { OfficeAgent } from './officeState'
-import { board, deskView, loungeTier, move, type serverRacks, serverRoom, serverView, targetAt, walkLayout, type Floor } from './walkLayout'
+import { board, deskView, loungeTier, move, type serverRacks, serverRoom, serverView, targetAt, walkLayout, type Floor, type LoungeOverrides } from './walkLayout'
 import { advance, syncJourneys, type Journey } from './walkMotion'
 import { buildScene } from './walkScene'
 import type { WorkflowSummary } from '../types'
@@ -9,6 +9,7 @@ import { readPose, restorePose, savePose, spawn } from './walkPose'
 import './walk.css'
 
 interface Props {
+  overrides: LoungeOverrides
   ready: boolean
   agents: readonly OfficeAgent[]
   servers: ReturnType<typeof serverRacks>
@@ -19,7 +20,7 @@ interface Props {
   onBoard: () => void
 }
 
-export default function WalkView({ ready, agents, servers, inspecting, inspect, running, waiting, onBoard }: Props) {
+export default function WalkView({ ready, agents, overrides, servers, inspecting, inspect, running, waiting, onBoard }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const [failed, setFailed] = useState(false)
   const [directory, setDirectory] = useState(false)
@@ -43,8 +44,8 @@ export default function WalkView({ ready, agents, servers, inspecting, inspect, 
   }, [failed, initial, inspect])
 
   useEffect(() => {
-    engine.current?.sync(ready, agents, servers, running, waiting, onBoard)
-  }, [ready, agents, servers, running, waiting, onBoard])
+    engine.current?.sync(ready, agents, overrides, servers, running, waiting, onBoard)
+  }, [ready, agents, overrides, servers, running, waiting, onBoard])
   useEffect(() => {
     const game = engine.current
     if (!game) return
@@ -336,17 +337,17 @@ function start(host: HTMLElement, initial: typeof spawn, aim: (name: string | nu
       cameraPos.night = night
       persist()
     },
-    sync(ready: boolean, agents: readonly OfficeAgent[], servers: Props['servers'], running: Props['running'], waiting: Props['waiting'], onBoard: Props['onBoard']) {
+    sync(ready: boolean, agents: readonly OfficeAgent[], overrides: LoungeOverrides, servers: Props['servers'], running: Props['running'], waiting: Props['waiting'], onBoard: Props['onBoard']) {
       openBoard = onBoard
       runs = running
       gates = waiting
       live = new Map(agents.map((a) => [a.agent.agentName, a]))
       const geometry = JSON.stringify(agents.map(a => [a.agent.agentName, a.agent.role]))
-      const next = JSON.stringify([ready, geometry, servers, agents.map(a => [a.agent.model, a.mode, loungeTier(a.idleMinutes), !!a.gate, a.handoff])])
+      const next = JSON.stringify([ready, geometry, overrides, servers, agents.map(a => [a.agent.model, a.mode, loungeTier(a.idleMinutes), !!a.gate, a.handoff])])
       if (next === roster) return
       roster = next
       world?.dispose()
-      floor = walkLayout(agents, servers)
+      floor = walkLayout(agents, servers, overrides)
       if (!floor.clear(cameraPos)) Object.assign(cameraPos, spawn, { night: cameraPos.night })
       journeys = syncJourneys(floor, live, layout === geometry ? journeys : undefined)
       layout = ready ? geometry : ''

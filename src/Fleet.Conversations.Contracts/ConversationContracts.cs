@@ -225,8 +225,9 @@ public sealed record AcceptSubmissionRequest
 
     /// <summary>
     /// The event this message answers, already confirmed by <c>FindReplyTargetAsync</c> to be a
-    /// message of this conversation. Written on the transcript entry and nowhere else; null for a
-    /// message that answers nothing, and for a cancel.
+    /// message of this conversation, and confirmed again under the conversation's lock. Written on
+    /// the transcript entry and nowhere else; null for a message that answers nothing, and for a
+    /// cancel.
     /// </summary>
     public string? ReplyToEventId { get; init; }
 
@@ -300,8 +301,8 @@ public enum AcceptOutcome
     Conflict,
 
     /// <summary>
-    /// The room message (#877) answers something that is not a message of the room. Nothing changes.
-    /// A direct submission's target is looked up by the route, before this call.
+    /// The message answers something that is not a message of its conversation, or no longer is one
+    /// (#877, #986). Nothing changes.
     /// </summary>
     ReplyTargetNotFound,
 }

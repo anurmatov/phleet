@@ -410,6 +410,42 @@ public sealed class MessageDeletionStoreTests(MySqlFixture fixture) : IAsyncLife
         Assert.Null((await EventsAsync(direct)).Last().Actor);
     }
 
+    /// <summary>
+    /// The route looks a reply's target up, and quotes it in the command, before the store has the
+    /// conversation. A deletion in between refuses the reply; one accepted before it still replays.
+    /// </summary>
+    [Fact]
+    public async Task A_direct_reply_looked_up_before_the_deletion_does_not_bring_the_text_back()
+    {
+        var conversation = await OpenAsync(room: false);
+        await SayAsync(conversation, room: false, "question");
+        var target = await AnswerAsync(conversation, Secret);
+        var quoted = (await _store.FindReplyTargetAsync(conversation, target))!.Text;
+        Assert.Equal(Secret, quoted);
+
+        Task<AcceptSubmissionResult> ReplyAsync(string id) => _store.AcceptSubmissionAsync(new AcceptSubmissionRequest
+        {
+            ConversationId = conversation, ExternalSubmissionId = id, IdempotencyKey = id, TranscriptText = "reply",
+            ReplyToEventId = target, PayloadFingerprint = PayloadFingerprint.Compute("reply", target, conversation),
+            CommandKind = ConversationEventKind.SubmissionCreate,
+            CommandPayloadJson = FleetProtocolJson.Serialize(new
+            {
+                kind = "submission.create", payload = new { text = "reply", replyToEventId = target, replyTo = new { text = quoted } },
+            }),
+        });
+        Assert.Equal(AcceptOutcome.Accepted, (await ReplyAsync("earlier")).Outcome);
+        Assert.Equal(DeleteMessageOutcome.Deleted, (await DeleteAsync(conversation, target)).Outcome);
+        var events = (await EventsAsync(conversation)).Count;
+
+        Assert.Equal(AcceptOutcome.ReplyTargetNotFound, (await ReplyAsync("late")).Outcome);
+        Assert.Equal(AcceptOutcome.ReplayPending, (await ReplyAsync("earlier")).Outcome);
+
+        Assert.Equal(0, await TracesAsync(conversation, Secret));
+        Assert.Equal("2", await CountAsync("command_outbox", $"conversation_id = '{conversation}'"));
+        Assert.Equal("2", await CountAsync("submissions", $"conversation_id = '{conversation}'"));
+        Assert.Equal(events, (await EventsAsync(conversation)).Count);
+    }
+
     [Fact]
     public async Task Two_deletions_at_once_delete_once()
     {

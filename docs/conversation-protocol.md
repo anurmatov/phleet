@@ -115,6 +115,7 @@ originally. Inbound attachments ride `submission.text`; outbound ones ride `turn
 | `turn.outcome_unknown` | `reason` ∈ `turn_reaped`\|`terminal_event_oversize` |
 | `control.ack` | `target` ∈ `cancel`, `accepted`, `hadRunningTask` |
 | `reaction.updated` | `targetEventId`, `emoji`, `action` ∈ `add`\|`remove`, `actor` — one reaction on a message changed (#878). It is written by the chat service and belongs to no turn |
+| `event.deleted` | `conversationId`, `eventId`, `seq` — a message was deleted (#986): its id and the `seq` it had, never what it said. It is written by the chat service and belongs to no turn |
 
 `turn.final`, `turn.error`, `turn.canceled` and `turn.outcome_unknown` are **terminal**.
 
@@ -168,6 +169,13 @@ marker and never appears in `text`.
 `reactionOnly: true`. It ends the turn like any other, sends no notification, and a client shows no
 answer for it. The field is absent in every other case; a client that does not know it shows an empty
 answer as before.
+
+**A deleted message leaves the log (#986).** Its row is gone and nothing takes its `seq`, so a reader
+sees a hole there, as after an expired `turn.progress`. A `turn.final` is the exception: its turn would
+read as still running. An empty one with `completion: "idle"` and `reactionOnly: true` takes its place, at
+the same `seq` under a new `eventId`. `event.deleted` comes after everything, as an event of its own, and is
+kept as long as messages are. A client takes the message it names out of what it shows, keeps the id so that
+a page read earlier cannot bring it back, and shows a reply to it as a reply to a deleted message.
 
 ### Client → runtime
 
@@ -606,9 +614,9 @@ Five properties are worth knowing before changing anything here:
   same `identity.turnId`, so the consumer starts the turn from it. A `turn.started` arriving
   afterwards is then suppressed, because a second `/turns:start` on a non-`pending` attempt takes the
   store's lost-attempt branch and abandons the turn's merged children.
-- **`reaction.updated` is the service's own (#878).** `/events:append` and `/turns:commit` refuse one with
-  `400 unsupported_kind` and write nothing of the request: it names who reacted. An agent reacts with
-  `set_reaction`.
+- **`reaction.updated` (#878) and `event.deleted` (#986) are the service's own.** `/events:append` and
+  `/turns:commit` refuse one with `400 unsupported_kind` and write nothing of the request. An agent reacts
+  with `set_reaction` and deletes with `delete_chat_message`.
 - **Terminal kinds go to `/turns:commit`, never `/events:append`.** Appending one would write the
   event without closing the attempt, and the reconciler would later abandon an attempt that had
   already answered.

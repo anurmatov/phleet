@@ -657,7 +657,7 @@ look in either place:
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `search_chat_messages` | `query?` (2–256 chars, a substring matched without regard to case), `from?` (`user`\|`agent`), `since?`, `until?`, `limit` 1–50 (default 20), `cursor?` | `{items, next_cursor}`, newest first; each item is `message_id`, `conversation_id`, `from`, `kind`, `sent_at`, `text_preview` (600 chars), `text_truncated` (plus `room_title`, `sender_kind`, `sender_name` for room messages) |
+| `search_chat_messages` | `query?` (2–256 chars, a substring matched without regard to case), `from?` (`user`\|`agent`), `since?`, `until?`, `limit` 1–50 (default 20), `cursor?`, and with the permission below `agent?` or `all_conversations?` | `{items, next_cursor}`, newest first; each item is `message_id`, `conversation_id`, `from`, `kind`, `sent_at`, `text_preview` (600 chars), `text_truncated` (plus `room_title`, `sender_kind`, `sender_name` for room messages) |
 | `get_chat_message` | `message_id` | the same fields with the whole `text` |
 
 - **Scope is the calling agent, applied inside every query.** The reader is the read token's
@@ -667,6 +667,15 @@ look in either place:
   `Comms__Journal__ReadAllSubjects` is all-scope for Telegram only; its chat is its own. Another
   agent's or room's message and one that does not exist answer with the same bytes
   (`{"error":"not_found"}`).
+- **Every chat, with a permission of its own (#986).** An agent whose setting **Allow search across all
+  chats** (`allowCrossChatSearch`) is on may name another `agent`, or pass `all_conversations: true` for
+  every first-party chat and room, and `get_chat_message` finds a message in any of them. Such items also
+  have `agent` and `user_id`, for whose direct chat it is. The setting is off by default, only the operator
+  can turn it on, and no template does. Comms asks the orchestrator on every such call
+  (`POST /internal/chat/cross-chat`) and keeps no answer, so turning it off applies to the next call.
+  Without it a search answers `cross_chat_not_allowed` and `get_chat_message` answers `not_found`. An
+  orchestrator that does not answer lets nothing through: `permission_check_unavailable`, to try again.
+  Telegram history is not affected.
 - **A message is something someone said**: the person's `submission.text`, and the agent's
   `turn.final`, `turn.message` and `turn.recovered_answer`. Progress, notices and acknowledgements
   are never returned.

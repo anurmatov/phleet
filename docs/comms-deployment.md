@@ -188,7 +188,8 @@ notification above, also while a client has the thread open.
 | `send_to_room(room_id, text)` | everyone in a [room](#rooms) this agent is in. `room_id` is the id shown as `room=` in the room's messages. It starts no other agent |
 
 A fourth tool, `set_reaction`, puts an emoji on a message instead of writing one: see
-[Reactions](#reactions).
+[Reactions](#reactions). A fifth, `delete_chat_message`, removes one: see
+[Deleting messages](#deleting-messages).
 
 They work with chat alone: no journal, no Telegram. To give them to an agent:
 
@@ -264,6 +265,32 @@ of the errors above (`not_granted`, `chat_unavailable`, `user_not_reachable`, `u
 **To upgrade:** the orchestrator, then `conversations migrate` (migration `0010_reactions`) and Comms, then
 the dashboard. Agents need the new image only to use `set_reaction`. Going back to an older Comms needs the
 database from before the migration, as for [rooms](#rooms).
+
+#### Deleting messages
+
+Web chat has **Delete** beside **Copy link** (#986). The owner deletes any message in the chats and rooms
+they are in, a member only their own. It asks first, and it cannot be undone: the message, its reactions
+and its files are removed, and it disappears from every open client. What an agent already read stays in
+that agent's session, and a file it downloaded stays in its workspace. Resetting the session clears its
+context.
+
+An agent does it with `delete_chat_message(event_id, conversation_id?)`, in any chat or room. That needs
+two things, both off by default and in no template: the grant `mcp__fleet-comms__delete_chat_message`, and
+**Allow deleting messages in all chats** in the agent's configuration (`allowCrossChatDelete` over REST).
+Only the operator can turn the setting on. It is separate from **Allow search across all chats**
+(`allowCrossChatSearch`), which lets [the chat history tools](comms-journal.md#chat-history-tools-first-party-chat)
+read every chat. Both apply on save, without a reprovision: Comms asks the orchestrator on every call and
+refuses when it does not answer. The answer is `{conversation_id, event_id}`, or one of these errors:
+
+| Error | Meaning |
+|---|---|
+| `not_granted` | this agent has no enabled grant for the tool |
+| `cross_chat_not_allowed` | the setting is off |
+| `not_found` | no such message, or it is not in the `conversation_id` given |
+| `unavailable` | the orchestrator or the database did not answer. Nothing was deleted; try again |
+
+**To upgrade:** the orchestrator, then Comms, then the dashboard. The orchestrator adds the two settings to
+its own database when it starts. The chat database does not change.
 
 #### Dictation and read-aloud (opt-in)
 

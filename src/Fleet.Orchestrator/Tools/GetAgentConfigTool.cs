@@ -64,6 +64,8 @@ public sealed class GetAgentConfigTool(IServiceScopeFactory scopeFactory)
         sb.AppendLine($"- Journal cross-chat attachments: {agent.JournalCrossChatEnabled}");
         sb.AppendLine($"- Mount Docker socket: {agent.MountDockerSock}");
         sb.AppendLine($"- Allow workflow write: {agent.AllowWorkflowWrite}");
+        sb.AppendLine($"- Allow cross-chat search: {agent.AllowCrossChatSearch}");
+        sb.AppendLine($"- Allow cross-chat delete: {agent.AllowCrossChatDelete}");
         sb.AppendLine();
 
         sb.AppendLine("### Projects");

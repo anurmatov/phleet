@@ -108,6 +108,7 @@ public static class ConversationEndpoints
 
         app.MapRoomApi();
         app.MapReactionApi();
+        app.MapMessageDeletionApi();
         app.MapAvatarProxy();
         return app;
     }

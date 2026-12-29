@@ -516,9 +516,11 @@ public static class CommsApp
     /// The byte store, when configured. Null leaves the south attachment route unmapped.
     /// </param>
     /// <param name="targets">Whom an agent may message first. Null asks the orchestrator.</param>
+    /// <param name="crossChat">Whether an agent may delete in any conversation. Null asks the orchestrator.</param>
     public static WebApplication BuildSouthApp(
         WebApplicationBuilder builder, IConversationStore store, CommsOptions options,
-        AttachmentStore? attachments = null, IChatReplyNotifier? replies = null, ISendTargetCheck? targets = null)
+        AttachmentStore? attachments = null, IChatReplyNotifier? replies = null, ISendTargetCheck? targets = null,
+        ICrossChatCheck? crossChat = null)
     {
         // Request BINDING, not just response writing. The framework's web defaults carry no enum
         // converter, so a body carrying the protocol's own `"disposition":"ran"` failed to bind and
@@ -529,15 +531,22 @@ public static class CommsApp
 
         builder.Services.AddSingleton(store);
         if (replies is not null) builder.Services.AddSingleton(replies);
+        if (attachments is not null) builder.Services.AddSingleton(attachments);
         builder.Services.AddSingleton(provider => targets ?? new OrchestratorSendTargetCheck(
             new HttpClient(), options.OrchestratorUrl, options.Journal.Keys()[0],
             provider.GetRequiredService<ILoggerFactory>().CreateLogger<OrchestratorSendTargetCheck>()));
+        AddCrossChatCheck(builder.Services, crossChat, options.OrchestratorUrl, options.Journal.Keys()[0]);
         SendTools.AddServices(builder.Services);
 
         var app = builder.Build();
         SouthEndpoints.Map(app, store, options, attachments, replies);
         return app;
     }
+
+    private static void AddCrossChatCheck(IServiceCollection services, ICrossChatCheck? given, string orchestratorUrl, byte[] key) =>
+        services.AddSingleton(provider => given ?? new OrchestratorCrossChatCheck(
+            new HttpClient(), orchestratorUrl, key,
+            provider.GetRequiredService<ILoggerFactory>().CreateLogger<OrchestratorCrossChatCheck>()));
 
     /// <summary>
     /// Build the journal application: the internal ingest and status surface, on its own listener
@@ -567,7 +576,7 @@ public static class CommsApp
     public static WebApplication BuildJournalApp(
         WebApplicationBuilder builder, IJournalStore store, CommsOptions options,
         JournalRuntimeStats stats, TimeProvider? time = null, JournalMedia? media = null,
-        IJournalReadStore? reads = null, IChatHistoryReadStore? chatHistory = null)
+        IJournalReadStore? reads = null, IChatHistoryReadStore? chatHistory = null, ICrossChatCheck? crossChat = null)
     {
         var keys = options.Journal.Keys();
         var excluded = options.Journal.ExcludedChats();
@@ -588,6 +597,7 @@ public static class CommsApp
                         options.ConversationConnectionString,
                         provider.GetRequiredService<ILoggerFactory>().CreateLogger("Fleet.Comms.ChatHistory.Read")));
 
+        AddCrossChatCheck(builder.Services, crossChat, options.Journal.OrchestratorUrl, keys[0]);
         builder.Services.AddSingleton<IJournalCrossChatAuthorization>(sp => new JournalCrossChatAuthorizationClient(
             new HttpClient { Timeout = Timeout.InfiniteTimeSpan }, options.Journal.OrchestratorUrl, keys[0]));
         var app = builder.Build();

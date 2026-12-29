@@ -259,6 +259,20 @@ internal sealed class FakeConversationStore : IConversationStore
             NextSeq));
     }
 
+    // ── deletion (#986) ──────────────────────────────────────────────────────────
+
+    public List<DeleteMessageRequest> Deletions { get; } = [];
+
+    /// <summary>What the next deletion answers. By default the message is gone and had no files.</summary>
+    public DeleteMessageResult? NextDeletion { get; set; }
+
+    public Task<DeleteMessageResult> DeleteMessageAsync(DeleteMessageRequest request, CancellationToken ct = default)
+    {
+        if (Unavailable) throw new InvalidOperationException("the conversation database is unreachable");
+        Deletions.Add(request);
+        return Task.FromResult(NextDeletion ?? new DeleteMessageResult(DeleteMessageOutcome.Deleted, ConversationId, []));
+    }
+
     public Task<string?> FindDirectPrincipalAsync(
         string conversationId, string agentName, CancellationToken ct = default)
     {

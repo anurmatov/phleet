@@ -610,12 +610,15 @@ public sealed class SouthSurfaceTests(MySqlFixture fixture)
 
     /// <summary>
     /// Only the service writes a <c>reaction.updated</c> (#878): an agent that could would react without
-    /// the grant, and in anyone's name. Nothing sent with one is written either.
+    /// the grant, and in anyone's name. The same goes for an <c>event.deleted</c> (#986), which takes a
+    /// message off every screen. Nothing sent with one is written either.
     /// </summary>
     [Theory]
-    [InlineData("/events:append")]
-    [InlineData("/turns:commit")]
-    public async Task An_agent_cannot_write_a_reaction_event(string path)
+    [InlineData("/events:append", ConversationEventKind.ReactionUpdated)]
+    [InlineData("/turns:commit", ConversationEventKind.ReactionUpdated)]
+    [InlineData("/events:append", ConversationEventKind.EventDeleted)]
+    [InlineData("/turns:commit", ConversationEventKind.EventDeleted)]
+    public async Task An_agent_cannot_write_an_event_that_is_the_services_own(string path, string kind)
     {
         var replies = new RecordingReplies();
         await using var host = await SouthTestHost.StartAsync(_store, replies);
@@ -626,12 +629,14 @@ public sealed class SouthSurfaceTests(MySqlFixture fixture)
 
         var forged = new EventDescriptor
         {
-            Kind = ConversationEventKind.ReactionUpdated, EventId = Ulid.NewUlid(),
-            PayloadJson = FleetProtocolJson.Serialize(new ReactionUpdatedPayload
-            {
-                TargetEventId = Ulid.NewUlid(), Emoji = "👍", Action = ReactionAction.Add,
-                Actor = new EventActor(EventActor.User, "p_owner", "Owner"),
-            }),
+            Kind = kind, EventId = Ulid.NewUlid(),
+            PayloadJson = kind == ConversationEventKind.EventDeleted
+                ? FleetProtocolJson.Serialize(new EventDeletedPayload { ConversationId = conversationId, EventId = Ulid.NewUlid(), Seq = 1 })
+                : FleetProtocolJson.Serialize(new ReactionUpdatedPayload
+                {
+                    TargetEventId = Ulid.NewUlid(), Emoji = "👍", Action = ReactionAction.Add,
+                    Actor = new EventActor(EventActor.User, "p_owner", "Owner"),
+                }),
         };
         StagedEvent Staged(EventDescriptor e, ulong ordinal) => new()
         {

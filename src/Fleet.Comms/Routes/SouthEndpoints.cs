@@ -266,9 +266,11 @@ public static class SouthEndpoints
     /// <summary>
     /// A kind this service alone writes. A <c>reaction.updated</c> (#878) names who reacted and clients
     /// believe it, so one from an agent could speak for anyone. An agent reacts with
-    /// <c>set_reaction</c>, which checks its grant and writes the reaction and the event together.
+    /// <c>set_reaction</c>, which checks its grant and writes the reaction and the event together. An
+    /// <c>event.deleted</c> (#986) takes a message off every screen.
     /// </summary>
-    private static bool IsReserved(EventDescriptor e) => e.Kind == ConversationEventKind.ReactionUpdated;
+    private static bool IsReserved(EventDescriptor e) =>
+        e.Kind is ConversationEventKind.ReactionUpdated or ConversationEventKind.EventDeleted;
 
     /// <summary>
     /// Verify, type and store one reply file for the calling agent's own conversation (#847).

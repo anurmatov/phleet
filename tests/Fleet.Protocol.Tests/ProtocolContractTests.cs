@@ -61,6 +61,7 @@ public class ProtocolContractTests
         { ConversationEventKind.TurnCanceled, new TurnCanceledPayload { Reason = TurnCancelReason.User, MergedSubmissionIds = [] } },
         { ConversationEventKind.TurnOutcomeUnknown, new TurnOutcomeUnknownPayload { Reason = OutcomeUnknownReason.TurnReaped } },
         { ConversationEventKind.ReactionUpdated, new ReactionUpdatedPayload { TargetEventId = "e_0", Emoji = "👍", Action = ReactionAction.Add, Actor = new EventActor(EventActor.User, "p_1", "Ann") } },
+        { ConversationEventKind.EventDeleted, new EventDeletedPayload { ConversationId = "c_1", EventId = "e_0", Seq = 7 } },
         { ConversationEventKind.ControlAck, new ControlAckPayload { Target = ControlTarget.Cancel, Accepted = true, HadRunningTask = false } },
     };
 
@@ -156,6 +157,12 @@ public class ProtocolContractTests
         {
             TargetEventId = "e_1", Emoji = "❤", Action = ReactionAction.Remove, Actor = EventActor.ForAgent("agent1"),
         })));
+
+    /// <summary>#986: ids and nothing else. No word of what was deleted.</summary>
+    [Fact]
+    public void EventDeleted_PinsTheWireShape() => Assert.Equal(
+        """{"conversationId":"c_1","eventId":"e_1","seq":7}""",
+        FleetProtocolJson.Serialize(new EventDeletedPayload { ConversationId = "c_1", EventId = "e_1", Seq = 7 }));
 
     [Theory]
     [InlineData("👍")]

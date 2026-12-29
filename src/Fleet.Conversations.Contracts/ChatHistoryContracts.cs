@@ -14,6 +14,10 @@ namespace Fleet.Conversations.Contracts;
 /// that does not exist come back as the same nothing.
 /// </para>
 /// <para>
+/// A null agent is every conversation of the channel, closed rooms included (#986). The caller asks
+/// for that, or for another agent's chat, only once the orchestrator has said this reader may.
+/// </para>
+/// <para>
 /// A message here is one of the four kinds that are something someone said: the person's
 /// <c>submission.text</c>, and the agent's <c>turn.final</c>, <c>turn.message</c> and
 /// <c>turn.recovered_answer</c> (the same set a reply may point at). Progress, notices and
@@ -31,10 +35,10 @@ public interface IChatHistoryReadStore
     /// row than asked for is never returned; <see cref="ChatHistoryPage.Next"/> says where the next
     /// page starts, or is null at the end.
     /// </summary>
-    Task<ChatHistoryPage> SearchAsync(string agentName, ChatHistoryQuery query, CancellationToken ct = default);
+    Task<ChatHistoryPage> SearchAsync(string? agentName, ChatHistoryQuery query, CancellationToken ct = default);
 
     /// <summary>One message in full, or null when it is not a message of this agent's chat.</summary>
-    Task<ChatHistoryMessage?> GetAsync(string agentName, string eventId, CancellationToken ct = default);
+    Task<ChatHistoryMessage?> GetAsync(string? agentName, string eventId, CancellationToken ct = default);
 }
 
 /// <summary>A search, already validated by the caller.</summary>
@@ -85,6 +89,12 @@ public sealed record ChatHistoryMessage
 
     /// <summary>Room sender display name or agent name when the message belongs to a room; null for a DM.</summary>
     public string? SenderName { get; init; }
+
+    /// <summary>The agent a direct conversation is with; null for a room.</summary>
+    public string? DirectAgent { get; init; }
+
+    /// <summary>The id of the person a direct conversation is with; null for a room.</summary>
+    public string? DirectUserId { get; init; }
 
     public bool FromUser => string.Equals(Kind, ConversationEventKind.SubmissionText, StringComparison.Ordinal);
 }

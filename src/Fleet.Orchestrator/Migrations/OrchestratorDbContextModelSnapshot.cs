@@ -176,6 +176,18 @@ namespace Fleet.Orchestrator.Migrations
                     b.Property<string>("AgentsJson")
                         .HasColumnType("longtext");
 
+                    b.Property<bool>("AllowCrossChatDelete")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("tinyint(1)")
+                        .HasDefaultValue(false)
+                        .HasColumnName("allow_cross_chat_delete");
+
+                    b.Property<bool>("AllowCrossChatSearch")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("tinyint(1)")
+                        .HasDefaultValue(false)
+                        .HasColumnName("allow_cross_chat_search");
+
                     b.Property<bool>("AllowWorkflowWrite")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("tinyint(1)")

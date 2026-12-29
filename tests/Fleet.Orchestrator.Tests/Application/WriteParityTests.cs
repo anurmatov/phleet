@@ -395,6 +395,58 @@ public sealed class WriteParityTests : IAsyncLifetime
         Assert.True(await Stored("dev-rest"));
     }
 
+    /// <summary>
+    /// #986: both cross-chat permissions default off, on every way to create an agent. Each is its
+    /// own switch; only the operator turns one on, and an agent's own write may only turn it off.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CrossChatPermissions_AreSeparate_OperatorOnlyToTurnOn_AndDefaultOff(bool search)
+    {
+        await SeedAgentAsync("agent1");
+        async Task<(bool Mine, bool Other)> Stored(string name)
+        {
+            var saved = await DbAsync(db => db.Agents.Where(a => a.Name == name)
+                .Select(a => new { a.AllowCrossChatSearch, a.AllowCrossChatDelete }).SingleAsync());
+            return search ? (saved.AllowCrossChatSearch, saved.AllowCrossChatDelete) : (saved.AllowCrossChatDelete, saved.AllowCrossChatSearch);
+        }
+        async Task<(bool Mine, bool Other)> Read()
+        {
+            var config = await _client.GetFromJsonAsync<JsonElement>("/api/agents/agent1/config");
+            bool Of(string field) => config.GetProperty(field).GetBoolean();
+            return search ? (Of("allowCrossChatSearch"), Of("allowCrossChatDelete")) : (Of("allowCrossChatDelete"), Of("allowCrossChatSearch"));
+        }
+        Task<string> ByAgent(bool value) => McpTool<UpdateAgentConfigTool>().UpdateAgentConfigAsync("agent1",
+            allow_cross_chat_search: search ? value : null, allow_cross_chat_delete: search ? null : value);
+        var (field, line) = search ? ("allowCrossChatSearch", "Allow cross-chat search") : ("allowCrossChatDelete", "Allow cross-chat delete");
+
+        Assert.Equal((false, false), await Stored("agent1"));
+        Assert.Equal((false, false), await Read());
+        Assert.Contains($"- {line}: False", await McpTool<GetAgentConfigTool>().GetAgentConfigAsync("agent1"));
+
+        Assert.Contains("can only be turned on by the operator", await ByAgent(true));
+        Assert.Equal((false, false), await Stored("agent1"));
+
+        var optIn = await _client.PutAsJsonAsync("/api/agents/agent1/config", new Dictionary<string, bool> { [field] = true });
+        Assert.Equal(HttpStatusCode.OK, optIn.StatusCode);
+        Assert.Equal((true, false), await Stored("agent1"));
+        Assert.Equal((true, false), await Read());
+        Assert.Contains($"- {line}: True", await McpTool<GetAgentConfigTool>().GetAgentConfigAsync("agent1"));
+
+        // A save that does not name it keeps it, and an agent may give it up.
+        Assert.Equal(HttpStatusCode.OK, (await _client.PutAsJsonAsync("/api/agents/agent1/config", new { memoryLimitMb = 2048 })).StatusCode);
+        Assert.Equal((true, false), await Stored("agent1"));
+        Assert.Contains(": True → False", await ByAgent(false));
+        Assert.Equal((false, false), await Stored("agent1"));
+
+        await McpTool<CreateAgentTool>().CreateAgentAsync("dev-mcp", "developer", "sonnet");
+        await _client.PostAsJsonAsync("/api/agents", new Dictionary<string, object>
+            { ["name"] = "dev-rest", ["role"] = "developer", ["model"] = "sonnet", ["provision"] = false, [field] = true });
+        foreach (var created in new[] { "dev-mcp", "dev-rest" })
+            Assert.Equal((false, false), await Stored(created));
+    }
+
     // ── Agent create ─────────────────────────────────────────────────────────────────────────────
 
     [Fact]

@@ -7,9 +7,11 @@ using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using Fleet.Comms.Auth;
 using Fleet.Conversations.Contracts;
 using Fleet.Conversations.Journal;
 using Fleet.Protocol;
+using Fleet.Shared;
 using Microsoft.AspNetCore.Http;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -29,6 +31,11 @@ namespace Fleet.Comms.Routes;
 /// bytes, and no argument check consults stored data.
 /// </para>
 /// <para>
+/// The one way past that scope is the owner's <c>AllowCrossChatSearch</c> on the agent (#986), off
+/// by default. The orchestrator is asked every time a call would leave the reader's own chat, and
+/// anything but a yes keeps it inside.
+/// </para>
+/// <para>
 /// Granted like every other journal tool: explicitly, per agent, by an enabled tool row. No
 /// template carries them and nothing grants them automatically.
 /// </para>
@@ -38,15 +45,17 @@ namespace Fleet.Comms.Routes;
 /// </para>
 /// </remarks>
 [McpServerToolType]
-public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntimeStats stats, IHttpContextAccessor http)
+public sealed class ChatHistoryTools(
+    IChatHistoryReadStore store, JournalRuntimeStats stats, IHttpContextAccessor http, ICrossChatCheck crossChat)
 {
-    public const string SearchTool = "search_chat_messages";
-    public const string GetTool = "get_chat_message";
+    public const string SearchTool = SignIn.SearchChatMessagesTool;
+    public const string GetTool = SignIn.GetChatMessageTool;
 
     internal const string NotFoundBody = "{\"error\":\"not_found\"}";
     internal const string InvalidCursorBody = "{\"error\":\"invalid_cursor\"}";
     internal const string InvalidQueryBody = "{\"error\":\"invalid_query\"}";
     internal const string StoreUnavailableBody = "{\"error\":\"store_unavailable\",\"retryable\":true}";
+    internal const string CrossChatUnavailableBody = "{\"error\":\"permission_check_unavailable\",\"retryable\":true}";
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -65,7 +74,8 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
         + "recent history. Returns {items, next_cursor}; pass next_cursor back with the SAME filters for the next page. "
         + "Items carry the start of each message (plus room_title, sender_kind, and sender_name for room messages); "
         + "use get_chat_message for the whole of one. Dictated voice messages are included, by their transcribed text. "
-        + "Only messages the chat still keeps are found (30 days by default).")]
+        + "Only messages the chat still keeps are found (30 days by default). "
+        + "Other agents' chats are only searched when the owner allows it: see agent and all_conversations.")]
     public Task<CallToolResult> SearchChatMessagesAsync(
         [Description(
             "Words the message must contain, 2-256 characters and at most 16 different words. Every word must be there, in "
@@ -88,10 +98,18 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
         int limit = ChatHistoryLimits.SearchDefault,
         [Description("next_cursor from the previous page of this same search.")]
         string? cursor = null,
+        [Description(
+            "Search this agent's chats and rooms instead of your own. Needs the owner's cross-chat search permission; "
+            + "without it the answer is cross_chat_not_allowed.")]
+        string? agent = null,
+        [Description(
+            "Search every chat and room, whoever is in it. Needs the same permission. With agent, that agent's only.")]
+        bool all_conversations = false,
         CancellationToken cancellationToken = default)
     {
-        return RunAsync(SearchTool, async agent =>
+        return RunAsync(SearchTool, async self =>
         {
+            agent = Blank(agent);
             query = Blank(query);
             from = Blank(from);
             since = Blank(since);
@@ -110,18 +128,26 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
             if (conversation_id is not null && !Ulid.IsValid(conversation_id)) return InvalidArgument("conversation_id");
             if (sender is { Length: < 1 or > ChatHistoryLimits.SenderMaxChars }) return InvalidArgument("sender");
             if (limit is < 1 or > ChatHistoryLimits.SearchMax) return InvalidArgument("limit");
+            if (agent is not null && !JournalTokens.IsValidSubject(agent)) return InvalidArgument("agent");
 
             DateTimeOffset? sinceAt = null, untilAt = null;
             if (since is not null && (sinceAt = ParseInstant(since)) is null) return InvalidArgument("since");
             if (until is not null && (untilAt = ParseInstant(until)) is null) return InvalidArgument("until");
 
-            var filterHash = HashFilters(query, from, since, until, conversation_id, sender);
+            // Whose chat to search: null is everyone's. The caller's own needs nobody's permission.
+            var scope = agent ?? (all_conversations ? null : self);
+            var beyondOwn = !string.Equals(scope, self, StringComparison.Ordinal);
+
+            var filterHash = HashFilters(query, from, since, until, conversation_id, sender, beyondOwn ? scope ?? "*" : null);
 
             ChatHistoryPosition? before = null;
             if (cursor is not null && !TryDecodeCursor(cursor, filterHash, out before))
                 return Refuse("invalid_cursor", InvalidCursorBody);
 
-            var page = await store.SearchAsync(agent, new ChatHistoryQuery
+            if (beyondOwn && await crossChat.RefusalAsync(self, SearchTool, cancellationToken) is { } refusal)
+                return CrossChatRefused(refusal);
+
+            var page = await store.SearchAsync(scope, new ChatHistoryQuery
             {
                 Terms = terms,
                 ConversationId = conversation_id,
@@ -135,7 +161,7 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
 
             return Ok(new
             {
-                items = page.Items.Select(Summary),
+                items = page.Items.Select(m => Summary(m, beyondOwn)),
                 next_cursor = page.Next is { } next ? EncodeCursor(next, filterHash) : null,
             });
         }, cancellationToken);
@@ -145,18 +171,28 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
     [Description(
         "Get one message of your own dashboard and phone direct chats or open rooms you belong to in full, "
         + "by the message_id a search returned. Room messages include room_title, sender_kind, and sender_name. "
-        + "A message outside your chats or rooms answers exactly like one that does not exist.")]
+        + "A message outside your chats or rooms answers exactly like one that does not exist, unless the owner allows "
+        + "you to search across chats.")]
     public Task<CallToolResult> GetChatMessageAsync(
         [Description("A message_id from search_chat_messages.")]
         string message_id,
         CancellationToken cancellationToken = default)
     {
-        return RunAsync(GetTool, async agent =>
+        return RunAsync(GetTool, async self =>
         {
             if (!Ulid.IsValid(message_id)) return InvalidArgument("message_id");
 
-            var message = await store.GetAsync(agent, message_id, cancellationToken);
-            if (message is null) return Refuse("not_found", NotFoundBody);
+            var beyondOwn = false;
+            var message = await store.GetAsync(self, message_id, cancellationToken);
+            if (message is null)
+            {
+                // Asked whether or not the message exists elsewhere, so the answer says nothing about it.
+                var refusal = await crossChat.RefusalAsync(self, GetTool, cancellationToken);
+                if (refusal == ICrossChatCheck.Unavailable) return CrossChatRefused(refusal);
+                if (refusal is null) message = await store.GetAsync(null, message_id, cancellationToken);
+                if (message is null) return Refuse("not_found", NotFoundBody);
+                beyondOwn = true;
+            }
 
             return Ok(new ChatHistoryDetailDto(
                 message.EventId,
@@ -167,7 +203,9 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
                 message.Text,
                 message.RoomTitle,
                 message.SenderKind,
-                message.SenderName));
+                message.SenderName,
+                beyondOwn ? message.DirectAgent : null,
+                beyondOwn ? message.DirectUserId : null));
         }, cancellationToken);
     }
 
@@ -209,7 +247,10 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
 
     // ── output ───────────────────────────────────────────────────────────────
 
-    private static ChatHistorySummaryDto Summary(ChatHistoryMessage m)
+    /// <param name="beyondOwn">
+    /// Says whose direct chat it is. Left out of a reader's own, where the agent is always itself.
+    /// </param>
+    private static ChatHistorySummaryDto Summary(ChatHistoryMessage m, bool beyondOwn)
     {
         var truncated = m.Text.Length > ChatHistoryLimits.PreviewChars;
         var preview = truncated
@@ -226,7 +267,9 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
             truncated,
             m.RoomTitle,
             m.SenderKind,
-            m.SenderName);
+            m.SenderName,
+            beyondOwn ? m.DirectAgent : null,
+            beyondOwn ? m.DirectUserId : null);
     }
 
     private sealed record ChatHistorySummaryDto(
@@ -239,7 +282,9 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
         [property: JsonPropertyName("text_truncated")] bool TextTruncated,
         [property: JsonPropertyName("room_title"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RoomTitle = null,
         [property: JsonPropertyName("sender_kind"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderKind = null,
-        [property: JsonPropertyName("sender_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderName = null);
+        [property: JsonPropertyName("sender_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderName = null,
+        [property: JsonPropertyName("agent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Agent = null,
+        [property: JsonPropertyName("user_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserId = null);
 
     private sealed record ChatHistoryDetailDto(
         [property: JsonPropertyName("message_id")] string MessageId,
@@ -250,7 +295,9 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
         [property: JsonPropertyName("text")] string Text,
         [property: JsonPropertyName("room_title"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RoomTitle = null,
         [property: JsonPropertyName("sender_kind"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderKind = null,
-        [property: JsonPropertyName("sender_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderName = null);
+        [property: JsonPropertyName("sender_name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SenderName = null,
+        [property: JsonPropertyName("agent"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Agent = null,
+        [property: JsonPropertyName("user_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserId = null);
 
     private static string Time(DateTimeOffset value) =>
         value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.ffffff'Z'", CultureInfo.InvariantCulture);
@@ -259,6 +306,11 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
         new("ok", new CallToolResult { Content = [new TextContentBlock { Text = JsonSerializer.Serialize(payload, Json) }] });
 
     private static Answer Refuse(string result, string body) => new(result, Error(body));
+
+    private static Answer CrossChatRefused(string refusal) =>
+        refusal == ICrossChatCheck.Unavailable
+            ? Refuse(refusal, CrossChatUnavailableBody)
+            : Refuse(refusal, JsonSerializer.Serialize(new { error = refusal }, Json));
 
     private static Answer InvalidArgument(string field) =>
         Refuse("invalid_argument", JsonSerializer.Serialize(new { error = "invalid_argument", field }, Json));
@@ -291,9 +343,11 @@ public sealed class ChatHistoryTools(IChatHistoryReadStore store, JournalRuntime
     /// page another. It hides nothing: the cursor is a position, not a permission.
     /// </summary>
     internal static string HashFilters(
-        string? query, string? from, string? since, string? until, string? conversationId, string? sender)
+        string? query, string? from, string? since, string? until, string? conversationId, string? sender,
+        string? scope = null)
     {
         var joined = string.Join('\u001f', query ?? "", from ?? "", since ?? "", until ?? "", conversationId ?? "", sender ?? "");
+        if (scope is not null) joined += '\u001f' + scope;
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(joined)))[..16];
     }
 

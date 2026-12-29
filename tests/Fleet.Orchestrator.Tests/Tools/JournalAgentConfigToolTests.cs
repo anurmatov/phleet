@@ -89,7 +89,7 @@ public sealed class JournalAgentConfigToolTests
     {
         foreach (var type in new[] { typeof(UpdateAgentConfigTool), typeof(CreateAgentTool), typeof(Fleet.Orchestrator.Tools.SetConfigValuesTool) })
             Assert.DoesNotContain(type.GetMethods().SelectMany(m => m.GetParameters()),
-                p => p.Name!.Contains("cross_chat", StringComparison.OrdinalIgnoreCase) || p.Name.Contains("CrossChat", StringComparison.OrdinalIgnoreCase));
+                p => p.Name!.Contains("journal_cross_chat", StringComparison.OrdinalIgnoreCase) || p.Name.Contains("JournalCrossChat", StringComparison.OrdinalIgnoreCase));
     }
 
     private sealed class NoOpAclChangeNotifier : IAclChangeNotifier

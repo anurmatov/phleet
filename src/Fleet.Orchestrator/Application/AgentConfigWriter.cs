@@ -82,6 +82,10 @@ public sealed record AgentConfigPatch
     /// an agent may turn it off.
     /// </summary>
     public bool? AllowWorkflowWrite { get; init; }
+    /// <summary>#986: the chat history tools may read every conversation. Only the operator turns it on; an agent may turn it off.</summary>
+    public bool? AllowCrossChatSearch { get; init; }
+    /// <summary>#986: <c>delete_chat_message</c> may delete in any conversation. Only the operator turns it on; an agent may turn it off.</summary>
+    public bool? AllowCrossChatDelete { get; init; }
     public bool? ChatEnabled { get; init; }
     public string? Provider { get; init; }
     /// <summary>"" clears.</summary>
@@ -209,9 +213,17 @@ public sealed class AgentConfigWriter(
         if (patch.AllowWorkflowWrite == true && !agent.AllowWorkflowWrite && caller.Authority != WriteAuthority.Operator)
             return WriteFaults.Invalid("operator_only", AgentPatchHelpers.WorkflowWriteOperatorOnly);
 
+        // #986: reading and deleting other people's chats is the owner's to allow, one by one.
+        if (caller.Authority != WriteAuthority.Operator
+            && ((patch.AllowCrossChatSearch == true && !agent.AllowCrossChatSearch)
+                || (patch.AllowCrossChatDelete == true && !agent.AllowCrossChatDelete)))
+            return WriteFaults.Invalid("operator_only", AgentPatchHelpers.CrossChatOperatorOnly);
+
         var changes = new List<string>();
         var oldCrossChat = agent.JournalCrossChatEnabled;
         var oldManageAllSchedules = agent.ManageAllSchedules;
+        var oldCrossChatSearch = agent.AllowCrossChatSearch;
+        var oldCrossChatDelete = agent.AllowCrossChatDelete;
 
         // ── Scalars ──────────────────────────────────────────────────────────────────────────────
         if (patch.Model is not null && patch.Model != agent.Model)
@@ -329,6 +341,17 @@ public sealed class AgentConfigWriter(
         {
             changes.Add($"- allow_workflow_write: {agent.AllowWorkflowWrite} → {allowWorkflowWrite}");
             agent.AllowWorkflowWrite = allowWorkflowWrite;
+        }
+        // These two apply without a reprovision: Comms asks about them on every use.
+        if (patch.AllowCrossChatSearch is { } crossChatSearch && crossChatSearch != agent.AllowCrossChatSearch)
+        {
+            changes.Add($"- allow_cross_chat_search: {agent.AllowCrossChatSearch} → {crossChatSearch}");
+            agent.AllowCrossChatSearch = crossChatSearch;
+        }
+        if (patch.AllowCrossChatDelete is { } crossChatDelete && crossChatDelete != agent.AllowCrossChatDelete)
+        {
+            changes.Add($"- allow_cross_chat_delete: {agent.AllowCrossChatDelete} → {crossChatDelete}");
+            agent.AllowCrossChatDelete = crossChatDelete;
         }
         if (patch.Effort is not null && patch.Effort != (agent.Effort ?? ""))
         {
@@ -693,6 +716,12 @@ public sealed class AgentConfigWriter(
         if (oldManageAllSchedules != agent.ManageAllSchedules)
             logger.LogInformation("Agent config changed: agent={name} field=manage_all_schedules old={old} new={new} via={via}",
                 agent.Name, oldManageAllSchedules, agent.ManageAllSchedules, caller.Tag);
+        if (oldCrossChatSearch != agent.AllowCrossChatSearch)
+            logger.LogInformation("Agent config changed: agent={name} field=allow_cross_chat_search old={old} new={new} via={via}",
+                agent.Name, oldCrossChatSearch, agent.AllowCrossChatSearch, caller.Tag);
+        if (oldCrossChatDelete != agent.AllowCrossChatDelete)
+            logger.LogInformation("Agent config changed: agent={name} field=allow_cross_chat_delete old={old} new={new} via={via}",
+                agent.Name, oldCrossChatDelete, agent.AllowCrossChatDelete, caller.Tag);
 
         if (grantsChanged) await aclNotifier.PublishAclChangedAsync(ct);
 

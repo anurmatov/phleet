@@ -430,14 +430,16 @@ public sealed class SendToolsTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Exactly_the_four_tools_are_listed()
+    public async Task Exactly_the_five_tools_are_listed()
     {
         var result = await ResultAsync(await PostAsync(SendTools.Path, SendToken("agent1"), Rpc("tools/list", new { })));
         var tools = result.GetProperty("tools").EnumerateArray()
             .ToDictionary(t => t.GetProperty("name").GetString()!,
                 t => t.GetProperty("inputSchema").GetProperty("properties").EnumerateObject().Select(p => p.Name).ToArray());
 
-        Assert.Equal([SignIn.SendToOwnerTool, SignIn.SendToRoomTool, SignIn.SendToUserTool, SignIn.SetReactionTool], tools.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal([SignIn.DeleteChatMessageTool, SignIn.SendToOwnerTool, SignIn.SendToRoomTool, SignIn.SendToUserTool, SignIn.SetReactionTool],
+            tools.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["event_id", "conversation_id"], tools[SignIn.DeleteChatMessageTool]);
         Assert.Equal(["text"], tools[SignIn.SendToOwnerTool]);
         Assert.Equal(["user_id", "text"], tools[SignIn.SendToUserTool]);
         Assert.Equal(["room_id", "text"], tools[SignIn.SendToRoomTool]);

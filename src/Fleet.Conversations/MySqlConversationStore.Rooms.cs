@@ -256,7 +256,7 @@ public sealed partial class MySqlConversationStore
         {
             var left = await ReplaceAsync(
                 connection, transaction, request.RoomId, "conversation_agents", "agent_name", "added_at", agents, ct);
-            if (left.Count > 0) await RetireUnsentAsync(connection, transaction, request.RoomId, left, ct);
+            if (left.Count > 0) await RetireUnsentAsync(connection, transaction, request.RoomId, left, messageSeq: null, ct);
         }
 
         await transaction.CommitAsync(ct);
@@ -278,7 +278,7 @@ public sealed partial class MySqlConversationStore
             await close.ExecuteNonQueryAsync(ct);
         }
 
-        await RetireUnsentAsync(connection, transaction, roomId, agents: null, ct);
+        await RetireUnsentAsync(connection, transaction, roomId, agents: null, messageSeq: null, ct);
         await transaction.CommitAsync(ct);
         return true;
     }
@@ -351,20 +351,31 @@ public sealed partial class MySqlConversationStore
     // ────────────────────────────────────────────────────────────── work nobody will do
 
     /// <summary>
-    /// Ends the room's commands that have not been published, for these agents or for all. One that
-    /// has been is ended by <see cref="RetireRoomCommandAsync"/> when the agent claims it.
+    /// Ends the conversation's commands that have not been published, for these agents or for all. One
+    /// that has been is ended by <see cref="RetireRoomCommandAsync"/> when the agent claims it.
     /// </summary>
+    /// <param name="messageSeq">Only those that carry the message at this seq (#986). Null for every command.</param>
     private static async Task RetireUnsentAsync(
         MySqlConnection connection, MySqlTransaction transaction, string roomId,
-        IReadOnlyList<string>? agents, CancellationToken ct)
+        IReadOnlyList<string>? agents, ulong? messageSeq, CancellationToken ct)
     {
         var unsent = new List<(ulong Id, string? SubmissionId)>();
 
         await using (var select = Command(
             "SELECT id, submission_id FROM command_outbox WHERE conversation_id = @id AND state = 'pending'"
-            + (agents is null ? "" : $" AND target_agent IN ({Placeholders(agents.Count)})"),
+            + (agents is null ? "" : $" AND target_agent IN ({Placeholders(agents.Count)})")
+            // A cancel stores the seq the next message then takes, and carries no message itself.
+            + (messageSeq is null ? "" : """
+                 AND kind <> @cancel AND submission_id IN (
+                   SELECT s.id FROM submissions s WHERE s.conversation_id = @id AND s.accept_floor_seq = @seq)
+                """),
             connection, transaction))
         {
+            if (messageSeq is { } seq)
+            {
+                select.Parameters.AddWithValue("@cancel", ConversationEventKind.SubmissionCancel);
+                select.Parameters.AddWithValue("@seq", seq);
+            }
             select.Parameters.AddWithValue("@id", roomId);
             if (agents is not null) Bind(select, agents);
             await using var reader = await select.ExecuteReaderAsync(ct);

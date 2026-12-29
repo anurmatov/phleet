@@ -259,7 +259,7 @@ public sealed partial class JournalReadMcpTests
         var properties = tool.GetProperty("inputSchema").GetProperty("properties");
 
         Assert.Equal(
-            ["conversation_id", "cursor", "from", "limit", "query", "sender", "since", "until"],
+            ["agent", "all_conversations", "conversation_id", "cursor", "from", "limit", "query", "sender", "since", "until"],
             properties.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         Assert.False(tool.GetProperty("inputSchema").TryGetProperty("required", out _));
         Assert.Contains("Dictated voice messages", tool.GetProperty("description").GetString(), StringComparison.Ordinal);
@@ -417,17 +417,17 @@ public sealed partial class JournalReadMcpTests
     private sealed class FakeChatHistory : IChatHistoryReadStore
     {
         public Dictionary<string, List<ChatHistoryMessage>> ByAgent { get; } = new(StringComparer.Ordinal);
-        public List<(string Agent, ChatHistoryQuery Query)> Searches { get; } = [];
+        public List<(string? Agent, ChatHistoryQuery Query)> Searches { get; } = [];
         public ChatHistoryPosition? Next { get; set; }
 
-        public Task<ChatHistoryPage> SearchAsync(string agentName, ChatHistoryQuery query, CancellationToken ct = default)
+        public Task<ChatHistoryPage> SearchAsync(string? agentName, ChatHistoryQuery query, CancellationToken ct = default)
         {
             Searches.Add((agentName, query));
-            return Task.FromResult(new ChatHistoryPage(ByAgent.GetValueOrDefault(agentName) ?? [], Next));
+            return Task.FromResult(new ChatHistoryPage(ByAgent.GetValueOrDefault(agentName!) ?? [], Next));
         }
 
-        public Task<ChatHistoryMessage?> GetAsync(string agentName, string eventId, CancellationToken ct = default) =>
-            Task.FromResult(ByAgent.GetValueOrDefault(agentName)?.FirstOrDefault(m => m.EventId == eventId));
+        public Task<ChatHistoryMessage?> GetAsync(string? agentName, string eventId, CancellationToken ct = default) =>
+            Task.FromResult(ByAgent.GetValueOrDefault(agentName!)?.FirstOrDefault(m => m.EventId == eventId));
     }
 
     // ── scope: another agent's message is a message that does not exist (AC9) ─
@@ -939,6 +939,13 @@ public sealed partial class JournalReadMcpTests
     }
 
     /// <summary>The journal listener with the read tools, over a store double.</summary>
+    /// <summary>The default: no agent is allowed past its own chat (<see cref="CrossChatToolsTests"/> has the rest).</summary>
+    private sealed class NoCrossChat : ICrossChatCheck
+    {
+        public Task<string?> RefusalAsync(string agent, string tool, CancellationToken ct) =>
+            Task.FromResult<string?>(Fleet.Shared.SignIn.CrossChatNotAllowed);
+    }
+
     private sealed class McpHost : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -980,7 +987,8 @@ public sealed partial class JournalReadMcpTests
 
             var reads = new FakeJournalReadStore();
             var app = CommsApp.BuildJournalApp(
-                builder, new FakeJournalStore(), options, new JournalRuntimeStats(), time: time, reads: reads, chatHistory: chat);
+                builder, new FakeJournalStore(), options, new JournalRuntimeStats(), time: time, reads: reads, chatHistory: chat,
+                crossChat: new NoCrossChat());
             await app.StartAsync();
             return new McpHost(app, reads) { Chat = chat };
         }

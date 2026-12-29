@@ -51,12 +51,16 @@ public sealed class MessageDeletionStoreTests(MySqlFixture fixture) : IAsyncLife
 
     /// <summary>One message from a person; its event id.</summary>
     private async Task<string> SayAsync(
-        string conversation, bool room, string text, string by = Owner, string? id = null, params string[] files)
+        string conversation, bool room, string text, string by = Owner, string? id = null, (string EventId, string Text)? quotes = null,
+        params string[] files)
     {
         id ??= Guid.NewGuid().ToString("n");
+        object payload = quotes is { } quoted
+            ? new { text, replyToEventId = quoted.EventId, replyTo = new { text = quoted.Text } }
+            : new { text };
         string command = FleetProtocolJson.Serialize(new
         {
-            kind = "submission.create", payload = new { text }, recentMessages = new[] { new { text = Secret } },
+            kind = "submission.create", payload, recentMessages = new[] { new { text = Secret } },
         });
         if (room)
             await _store.AcceptRoomMessageAsync(new AcceptRoomMessageRequest
@@ -178,6 +182,8 @@ public sealed class MessageDeletionStoreTests(MySqlFixture fixture) : IAsyncLife
             });
         var seq = (await EventsAsync(conversation)).Single(e => e.EventId == target).Seq;
         var next = (await PageAsync(conversation)).NextSeq;
+        await fixture.ExecuteAsync(
+            $"UPDATE conversations SET last_activity_at = '2026-01-01 00:00:00' WHERE id = '{conversation}'");
 
         var result = await DeleteAsync(conversation, target);
 
@@ -188,6 +194,11 @@ public sealed class MessageDeletionStoreTests(MySqlFixture fixture) : IAsyncLife
         Assert.Equal("1", await CountAsync("conversation_attachments", $"id = '{kept}'"));
         Assert.Equal(after, await fixture.ScalarRowAsync(
             $"SELECT GROUP_CONCAT(target_event_id) FROM conversation_reactions WHERE conversation_id = '{conversation}'"));
+        var reaction = Assert.Single(await EventsAsync(conversation), e => e.Kind == ConversationEventKind.ReactionUpdated);
+        Assert.Contains(after, reaction.PayloadJson, StringComparison.Ordinal);
+        // Taking something away is no activity: the chat keeps its place in the list.
+        Assert.Equal("1", await fixture.ScalarRowAsync(
+            $"SELECT last_activity_at = '2026-01-01 00:00:00' FROM conversations WHERE id = '{conversation}'"));
 
         // The stream carries it to whoever is watching: the next seq, and nothing in it but ids.
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -287,6 +298,30 @@ public sealed class MessageDeletionStoreTests(MySqlFixture fixture) : IAsyncLife
             $"SELECT GROUP_CONCAT(state ORDER BY accept_floor_seq) FROM submissions WHERE conversation_id = '{conversation}'"));
         Assert.Contains("the next one", await fixture.ScalarRowAsync(
             $"SELECT payload_json FROM command_outbox WHERE conversation_id = '{conversation}' AND state = 'pending'"), StringComparison.Ordinal);
+    }
+
+    /// <summary>A message or a reaction waiting for the agent goes out without the deleted words it copied, and with any others.</summary>
+    [Fact]
+    public async Task What_waits_for_the_agent_loses_only_its_copy_of_a_deleted_message()
+    {
+        var conversation = await OpenAsync(room: false);
+        var kept = await SayAsync(conversation, room: false, "the question");
+        var answer = await AnswerAsync(conversation, Secret);
+        await _store.SetReactionAsync(new SetReactionRequest
+        {
+            ConversationId = conversation, EventId = answer, Emoji = "👍", Action = ReactionAction.Add,
+            Actor = Person(Owner), HumanRole = "owner",
+        });
+        await SayAsync(conversation, room: false, "why?", quotes: (answer, Secret));
+        await SayAsync(conversation, room: false, "and this?", quotes: (kept, "words that stay"));
+
+        Assert.Equal(DeleteMessageOutcome.Deleted, (await DeleteAsync(conversation, answer)).Outcome);
+
+        Assert.Equal(0, await TracesAsync(conversation, Secret));
+        Assert.Equal("4", await CountAsync("command_outbox", $"conversation_id = '{conversation}' AND state = 'pending'"));
+        foreach (var words in new[] { "👍", "why?", "and this?", "words that stay" })
+            Assert.Equal("1", await CountAsync("command_outbox",
+                $"conversation_id = '{conversation}' AND state = 'pending' AND payload_json LIKE '%{words}%'"));
     }
 
     /// <summary>A client that did not hear back sends the same message again. It stays deleted.</summary>

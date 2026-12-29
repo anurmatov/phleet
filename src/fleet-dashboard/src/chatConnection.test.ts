@@ -1709,7 +1709,7 @@ test('deleting: a page read before a message was deleted and answered after it d
   chat.dispose()
 })
 
-test('deleting: a stretch jumped to loses the message too, and the page below it cannot bring one back', async () => {
+test('deleting: a stretch jumped to loses the message too, and neither page beside it can bring one back', async () => {
   const history = Array.from({ length: 400 }, (_, i) => event(i + 1, 'submission.text', `S${i + 1}`, { text: `m${i + 1}` }))
   const server = chatService(history)
   const { chat, stream, last } = await live(server)
@@ -1721,12 +1721,14 @@ test('deleting: a stretch jumped to loses the message too, and the page below it
 
   let release = () => {}
   const held = new Promise<void>(resolve => { release = resolve })
-  server.on('GET', /afterSeq=149/, async call => { await held; return eventsAnswer(history, call.url) })
-  const newer = chat.loadNewer()
+  server.on('GET', /afterSeq=149|beforeSeq=50/, async call => { await held; return eventsAnswer(history, call.url) })
+  const pages = [chat.loadNewer(), chat.loadOlder()]
   stream().deliver(deletion(402, 'e200'))
+  stream().deliver(deletion(403, 'e30'))
   release()
-  await newer
+  await Promise.all(pages)
   assert.deepEqual([keys().has('e199'), keys().has('e200')], [true, false])
+  assert.deepEqual([keys().has('e29'), keys().has('e30')], [true, false])
 
   // Nor does a search whose answer was read before it.
   server.on('GET', /\/search\?/, { status: 200, body: { protocol: PROTOCOL, hasMore: false, matches: [

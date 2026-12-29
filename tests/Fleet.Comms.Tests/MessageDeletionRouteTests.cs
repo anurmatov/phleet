@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Fleet.Comms.Configuration;
 using Fleet.Conversations;
 using Fleet.Conversations.Contracts;
 using Fleet.Protocol;
@@ -102,6 +103,33 @@ public sealed class MessageDeletionRouteTests : IAsyncLifetime
         var withHeader = FromBrowser();
         withHeader.Headers.Add(SignIn.RequestHeader, "1");
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(withHeader, bearer: null)).Status);
+    }
+
+    /// <summary>Their own chat with an agent the owner took from them is not there to delete in, as it is not to read.</summary>
+    [Fact]
+    public async Task A_member_who_may_no_longer_use_the_agent_deletes_nothing_in_their_chat_with_it()
+    {
+        _store.OwnerPrincipalId = Ann;
+        var may = _host.SignIn.AddMember(Ann, "Ann", _store.AgentName);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(Delete(), may)).Status);
+
+        Assert.Equal((HttpStatusCode.NotFound, "conversation_not_found"), await SendAsync(Delete(), _ann));
+        Assert.Single(_store.Deletions);
+    }
+
+    [Fact]
+    public async Task Deletions_count_towards_the_conversation_rate_limit()
+    {
+        var last = HttpStatusCode.OK;
+        for (var i = 0; i <= ConversationRateLimits.PermitsPerWindow && last != HttpStatusCode.TooManyRequests; i++)
+        {
+            var request = Delete();
+            request.Headers.Add("Authorization", $"Bearer {_owner}");
+            using var response = await _host.Client.SendAsync(request);
+            last = response.StatusCode;
+        }
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, last);
     }
 
     /// <summary>The bytes of the message's files leave the disk with it, and no other file does.</summary>

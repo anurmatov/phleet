@@ -90,6 +90,7 @@ Apple cannot be recalled.
 | `PUT` / `DELETE` on the same two | owner or service bearer | sets or removes it; `403` for a member, `404` for no such user or agent |
 | `POST /internal/auth/check` | the chat service's own token | who a forwarded credential names, and whether an agent accepts chat |
 | `POST /internal/chat/send-target` | the same token | whom an agent may send a message to first, if anyone ([messages an agent sends first](comms-deployment.md#messages-an-agent-sends-first)) |
+| `POST /internal/chat/cross-chat` | the same token | whether an agent may search, read or delete in chats that are not its own ([deleting messages](comms-deployment.md#deleting-messages)) |
 | `POST /internal/chat/room-participants` | the same token | whether every person named is active and every agent named accepts chat, before they are put in a [room](first-party-api.md#rooms-877) |
 | `GET /internal/avatars`, `GET /internal/avatars/{kind}/{id}` | the same token | who has a picture and its version; one picture. The chat service asks for the people and agents of a room |
 

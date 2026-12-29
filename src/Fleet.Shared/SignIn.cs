@@ -72,6 +72,17 @@ public static class SignIn
     public const string SetReactionTool = "set_reaction";
 
     /// <summary>
+    /// Deletes a message for good, in anyone's conversation (#986). Being granted is not enough: the
+    /// agent's <c>AllowCrossChatDelete</c> must be on too.
+    /// </summary>
+    public const string DeleteChatMessageTool = "delete_chat_message";
+
+    /// <summary>The MCP server an agent reads chat history through, and its first-party chat tools.</summary>
+    public const string HistoryServer = "fleet-comms-journal";
+    public const string SearchChatMessagesTool = "search_chat_messages";
+    public const string GetChatMessageTool = "get_chat_message";
+
+    /// <summary>
     /// Where the chat service asks whether people and agents may be put in a room (#877). It
     /// presents its <see cref="CheckTokenPurpose"/> token.
     /// </summary>
@@ -82,6 +93,18 @@ public static class SignIn
     /// presents its <see cref="CheckTokenPurpose"/> token.
     /// </summary>
     public const string SendTargetPath = "/internal/chat/send-target";
+
+    /// <summary>
+    /// Where the chat service asks whether an agent may use a tool on conversations that are not its
+    /// own (#986), every time before it does. It presents its <see cref="CheckTokenPurpose"/> token.
+    /// </summary>
+    public const string CrossChatPath = "/internal/chat/cross-chat";
+
+    /// <summary>
+    /// What <see cref="CrossChatPath"/> refuses with, beside <see cref="SendNotGranted"/>: the owner
+    /// has not turned the agent's permission on.
+    /// </summary>
+    public const string CrossChatNotAllowed = "cross_chat_not_allowed";
 
     /// <summary>The refusals <see cref="SendTargetPath"/> answers, returned to the agent as they are.</summary>
     public const string SendNotGranted = "not_granted";

@@ -152,14 +152,17 @@ export class ChatActivityStore {
     this.set({ threads, listed: true })
   }
 
-  /** The thread this page shows live has reached `lastSeq`, and this is its newest message. */
+  /**
+   * The thread this page shows live has reached `lastSeq`, and this is its newest message: null for
+   * none, absent when this page cannot say.
+   */
   noteThread(
-    agent: string, conversationId: string, lastSeq: number, at: number | null, lastMessage?: ThreadSummary['lastMessage'],
+    agent: string, conversationId: string, lastSeq: number, at: number | null, lastMessage?: ThreadSummary['lastMessage'] | null,
   ): void {
     const held = this.state.threads[agent]
     if (held && held.conversationId === conversationId && held.nextSeq > lastSeq) return
     const sameConversation = held?.conversationId === conversationId
-    const newest = lastMessage ?? (sameConversation ? held.lastMessage : undefined)
+    const newest = lastMessage === undefined && sameConversation ? held.lastMessage : lastMessage
     const prevAt = sameConversation ? held.lastActivityAt : null
     const nextAt = at !== null && prevAt !== null ? Math.max(at, prevAt) : (at ?? prevAt)
     this.set({

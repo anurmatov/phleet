@@ -202,12 +202,12 @@ internal sealed class FakeSignIn : ISignInCheck
         return (device, token);
     }
 
-    /// <summary>The bearer of someone who is not the owner and may chat with no agent of their own.</summary>
-    public string AddMember(string principalId, string? displayName = null)
+    /// <summary>The bearer of someone who is not the owner and may chat with these agents: none unless named.</summary>
+    public string AddMember(string principalId, string? displayName = null, params string[] agents)
     {
         var token = $"member-token-{Guid.NewGuid():N}";
         _bearers[token] = new AuthenticatedPrincipal(principalId, $"d_{principalId}", $"t_{principalId}", IsBrowser: false,
-            Role: "member", DisplayName: displayName, AllowedAgents: new HashSet<string>(StringComparer.Ordinal));
+            Role: "member", DisplayName: displayName, AllowedAgents: new HashSet<string>(agents, StringComparer.Ordinal));
         return token;
     }
 

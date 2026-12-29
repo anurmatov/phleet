@@ -43,13 +43,15 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
 
     /// <summary>
     /// Scope applied inside every query: direct conversations owned by <c>@agent</c>, plus open
-    /// group rooms where <c>@agent</c> is currently a participant in <c>conversation_agents</c>.
+    /// group rooms where <c>@agent</c> is currently a participant in <c>conversation_agents</c>. A
+    /// NULL <c>@agent</c> is every conversation of the channel (#986).
     /// </summary>
     internal const string ScopePredicate =
         """
         c.channel_id = @channel
         AND (
-          (c.kind = 'direct' AND c.agent_name = @agent)
+          @agent IS NULL
+          OR (c.kind = 'direct' AND c.agent_name = @agent)
           OR (c.kind = 'room' AND c.state = 'open'
               AND EXISTS (
                 SELECT 1 FROM conversation_agents ca
@@ -57,6 +59,20 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
               ))
         )
         """;
+
+    /// <summary>
+    /// A message: one of the four kinds, unless it is the end of a turn that said nothing, which is
+    /// also what a deleted answer leaves behind (#986).
+    /// </summary>
+    private static readonly string MessagePredicate =
+        $"e.kind IN ({KindList}) AND JSON_EXTRACT(e.payload_json, '$.reactionOnly') IS NULL";
+
+    /// <summary>What <see cref="Read"/> reads, in its order.</summary>
+    private const string Columns =
+        $"""
+         e.event_id, e.conversation_id, e.kind, e.emitted_at, {TextExpression},
+         c.kind, c.title, e.actor_kind, e.actor_name, e.actor_id, c.agent_name, c.principal_id
+         """;
 
     /// <summary>
     /// Who wrote a message. A room's events carry their author; a direct conversation's do not
@@ -87,18 +103,17 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
          )
          """;
 
-    public async Task<ChatHistoryPage> SearchAsync(string agentName, ChatHistoryQuery query, CancellationToken ct = default)
+    public async Task<ChatHistoryPage> SearchAsync(string? agentName, ChatHistoryQuery query, CancellationToken ct = default)
     {
         // The scope is in the statement: the agent's own direct conversations and open rooms on
         // the client channel. Every optional filter is an extra AND; none can widen it.
         var sql = new System.Text.StringBuilder(
             $"""
-             SELECT e.event_id, e.conversation_id, e.kind, e.emitted_at, {TextExpression},
-                    c.kind, c.title, e.actor_kind, e.actor_name, e.actor_id
+             SELECT {Columns}
                FROM conversation_events e
                JOIN conversations c ON c.id = e.conversation_id
               WHERE {ScopePredicate}
-                AND e.kind IN ({KindList})
+                AND {MessagePredicate}
              """);
 
         if (query.FromUser is true) sql.Append(" AND e.kind = @userKind");
@@ -157,7 +172,7 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
         }
     }
 
-    public async Task<ChatHistoryMessage?> GetAsync(string agentName, string eventId, CancellationToken ct = default)
+    public async Task<ChatHistoryMessage?> GetAsync(string? agentName, string eventId, CancellationToken ct = default)
     {
         try
         {
@@ -165,13 +180,12 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
             await connection.OpenAsync(ct);
             await using var command = new MySqlCommand(
                 $"""
-                 SELECT e.event_id, e.conversation_id, e.kind, e.emitted_at, {TextExpression},
-                        c.kind, c.title, e.actor_kind, e.actor_name, e.actor_id
+                 SELECT {Columns}
                    FROM conversation_events e
                    JOIN conversations c ON c.id = e.conversation_id
                   WHERE e.event_id = @event
                     AND {ScopePredicate}
-                    AND e.kind IN ({KindList})
+                    AND {MessagePredicate}
                  """, connection);
 
             command.Parameters.AddWithValue("@event", eventId);
@@ -211,6 +225,8 @@ public sealed class MySqlChatHistoryReadStore : IChatHistoryReadStore
             RoomTitle = isRoom ? (reader.IsDBNull(6) ? string.Empty : reader.GetString(6)) : null,
             SenderKind = senderKind,
             SenderName = senderName,
+            DirectAgent = isRoom ? null : reader.GetString(10),
+            DirectUserId = isRoom ? null : reader.GetString(11),
         };
     }
 

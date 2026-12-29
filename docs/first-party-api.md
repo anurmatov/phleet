@@ -85,6 +85,7 @@ This is the complete list. Anything not here is not reachable with a client cred
 | `GET` | `/v1/conversations/{id}/search` |
 | `PUT` | `/v1/conversations/{id}/events/{eventId}/reactions` |
 | `DELETE` | `/v1/conversations/{id}/events/{eventId}/reactions` |
+| `DELETE` | `/v1/conversations/{id}/events/{eventId}` |
 | `GET` | `/v1/conversations/{id}/avatars/{kind}/{actorId}` |
 | `POST` | `/v1/conversations/{id}/submissions` |
 | `POST` | `/v1/conversations/{id}:cancel` |
@@ -225,6 +226,7 @@ All routes are under `/v1/`. Every request and response body carries
 | `GET` | `/v1/conversations/{id}/search` | Search the conversation's messages, newest first (#833) |
 | `PUT` | `/v1/conversations/{id}/events/{eventId}/reactions` | Put an emoji on a message ([Reactions](#reactions-878)) |
 | `DELETE` | `/v1/conversations/{id}/events/{eventId}/reactions` | Take one's own off: `?emoji=` |
+| `DELETE` | `/v1/conversations/{id}/events/{eventId}` | Delete a message for good ([Deleting a message](#deleting-a-message-986)) |
 | `GET` | `/v1/conversations/{id}/avatars/{kind}/{actorId}` | The picture of someone in a room ([Pictures](#pictures-878)) |
 | `POST` | `/v1/conversations/{id}/submissions` | Create **or** steer |
 | `POST` | `/v1/conversations/{id}:cancel` | `scope: "current" \| "all"` |
@@ -751,6 +753,27 @@ every message on it: one it does not name has none at that `seq`. So a client ke
 Then a slow page cannot undo what the stream already said, and the last reaction taken off while a client
 was offline does not come back.
 
+#### Deleting a message (#986)
+
+```http
+DELETE /v1/conversations/c_4Jd8Ls2w/events/01J…
+```
+
+`204` once it is done. The owner may delete anyone's message in a direct conversation or room they are in.
+Everyone else may delete only their own: another's is `403 unauthorized`. A message is what can carry a
+reaction: anything else, an unknown id, and a message already deleted are `404 event_not_found`. A
+conversation the caller cannot read is `404 conversation_not_found`. A browser needs `X-Fleet-Request`, and the
+request counts towards the same rate limit as every other one here.
+
+- **It is for good.** The message's row, its reactions, its attachments and their files are gone when the
+  answer comes. Catch-up, search and `aroundEventId` no longer find it, and its attachments are `404`.
+- **Everyone learns of it from the stream** as [`event.deleted`](conversation-protocol.md), with its id and
+  `seq` and none of its words. A client that was away gets it from catch-up. It sends no notification.
+- **Its `seq` stays empty.** Paging goes over it. Where an agent's answer ended a turn, an empty end stays.
+- **It does not reach what an agent already has:** the message in its session, and any attachment it
+  downloaded to its workspace. Resetting that agent's session clears its context. A message still waiting
+  for a busy agent is not delivered to it any more.
+
 #### Pictures (#878)
 
 In the list, and in the answer to creating or changing a room, a room also has `participants`: its people,
@@ -789,7 +812,7 @@ appear inside a terminal event payload and have no status at all.
 | `unsupported_media_type` § | **415** | a reservation declaring anything but the four accepted image types |
 | `attachment_gone` § | **410** | the row survives and its bytes do not |
 | `invalid_cursor` † | **400** | catch-up, cursor write |
-| `event_not_found` (#978) | **404** | catch-up with an `aroundEventId` that names no event of this conversation |
+| `event_not_found` (#978) | **404** | catch-up with an `aroundEventId` that names no event of this conversation; deleting anything that is not a message of it (#986) |
 | `conversation_not_found` | **404** | every conversation-scoped route |
 | `reply_unavailable` (#581) | **409** | reply submission when the current runtime cannot prove quotation support; remove the quotation before retrying |
 | `agent_unavailable` (#530) | **409** | open, submit, cancel and attachment reservation, when the conversation's agent does not accept chat; creating or changing a room with such an agent |

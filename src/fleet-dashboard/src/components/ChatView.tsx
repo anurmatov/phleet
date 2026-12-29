@@ -28,6 +28,7 @@ import type { AgentState } from '../types'
 import Avatar from './Avatar'
 import ChatTranscript, { entryElementId, quotedName, type StopState } from './ChatTranscript'
 import Icon from './Icon'
+import Modal from './Modal'
 import { RoomModal, RoomsSection, roomPath, sendRoomChange } from './Rooms'
 
 /** Files picked and not sent yet, per principal+agent, kept while the page is open. */
@@ -534,6 +535,16 @@ function ChatThread({
     input.current?.focus()
   }, [setReplyTo])
 
+  // ── deleting a message (#986) ──
+  /** The message the person asked to delete, by its event id, while they are asked to confirm. */
+  const [deleting, setDeleting] = useState<string | null>(null)
+  const deleted = state?.deleted
+  useEffect(() => {
+    if (!replyTo || !deleted?.has(replyTo.key)) return
+    setReplyTo(null)
+    setComposerError('The message you were replying to was deleted.')
+  }, [deleted, replyTo, setReplyTo])
+
   const react = useCallback((eventId: string, emoji: string, on: boolean) => void connection.current?.react(eventId, emoji, on), [])
 
   // Where this thread stands, for the list and the mark on the Chat tab. It counts as shown only
@@ -550,7 +561,9 @@ function ChatThread({
       if (line.at !== null && line.at > (at ?? 0)) at = line.at
       if (line.type !== 'system' && line.seq > (said?.seq ?? 0)) said = { fromUser: line.type === 'you', text: line.text, seq: line.seq }
     }
-    chatActivity(principalId).noteThread(agent.agentName, conversationId, lastSeq, at, said && { fromUser: said.fromUser, text: said.text })
+    // With none left here the list must not go on saying what a deleted message said (#986).
+    chatActivity(principalId).noteThread(agent.agentName, conversationId, lastSeq, at, said
+      ? { fromUser: said.fromUser, text: said.text } : connection.current?.current.deleted.size ? null : undefined)
     if (document.visibilityState === 'visible') chatActivity(principalId).markSeen(agent.agentName, lastSeq)
   }, [principalId, agent.agentName, conversationId, lastSeq])
   useEffect(() => {
@@ -636,6 +649,7 @@ function ChatThread({
     // A message no longer held is nowhere to go to.
     if (current && linesOf(current.jump?.transcript ?? current.transcript).some(line => line.key === key)) reveal(key, 'smooth')
   }, [reveal])
+  useEffect(() => { if (deleted) setSearch(held => held && withoutDeletedMatches(held, deleted)) }, [deleted])
   // The address changed, as by Back: a window on its way for the one before must not open now.
   useEffect(() => {
     viewTurn.current++
@@ -784,14 +798,17 @@ function ChatThread({
       setSearch({ ...search, status: 'loading' })
       const page = await chat.search(search.q, matches[matches.length - 1].seq)
       if (turn !== searchTurn.current) return
-      if (!page) { setSearch({ ...search, status: 'failed' }); return }
+      // One of the matches held may have been deleted while the page was read.
+      const { deleted } = chat.current
+      if (!page) { setSearch(withoutDeletedMatches({ ...search, status: 'failed' }, deleted)); return }
       matches = [...matches, ...page.matches]
       hasMore = page.hasMore
-      if (index >= matches.length) { setSearch({ ...search, matches, hasMore, status: 'idle' }); return }
+      if (index >= matches.length) { setSearch(withoutDeletedMatches({ ...search, matches, hasMore, status: 'idle' }, deleted)); return }
     }
     // Kept even when Jump to latest came first: the page is this search's, and only the view stays put.
-    setSearch({ q: search.q, matches, hasMore, index, status: 'idle' })
-    void showMatch(matches[index], view)
+    const next = withoutDeletedMatches({ q: search.q, matches, hasMore, index, status: 'idle' }, chat.current.deleted)
+    setSearch(next)
+    if (next.index >= 0) void showMatch(next.matches[next.index], view)
   }
 
   function openSearch() {
@@ -1035,6 +1052,7 @@ function ChatThread({
             pending={state.jump ? [] : pendingToShow(state.transcript, state.pending, principalId)}
             onRetry={id => chat?.retry(id)} onDiscard={id => chat?.discard(id)} onRemoveReply={id => chat?.removeReply(id)}
             onReply={canSend && agent.replySupported === true ? startReply : undefined} linkTo={linkTo} agentLabel={agent.displayName}
+            onDelete={canSend ? setDeleting : undefined} deleteAny={!isMember} deleted={state.deleted}
             reactions={state.reactions} onReact={canSend && state.canReact ? react : undefined}
             canListen={state.speech.tts} />
           {!state.jump && waitingAgents(state.transcript).map(({ id, name }) => (
@@ -1180,6 +1198,20 @@ function ChatThread({
       <div className="chat-composer-hint">
         Enter to send, Shift+Enter for a new line.{room && ' @ asks an agent.'}{!state.filesOff && ' Paste or drop files to attach them.'}
       </div>
+      {canSend && deleting !== null && !state.deleted.has(deleting) && (
+        <Modal label="Delete message" overlayClassName="ct-overlay" className="ct-confirm" onClose={() => setDeleting(null)}>
+          <h2>Delete this message?</h2>
+          <p>
+            This permanently removes the message and its attachments from Comms, for everyone.
+            An agent that already read it still has it in its session, with any files it saved.
+            Resetting that agent’s session clears the message from its context too.
+          </p>
+          <div className="ct-buttons">
+            <button type="button" className="btn" onClick={() => setDeleting(null)}>Cancel</button>
+            <button type="button" className="btn btn-danger" onClick={() => { setDeleting(null); void chat?.deleteMessage(deleting) }}>Delete</button>
+          </div>
+        </Modal>
+      )}
     </section>
   )
 }
@@ -1192,6 +1224,14 @@ interface SearchState {
   /** The match shown, 0 the newest; -1 for none. */
   index: number
   status: 'idle' | 'loading' | 'failed'
+}
+
+/** The search without the matches deleted since they were read (#986), at the same match or the one that took its place. */
+function withoutDeletedMatches(search: SearchState, deleted: ReadonlySet<string>): SearchState {
+  const kept = (match: SearchMatch) => !deleted.has(match.eventId)
+  if (search.matches.every(kept)) return search
+  const matches = search.matches.filter(kept)
+  return { ...search, matches, index: Math.min(search.matches.slice(0, search.index).filter(kept).length, matches.length - 1) }
 }
 
 /** What the search bar says about where it stands. */

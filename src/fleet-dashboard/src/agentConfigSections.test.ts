@@ -77,7 +77,7 @@ test('AC-D1: every field of the old modal is in exactly one section, the one the
   }
   // Fields added after the old modal was recorded.
   const added = placed.map(p => p.key).filter(k => !Object.values(TODAY).some(t => t.key === k))
-  assert.deepEqual(added, ['chatEnabled', 'effectiveHarness', 'skillAssignments', 'manageAllSchedules', 'allowWorkflowWrite', 'harnessExtra'])
+  assert.deepEqual(added, ['chatEnabled', 'effectiveHarness', 'skillAssignments', 'manageAllSchedules', 'allowWorkflowWrite', 'allowCrossChatSearch', 'allowCrossChatDelete', 'harnessExtra'])
   assert.deepEqual(CONFIG_SECTIONS.map(s => s.label), ['General', 'Model & runtime', 'Instructions', 'Projects', 'Skills', 'Tools & MCP', 'Telegram', 'Advanced'])
 })
 
@@ -250,4 +250,21 @@ test('allowWorkflowWrite is sent only when changed, including when turning it of
     assert.equal('allowWorkflowWrite' in save.body, expected !== undefined)
     assert.equal(save.body.allowWorkflowWrite, expected)
   }
+})
+
+// #986: two separate opt-ins. Each is sent only when it changed, and never because the other did.
+test('the two cross-chat permissions are sent one by one, only when changed', () => {
+  const base = edits('claude-cloud')
+  const sent = (edited: Partial<ConfigEdits>, saved?: { allowCrossChatSearch?: boolean; allowCrossChatDelete?: boolean }) => {
+    const save = configSaveBody({ ...base, ...edited }, null, undefined, undefined, undefined, saved)
+    assert.ok(save.ok)
+    return Object.fromEntries(Object.entries(save.body).filter(([key]) => key.startsWith('allowCrossChat')))
+  }
+  assert.deepEqual(sent({}), {})
+  assert.deepEqual(sent({ allowCrossChatSearch: false, allowCrossChatDelete: false }), {})
+  assert.deepEqual(sent({ allowCrossChatSearch: true, allowCrossChatDelete: false }), { allowCrossChatSearch: true })
+  assert.deepEqual(sent({ allowCrossChatSearch: false, allowCrossChatDelete: true }), { allowCrossChatDelete: true })
+  const both = { allowCrossChatSearch: true, allowCrossChatDelete: true }
+  assert.deepEqual(sent(both, both), {})
+  assert.deepEqual(sent({ ...both, allowCrossChatDelete: false }, both), { allowCrossChatDelete: false })
 })

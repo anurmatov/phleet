@@ -79,6 +79,8 @@ app.MapGet("/api/agents/{name}/config", async (string name, IServiceScopeFactory
         agent.SuppressToolMessages,
         agent.TelegramSendOnly,
         agent.AllowWorkflowWrite,
+        agent.AllowCrossChatSearch,
+        agent.AllowCrossChatDelete,
         agent.Effort,
         agent.JsonSchema,
         agent.AgentsJson,
@@ -190,7 +192,9 @@ internal sealed record AgentConfigUpdateRequest(
     string? HarnessExtra = null,
     bool? ChatEnabled = null,
     bool? ManageAllSchedules = null,
-    string? CredentialProfile = null)
+    string? CredentialProfile = null,
+    bool? AllowCrossChatSearch = null,
+    bool? AllowCrossChatDelete = null)
 {
     internal AgentConfigPatch ToPatch() => new()
     {
@@ -212,6 +216,8 @@ internal sealed record AgentConfigUpdateRequest(
         SuppressToolMessages = SuppressToolMessages,
         TelegramSendOnly = TelegramSendOnly,
         AllowWorkflowWrite = AllowWorkflowWrite,
+        AllowCrossChatSearch = AllowCrossChatSearch,
+        AllowCrossChatDelete = AllowCrossChatDelete,
         Effort = Effort,
         JsonSchema = JsonSchema,
         AgentsJson = AgentsJson,

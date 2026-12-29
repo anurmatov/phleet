@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import type { WireEvent } from './chatProtocol'
 import {
   GAP_TEXT, agoLabel, applyEvents, attachmentWords, applyGap, cardHolding, cardId, dayKey, dayLabel, emptyTranscript, excerpt, foldSteps, formatElapsed,
-  isTurnRunning, linesOf, prependEvents, quotedBy, replyNote, statusLabel, stepsLabel, tailTranscript, type Transcript, type TurnCard,
+  isTurnRunning, linesOf, prependEvents, quotedBy, replyNote, statusLabel, stepsLabel, tailTranscript, withoutDeleted, type Transcript, type TurnCard,
 } from './chatTranscript.ts'
 
 /** An event as catch-up or the stream delivers it. */
@@ -591,4 +591,54 @@ test('an answer carries the files the agent sent with it, read as a message’s 
     undefined,
     [{ ...video, attachmentId: '01JW' }],
   ])
+})
+
+// ── deleted messages (#986) ─────────────────────────────────────────────────
+
+test('a deleted message leaves the thread, and what is left reads as it did', () => {
+  const t = fold(
+    ev(1, 'submission.text', 'S1', { text: 'first' }),
+    ev(2, 'turn.started', 'S1'),
+    tool(3, 'S1', 'Read'),
+    ev(4, 'turn.message', 'S1', { text: 'looking' }),
+    ev(5, 'turn.final', 'S1', { text: 'the answer', completion: 'completed', mergedSubmissionIds: ['S1'] }),
+    ev(6, 'submission.text', 'S2', { text: 'again', replyToEventId: 'e5' }),
+    ev(7, 'turn.recovered_answer', 'S2', { text: 'late', attachments: [] }),
+  )
+  assert.equal(withoutDeleted(t, new Set()), t)
+  assert.equal(withoutDeleted(t, new Set(['elsewhere'])), t)
+
+  assert.deepEqual(shapes(withoutDeleted(t, new Set(['e1']))), ['turn:Read “looking”', 'agent:the answer', 'you:again', 'agent:late'])
+  // Said mid-turn: out of its card, which is not marked as missing anything.
+  const quiet = withoutDeleted(t, new Set(['e4']))
+  assert.deepEqual(shapes(quiet), ['you:first', 'turn:Read', 'agent:the answer', 'you:again', 'agent:late'])
+  assert.equal(quiet.entries[1].type === 'turn' && quiet.entries[1].turn.partial, false)
+  // The answer goes, and its turn is still over.
+  const unanswered = withoutDeleted(t, new Set(['e5', 'e7']))
+  assert.deepEqual(shapes(unanswered), ['you:first', 'turn:Read “looking”', 'you:again'])
+  assert.deepEqual([isTurnRunning(unanswered), unanswered.status.S1], [false, 'answered'])
+
+  // The cursor and the range stand, and nothing of the words is kept.
+  const all = withoutDeleted(t, new Set(['e1', 'e4', 'e5', 'e6', 'e7']))
+  assert.deepEqual([all.firstSeq, all.lastSeq, shapes(all)], [1, 7, ['turn:Read']])
+  assert.doesNotMatch(JSON.stringify(all.events), /first|looking|the answer|again|late/)
+  // Taken out of a running turn, the turn still runs, also where its start is above what is held.
+  const middle = withoutDeleted(tailTranscript([ev(4, 'turn.message', 'S9', { text: 'on it' })], true), new Set(['e4']))
+  assert.deepEqual([isTurnRunning(middle), middle.hasOlder], [true, true])
+})
+
+test('the news of a deletion advances the cursor, adds no line and is no sign of an agent at work', () => {
+  const t = fold(ev(1, 'submission.text', 'S1', { text: 'hi' }))
+  const actor = { kind: 'agent' as const, id: 'agent1', name: 'agent1' }
+  const next = applyEvents(t, [{ ...ev(2, 'event.deleted', '', { conversationId: 'C1', eventId: 'e0', seq: 1 }), actor }])
+  assert.equal(next.lastSeq, 2)
+  assert.deepEqual(next.entries, t.entries)
+  assert.equal(next.agents.size, 0)
+})
+
+test('a reply to a deleted message says so; one to a message that is only not here says that', () => {
+  const t = fold(ev(5, 'submission.text', 'S1', { text: 'why?', replyToEventId: 'e2' }))
+  const byKey = new Map(linesOf(t).map(e => [e.key, e]))
+  assert.deepEqual(quotedBy(t.entries[0], byKey, new Set(['e2'])), { key: 'e2', who: 'agent', text: '', deleted: true })
+  assert.deepEqual(quotedBy(t.entries[0], byKey, new Set(['e9'])), { key: 'e2', who: 'agent', text: '' })
 })

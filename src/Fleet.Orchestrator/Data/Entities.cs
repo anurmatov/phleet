@@ -23,6 +23,19 @@ public class Agent
     /// </summary>
     public bool AllowWorkflowWrite { get; set; }
 
+    /// <summary>
+    /// Opt-in (#986): this agent's chat history tools may read every first-party conversation, not
+    /// only its own. Off by default, asked for on every use, and it grants no tool.
+    /// </summary>
+    public bool AllowCrossChatSearch { get; set; }
+
+    /// <summary>
+    /// Opt-in (#986): this agent's <c>delete_chat_message</c> may delete a message in any first-party
+    /// conversation. Separate from <see cref="AllowCrossChatSearch"/>; off by default, asked for on
+    /// every use, and it grants no tool.
+    /// </summary>
+    public bool AllowCrossChatDelete { get; set; }
+
     // Behavior
     public string PermissionMode { get; set; } = "acceptEdits";
     public int MaxTurns { get; set; } = 50;

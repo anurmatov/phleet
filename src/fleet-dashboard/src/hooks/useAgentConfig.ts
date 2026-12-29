@@ -75,6 +75,8 @@ function editsFor(cfg: AgentConfig): ConfigEdits {
     mountDockerSock: cfg.mountDockerSock ?? false,
     manageAllSchedules: cfg.manageAllSchedules ?? false,
     allowWorkflowWrite: cfg.allowWorkflowWrite ?? false,
+    allowCrossChatSearch: cfg.allowCrossChatSearch ?? false,
+    allowCrossChatDelete: cfg.allowCrossChatDelete ?? false,
     outputStyle: cfg.outputStyle ?? '',
     credentialProfile: cfg.credentialProfile ?? '',
     ...localModelEditValues(cfg),
@@ -171,7 +173,7 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
   function save(andReprovision: boolean, checked = false) {
     if (!agent || !edits) return
     // The body is built in agentConfigSave.ts (#460 AC-D2: the same body the unsectioned dialog sent).
-    const body = configSaveBody(edits, data?.harnessExtra, data?.chatEnabled, data?.manageAllSchedules, data?.allowWorkflowWrite)
+    const body = configSaveBody(edits, data?.harnessExtra, data?.chatEnabled, data?.manageAllSchedules, data?.allowWorkflowWrite, data)
     if (!body.ok) { setSaveMsg(body.error); setSaveState('error'); return }
     // #755: a changed local server URL or model is checked against the server before it is saved.
     const check = checked ? null : localModelCheckOnSave({ ...edits, provider: (edits.provider ?? 'claude').trim() }, data)
@@ -210,6 +212,7 @@ export function useAgentConfig(timers: KeyedTimers, onOpen: () => void): AgentCo
         provider: String(body.body.provider ?? prev.provider), model: String(body.body.model),
         localBaseUrl: String(body.body.localBaseUrl), anthropicBaseUrl: String(body.body.localBaseUrl),
         chatEnabled: edits.chatEnabled, manageAllSchedules: edits.manageAllSchedules, allowWorkflowWrite: edits.allowWorkflowWrite,
+        allowCrossChatSearch: edits.allowCrossChatSearch, allowCrossChatDelete: edits.allowCrossChatDelete,
       } : prev)
       // Telegram users and groups go through their own endpoints (live, no reprovision needed).
       const allowlist = firstFailure(await Promise.allSettled([

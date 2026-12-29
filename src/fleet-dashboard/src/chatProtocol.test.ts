@@ -5,6 +5,7 @@ import {
   cancelBody, closeAction, errorCode, eventsUrl, failureAction, isValidIdentifier, loadClientInstanceId,
   newIdentifier, openBody, parseFrame, pickAgent, readAcceptedSeq, readCatchUp, readChatAgents, readLimits, readOpen, readSpeech,
   reactionBody, reactionProblem, reactionsPath, readReactionAnswer,
+  deletedIn, deletionProblem, messagePath, readEvent,
   reconnectDelayMs, sendProblem, shouldSendOnKey, sizeNote, streamUrl, submitBody, utf8Bytes, wsBaseFor,
   attachmentContentPath, attachmentViewer, isImageAttachment, readAttachments, readReservation, readThreads, uploadProblem,
 } from './chatProtocol.ts'
@@ -207,6 +208,20 @@ test('reactions: where one message’s are written, and a refusal in words', () 
   assert.match(reactionProblem({ httpStatus: 404, code: 'reaction_target_not_found' }), /no longer in the conversation/)
   assert.match(reactionProblem({ httpStatus: 0, code: '' }), /did not answer/)
   assert.match(reactionProblem({ httpStatus: 409, code: 'conversation_closed' }), /\(conversation_closed\)/)
+})
+
+test('deleting a message (#986): its path, the events that name one, and each refusal in words', () => {
+  assert.equal(messagePath('C 1', 'e/1'), '/v1/conversations/C%201/events/e%2F1')
+  const read = (kind: string, payload: unknown) => readEvent({ eventId: 'e9', seq: 9, kind, payload })!
+  assert.deepEqual(deletedIn([
+    read('event.deleted', { conversationId: 'C1', eventId: 'e3', seq: 3 }), read('event.deleted', { eventId: 7 }), read('event.deleted', null),
+    read('turn.final', { eventId: 'e4' }),
+  ]), ['e3'])
+  assert.match(deletionProblem({ httpStatus: 0, code: '' }), /did not answer/)
+  assert.match(deletionProblem({ httpStatus: 403, code: 'unauthorized' }), /only your own messages/)
+  assert.match(deletionProblem({ httpStatus: 429, code: 'rate_limited' }), /too many requests/)
+  assert.match(deletionProblem({ httpStatus: 401, code: '' }), /signed out/)
+  assert.match(deletionProblem({ httpStatus: 404, code: '' }), /\(HTTP 404\)/)
 })
 
 test('accepted seq: a positive whole number or nothing', () => {

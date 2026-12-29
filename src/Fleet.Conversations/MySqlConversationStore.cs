@@ -533,6 +533,12 @@ public sealed partial class MySqlConversationStore : IConversationStore
             }
         }
 
+        // Again, under the lock: the command already quotes the message, which may have been
+        // deleted since the route looked it up (#986).
+        if (request.ReplyToEventId is { } replyTo
+            && await ReadReplyTargetAsync(connection, transaction, request.ConversationId, replyTo, ct) is null)
+            return new AcceptSubmissionResult { Outcome = AcceptOutcome.ReplyTargetNotFound };
+
         var submissionId = Ulid.NewUlid();
         var attemptId = Ulid.NewUlid();
         var messageId = Ulid.NewUlid();

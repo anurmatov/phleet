@@ -170,8 +170,9 @@ public sealed record TurnFinalPayload
 
     /// <summary>
     /// The agent answered with an emoji reaction and nothing else (#878): <see cref="Text"/> is
-    /// empty, there are no files, and a client closes the turn without showing a message. Only
-    /// <c>true</c> is ever written; anything else is null and omitted.
+    /// empty, there are no files, and a client closes the turn without showing a message. The store
+    /// writes the same for a turn whose answer was deleted (#986). Only <c>true</c> is ever written;
+    /// anything else is null and omitted.
     /// </summary>
     public bool? ReactionOnly { get; init; }
 
@@ -256,6 +257,20 @@ public sealed record ReactionUpdatedPayload
     public required string Emoji { get; init; }
     public required ReactionAction Action { get; init; }
     public required EventActor Actor { get; init; }
+}
+
+/// <summary>
+/// Which message was deleted (#986). It says nothing of what the message was: no text, no author.
+/// </summary>
+public sealed record EventDeletedPayload
+{
+    public required string ConversationId { get; init; }
+
+    /// <summary>The <c>eventId</c> of the message that is gone.</summary>
+    public required string EventId { get; init; }
+
+    /// <summary>The <c>seq</c> it had. No later event takes it.</summary>
+    public required ulong Seq { get; init; }
 }
 
 /// <summary>Service-to-agent reaction input, never a client submission body.</summary>

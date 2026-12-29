@@ -9,6 +9,10 @@ internal static class AgentPatchHelpers
     internal const string WorkflowWriteOperatorOnly =
         "allow_workflow_write can only be turned on by the operator (dashboard or REST): a pushed workflow change can run before review. Nothing was changed.";
 
+    /// <summary>#986: the refusal when an agent tries to turn either cross-chat permission on.</summary>
+    internal const string CrossChatOperatorOnly =
+        "allow_cross_chat_search and allow_cross_chat_delete can only be turned on by the operator (dashboard or REST). Nothing was changed.";
+
     /// <summary>
     /// Validates an agent's provider and local-model state after every field in the request is
     /// applied (#340, #382, #386), then stores <c>LocalBaseUrl</c> in canonical form. Returns the

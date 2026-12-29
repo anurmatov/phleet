@@ -13,8 +13,9 @@ namespace Fleet.Comms.Routes;
 
 /// <summary>
 /// The tools an agent messages people first with, <c>send_to_owner</c> and <c>send_to_user</c>
-/// (#868) and <c>send_to_room</c> (#877), and the one it reacts to a message with,
-/// <c>set_reaction</c> (#878), as a stateless MCP endpoint on the SOUTH listener.
+/// (#868) and <c>send_to_room</c> (#877), the one it reacts to a message with, <c>set_reaction</c>
+/// (#878), and the one it deletes a message with, <c>delete_chat_message</c> (#986), as a stateless
+/// MCP endpoint on the SOUTH listener.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -30,7 +31,7 @@ namespace Fleet.Comms.Routes;
 [McpServerToolType]
 public sealed class SendTools(
     IConversationStore store, ISendTargetCheck targets, IHttpContextAccessor http, ILogger<SendTools> logger,
-    ILoggerFactory loggers, IChatReplyNotifier? replies = null)
+    ILoggerFactory loggers, ICrossChatCheck crossChat, IChatReplyNotifier? replies = null, AttachmentStore? files = null)
 {
     public const string Path = "/mcp";
 
@@ -209,6 +210,48 @@ public sealed class SendTools(
             ReactionOutcome.LimitReached => Refuse("reaction_limit"),
             _ => Refuse("not_found"),
         };
+    }
+
+    [McpServerTool(Name = SignIn.DeleteChatMessageTool, ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
+    [Description(
+        "Delete one message for good from any chat or room in the dashboard and the phone app, whoever wrote it, with its "
+        + "reactions and files. It cannot be undone. An agent that already read the message still has it in its own session. "
+        + "Only works while the owner allows this agent to delete across chats. Returns {conversation_id, event_id}, or an "
+        + "error: not_granted, cross_chat_not_allowed, not_found (no such message, or already deleted) or unavailable.")]
+    public async Task<CallToolResult> DeleteChatMessageAsync(
+        [Description("The message: a message_id from search_chat_messages, or the event_id in a message's header.")]
+        string event_id,
+        [Description("The chat or room it is in, to delete it only if it is there. Optional.")]
+        string? conversation_id = null,
+        CancellationToken cancellationToken = default)
+    {
+        var agent = (string)http.HttpContext!.Items[SouthEndpoints.AgentItem]!;
+
+        if (await crossChat.RefusalAsync(agent, SignIn.DeleteChatMessageTool, cancellationToken) is { } refusal)
+            return Refuse(refusal);
+        if (!AttachmentStore.IsSafeId(event_id)) return Refuse("not_found");
+
+        DeleteMessageResult result;
+        try
+        {
+            result = await store.DeleteMessageAsync(new DeleteMessageRequest
+            {
+                ConversationId = string.IsNullOrEmpty(conversation_id) ? null : conversation_id,
+                EventId = event_id,
+                Actor = EventActor.ForAgent(agent),
+            }, cancellationToken);
+        }
+        catch (Exception e) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("agent message deletion failed: {Error}", e.GetType().Name);
+            return Refuse("unavailable");
+        }
+
+        MessageDeletionEndpoint.DeleteFiles(files, result);
+        if (result.Outcome != DeleteMessageOutcome.Deleted) return Refuse("not_found");
+
+        logger.LogInformation("agent {Agent} deleted message {EventId}", agent, event_id);
+        return Result(new { conversation_id = result.ConversationId, event_id });
     }
 
     private static CallToolResult Sent(AppendAgentMessageResult sent) =>

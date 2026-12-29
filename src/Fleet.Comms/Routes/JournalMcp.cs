@@ -67,10 +67,10 @@ public static class JournalMcp
     {
         public static readonly NoChatHistory Instance = new();
 
-        public Task<ChatHistoryPage> SearchAsync(string agentName, ChatHistoryQuery query, CancellationToken ct = default) =>
+        public Task<ChatHistoryPage> SearchAsync(string? agentName, ChatHistoryQuery query, CancellationToken ct = default) =>
             Task.FromResult(new ChatHistoryPage([], null));
 
-        public Task<ChatHistoryMessage?> GetAsync(string agentName, string eventId, CancellationToken ct = default) =>
+        public Task<ChatHistoryMessage?> GetAsync(string? agentName, string eventId, CancellationToken ct = default) =>
             Task.FromResult<ChatHistoryMessage?>(null);
     }
 

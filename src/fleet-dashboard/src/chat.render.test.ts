@@ -152,6 +152,47 @@ test('#978: each message someone wrote has Copy link, one said mid-turn too; wit
   } finally { await server.close() }
 })
 
+test('#986: Delete is on what the reader may delete, never beside Reply or the emoji; what answers a deleted message says so', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: ChatTranscript } = await server.ssrLoadModule('/src/components/ChatTranscript.tsx')
+    const actor = (kind: 'user' | 'agent', id: string) => ({ kind, id, name: id })
+    const step: Entry = { type: 'agent', key: 'said', seq: 4, at: null, text: 'looking', note: null, interim: true, from: actor('agent', 'agent1') }
+    const entries: Entry[] = [
+      { type: 'you', key: 'mine', seq: 1, at: null, attachments: [], submissionId: 'S1', text: 'one', from: actor('user', 'u_1') },
+      { type: 'you', key: 'theirs', seq: 2, at: null, attachments: [], submissionId: 'S2', text: 'two', from: actor('user', 'owner'), replyTo: 'gone' },
+      { type: 'turn', key: 'turn:T', at: null, turn: { submissionId: 'T', steps: [step], tool: null, startedAt: null, partial: false } },
+      { type: 'agent', key: 'answer', seq: 5, at: null, text: 'three', note: null, from: actor('agent', 'agent1'), replyTo: 'aged-out' },
+      { type: 'system', key: 'notice', at: null, tone: 'info', text: 'Stopped.' },
+    ]
+    const render = (props: Record<string, unknown>) => renderToStaticMarkup(createElement(ChatTranscript, {
+      entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, cards: new Map([['turn:T', true]]), principalId: 'u_1',
+      onReply: () => {}, onReact: () => {}, linkTo: (key: string) => `#${key}`, ...props,
+    }))
+    const deletable = (html: string) => html.split(/id="chat-e-/).slice(1)
+      .filter(row => row.includes('aria-label="Delete message"')).map(row => row.slice(0, row.indexOf('"')))
+
+    const owner = render({ onDelete: () => {}, deleteAny: true, deleted: new Set(['gone']) })
+    assert.deepEqual(deletable(owner), ['mine', 'theirs', 'said', 'answer'])
+    assert.deepEqual(deletable(render({ onDelete: () => {} })), ['mine'])
+    assert.deepEqual(deletable(render({ deleteAny: true })), [])
+
+    // In every row it stands beside Copy link, with neither Reply nor the emoji next to it.
+    for (const row of owner.split(/id="chat-e-/).slice(1)) {
+      const labels = [...row.matchAll(/<button[^>]*aria-label="([^"]*)"/g)].map(m => m[1])
+      assert.ok(labels.includes('Reply') && labels.includes('React'), labels.join())
+      const at = labels.indexOf('Delete message')
+      const beside = [labels[at - 1], labels[at + 1]]
+      assert.ok(beside.includes('Copy link'), labels.join())
+      assert.ok(!beside.includes('Reply') && !beside.includes('React'), labels.join())
+    }
+
+    assert.ok(owner.includes('<div class="chat-quote chat-quote--gone">Deleted message</div>'))
+    assert.ok(owner.includes('<div class="chat-quote chat-quote--gone">In reply to an earlier message</div>'))
+  } finally { await server.close() }
+})
+
 test('a room says who wrote each message, and each running turn has its own card and Stop; a direct thread has none of it', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
@@ -344,7 +385,7 @@ test('the connection line says where the thread stands and offers only actions t
     const { emptyTranscript } = await server.ssrLoadModule('/src/chatTranscript.ts')
     const base: ChatState = {
       phase: 'live', connectedOnce: true, stopReason: null, problem: null, conversationId: 'C1',
-      transcript: emptyTranscript(), reactions: new Map(), canReact: false, pending: [], limits: { inboundTextBytes: 32768, catchUpLimitMax: 1000 },
+      transcript: emptyTranscript(), reactions: new Map(), canReact: false, deleted: new Set(), pending: [], limits: { inboundTextBytes: 32768, catchUpLimitMax: 1000 },
       speech: { stt: false, tts: false }, stopping: false, stoppingTurns: [], notice: null, filesOff: false, older: 'idle', pendingTail: null, jump: null, newer: 'idle',
     }
     const line = (patch: Partial<ChatState>) =>

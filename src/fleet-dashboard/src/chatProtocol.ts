@@ -344,6 +344,25 @@ export function reactionProblem({ httpStatus, code }: Refusal): string {
   return `The reaction was not saved (${code || `HTTP ${httpStatus}`}).`
 }
 
+/** One message of a conversation, to delete it (#986). */
+export function messagePath(conversationId: string, eventId: string): string {
+  return `${conversationPath(conversationId)}/events/${encodeURIComponent(eventId)}`
+}
+
+/** The messages these events say were deleted (#986), by event id. */
+export function deletedIn(events: readonly WireEvent[]): string[] {
+  return events.flatMap(({ kind, payload }) => (kind === 'event.deleted' ? text(payload.eventId) || [] : []))
+}
+
+/** Why a message was not deleted, in words. */
+export function deletionProblem({ httpStatus, code }: Refusal): string {
+  if (httpStatus === 0) return 'The message may not be deleted: the chat service did not answer. Try again.'
+  if (httpStatus === 429) return 'The message was not deleted: too many requests just now. Try again in a moment.'
+  if (httpStatus === 401) return 'This browser is signed out of chat. Reload the page to sign in.'
+  if (code === 'unauthorized') return 'The message was not deleted: you can delete only your own messages.'
+  return `The message was not deleted (${code || `HTTP ${httpStatus}`}).`
+}
+
 export function readActor(value: unknown): Actor | null {
   const fields = record(value)
   const id = text(fields?.id)

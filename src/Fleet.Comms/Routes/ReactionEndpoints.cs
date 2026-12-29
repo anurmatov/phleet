@@ -104,7 +104,7 @@ public static class ReactionEndpoints
     /// <c>401</c>, or <c>403</c> when the credential does name someone: what was missing is then the
     /// header a browser's write must carry.
     /// </summary>
-    private static async Task<IResult> RefuseAsync(HttpContext http, ISignInCheck signIn, CancellationToken ct)
+    internal static async Task<IResult> RefuseAsync(HttpContext http, ISignInCheck signIn, CancellationToken ct)
     {
         var isSignedIn = PresentedCredential.Of(http.Request) is { } credential
             && (await signIn.CheckAsync(credential, agent: null, fresh: false, ct)).Outcome == SignInOutcome.Signed;

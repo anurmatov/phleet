@@ -101,6 +101,12 @@ public static class ConversationEventKind
     /// </summary>
     public const string ReactionUpdated = "reaction.updated";
 
+    /// <summary>
+    /// A message was deleted (#986): a client takes it off the screen. The message itself is no
+    /// longer in the log, and this names it by id alone. It starts no turn and notifies nobody.
+    /// </summary>
+    public const string EventDeleted = "event.deleted";
+
     // --- Client → runtime ---
 
     /// <summary>Open (or re-resolve) a conversation and bind its principal.</summary>
@@ -176,6 +182,7 @@ public static class ConversationEventKind
         TurnOutcomeUnknown,
         ControlAck,
         ReactionUpdated,
+        EventDeleted,
         ConversationReplayGap,
     };
 

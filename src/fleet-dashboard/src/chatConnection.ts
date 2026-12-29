@@ -15,13 +15,14 @@ import {
   aroundEventsUrl, olderEventsUrl, parseFrame, readSearch, searchUrl, readAcceptedSeq, readCatchUp, readLimits, readNextSeq, readOpen, readReservation, readSpeech,
   reconnectDelayMs, reserveBody,
   reactionBody, reactionProblem, reactionsPath, readReactionAnswer,
+  deletedIn, deletionProblem, messagePath,
   sendProblem, streamUrl, submitBody, uploadProblem, utf8Bytes, MAX_ATTACHMENTS,
 } from './chatProtocol.ts'
 import type { AttachmentRef, CatchUpPage, ChatLimits, ChatSpeech, FailureAction, Refusal, SearchMatch, WireEvent } from './chatProtocol'
 import { NO_REACTIONS, applyChanges, applyPage, applySnapshot, type Reactions } from './chatReactions.ts'
 import { sha256Hex } from './sha256.ts'
 import {
-  applyEvents, applyGap, emptyTranscript, isTurnRunning, linesOf, prependEvents, tailTranscript, type Quoted, type Transcript,
+  applyEvents, applyGap, emptyTranscript, isTurnRunning, linesOf, prependEvents, tailTranscript, withoutDeleted, type Quoted, type Transcript,
 } from './chatTranscript.ts'
 
 /** A stream as the connection uses it. The component adapts a browser WebSocket to this. */
@@ -110,6 +111,11 @@ export interface ChatState {
   reactions: Reactions
   /** The chat service takes reactions: the thread offers them. */
   canReact: boolean
+  /**
+   * The messages known to be deleted (#986), by event id. Kept, so that a page read before one was
+   * deleted and answered after it cannot bring it back.
+   */
+  deleted: ReadonlySet<string>
   /** Sends not yet in the transcript, oldest first. */
   pending: PendingSend[]
   limits: ChatLimits
@@ -119,7 +125,7 @@ export interface ChatState {
   stopping: boolean
   /** In a room (#877): the turns a Stop was asked for, by submission id. */
   stoppingTurns: string[]
-  /** A Stop, a reaction or a link to a message that did not go through, in words. */
+  /** A Stop, a reaction, a deletion or a link to a message that did not go through, in words. */
   notice: string | null
   /** The chat service said it takes no files: the composer stops offering them. */
   filesOff: boolean
@@ -204,7 +210,7 @@ export class ChatConnection {
     this.newId = deps.newId ?? (() => newIdentifier())
     this.state = retained ? { ...retained, phase: 'connecting', stopping: false, stoppingTurns: [], older: 'idle', newer: 'idle' } : {
       phase: 'connecting', connectedOnce: false, stopReason: null, problem: null, conversationId: room?.conversationId ?? null,
-      transcript: emptyTranscript(), reactions: NO_REACTIONS, canReact: false, pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, stoppingTurns: [],
+      transcript: emptyTranscript(), reactions: NO_REACTIONS, canReact: false, deleted: new Set(), pending: [], limits: DEFAULT_LIMITS, speech: NO_SPEECH, stopping: false, stoppingTurns: [],
       notice: null, filesOff: false, older: 'idle', pendingTail: room && room.nextSeq > 1 ? room.nextSeq : null, jump: null, newer: 'idle',
     }
   }
@@ -286,7 +292,7 @@ export class ChatConnection {
       if (generation !== this.generation) return null
       const read = answer.status === 200 ? readCatchUp(answer.body) : null
       if (!read) return this.refused('catch-up', answer)
-      this.takeReactions(read)
+      this.takeMarks(read)
       // A chat service from before #832 ignores beforeSeq and answers the first page instead. Its
       // cursor gives it away; that page, with its gap, is then the start of an ordinary catch-up.
       this.setTranscript(read.nextAfterSeq === tail - 1
@@ -302,7 +308,7 @@ export class ChatConnection {
 
       const read = answer.status === 200 ? readCatchUp(answer.body) : null
       if (read) {
-        this.takeReactions(read)
+        this.takeMarks(read)
         let transcript = read.gap ? applyGap(this.state.transcript, read.gap) : this.state.transcript
         transcript = applyEvents(transcript, read.events)
         this.setTranscript(transcript)
@@ -466,8 +472,10 @@ export class ChatConnection {
     }
     const read = answer.status === 200 ? readCatchUp(answer.body) : null
     if (!read) { this.update({ older: 'failed' }); return }
-    this.takeReactions(read)
-    const transcript = prependEvents(now, read.events, read.hasMore)
+    this.takeMarks(read)
+    // Not `now`: this page may just have said that one of the messages held was deleted.
+    const held = this.state.jump?.transcript ?? this.state.transcript
+    const transcript = withoutDeleted(prependEvents(held, read.events, read.hasMore), this.state.deleted)
     if (this.state.jump) this.update({ jump: { ...this.state.jump, transcript }, older: 'idle' })
     else { this.setTranscript(transcript); this.update({ older: 'idle' }) }
   }
@@ -480,7 +488,8 @@ export class ChatConnection {
     const conversationId = this.state.conversationId
     if (this.disposed || !conversationId || q.trim() === '') return null
     const answer = await this.request(searchUrl(conversationId, q.trim(), beforeSeq, SEARCH_PAGE))
-    return answer.status === 200 ? readSearch(answer.body) : null
+    const page = answer.status === 200 ? readSearch(answer.body) : null
+    return page && { ...page, matches: page.matches.filter(match => !this.state.deleted.has(match.eventId)) }
   }
 
   /**
@@ -520,10 +529,10 @@ export class ChatConnection {
     const read = answer.status === 200 ? readCatchUp(answer.body) : null
     // A chat service from before aroundEventId ignores it and answers the first page, which is no window.
     if (!read || read.hasNewer === null) return 'failed'
-    const window = tailTranscript(read.events, read.hasOlder === true)
-    // An event that is no message, such as a tool starting.
+    this.takeMarks(read)
+    const window = withoutDeleted(tailTranscript(read.events, read.hasOlder === true), this.state.deleted)
+    // An event that is no message, such as a tool starting, or a message deleted since the answer.
     if (typeof target === 'string' && !holds(window, target)) return 'missing'
-    this.takeReactions(read)
     this.showStretch(window, read.hasNewer === true)
     return 'shown'
   }
@@ -540,8 +549,8 @@ export class ChatConnection {
     if (this.state.jump?.transcript.lastSeq !== lastSeq) { this.update({ newer: 'idle' }); return }
     const read = answer.status === 200 ? readCatchUp(answer.body) : null
     if (!read) { this.update({ newer: 'failed' }); return }
-    this.takeReactions(read)
-    this.showStretch(applyEvents(this.state.jump.transcript, read.events), read.hasMore)
+    this.takeMarks(read)
+    this.showStretch(withoutDeleted(applyEvents(this.state.jump.transcript, read.events), this.state.deleted), read.hasMore)
     this.update({ newer: 'idle' })
   }
 
@@ -578,13 +587,45 @@ export class ChatConnection {
 
   private applyLive(events: WireEvent[]): void {
     this.setReactions(applyChanges(this.state.reactions, events))
+    this.takeDeleted(deletedIn(events))
     this.setTranscript(applyEvents(this.state.transcript, events))
   }
 
-  /** What a page of history says about the reactions on its messages (#878). */
-  private takeReactions(page: CatchUpPage): void {
+  /** What a page of history says about messages: the reactions on its own (#878), and which were deleted (#986). */
+  private takeMarks(page: CatchUpPage): void {
     if (page.reactionsAsOfSeq !== null && !this.state.canReact) this.update({ canReact: true })
     this.setReactions(applyPage(this.state.reactions, page))
+    this.takeDeleted(deletedIn(page.events))
+  }
+
+  /** Take deleted messages (#986) out of everything held: the thread, a stretch jumped to, and what quotes them. */
+  private takeDeleted(eventIds: readonly string[]): void {
+    if (eventIds.every(id => this.state.deleted.has(id))) return
+    const deleted = new Set([...this.state.deleted, ...eventIds])
+    const { jump } = this.state
+    this.update({
+      deleted,
+      jump: jump && { ...jump, transcript: withoutDeleted(jump.transcript, deleted) },
+      pending: this.state.pending.map(p => (p.replyTo && deleted.has(p.replyTo.key)
+        ? { ...p, replyTo: { ...p.replyTo, text: '', deleted: true as const } } : p)),
+    })
+    this.setTranscript(this.state.transcript)
+  }
+
+  /**
+   * Delete a message for everyone (#986). It goes from the thread once the chat service has deleted
+   * it, from its answer or from the stream, whichever is first.
+   */
+  async deleteMessage(eventId: string): Promise<void> {
+    const conversationId = this.state.conversationId
+    if (!conversationId || !this.canSend()) return
+    const answer = await this.request(messagePath(conversationId, eventId), { method: 'DELETE' })
+    if (this.disposed || this.state.conversationId !== conversationId) return
+    const refusal: Refusal = { httpStatus: answer.status, code: errorCode(answer.body) }
+    // Not found is one already deleted: from another page, or by a request whose answer was lost.
+    const gone = answer.status === 204 || refusal.code === 'event_not_found'
+    if (gone) this.takeDeleted([eventId])
+    this.update({ notice: gone ? null : deletionProblem(refusal) })
   }
 
   private setReactions(reactions: Reactions): void {
@@ -616,8 +657,9 @@ export class ChatConnection {
     this.update({ transcript: emptyTranscript(), reactions: NO_REACTIONS, stopping: false })
   }
 
-  /** A new transcript, with the sends it now shows dropped and a finished Stop cleared. */
-  private setTranscript(transcript: Transcript): void {
+  /** A new transcript, without what was deleted, with the sends it now shows dropped and a finished Stop cleared. */
+  private setTranscript(next: Transcript): void {
+    const transcript = withoutDeleted(next, this.state.deleted)
     if (transcript === this.state.transcript) return
     const pending = this.state.pending.filter(p => p.acceptedSeq === null || p.acceptedSeq > transcript.lastSeq)
     const stopping = this.state.stopping && isTurnRunning(transcript) && transcript.lastAckSeq <= this.stopAskedAtSeq

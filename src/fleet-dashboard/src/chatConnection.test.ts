@@ -1603,3 +1603,135 @@ test('reactions: a refusal changes nothing and is said; a chat service without t
   assert.deepEqual(chipsOn(last(), 'e1'), [])
   chat.dispose()
 })
+
+// ── deleting a message (#986) ───────────────────────────────────────────────
+
+const deletion = (seq: number, eventId: string) =>
+  event(seq, 'event.deleted', '', { conversationId: 'C1', eventId, seq: Number(eventId.slice(1)) })
+const said = (state: ChatState) => state.transcript.entries.flatMap(e => (e.type === 'you' || e.type === 'agent' ? e.text : []))
+const exchange = () => [
+  event(1, 'submission.text', 'S1', { text: 'hello' }), event(2, 'turn.final', 'S1', { text: 'hi', completion: 'completed' }),
+  event(3, 'submission.text', 'S2', { text: 'why?', replyToEventId: 'e2' }),
+]
+
+test('deleting: the message goes once the chat service has deleted it, whichever of its answer and the stream is first', async () => {
+  const server = chatService(exchange()).on('DELETE', /\/events\/[^/]+$/, { status: 204 })
+  const { chat, stream, last } = await live(server)
+  assert.deepEqual(said(last()), ['hello', 'hi', 'why?'])
+
+  const asked = chat.deleteMessage('e2')
+  assert.deepEqual(said(last()), ['hello', 'hi', 'why?'])
+  await asked
+  assert.deepEqual(server.callsTo('DELETE', /./).map(c => c.url), ['/v1/conversations/C1/events/e2'])
+  assert.deepEqual([said(last()), last().notice], [['hello', 'why?'], null])
+  stream().deliver(deletion(4, 'e2'))
+  assert.deepEqual([said(last()), last().transcript.lastSeq], [['hello', 'why?'], 4])
+
+  // Someone else's deletion arrives by the stream alone.
+  stream().deliver(deletion(5, 'e1'))
+  assert.deepEqual(said(last()), ['why?'])
+  assert.deepEqual([...last().deleted], ['e2', 'e1'])
+  chat.dispose()
+})
+
+test('deleting: one that is gone already goes; any other refusal leaves the message and says why', async () => {
+  const server = chatService(exchange())
+  const { chat, last } = await live(server)
+  for (const [reply, words] of [
+    [{ status: 403, body: { protocol: PROTOCOL, code: 'unauthorized' } }, /only your own/],
+    [{ status: 404, body: { protocol: PROTOCOL, code: 'conversation_not_found' } }, /conversation_not_found/],
+    // A chat service from before the route.
+    [{ status: 404 }, /HTTP 404/],
+    ['network-error', /did not answer/],
+  ] as const) {
+    server.on('DELETE', /\/events\//, reply)
+    await chat.deleteMessage('e1')
+    assert.match(last().notice!, words)
+    assert.deepEqual(said(last()), ['hello', 'hi', 'why?'])
+  }
+  server.on('DELETE', /\/events\//, { status: 404, body: { protocol: PROTOCOL, code: 'event_not_found' } })
+  await chat.deleteMessage('e1')
+  assert.deepEqual([said(last()), last().notice], [['hi', 'why?'], null])
+
+  chat.dispose()
+  const asked = server.calls.length
+  await chat.deleteMessage('e2')
+  assert.equal(server.calls.length, asked)
+})
+
+test('deleting: a message deleted while this page was away is gone after it reconnects, and what quotes it shows no words of it', async () => {
+  const history: unknown[] = exchange()
+  const server = chatService(history).on('POST', /\/submissions$/, 'network-error')
+  const { chat, clock, stream, last } = await live(server)
+  chat.send('and?', [], { key: 'e2', who: 'agent', text: 'hi' })
+  await settle()
+  stream().serverClose(1006)
+
+  // As the chat service leaves it: the end of the turn under a new id, and the news after everything.
+  history[1] = { ...event(2, 'turn.final', 'S1', { text: '', completion: 'idle', reactionOnly: true }), eventId: 'eNew' }
+  history.push(deletion(4, 'e2'))
+  clock.advance(60_000)
+  await settle()
+  stream().hello()
+  assert.deepEqual(said(last()), ['hello', 'why?'])
+  assert.deepEqual(last().pending[0].replyTo, { key: 'e2', who: 'agent', text: '', deleted: true })
+  assert.equal(last().pending[0].text, 'and?')
+  chat.dispose()
+})
+
+test('deleting: a page read before a message was deleted and answered after it does not bring the message back', async () => {
+  const history = longHistory()
+  const server = chatService(history)
+  const { chat, stream, last } = await live(server)
+  let release = () => {}
+  const hold = (match: RegExp) => {
+    const held = new Promise<void>(resolve => { release = resolve })
+    server.on('GET', match, async call => { await held; return eventsAnswer(history, call.url) })
+  }
+  const keys = (state: ChatState) => new Set((state.jump?.transcript ?? state.transcript).entries.map(e => e.key))
+
+  // The page above.
+  hold(/beforeSeq=151/)
+  const older = chat.loadOlder()
+  stream().deliver(deletion(251, 'e60'))
+  release()
+  await older
+  assert.deepEqual([keys(last()).has('e59'), keys(last()).has('e60')], [true, false])
+
+  // The window around a message a link names, deleted meanwhile, is not opened for it.
+  hold(/aroundEventId=e20/)
+  const linked = chat.openMessage('e20')
+  stream().deliver(deletion(252, 'e20'))
+  release()
+  assert.equal(await linked, false)
+  assert.equal(last().notice, 'Message not found in this thread.')
+  assert.equal(last().jump, null)
+  chat.dispose()
+})
+
+test('deleting: a stretch jumped to loses the message too, and the page below it cannot bring one back', async () => {
+  const history = Array.from({ length: 400 }, (_, i) => event(i + 1, 'submission.text', `S${i + 1}`, { text: `m${i + 1}` }))
+  const server = chatService(history)
+  const { chat, stream, last } = await live(server)
+  await chat.jumpTo(100)
+  const keys = () => new Set(last().jump!.transcript.entries.map(e => e.key))
+  assert.ok(keys().has('e100'))
+  stream().deliver(deletion(401, 'e100'))
+  assert.deepEqual([keys().has('e99'), keys().has('e100')], [true, false])
+
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  server.on('GET', /afterSeq=149/, async call => { await held; return eventsAnswer(history, call.url) })
+  const newer = chat.loadNewer()
+  stream().deliver(deletion(402, 'e200'))
+  release()
+  await newer
+  assert.deepEqual([keys().has('e199'), keys().has('e200')], [true, false])
+
+  // Nor does a search whose answer was read before it.
+  server.on('GET', /\/search\?/, { status: 200, body: { protocol: PROTOCOL, hasMore: false, matches: [
+    { seq: 201, eventId: 'e201', kind: 'submission.text', snippet: 'm201' }, { seq: 200, eventId: 'e200', kind: 'submission.text', snippet: 'm200' },
+  ] } })
+  assert.deepEqual((await chat.search('m20'))?.matches.map(m => m.eventId), ['e201'])
+  chat.dispose()
+})

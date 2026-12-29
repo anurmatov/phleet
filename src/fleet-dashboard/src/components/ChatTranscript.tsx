@@ -198,7 +198,9 @@ function Sender({ from, avatar, inRoom }: { from: Actor; avatar: string | null; 
 
 /** What a message answers: who wrote it and how it starts. Pressing it goes to that message. */
 function Quote({ quoted, label, onGoTo }: { quoted: Quoted; label: string; onGoTo: (key: string) => void }) {
-  if (quoted.text === '') return <div className="chat-quote chat-quote--gone">In reply to an earlier message</div>
+  if (quoted.text === '') {
+    return <div className="chat-quote chat-quote--gone">{quoted.deleted ? 'Deleted message' : 'In reply to an earlier message'}</div>
+  }
   return (
     <button type="button" className="chat-quote" title="Go to this message" onClick={() => onGoTo(quoted.key)}>
       <span className="chat-quote-who">{label}</span>
@@ -222,6 +224,15 @@ function ReplyButton({ onReply }: { onReply: () => void }) {
 
 function CopyLinkButton({ url }: { url: string }) {
   return <CopyButton text={url} label="Copy link" icon="integrations" />
+}
+
+/** Ask to delete a message (#986). Beside Copy link in every row, away from Reply and the emoji. */
+function DeleteButton({ onDelete }: { onDelete: () => void }) {
+  return (
+    <button type="button" className="copy-btn chat-delete-btn" onClick={onDelete} title="Delete" aria-label="Delete message">
+      <Icon name="trash" size={14} />
+    </button>
+  )
 }
 
 /** Read a reply aloud, or stop reading it. */
@@ -268,7 +279,7 @@ const isoTime = (at: number | null) => (at === null ? null : new Date(at).toISOS
  * What a turn did on the way to its answer (#876): the tools it used and what the agent said
  * between them. While the turn runs, its line says what the agent is doing.
  */
-const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open, onToggle, onReply, linkTo, reactions, principalId, onReact, agentLabel, stop = null, onStop }: {
+const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open, onToggle, onReply, linkTo, onDelete, reactions, principalId, onReact, agentLabel, stop = null, onStop }: {
   turn: TurnCard
   endedAt?: number | null
   live?: boolean
@@ -276,6 +287,7 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
   onToggle: (id: string, open: boolean) => void
   onReply?: (quoted: Quoted) => void
   linkTo?: (key: string) => string
+  onDelete?: (key: string) => void
   /** What is on the messages (#878): those said inside the card are found in it. */
   reactions: Reactions
   principalId: string
@@ -316,6 +328,7 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
                   {step.note && <span>{step.note}</span>}
                   {onReact && <ReactionPicker eventId={step.key} reactions={reactionsOn(reactions, step.key)} principalId={principalId} onReact={onReact} />}
                   <CopyButton text={step.text} label="Copy message" />
+                  {onDelete && <DeleteButton onDelete={() => onDelete(step.key)} />}
                   {linkTo && <CopyLinkButton url={linkTo(step.key)} />}
                   {onReply && <ReplyButton onReply={() => onReply({ key: step.key, who: 'agent', text: excerpt(step.text), from: step.from })} />}
                 </div>
@@ -327,7 +340,7 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
   )
 })
 
-const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, label, quoted, onReply, linkTo, reactions, onReact, onGoTo, agentLabel, principalId, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
+const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, label, quoted, onReply, linkTo, onDelete, reactions, onReact, onGoTo, agentLabel, principalId, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
   entry: Exclude<Entry, { type: 'turn' }>
   /** Who to name above the message. Null where that is clear: the reader's own, or as the one before. */
   sender?: Actor | null
@@ -337,6 +350,8 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
   quoted: Quoted | null
   onReply?: (quoted: Quoted) => void
   linkTo?: (key: string) => string
+  /** Absent on a message the reader may not delete. */
+  onDelete?: (key: string) => void
   reactions: readonly Reaction[]
   onReact?: OnReact
   onGoTo: (key: string) => void
@@ -370,11 +385,12 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
           </div>
         )}
         <ReactionChips eventId={entry.key} reactions={reactions} principalId={principalId} onReact={onReact} />
-        {(onReply || onReact || linkTo || entry.at !== null || label) && (
+        {(onReply || onReact || linkTo || onDelete || entry.at !== null || label) && (
           <div className="chat-meta">
             {picker}
             {onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'you', text: excerpt(words), from: entry.from })} />}
             {linkTo && <CopyLinkButton url={linkTo(entry.key)} />}
+            {onDelete && <DeleteButton onDelete={() => onDelete(entry.key)} />}
             <Time at={entry.at} />{label && <span>{label}</span>}
           </div>
         )}
@@ -400,11 +416,12 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
           </div>
         )}
         <ReactionChips eventId={entry.key} reactions={reactions} principalId={principalId} onReact={onReact} />
-        {(entry.at !== null || entry.note || onReact || linkTo || !empty) && (
+        {(entry.at !== null || entry.note || onReact || linkTo || onDelete || !empty) && (
           <div className="chat-meta">
             <Time at={entry.at} />
             {entry.note && <span>{entry.note}</span>}
             {!empty && <CopyButton text={entry.text} label="Copy reply" />}
+            {onDelete && <DeleteButton onDelete={() => onDelete(entry.key)} />}
             {linkTo && <CopyLinkButton url={linkTo(entry.key)} />}
             {!empty && !entry.interim && onListen && (
               <ListenButton phase={listening} failed={listenFailed} onToggle={() => onListen(entry.key, entry.text)} />
@@ -467,6 +484,7 @@ export type StopState = 'offer' | 'sent' | null
 
 const NO_TURNS: readonly TurnCard[] = []
 const NO_CARDS: ReadonlyMap<string, boolean> = new Map()
+const NONE_DELETED: ReadonlySet<string> = new Set()
 const nothing = () => {}
 const noAvatar = () => null
 
@@ -477,7 +495,7 @@ const noAvatar = () => null
  */
 export default function ChatTranscript({
   entries, turns = NO_TURNS, live = false, cards = NO_CARDS, onToggleCard = nothing, onGoTo = nothing,
-  status, pending, onRetry, onDiscard, onRemoveReply, onReply, linkTo, reactions = NO_REACTIONS, onReact, agentLabel = 'Agent', agent, avatarOf = noAvatar, principalId = '', stopOf, onStop, canListen = false, now = Date.now(), reducedMotion,
+  status, pending, onRetry, onDiscard, onRemoveReply, onReply, linkTo, onDelete, deleteAny = false, deleted = NONE_DELETED, reactions = NO_REACTIONS, onReact, agentLabel = 'Agent', agent, avatarOf = noAvatar, principalId = '', stopOf, onStop, canListen = false, now = Date.now(), reducedMotion,
 }: {
   entries: Entry[]
   /** The turns whose ending these entries do not hold: one, or in a room one per agent. */
@@ -509,6 +527,11 @@ export default function ChatTranscript({
   onReply?: (quoted: Quoted) => void
   /** The link to the message with this `key` (#978), for Copy link. Absent where it is not offered. */
   linkTo?: (key: string) => string
+  /** Ask to delete the message with this `key` (#986): the reader's own ones, or with `deleteAny` any. */
+  onDelete?: (key: string) => void
+  deleteAny?: boolean
+  /** The messages known to be deleted, for what quotes one. */
+  deleted?: ReadonlySet<string>
   /** What is on the messages (#878). */
   reactions?: Reactions
   /** Put an emoji on a message or take it off. Absent where reacting is not offered. */
@@ -549,6 +572,13 @@ export default function ChatTranscript({
     if (index >= 0) setLightbox({ images, index, opener })
   }, [entries])
 
+  // The message being read aloud or looked at was deleted: no more of it.
+  useEffect(() => {
+    if (playback.key !== null && deleted.has(playback.key)) toggle(playback.key, '')
+    if (lightbox && deleted.size > 0 && !lightbox.opener.isConnected) setLightbox(null)
+  }, [deleted, playback.key, toggle, lightbox])
+
+  const deleteAgents = deleteAny ? onDelete : undefined
   const rows: ReactNode[] = []
   let day: number | null = null
   // In a thread with one agent: its messages follow each other, so the next one is not named again.
@@ -561,14 +591,15 @@ export default function ChatTranscript({
     }
     if (entry.type === 'turn') {
       rows.push(<TurnRow key={entry.key} turn={entry.turn} endedAt={entry.at} open={cards.get(entry.key) ?? false}
-        onToggle={onToggleCard} onReply={onReply} linkTo={linkTo} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} />)
+        onToggle={onToggleCard} onReply={onReply} linkTo={linkTo} onDelete={deleteAgents} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} />)
       continue
     }
     const sender = entry.from ?? (entry.type === 'agent' && !agentNamed ? agent : null) ?? null
     agentNamed = entry.type === 'agent'
     rows.push(
-      <EntryRow key={entry.key} entry={entry} sender={sender} avatar={sender && avatarOf(sender)} quoted={quotedBy(entry, byKey)} onReply={onReply} linkTo={linkTo} onGoTo={onGoTo} agentLabel={agentLabel} principalId={principalId} onOpenImage={openImage}
+      <EntryRow key={entry.key} entry={entry} sender={sender} avatar={sender && avatarOf(sender)} quoted={quotedBy(entry, byKey, deleted)} onReply={onReply} linkTo={linkTo} onGoTo={onGoTo} agentLabel={agentLabel} principalId={principalId} onOpenImage={openImage}
         reactions={reactionsOn(reactions, entry.key)} onReact={onReact}
+        onDelete={entry.type === 'you' && isMine(entry.from, principalId) ? onDelete : deleteAgents}
         label={entry.type === 'you' ? statusLabel(status[entry.submissionId]) : null}
         onListen={canListen && entry.type === 'agent' ? toggle : undefined}
         listening={playback.key === entry.key ? playback.phase : null} listenFailed={playback.failedKey === entry.key}
@@ -586,7 +617,7 @@ export default function ChatTranscript({
       ))}
       {turns.map(turn => (live || turn.steps.length > 0) && (
         <TurnRow key={turn.agent?.id ?? ''} turn={live ? turn : { ...turn, partial: true }} live={live} open={cards.get(cardId(turn, live)) ?? live}
-          onToggle={onToggleCard} onReply={onReply} linkTo={linkTo} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} stop={live && stopOf ? stopOf(turn) : null} onStop={onStop} />
+          onToggle={onToggleCard} onReply={onReply} linkTo={linkTo} onDelete={deleteAgents} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} stop={live && stopOf ? stopOf(turn) : null} onStop={onStop} />
       ))}
     </>
   )

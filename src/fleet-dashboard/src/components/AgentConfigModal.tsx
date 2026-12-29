@@ -575,6 +575,20 @@ export default function AgentConfigModal({
                     </label>
                     <FieldHint>Lets this agent push changes to <code>.github/workflows/</code> when the GitHub App grants Workflows. Off by default: a pushed workflow change can run before review. Only the operator can turn it on; applies on save, no reprovision required.</FieldHint>
                   </div>
+                  <div className="config-field">
+                    <label className="config-field config-field-checkbox">
+                      <input type="checkbox" checked={configEdits.allowCrossChatSearch ?? false} onChange={e => onEditsChange({ allowCrossChatSearch: e.target.checked })} />
+                      <span className="config-label">Allow search across all chats (opt-in)</span>
+                    </label>
+                    <FieldHint>Lets this agent search and read every first-party chat and room, other agents’ and other people’s included. Needs the <code>search_chat_messages</code> and <code>get_chat_message</code> tools. Off by default: the agent reads only its own chats. Only the operator can turn it on; applies on save, no reprovision required.</FieldHint>
+                  </div>
+                  <div className="config-field">
+                    <label className="config-field config-field-checkbox">
+                      <input type="checkbox" checked={configEdits.allowCrossChatDelete ?? false} onChange={e => onEditsChange({ allowCrossChatDelete: e.target.checked })} />
+                      <span className="config-label">Allow deleting messages in all chats (opt-in)</span>
+                    </label>
+                    <FieldHint>Lets this agent delete any message in any first-party chat or room, for good. Needs the <code>delete_chat_message</code> tool, which does nothing while this is off. Only the operator can turn it on; applies on save, no reprovision required.</FieldHint>
+                  </div>
                   {(isClaude || isCodex || provider === 'gemini') && (
                   <div className="config-field">
                     <label className="config-label">Extra harness settings</label>

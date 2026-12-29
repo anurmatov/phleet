@@ -211,7 +211,8 @@ export function applyEvents(transcript: Transcript, events: readonly WireEvent[]
 /** One event into a transcript this module owns: at most once, in seq order. */
 function applyOne(t: Transcript, event: WireEvent): void {
   if (event.seq <= t.lastSeq) return
-  // Only expired events leave a hole in the seqs, and a turn's progress expires first.
+  // Expired events leave a hole in the seqs, and a turn's progress expires first. A deleted message
+  // (#986) leaves one too.
   if (event.seq > t.lastSeq + 1) for (const turn of openTurns(t)) turn.partial = true
   t.lastSeq = event.seq
   if (t.firstSeq === 0) t.firstSeq = event.seq
@@ -239,9 +240,35 @@ export function prependEvents(transcript: Transcript, older: readonly WireEvent[
   const fresh = older.filter(event => event.seq < before).sort((a, b) => a.seq - b.seq)
   if (fresh.length === 0) return transcript.hasOlder === hasOlder ? transcript : { ...transcript, hasOlder }
 
+  return refold(transcript, [...fresh, ...transcript.events], hasOlder)
+}
+
+/**
+ * The transcript without the messages deleted since it was read (#986), folded again without them.
+ * The same transcript when it holds none of them.
+ */
+export function withoutDeleted(transcript: Transcript, deleted: ReadonlySet<string>): Transcript {
+  if (deleted.size === 0 || !transcript.events.some(event => deleted.has(event.eventId))) return transcript
+  return refold(transcript, transcript.events.map(event => (deleted.has(event.eventId) ? strike(event) : event)), transcript.hasOlder)
+}
+
+/**
+ * What stays of a deleted message: its place, so nothing reads as missing there, and that its turn
+ * was running or ended. The chat service leaves the same end behind for a deleted answer.
+ */
+function strike(event: WireEvent): WireEvent {
+  const { mergedSubmissionIds, authorPrincipalIds } = event.payload
+  return {
+    ...event, eventId: '', kind: event.kind === 'submission.text' ? 'event.deleted' : event.kind,
+    payload: { text: '', reactionOnly: true, mergedSubmissionIds, authorPrincipalIds },
+  }
+}
+
+/** Everything a transcript holds, folded again from these events. */
+function refold(transcript: Transcript, events: readonly WireEvent[], hasOlder: boolean): Transcript {
   const t = emptyTranscript()
   const gaps = [...transcript.gaps].sort((a, b) => a.toSeq - b.toSeq)
-  for (const event of [...fresh, ...transcript.events]) {
+  for (const event of events) {
     while (gaps.length > 0 && event.seq > gaps[0].toSeq) placeGap(t, gaps.shift()!)
     applyOne(t, event)
   }
@@ -288,6 +315,8 @@ function laneOf(t: Transcript, agent: Actor): Lane {
 function apply(t: Transcript, event: WireEvent): void {
   // On a message, not in the thread, and no sign of its writer at work: `chatReactions` has it.
   if (event.kind === 'reaction.updated') return
+  // About a message, too: the connection takes that message out with `withoutDeleted`.
+  if (event.kind === 'event.deleted') return
   const submissionId = event.identity.submissionId
   const payload = event.payload
   const from = event.actor ? { from: event.actor } : {}
@@ -626,15 +655,18 @@ export interface Quoted {
   text: string
   /** Who that was, in a room. */
   from?: Actor
+  /** It was deleted (#986). `text` is empty. */
+  deleted?: true
 }
 
 /**
  * The message an entry answers, looked up among those this page holds. Null when it answers
  * nothing; a message that has aged out of the conversation is found by nobody and reported with
- * empty text, so the reply still says it was one.
+ * empty text, so the reply still says it was one. So is one that was `deleted`, and it says that.
  */
-export function quotedBy(entry: Entry, byKey: ReadonlyMap<string, Entry>): Quoted | null {
+export function quotedBy(entry: Entry, byKey: ReadonlyMap<string, Entry>, deleted?: ReadonlySet<string>): Quoted | null {
   if ((entry.type !== 'you' && entry.type !== 'agent') || !entry.replyTo) return null
+  if (deleted?.has(entry.replyTo)) return { key: entry.replyTo, who: 'agent', text: '', deleted: true }
   const target = byKey.get(entry.replyTo)
   if (!target || target.type === 'system' || target.type === 'turn') return { key: entry.replyTo, who: 'agent', text: '' }
   const words = target.text.trim() !== '' ? target.text

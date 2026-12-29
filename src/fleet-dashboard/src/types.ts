@@ -311,6 +311,9 @@ export interface AgentConfig {
   manageAllSchedules?: boolean
   /** #808: routed GitHub tokens may include workflows: write. Operator only to turn on. */
   allowWorkflowWrite?: boolean
+  /** #986: the agent's chat history tools, or its delete tool, reach every chat. Operator only to turn on. */
+  allowCrossChatSearch?: boolean
+  allowCrossChatDelete?: boolean
   instructions: { name: string; loadOrder: number }[]
 }
 
@@ -356,6 +359,9 @@ export interface ConfigEdits {
   manageAllSchedules?: boolean
   /** #808: routed GitHub tokens may include workflows: write. Operator only to turn on. */
   allowWorkflowWrite?: boolean
+  /** #986: the agent's chat history tools, or its delete tool, reach every chat. Operator only to turn on. */
+  allowCrossChatSearch?: boolean
+  allowCrossChatDelete?: boolean
   /** Name of an output_styles row, or '' for none — the sentinel the API clears on. */
   outputStyle: string
   /** #817: a named credential profile, or '' for the default login — the sentinel the API clears on. */

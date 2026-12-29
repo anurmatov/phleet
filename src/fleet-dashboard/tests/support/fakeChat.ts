@@ -44,6 +44,8 @@ export class FakeChat {
   searchGate: Promise<void> | null = null
   /** Answers the next change of a reaction (#878) with this refusal instead. */
   reactionRefusal: { status: number; code: string } | null = null
+  /** While set, a deletion (#986) waits for it. */
+  deleteGate: Promise<void> | null = null
   /** File downloads that never answer, so a player is looked at before it can fail to play (#847). */
   heldFiles = new Set<string>()
   /** File downloads the chat service no longer has: `410`. */
@@ -103,9 +105,28 @@ export class FakeChat {
     await this.sockets[id]?.close({ code: 4403 })
   }
 
+  /**
+   * A message is deleted (#986) as the chat service does it: its seq stays empty, the end of a turn
+   * stays without its words, and the news of it comes after everything.
+   */
+  remove(id: string, eventId: string) {
+    const { seq, kind } = this.events[id].find(e => e.eventId === eventId)!
+    this.events[id] = this.events[id].flatMap(e => {
+      if ((e.payload as { targetEventId?: string }).targetEventId === eventId) return []
+      if (e.eventId !== eventId) return e
+      return kind === 'turn.final' ? { ...e, eventId: `${id}-end${seq as number}`, payload: { text: '', completion: 'idle', reactionOnly: true } } : []
+    })
+    this.append(id, 'event.deleted', '', { conversationId: id, eventId, seq }, new Date().toISOString())
+  }
+
+  /** The seq of the newest event of a conversation. A deleted message leaves a hole, so not how many there are. */
+  private lastSeq(id: string): number {
+    return Number(this.events[id]?.[this.events[id].length - 1]?.seq ?? 0)
+  }
+
   private append(id: string, kind: string, submissionId: string, payload: Record<string, unknown>, emittedAt: string, actor?: unknown) {
     const list = (this.events[id] ??= [])
-    const seq = list.length + 1
+    const seq = this.lastSeq(id) + 1
     const event = {
       protocol: PROTOCOL, eventId: `${id}-e${seq}`, seq, emittedAt, kind,
       identity: { principalId: 'owner', role: 'owner', channelId: 'client', conversationId: id, submissionId, attempt: 1 },
@@ -120,7 +141,7 @@ export class FakeChat {
   private listed(id: string): Record<string, unknown> {
     const list = this.events[id] ?? []
     return {
-      conversationId: id, agent: '', externalRef: id, nextSeq: list.length + 1, retainedFloorSeq: 1,
+      conversationId: id, agent: '', externalRef: id, nextSeq: this.lastSeq(id) + 1, retainedFloorSeq: 1,
       lastActivityAt: (list[list.length - 1]?.emittedAt as string | undefined) ?? new Date().toISOString(),
       kind: 'room', ...this.rooms[id],
     }
@@ -162,7 +183,7 @@ export class FakeChat {
             // The newest thing someone said, as the chat service finds it: not progress, not a notice.
             const said = [...list].reverse().find(e => ['submission.text', 'turn.final', 'turn.message'].includes(e.kind as string))
             return {
-              conversationId, agent: conversationId.slice(2), externalRef: 'main', nextSeq: list.length + 1, retainedFloorSeq: 1,
+              conversationId, agent: conversationId.slice(2), externalRef: 'main', nextSeq: this.lastSeq(conversationId) + 1, retainedFloorSeq: 1,
               lastActivityAt: (list[list.length - 1]?.emittedAt as string | undefined) ?? new Date().toISOString(),
               ...(said ? { lastMessage: { from: said.kind === 'submission.text' ? 'user' : 'agent', text: (said.payload as { text: string }).text } } : {}),
             }
@@ -189,13 +210,13 @@ export class FakeChat {
       if (method === 'POST' && path === '/v1/conversations') {
         const agent = (body as { agent: string }).agent
         this.events[`c-${agent}`] ??= []
-        return json(200, { conversationId: `c-${agent}`, agent, nextSeq: this.events[`c-${agent}`].length + 1, retainedFloorSeq: 1 })
+        return json(200, { conversationId: `c-${agent}`, agent, nextSeq: this.lastSeq(`c-${agent}`) + 1, retainedFloorSeq: 1 })
       }
       let m = path.match(/^\/v1\/conversations\/([^/]+)\/events$/)
       if (method === 'GET' && m) {
         if (!m[1].startsWith('c-') && !this.rooms[m[1]]) return json(404, { code: 'conversation_not_found' })
         const list = this.events[m[1]] ?? []
-        const page = (value: Record<string, unknown>) => json(200, { ...value, reactions: this.reactionsOf(m![1]), reactionsAsOfSeq: list.length })
+        const page = (value: Record<string, unknown>) => json(200, { ...value, reactions: this.reactionsOf(m![1]), reactionsAsOfSeq: this.lastSeq(m![1]) })
         // A window around one seq (#833) or event (#978): half the limit below it, the rest from it.
         const aroundEventId = url.searchParams.get('aroundEventId')
         if (aroundEventId !== null || url.searchParams.has('aroundSeq')) {
@@ -233,7 +254,17 @@ export class FakeChat {
         if (refusal) return json(refusal.status, { code: refusal.code })
         const emoji = method === 'PUT' ? (body as { emoji: string }).emoji : url.searchParams.get('emoji')!
         this.react(m[1], m[2], emoji, method === 'PUT' ? 'add' : 'remove', { kind: 'user', ...this.me })
-        return json(200, { eventId: m[2], reactions: this.reactionsOf(m[1])[m[2]] ?? [], reactionsAsOfSeq: this.events[m[1]].length })
+        return json(200, { eventId: m[2], reactions: this.reactionsOf(m[1])[m[2]] ?? [], reactionsAsOfSeq: this.lastSeq(m[1]) })
+      }
+      // Deleting a message (#986): the owner anyone's, everyone else their own.
+      m = path.match(/^\/v1\/conversations\/([^/]+)\/events\/([^/]+)$/)
+      if (method === 'DELETE' && m) {
+        if (this.deleteGate) await this.deleteGate
+        const message = this.events[m[1]]?.find(e => e.eventId === m![2])
+        if (!message) return json(404, { code: 'event_not_found' })
+        if (this.me.id !== 'owner' && (message.actor as { id: string }).id !== this.me.id) return json(403, { code: 'unauthorized' })
+        this.remove(m[1], m[2])
+        return route.fulfill({ status: 204 })
       }
       // Search (#833), as the chat service matches: the message kinds, case-insensitive, newest first.
       m = path.match(/^\/v1\/conversations\/([^/]+)\/search$/)
@@ -261,7 +292,7 @@ export class FakeChat {
         }
         // In a room the event carries an id of the service's own, never the sender's.
         const seq = this.rooms[m[1]]
-          ? this.pushRoom(m[1], this.me, 'submission.text', `msg-${(this.events[m[1]] ?? []).length + 1}`, payload)
+          ? this.pushRoom(m[1], this.me, 'submission.text', `msg-${this.lastSeq(m[1]) + 1}`, payload)
           : this.append(m[1], 'submission.text', sent.submissionId, payload, new Date().toISOString())
         return json(201, { submissionId: sent.submissionId, acceptedSeq: seq })
       }

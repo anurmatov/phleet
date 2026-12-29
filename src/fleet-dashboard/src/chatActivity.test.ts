@@ -163,6 +163,9 @@ test('a thread’s line in the list: its newest message, marked when it is the p
   assert.equal(threadPreview(store.snapshot().threads.agent1), 'You: thanks')
   store.noteThread('agent1', 'c-agent1', 12, null)
   assert.equal(threadPreview(store.snapshot().threads.agent1), 'You: thanks')
+  // The one message it had was deleted (#986): the line goes with it.
+  store.noteThread('agent1', 'c-agent1', 13, null, null)
+  assert.equal(threadPreview(store.snapshot().threads.agent1), null)
 })
 
 test('sortChatAgents orders by most recent lastActivityAt descending with case-insensitive alphabetical fallback', () => {

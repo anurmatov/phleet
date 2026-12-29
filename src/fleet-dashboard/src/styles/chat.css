@@ -800,6 +800,7 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
   cursor: pointer;
 }
 .copy-btn:hover { background: var(--hover); color: var(--text); }
+.chat-delete-btn:hover { color: var(--danger); }
 .copy-btn--copied { color: var(--accent); }
 .copy-btn--failed { color: var(--danger); }
 .copy-btn-said:empty { display: none; }

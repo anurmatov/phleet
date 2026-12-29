@@ -559,6 +559,36 @@ test('agents: manage all schedules loads and saves only changes without reprovis
   expect(fleet.writes('POST', '/api/agents/alpha/reprovision')).toHaveLength(0)
 })
 
+test('agents: the two cross-chat permissions are off, separate, and each is saved alone (#986)', async ({ page }) => {
+  const fleet = await open(page, 'agents')
+  const alpha = agentRow(page, 'alpha')
+  await overflow(alpha).click()
+  await alpha.locator('.agent-row-overflow').getByRole('button', { name: 'edit config' }).click()
+  const dialog = page.locator('.config-modal-sectioned')
+  await dialog.getByRole('tab', { name: /Advanced/ }).click()
+  const search = dialog.getByRole('checkbox', { name: 'Allow search across all chats (opt-in)' })
+  const remove = dialog.getByRole('checkbox', { name: 'Allow deleting messages in all chats (opt-in)' })
+  await expect(search).not.toBeChecked()
+  await expect(remove).not.toBeChecked()
+  const writes = () => fleet.writes('PUT', '/api/agents/alpha/config').map(c =>
+    Object.fromEntries(Object.entries(c.body as Record<string, unknown>).filter(([key]) => key.startsWith('allowCrossChat'))))
+  const save = async (times: number) => {
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect.poll(() => writes().length).toBe(times)
+    await expect(dialog.locator('.config-feedback-success')).toHaveText('Saved')
+  }
+
+  await remove.check()
+  await expect(search).not.toBeChecked()
+  await save(1)
+  await search.check()
+  await save(2)
+  await remove.uncheck()
+  await save(3)
+  await save(4)
+  expect(writes()).toEqual([{ allowCrossChatDelete: true }, { allowCrossChatSearch: true }, { allowCrossChatDelete: false }, {}])
+})
+
 test('agents: save and reprovision needs a second click; a refused save says why and reprovisions nothing', async ({ page }) => {
   const fleet = await open(page, 'agents')
   const alpha = agentRow(page, 'alpha')
@@ -3592,6 +3622,147 @@ test('rooms: a member reacts to someone’s message and sees who else did', asyn
   await expect(reactionsOf(row)).toHaveText(['👍2'])
   await expect(reactionsOf(row)).toHaveAttribute('title', 'You, Owner')
   expect(chat.writes('PUT', /\/reactions$/).map(c => c.path)).toEqual(['/v1/conversations/R1/events/R1-e1/reactions'])
+})
+
+// ── deleting a message (#986) ───────────────────────────────────────────────
+
+const deleteButton = (row: Locator): Locator => row.getByRole('button', { name: 'Delete message' })
+const confirmDelete = (page: Page): Locator => page.getByRole('dialog', { name: 'Delete message' })
+const deletions = (chat: FakeChat) => chat.writes('DELETE', /\/events\/[^/]+$/).map(c => c.path)
+
+test('chat: deleting an answer asks first, then it is gone for good, and what quoted it says so', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    exchange(c, 'alpha', 's1', 'what is the code?', 'The code is swordfish.')
+    c.push('alpha', 'submission.text', 's2', { text: 'thanks', replyToEventId: 'c-alpha-e3' })
+  })
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  const answer = page.locator('.chat-row--agent')
+  await expect(page.locator('.chat-quote-text')).toHaveText('The code is swordfish.')
+  await expect(deleteButton(page.locator('.chat-row--you'))).toHaveCount(2)
+
+  // It says what goes and what an agent keeps. Cancel, Escape and the backdrop delete nothing.
+  for (const leave of [
+    () => page.getByRole('button', { name: 'Cancel', exact: true }).click(),
+    () => page.keyboard.press('Escape'),
+    () => page.locator('.ct-overlay').click({ position: { x: 5, y: 5 } }),
+  ]) {
+    await answer.hover()
+    await deleteButton(answer).click()
+    await expect(confirmDelete(page)).toContainText('permanently removes the message and its attachments from Comms, for everyone')
+    await expect(confirmDelete(page)).toContainText('Resetting that agent’s session clears the message from its context too')
+    await leave()
+    await expect(confirmDelete(page)).toHaveCount(0)
+  }
+  expect(deletions(chat)).toEqual([])
+
+  // A reply to it was being written: the words stay, the reply does not.
+  await answer.hover()
+  await answer.getByRole('button', { name: 'Reply', exact: true }).click()
+  await page.keyboard.type('and the other one?')
+  await answer.hover()
+  await deleteButton(answer).click()
+  await confirmDelete(page).getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(answer).toHaveCount(0)
+  await expect(confirmDelete(page)).toHaveCount(0)
+  expect(deletions(chat)).toEqual(['/v1/conversations/c-alpha/events/c-alpha-e3'])
+  expect(chat.writes('DELETE', /./)[0].headers['x-fleet-request']).toBeTruthy()
+  await expect(page.locator('.chat-quote')).toHaveText('Deleted message')
+  await expect(page.locator('.chat-replying')).toHaveCount(0)
+  await expect(page.locator('.chat-composer-note')).toHaveText('The message you were replying to was deleted.')
+  await expect(page.getByLabel('Message Alpha')).toHaveValue('and the other one?')
+  await expect(page.getByText('swordfish')).toHaveCount(0)
+
+  // Read again it is as gone, and its turn is over.
+  await page.reload()
+  await expect(page.locator('.chat-row--you')).toHaveCount(2)
+  await expect(page.locator('.chat-quote')).toHaveText('Deleted message')
+  await expect(page.locator('.chat-turn--live')).toHaveCount(0)
+  await expect(page.getByText('swordfish')).toHaveCount(0)
+})
+
+test('chat: a message deleted elsewhere leaves the thread, the list, the search and an open question about it', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    for (const text of ['secret one', 'secret two', 'secret three']) c.push('alpha', 'turn.recovered_answer', '', { text, proactive: true })
+    c.push('alpha', 'turn.final', 's1', { text: 'secret four', completion: 'completed' })
+  })
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  const row = (text: string) => page.locator('.chat-row--agent', { hasText: text })
+  await expect(chatAgent(page, 'Alpha').locator('.chat-agent-caption')).toHaveText('secret four')
+  await page.getByRole('button', { name: 'Search this chat' }).click()
+  await page.getByRole('searchbox', { name: 'Search this chat' }).fill('secret four')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('.chat-search-count')).toHaveText('1 of 1')
+
+  await row('secret four').hover()
+  await deleteButton(row('secret four')).click()
+  await expect(confirmDelete(page)).toBeVisible()
+  chat.remove('c-alpha', 'c-alpha-e4')
+  await expect(confirmDelete(page)).toHaveCount(0)
+  await expect(row('secret four')).toHaveCount(0)
+  await expect(page.locator('.chat-search-count')).toHaveText('No results')
+  await expect(chatAgent(page, 'Alpha').locator('.chat-agent-caption')).toHaveText('secret three')
+  expect(deletions(chat)).toEqual([])
+
+  // Every one of them: the list has no words of the thread left to show.
+  for (const seq of [1, 2, 3]) chat.remove('c-alpha', `c-alpha-e${seq}`)
+  await expect(page.locator('.chat-row--agent')).toHaveCount(0)
+  await expect(page.getByText('No messages yet.')).toBeVisible()
+  await expect(page.getByText(/secret/)).toHaveCount(0)
+})
+
+test('chat: what a deleted message was still playing or showing stops', async ({ page }) => {
+  await fakeSpeechBrowser(page)
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    c.speech = { stt: false, tts: true }
+    exchange(c, 'alpha', 's1', 'first?', 'answer one')
+    c.push('alpha', 'submission.text', 's2', { text: 'look', attachments: [{ attachmentId: 'pic-1', kind: 'image', contentType: 'image/png', byteSize: 4, fileName: 'board.png' }] })
+  })
+  await page.getByRole('button', { name: 'Listen to reply' }).click()
+  await expect.poll(async () => (await speechSeen(page)).played.length).toBe(1)
+  await page.getByRole('button', { name: 'View board.png' }).click()
+  const viewer = page.locator('.chat-lightbox')
+  await expect(viewer).toBeVisible()
+
+  chat.remove('c-alpha', 'c-alpha-e3')
+  await expect.poll(async () => (await speechSeen(page)).paused.length).toBeGreaterThan(0)
+  await expect(viewer).toBeVisible()
+  chat.remove('c-alpha', 'c-alpha-e4')
+  await expect(viewer).toHaveCount(0)
+})
+
+test('rooms: a member deletes only their own messages; the owner anyone’s (#986)', async ({ page, browser }) => {
+  const says = (c: FakeChat) => {
+    c.pushRoom('R1', { id: 'owner', name: 'Owner' }, 'submission.text', 'M1', { text: 'from the owner' })
+    c.pushRoom('R1', memberOne, 'submission.text', 'M2', { text: 'from the member' })
+    c.pushRoom('R1', 'alpha', 'turn.message', 'M2', { text: 'said on the way' })
+    c.pushRoom('R1', 'alpha', 'turn.final', 'M2', { text: 'from the agent', completion: 'completed' })
+  }
+  const chat = await openRoomAsMember(page, says)
+  await page.locator('.chat-turn .act-head').click()
+  await expect(page.getByText('said on the way')).toBeVisible()
+  await expect(deleteButton(page.locator('.chat-thread'))).toHaveCount(1)
+  const mine = page.locator('.chat-row--you')
+
+  // The chat service has the last word: what it refuses stays, and the page says why.
+  chat.me = { id: 'u_m2', name: 'Someone else' }
+  await mine.hover()
+  await deleteButton(mine).click()
+  await confirmDelete(page).getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(page.locator('.chat-notice')).toContainText('you can delete only your own messages')
+  await expect(mine).toContainText('from the member')
+  chat.me = memberOne
+  await mine.hover()
+  await deleteButton(mine).click()
+  await confirmDelete(page).getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(mine).toHaveCount(0)
+  await expect(page.locator('.chat-notice')).toHaveCount(0)
+
+  const other = await browser.newPage()
+  await openChat(other, 'chat/room%3AR1', c => { c.rooms.R1 = release(); says(c) })
+  await expect(other.locator('.chat-status--live')).toBeVisible()
+  await other.locator('.chat-turn .act-head').click()
+  await expect(deleteButton(other.locator('.chat-thread'))).toHaveCount(4)
+  await other.close()
 })
 
 test('rooms: two agents work at once on cards of their own, each stopped by itself (AC10)', async ({ page }) => {

@@ -597,9 +597,15 @@ public static class CommsApp
                         options.ConversationConnectionString,
                         provider.GetRequiredService<ILoggerFactory>().CreateLogger("Fleet.Comms.ChatHistory.Read")));
 
-        AddCrossChatCheck(builder.Services, crossChat, options.Journal.OrchestratorUrl, keys[0]);
+        // Journal__OrchestratorUrl is optional: deployments that configure only the shared
+        // Comms__OrchestratorUrl must still reach the orchestrator for cross-chat checks and
+        // journal attachment authorization.
+        var orchestratorUrl = string.IsNullOrWhiteSpace(options.Journal.OrchestratorUrl)
+            ? options.OrchestratorUrl
+            : options.Journal.OrchestratorUrl;
+        AddCrossChatCheck(builder.Services, crossChat, orchestratorUrl, keys[0]);
         builder.Services.AddSingleton<IJournalCrossChatAuthorization>(sp => new JournalCrossChatAuthorizationClient(
-            new HttpClient { Timeout = Timeout.InfiniteTimeSpan }, options.Journal.OrchestratorUrl, keys[0]));
+            new HttpClient { Timeout = Timeout.InfiniteTimeSpan }, orchestratorUrl, keys[0]));
         var app = builder.Build();
         var journalLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Fleet.Comms.Journal");
 

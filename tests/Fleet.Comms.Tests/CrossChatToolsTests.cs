@@ -16,8 +16,10 @@ using Fleet.Protocol;
 using Fleet.Shared;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -238,6 +240,64 @@ public sealed class CrossChatToolsTests : IAsyncLifetime
         foreach (var other in new object[] { new { cursor }, new { agent = "agent2", cursor } })
             Assert.Equal(ChatHistoryTools.InvalidCursorBody, await SearchAsync(other));
         Assert.Equal("""{"error":"invalid_argument","field":"agent"}""", await SearchAsync(new { agent = "not an agent" }));
+    }
+
+    [Fact]
+    public async Task Journal_app_falls_back_to_shared_orchestrator_url_when_journal_url_is_unset()
+    {
+        // A stand-in orchestrator reachable only over real HTTP, like the deployed one. It
+        // answers as the orchestrator does: the search tool is allowed only when its owner
+        // switch is on, and every other cross-chat tool is refused.
+        var allowSearch = false;
+        var stubBuilder = WebApplication.CreateBuilder();
+        stubBuilder.Configuration.Sources.Clear();
+        stubBuilder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>());
+        stubBuilder.Logging.ClearProviders();
+        stubBuilder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var stub = stubBuilder.Build();
+        stub.MapPost(SignIn.CrossChatPath, async context =>
+        {
+            using var body = await JsonDocument.ParseAsync(context.Request.Body);
+            var allowed = allowSearch
+                && body.RootElement.GetProperty("tool").GetString() == SignIn.SearchChatMessagesTool;
+            context.Response.ContentType = "application/json";
+            await context.Response.WriteAsync(allowed
+                ? """{"allowed":true}"""
+                : """{"refusal":"cross_chat_not_allowed"}""");
+        });
+        await stub.StartAsync();
+
+        // Journal.OrchestratorUrl stays at its default empty value: only the shared URL is set.
+        var options = new CommsOptions
+        {
+            ConversationConnectionString = "Server=unused-by-this-test;",
+            OrchestratorUrl = stub.Urls.Single(),
+            Journal = new() { Enabled = true, TokenKeys = JournalTestHost.KeyA },
+        };
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.UseSetting(WebHostDefaults.ServerUrlsKey, string.Empty);
+        builder.WebHost.UseTestServer();
+        builder.Logging.ClearProviders().SetMinimumLevel(LogLevel.Debug).AddProvider(_logs);
+        await using var journal = CommsApp.BuildJournalApp(builder, new FakeJournalStore(), options,
+            new JournalRuntimeStats(), reads: new FakeJournalReadStore(), chatHistory: _chat);
+        await journal.StartAsync();
+
+        var readToken = Token(JournalTokens.PurposeRead, "agent1");
+        Assert.Equal("""{"error":"not_found"}""",
+            await CallAsync(journal, JournalMcp.Path, readToken, SignIn.GetChatMessageTool,
+                new { message_id = "01JCHATEVENTZZZZZZ00000001" }));
+        Assert.Equal("""{"error":"cross_chat_not_allowed"}""",
+            await CallAsync(journal, JournalMcp.Path, readToken, SignIn.SearchChatMessagesTool,
+                new { all_conversations = true }));
+
+        allowSearch = true;
+        Assert.Contains(Theirs, await CallAsync(journal, JournalMcp.Path, readToken,
+            SignIn.SearchChatMessagesTool, new { all_conversations = true }), StringComparison.Ordinal);
+
+        allowSearch = false;
+        Assert.Equal("""{"error":"cross_chat_not_allowed"}""",
+            await CallAsync(journal, JournalMcp.Path, readToken, SignIn.SearchChatMessagesTool,
+                new { all_conversations = true }));
     }
 
     // ── the orchestrator's side of the question ──────────────────────────────

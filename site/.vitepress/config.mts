@@ -14,7 +14,7 @@ const guideDescriptions: Record<string, string> = {
 
 export default defineConfig({
   title: 'Phleet',
-  description: 'Run self-hosted AI agents in Docker with Claude, Codex, Gemini or local models. Give each a role and talk to them in Web Chat or Telegram.',
+  description: 'Open-source, self-hosted multi-agent AI platform in Docker. Run Claude, Codex, Gemini, or local models with Web Chat, a native iOS app, and Telegram.',
   outDir: './dist',
   srcExclude: ['docs-index.md'],
   appearance: 'dark',
@@ -60,8 +60,14 @@ export default defineConfig({
         url,
         description,
         image,
-        operatingSystem: 'Linux, macOS',
+        operatingSystem: 'Linux, macOS, iOS',
         applicationCategory: 'ProductivityApplication',
+        isAccessibleForFree: true,
+        sameAs: [
+          'https://github.com/anurmatov/phleet',
+          'https://github.com/anurmatov/phleet-ios',
+          'https://x.com/phleetorg',
+        ],
         softwareHelp: hostname + '/docs/',
       }).replace(/</g, '\\u003c')])
     }

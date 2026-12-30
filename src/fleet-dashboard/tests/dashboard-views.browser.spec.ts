@@ -778,6 +778,32 @@ for (const [device, width] of [['a phone', 320], ['a desktop', 1280]] as const) 
   })
 }
 
+test('widgets: each segment is as wide as its share, however small the others are (#992)', async ({ page }) => {
+  const skewed = [999_930, 10, 10, 10, 10, 10, 10, 10]
+  const even = [3, 2, 1]
+  const widgets = [skewed, even].map((values, i) => ({
+    id: `s${i}`, title: 'Storage', accent: 'blue', layout: 'metric', readOnly: false, createdByAgent: 'alpha', updatedAt: '2026-11-12T12:00:00Z',
+    payload: { value: '1', segments: values.map(value => ({ label: 'Part', value })) }, pinnedOnDashboard: true, dashboardOrder: i,
+  }))
+  const fleet = new FakeFleet()
+  await fleet.install(page)
+  await page.route('**/api/widgets', route => route.fulfill({ json: { widgets } }))
+  await page.goto('/#agents')
+
+  const bars = page.locator('.pinned-widgets .widget-segment-bar')
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 900 })
+    await expect(bars).toHaveCount(2)
+    for (const [i, values] of [skewed, even].entries()) {
+      const drawn = await bars.nth(i).evaluate(bar => [...bar.children].map(e => e.getBoundingClientRect().width / bar.getBoundingClientRect().width))
+      const sum = values.reduce((a, b) => a + b)
+      expect(drawn).toHaveLength(values.length)
+      drawn.forEach((share, n) => expect(share).toBeCloseTo(values[n] / sum, 2))
+    }
+  }
+  await expect(page.locator('.widget-legend-share').nth(7)).toHaveText('<1%')
+})
+
 test('activity: a turn is followed from its start to its result, step by step', async ({ page }) => {
   const fleet = await openCards(page)
   await expect(activityRow(page, 'Card 1')).toContainText('beta → alpha')

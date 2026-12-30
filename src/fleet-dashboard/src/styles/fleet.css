@@ -541,8 +541,8 @@
 .widget-spark-line { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .widget-spark-area { fill: currentColor; opacity: 0.14; }
 .widget-segments { display: flex; flex-direction: column; gap: 6px; }
-.widget-segment-bar { display: flex; gap: 1px; height: 8px; border-radius: var(--r-pill); overflow: hidden; }
-.widget-segment-bar span { min-width: 2px; background: var(--widget-accent); }
+.widget-segment-bar { display: flex; height: 8px; border-radius: var(--r-pill); overflow: hidden; }
+.widget-segment-bar span { background: var(--widget-accent); }
 .widget-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: var(--fs-xs); }
 .widget-legend li { display: flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; }
 .widget-legend li::before { content: ''; flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--widget-accent); }

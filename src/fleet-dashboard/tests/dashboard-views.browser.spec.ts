@@ -738,6 +738,46 @@ const activityRow = (page: Page, title: string): Locator =>
 const step = (seq: number, kind: 'request' | 'tool' | 'message' | 'result', text: string) =>
   ({ seq, kind, text, truncated: false, at: '2026-11-12T12:00:05Z' })
 
+for (const [device, width] of [['a phone', 320], ['a desktop', 1280]] as const) {
+  test(`widgets: every kind of pinned card with the longest text fits its tile on ${device} (#992)`, async ({ page }) => {
+    const text = (length: number) => 'W'.repeat(length)
+    const tones = ['good', 'warn', 'bad', 'neutral', 'good', 'warn']
+    const shared = {
+      value: text(32), delta: text(40), progress: 0.4, sparkline: Array.from({ length: 40 }, (_, i) => Math.sin(i / 4) * 1e15),
+      segments: Array.from({ length: 8 }, (_, i) => ({ label: text(40), value: i + 0.01 })),
+      rows: tones.map(tone => ({ label: text(40), value: text(40), progress: 0.7, tone })),
+    }
+    const table = {
+      columns: ['left', 'center', 'right', 'right'].map(align => ({ label: text(24), align })),
+      rows: tones.map(tone => ({ cells: Array(4).fill(text(24)), tone })),
+    }
+    const widgets = ['metric', 'progress', 'list', 'grid', 'table'].map((layout, i) => ({
+      id: layout, title: text(60), subtitle: text(80), accent: 'green', layout, readOnly: false, createdByAgent: 'alpha', updatedAt: '2026-11-12T12:00:00Z',
+      payload: layout === 'table' ? { ...shared, table } : shared, pinnedOnDashboard: true, dashboardOrder: i,
+    }))
+    await page.setViewportSize({ width, height: 900 })
+    const fleet = new FakeFleet()
+    await fleet.install(page)
+    await page.route('**/api/widgets', route => route.fulfill({ json: { widgets } }))
+    await page.goto('/#agents')
+
+    const tiles = page.locator('.pinned-widgets .widget-tile')
+    await expect(tiles).toHaveCount(5)
+    await expect(tiles.locator('.widget-spark')).toHaveCount(5)
+    await expect(tiles.locator('.widget-segment-bar span')).toHaveCount(40)
+    await expect(tiles.locator('.widget-cell')).toHaveCount(6)
+    await expect(tiles.locator('.widget-table tbody tr')).toHaveCount(6)
+    const tooWide = await tiles.evaluateAll(all => all.flatMap(tile => {
+      const right = tile.getBoundingClientRect().right
+      return [tile, ...tile.querySelectorAll('*')]
+        .filter(e => e.getBoundingClientRect().right > right + 0.5 || (e instanceof HTMLElement && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline'))
+        .map(e => `${tile.getAttribute('data-widget')}: ${e.className}`)
+    }))
+    expect(tooWide).toEqual([])
+    expect(await page.locator('.pinned-widgets').evaluate(strip => strip.getBoundingClientRect().right <= window.innerWidth)).toBe(true)
+  })
+}
+
 test('activity: a turn is followed from its start to its result, step by step', async ({ page }) => {
   const fleet = await openCards(page)
   await expect(activityRow(page, 'Card 1')).toContainText('beta → alpha')

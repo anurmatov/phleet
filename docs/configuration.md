@@ -170,7 +170,7 @@ Always on, nothing to configure. Each executor keeps the latest subscription rat
 
 ## Widget cards
 
-Declarative cards (`metric`, `list` or `progress`) written over `PUT /api/widgets/{id}` or the
+Declarative cards (`metric`, `list`, `progress`, `grid` or `table`) written over `PUT /api/widgets/{id}` or the
 `upsert_widget_card` tool, at most 50, plus the live built-in `provider-quotas` card (read-only).
 #771 adds dashboard and refresh settings to each stored card: `pinnedOnDashboard`, `dashboardOrder`,
 `refreshPrompt` (at most 500 characters) and `refreshAgent` (an existing enabled agent; empty means the
@@ -190,6 +190,22 @@ else the creator), or the write is refused (403). A write that sends neither is 
   data. It is never granted by default.
 - In the dashboard, pinned cards show on the Agents page, and the **Widgets** page creates, edits, pins,
   orders, refreshes and deletes them.
+
+The payload has optional `value` (at most 32 characters), `delta` (40), `progress` (0–1) and up to six `rows`
+(`label`, `value`, `progress`, `tone`). It is at most 4096 bytes, and all text is shown as plain text. #992 adds:
+
+| Field or layout | What it draws | Limits |
+|---|---|---|
+| `layout: "grid"` | the `rows` as two columns of status tiles | at least one row |
+| `layout: "table"` with `table` | `{ "columns": [{ "label", "align" }], "rows": [{ "cells", "tone" }] }` | 1–4 columns, 1–6 rows, one cell per column, text at most 24 characters; `align` is `left`, `center` or `right` |
+| `sparkline`, `sparklineTone` | a trend line, in any layout | 2–40 numbers; without a tone it takes the card's accent |
+| `segments` | one bar split by share with a legend, in any layout | 1–8 of `{ "label", "value", "accent" }`, label at most 40 characters, value above 0 |
+
+A tone is `neutral`, `good`, `warn` or `bad`. Numbers are at most 1e15 in size. A payload with `sparkline`,
+`segments` or `table` also needs a `value` or a row: clients that do not know these fields, such as older iOS
+builds, show that instead. **Upgrade the orchestrator, then the dashboard, and reload open dashboard pages
+before anyone publishes such cards.** An older orchestrator refuses the new layouts and silently drops the new
+fields. An older dashboard shows a `table` card without `rows` with no body.
 
 ## Run links
 

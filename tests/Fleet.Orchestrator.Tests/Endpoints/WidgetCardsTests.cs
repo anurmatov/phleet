@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Fleet.Contracts;
+using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Endpoints;
 using Fleet.Orchestrator.Services;
 using Fleet.Orchestrator.Tests.Auth;
@@ -9,7 +11,9 @@ using Fleet.Orchestrator.Tools;
 using Fleet.Shared;
 using Fleet.Shared.Mcp;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Server;
 
 namespace Fleet.Orchestrator.Tests.Endpoints;
 
@@ -170,6 +174,155 @@ public sealed class WidgetCardsTests : IAsyncLifetime
             r => Assert.Equal("neutral", r.Tone),
             r => Assert.Equal(new WidgetRow("Codex 7d", "15% left", 0.15, "warn"), r),
             r => Assert.Equal(new WidgetRow("Gemini", "limited", null, "bad"), r));
+    }
+
+    /// <summary>The payload as it was stored and served before #992: no new key, nothing reordered.</summary>
+    [Theory]
+    [InlineData("metric", """{"value":"24","delta":"3 more"}""",
+        """{"value":"24","delta":"3 more","progress":null,"rows":null}""")]
+    [InlineData("progress", """{"value":"40%","progress":0.4}""",
+        """{"value":"40%","delta":null,"progress":0.4,"rows":null}""")]
+    [InlineData("list", """{"rows":[{"label":"api","value":"up","tone":"good"},{"label":"db","progress":0.1}]}""",
+        """{"value":null,"delta":null,"progress":null,"rows":[{"label":"api","value":"up","progress":null,"tone":"good"},{"label":"db","value":null,"progress":0.1,"tone":"neutral"}]}""")]
+    public async Task ACardWithoutTheNewFieldsIsStoredAndServedAsBefore(string layout, string sent, string kept)
+    {
+        Assert.Equal(200, (await Cards.UpsertAsync("sample", new("Sample", layout, Parse(sent)), "agent1", default)).Status);
+
+        await using var scope = _host.Services.CreateAsyncScope();
+        var row = await scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>().WidgetCards.AsNoTracking().SingleAsync();
+        Assert.Equal(kept, row.PayloadJson);
+        using var http = _host.Client();
+        using var get = await Send(http, HttpMethod.Get, "/sample");
+        Assert.Contains($"\"payload\":{kept},\"pinnedOnDashboard\"", await get.Content.ReadAsStringAsync());
+        using var quotas = await Send(http, HttpMethod.Get, "/provider-quotas");
+        Assert.Contains("""
+            "payload":{"value":null,"delta":null,"progress":null,"rows":[{"label":"Waiting for heartbeats","value":null,"progress":null,"tone":"neutral"}]},"pinnedOnDashboard"
+            """, await quotas.Content.ReadAsStringAsync());
+    }
+
+    [Theory]
+    [InlineData("metric", """{"value":"412 GB","sparkline":[380,391.5,-4,412],"sparklineTone":"good"}""")]
+    [InlineData("list", """{"value":"412 GB","segments":[{"label":"Media","value":260,"accent":"purple"},{"label":"Apps","value":0.5}]}""")]
+    [InlineData("grid", """{"rows":[{"label":"api","value":"up","progress":0.9,"tone":"good"}]}""")]
+    [InlineData("table", """{"value":"1 service","table":{"columns":[{"label":"","align":"left"},{"label":"p95","align":"right"}],"rows":[{"cells":["api","120 ms"],"tone":"warn"}]}}""")]
+    public async Task EachPrimitiveRoundTripsOverRestAndTheTool(string layout, string payload)
+    {
+        using var http = _host.Client();
+        using var put = await Send(http, HttpMethod.Put, "/rest", new { title = "Card", layout, payload = Parse(payload) });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        using var get = await Send(http, HttpMethod.Get, "/rest");
+        AssertHolds(await get.Content.ReadAsStringAsync());
+        AssertHolds(await Tools("agent1").UpsertAsync("tool", "Card", layout, payload));
+
+        void AssertHolds(string card)
+        {
+            var served = JsonNode.Parse(card)!;
+            Assert.Equal(layout, (string?)served["layout"]);
+            foreach (var (name, sent) in JsonNode.Parse(payload)!.AsObject())
+                Assert.True(JsonNode.DeepEquals(sent, served["payload"]![name]), $"{name}: {served["payload"]![name]}");
+        }
+    }
+
+    [Fact]
+    public async Task ATableFillsInItsAlignmentAndTone()
+    {
+        var card = (await Cards.UpsertAsync("table", new("Table", "table", Parse(
+            """{"value":"1","table":{"columns":[{"label":"Name"}],"rows":[{"cells":[""]}]}}""")), "agent1", default)).Card!;
+        Assert.Equal("left", Assert.Single(card.Payload.Table!.Columns).Align);
+        Assert.Equal("neutral", Assert.Single(card.Payload.Table.Rows).Tone);
+    }
+
+    [Fact]
+    public async Task TheNewFieldsAreBoundedOnBothSides()
+    {
+        const string sparkline = "widget_sparkline_invalid", segments = "widget_segments_invalid", table = "widget_table_invalid",
+            payload = "widget_payload_invalid", fallback = "widget_fallback_required";
+        string Points(int count) => $$"""{"value":"1","sparkline":[{{Many(count, "1")}}]}""";
+        string Segments(int count) => $$"""{"value":"1","segments":[{{Many(count, """{"label":"a","value":1}""")}}]}""";
+        string Segment(string fields) => $$"""{"value":"1","segments":[{{{fields}}}]}""";
+        string Table(int columns, int rows, string cell = "a", int? cells = null, string column = "", string row = "") => $$$"""
+            {"value":"1","table":{"columns":[{{{Many(columns, $$"""{"label":"{{cell}}"{{column}}}""")}}}],
+             "rows":[{{{Many(rows, $$"""{"cells":[{{Many(cells ?? columns, $"\"{cell}\"")}}]{{row}}}""")}}}]}}
+            """;
+
+        foreach (var (error, layout, body) in new (string?, string, string)[]
+        {
+            (sparkline, "metric", Points(0)), (sparkline, "metric", Points(1)), (null, "metric", Points(2)),
+            (null, "metric", Points(40)), (sparkline, "metric", Points(41)),
+            (null, "metric", """{"value":"1","sparkline":[1e15,-1e15]}"""),
+            (sparkline, "metric", """{"value":"1","sparkline":[1,1e16]}"""),
+            (sparkline, "metric", """{"value":"1","sparkline":[1,-1e16]}"""),
+            (sparkline, "metric", """{"value":"1","sparkline":[1,1e999]}"""),
+            (payload, "metric", """{"value":"1","sparkline":[1,null]}"""),
+            (payload, "metric", """{"value":"1","sparkline":[1,"2"]}"""),
+            (sparkline, "metric", """{"value":"1","sparkline":[1,2],"sparklineTone":"purple"}"""),
+            (sparkline, "metric", """{"value":"1","sparklineTone":"good"}"""),
+
+            (segments, "list", Segments(0)), (null, "list", Segments(1)), (null, "list", Segments(8)), (segments, "list", Segments(9)),
+            (null, "list", Segment($"\"label\":\"{new string('a', 40)}\",\"value\":1e15,\"accent\":\"neutral\"")),
+            (segments, "list", Segment($"\"label\":\"{new string('a', 41)}\",\"value\":1")),
+            (segments, "list", Segment("\"label\":\" \",\"value\":1")), (segments, "list", Segment("\"value\":1")),
+            (segments, "list", Segment("\"label\":\"a\"")), (segments, "list", Segment("\"label\":\"a\",\"value\":0")),
+            (segments, "list", Segment("\"label\":\"a\",\"value\":-1")), (segments, "list", Segment("\"label\":\"a\",\"value\":1e16")),
+            (segments, "list", Segment("\"label\":\"a\",\"value\":1e999")),
+            (segments, "list", Segment("\"label\":\"a\",\"value\":1,\"accent\":\"pink\"")),
+            (segments, "list", """{"value":"1","segments":[null]}"""),
+
+            (table, "table", Table(0, 1)), (null, "table", Table(1, 1)), (null, "table", Table(4, 6)), (table, "table", Table(5, 1)),
+            (table, "table", Table(1, 0)), (table, "table", Table(1, 7)),
+            (null, "table", Table(4, 6, new string('a', 24))),
+            (table, "table", """{"value":"1","table":{"columns":[{"label":"aaaaaaaaaaaaaaaaaaaaaaaaa"}],"rows":[{"cells":["a"]}]}}"""),
+            (table, "table", """{"value":"1","table":{"columns":[{"label":"a"}],"rows":[{"cells":["aaaaaaaaaaaaaaaaaaaaaaaaa"]}]}}"""),
+            (table, "table", Table(2, 1, cells: 1)), (table, "table", Table(2, 1, cells: 3)),
+            (null, "table", Table(1, 1, column: ",\"align\":\"center\"")), (table, "table", Table(1, 1, column: ",\"align\":\"top\"")),
+            (null, "table", Table(1, 1, row: ",\"tone\":\"bad\"")), (table, "table", Table(1, 1, row: ",\"tone\":\"pink\"")),
+            (table, "table", """{"value":"1","table":{"columns":[null],"rows":[{"cells":["a"]}]}}"""),
+            (table, "table", """{"value":"1","table":{"columns":[{}],"rows":[{"cells":["a"]}]}}"""),
+            (table, "table", """{"value":"1","table":{"columns":[{"label":"a"}],"rows":[null]}}"""),
+            (table, "table", """{"value":"1","table":{"columns":[{"label":"a"}],"rows":[{}]}}"""),
+            (table, "table", """{"value":"1","table":{"columns":[{"label":"a"}],"rows":[{"cells":[null]}]}}"""),
+            (table, "table", """{"value":"1","table":{}}"""),
+            (table, "table", """{"value":"1"}"""), (table, "list", Table(1, 1)),
+
+            (payload, "grid", "{}"), (payload, "grid", """{"value":"1","rows":[]}"""), (null, "grid", """{"rows":[{"label":"a"}]}"""),
+            ("widget_row_invalid", "grid", """{"rows":[{"label":"a","tone":"pink"}]}"""),
+
+            (fallback, "metric", """{"sparkline":[1,2]}"""), (fallback, "list", """{"value":" ","segments":[{"label":"a","value":1}]}"""),
+            (fallback, "table", """{"rows":[],"table":{"columns":[{"label":"a"}],"rows":[{"cells":["a"]}]}}"""),
+            (null, "table", """{"rows":[{"label":"a"}],"table":{"columns":[{"label":"a"}],"rows":[{"cells":["a"]}]}}"""),
+        })
+        {
+            var result = await Cards.UpsertAsync("visual", new("Visual", layout, Parse(body)), "agent1", default);
+            Assert.True((error is null ? 200 : 400, error) == (result.Status, result.Error), $"{layout} {body}: {result.Status} {result.Error}");
+        }
+
+        // The same over the wire: a number JSON can say and a double cannot is refused, not a 500.
+        using var http = _host.Client();
+        using var put = await Send(http, HttpMethod.Put, "/visual",
+            new { title = "Visual", layout = "metric", payload = Parse("""{"value":"1","sparkline":[1,1e999]}""") });
+        Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
+        Assert.Contains(sparkline, await put.Content.ReadAsStringAsync());
+
+        static string Many(int count, string item) => string.Join(',', Enumerable.Repeat(item, count));
+    }
+
+    /// <summary>An agent knows the card's fields only from here, so every one is named, and the example works.</summary>
+    [Fact]
+    public async Task ThePublishedToolSchemaNamesTheLayoutsAndEveryPayloadField()
+    {
+        var properties = McpServerTool.Create(typeof(WidgetCardTools).GetMethod(nameof(WidgetCardTools.UpsertAsync))!, Tools("agent1"))
+            .ProtocolTool.InputSchema.GetProperty("properties");
+        string Help(string parameter) => properties.GetProperty(parameter).GetProperty("description").GetString()!;
+
+        Assert.All(["metric", "list", "progress", "grid", "table"], layout => Assert.Contains(layout, Help("layout")));
+        var fields = new[] { typeof(WidgetPayload), typeof(WidgetRow), typeof(WidgetSegment), typeof(WidgetTable), typeof(WidgetTableColumn), typeof(WidgetTableRow) }
+            .SelectMany(type => type.GetProperties()).Select(p => JsonNamingPolicy.CamelCase.ConvertName(p.Name));
+        Assert.All(fields, field => Assert.Matches($@"\b{field}\b", Help("payload_json")));
+
+        Assert.All(["2–40", "1–8", "1–4", "1–6", "24", "40 characters", "1e15", "purple"], limit => Assert.Contains(limit, Help("payload_json")));
+
+        var example = Help("payload_json").Split("Example for layout metric: ")[1];
+        Assert.DoesNotContain("\"error\"", await Tools("agent1").UpsertAsync("example", "Example", "metric", example));
     }
 
     private WidgetCardTools Tools(string? name)

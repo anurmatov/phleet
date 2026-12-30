@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { parseViewHash } from './activeViews.ts'
 import { navItem } from './navigation.ts'
 import {
-  canRefresh, emptyWidgetForm, pinnedWidgets, refreshOutcome, updatedAgo, widgetFormFor, widgetSaveBody,
+  LAYOUTS, canRefresh, emptyWidgetForm, pinnedWidgets, refreshOutcome, segmentShares, sparklinePath, updatedAgo, widgetFormFor,
+  widgetSaveBody,
   type WidgetCard,
 } from './widgets.ts'
 
@@ -85,4 +86,32 @@ test('a fresh read settles a card whose updatedAt moved or that is gone; a wait 
   // A failed read settles nothing but timeouts.
   assert.deepEqual(settleRefreshes(pending, null, 3000), { done: [], timedOut: [] })
   assert.deepEqual(settleRefreshes(pending, null, REFRESH_POLL_LIMIT_MS), { done: [], timedOut: ['moved', 'gone', 'same'] })
+})
+
+test('a trend line spans the width, lowest at the bottom and highest at the top (#992)', () => {
+  assert.equal(sparklinePath([10, 30, 20]), 'M0 22 L50 2 L100 12')
+  assert.equal(sparklinePath([-5, -1]), 'M0 22 L100 2')
+  assert.equal(sparklinePath([7, 7, 7]), 'M0 12 L50 12 L100 12')
+  assert.doesNotMatch(sparklinePath([-1e15, 1e15, 0]), /NaN|Infinity/)
+})
+
+test('segments are shares of their sum, in order, with their own or the next colour (#992)', () => {
+  assert.deepEqual(segmentShares([{ label: 'Media', value: 3, accent: 'blue' }, { label: 'Apps', value: 1, accent: null }]), [
+    { label: 'Media', accent: 'blue', width: 75, text: '75%' },
+    { label: 'Apps', accent: 'purple', width: 25, text: '25%' },
+  ])
+  assert.deepEqual(segmentShares([{ label: 'All', value: 0.2 }]), [{ label: 'All', accent: 'blue', width: 100, text: '100%' }])
+  assert.deepEqual(segmentShares([{ label: 'a', value: 991 }, { label: 'b', value: 9 }]).map(s => s.text), ['99%', '<1%'])
+  assert.deepEqual(segmentShares(Array.from({ length: 8 }, () => ({ label: 'x', value: 1 }))).map(s => s.accent),
+    ['blue', 'purple', 'green', 'amber', 'neutral', 'red', 'blue', 'purple'])
+  const named = ['blue', 'purple', 'green', 'amber', 'neutral', 'red'].map(accent => ({ label: accent, value: 1, accent }))
+  assert.equal(segmentShares([...named, { label: 'x', value: 1 }])[6].accent, 'blue')
+})
+
+test('the form offers every layout and keeps the new payload fields through an edit (#992)', () => {
+  assert.deepEqual([...LAYOUTS], ['metric', 'list', 'progress', 'grid', 'table'])
+  const payload = { value: '1', sparkline: [1, 2], segments: [{ label: 'a', value: 1 }], table: { columns: [{ label: 'a' }], rows: [{ cells: ['b'] }] } }
+  const saved = widgetSaveBody(widgetFormFor(card('t', { layout: 'table', payload })))
+  assert.ok(saved.ok)
+  assert.deepEqual([saved.body.layout, saved.body.payload], ['table', payload])
 })

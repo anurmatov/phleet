@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+## [0.7.0] - 2026-12-30
+
 - **Widget cards:** Four new ways to draw a card: a trend line (`sparkline`), one bar split by share (`segments`), status tiles (`layout: "grid"`) and a small table (`layout: "table"`). Existing cards look and read as before. Upgrade the orchestrator, then the dashboard, and reload open dashboard pages; publish cards that use them only after all three. Older iOS builds show the card's `value` or `rows` instead. No migration.
 
 - **Delete chat messages:** Web chat has **Delete** beside **Copy link**. The owner can delete any message in the chats and rooms they are in, a member only their own. After a confirmation the message, its reactions and its files are removed for good, and it disappears from every open client. What an agent already read stays in that agent's session. For clients: `DELETE /v1/conversations/{id}/events/{eventId}` and the `event.deleted` stream event.

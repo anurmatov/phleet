@@ -267,10 +267,9 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
         payloadJson = null;
         if (string.IsNullOrWhiteSpace(body.Title) || body.Title.Length > 60) return "widget_title_invalid";
         if (body.Subtitle is { Length: > 80 }) return "widget_subtitle_invalid";
-        if (body.Accent is not (null or "neutral" or "blue" or "green" or "amber" or "red" or "purple"))
-            return "widget_accent_invalid";
+        if (!ValidAccent(body.Accent)) return "widget_accent_invalid";
         if (body.Icon is not null && !IconName().IsMatch(body.Icon)) return "widget_icon_invalid";
-        if (body.Layout is not ("metric" or "list" or "progress")) return "widget_layout_invalid";
+        if (body.Layout is not ("metric" or "list" or "progress" or "grid" or "table")) return "widget_layout_invalid";
         if (body.Payload.ValueKind != JsonValueKind.Object) return "widget_payload_invalid";
         if (JsonSerializer.SerializeToUtf8Bytes(body.Payload, Json).Length > MaxPayloadBytes) return "widget_payload_too_large";
 
@@ -282,14 +281,50 @@ public sealed partial class WidgetCards(IServiceScopeFactory scopes, AgentRegist
             return "widget_payload_invalid";
         if (payload.Rows?.Any(r => r is null || string.IsNullOrWhiteSpace(r.Label) || r.Label.Length > 40
             || r.Value is { Length: > 40 } || !ValidProgress(r.Progress)
-            || r.Tone is not ("neutral" or "good" or "warn" or "bad")) == true)
+            || !ValidTone(r.Tone)) == true)
             return "widget_row_invalid";
+        if (body.Layout == "grid" && payload.Rows is not { Count: > 0 }) return "widget_payload_invalid";
+        if (VisualsFault(payload, body.Layout) is { } fault) return fault;
 
         var json = JsonSerializer.Serialize(payload, Json);
         if (Encoding.UTF8.GetByteCount(json) > MaxPayloadBytes) return "widget_payload_too_large";
         payloadJson = json;
         return null;
     }
+
+    /// <summary>The sparkline, segments and table (#992), and what older clients show in their place.</summary>
+    private static string? VisualsFault(WidgetPayload payload, string layout)
+    {
+        if (payload.Sparkline is { } points
+            ? points.Count is < 2 or > 40 || !points.All(ValidNumber) || payload.SparklineTone is { } tone && !ValidTone(tone)
+            : payload.SparklineTone is not null)
+            return "widget_sparkline_invalid";
+        if (payload.Segments is { } segments && (segments.Count is < 1 or > 8
+            || segments.Any(s => s is null || string.IsNullOrWhiteSpace(s.Label) || s.Label.Length > 40
+                || s.Value <= 0 || !ValidNumber(s.Value) || !ValidAccent(s.Accent))))
+            return "widget_segments_invalid";
+        if ((payload.Table is not null) != (layout == "table") || payload.Table is { } table && !ValidTable(table))
+            return "widget_table_invalid";
+        // A client that knows none of them shows the rows, or the value without rows: never a blank card.
+        return (payload.Sparkline is not null || payload.Segments is not null || payload.Table is not null)
+            && string.IsNullOrWhiteSpace(payload.Value) && payload.Rows is not { Count: > 0 }
+                ? "widget_fallback_required" : null;
+    }
+
+    private static bool ValidTable(WidgetTable table) =>
+        table.Columns is { Count: >= 1 and <= 4 } columns && table.Rows is { Count: >= 1 and <= 6 } rows
+        && columns.All(c => c is not null && ValidCell(c.Label) && c.Align is "left" or "center" or "right")
+        && rows.All(r => r?.Cells is not null && r.Cells.Count == columns.Count && r.Cells.All(ValidCell) && ValidTone(r.Tone));
+
+    private static bool ValidCell(string? text) => text is { Length: <= 24 };
+
+    /// <summary>JSON's <c>1e999</c> reads as infinity, which cannot be written back.</summary>
+    private static bool ValidNumber(double number) => Math.Abs(number) <= 1e15;
+
+    private static bool ValidAccent(string? accent) =>
+        accent is null or "neutral" or "blue" or "green" or "amber" or "red" or "purple";
+
+    private static bool ValidTone(string? tone) => tone is "neutral" or "good" or "warn" or "bad";
 
     private static bool ValidProgress(double? progress) =>
         progress is null || progress is >= 0 and <= 1;

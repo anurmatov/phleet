@@ -1,4 +1,7 @@
-import { canRefresh, updatedAgo, type WidgetCard } from '../widgets'
+import {
+  SPARK, canRefresh, segmentShares, sparklinePath, updatedAgo,
+  type WidgetCard, type WidgetRow, type WidgetSegment, type WidgetTable,
+} from '../widgets'
 import Icon from './Icon'
 
 /** A thin bar for a 0–1 value. */
@@ -10,8 +13,83 @@ function Bar({ value }: { value: number }) {
   )
 }
 
+const MARKS: Record<string, string> = { good: '✓', warn: '!', bad: '✕' }
+
+/** A row's tone as a shape and a word, so colour is not the only cue. Nothing for a neutral row. */
+function ToneMark({ tone = 'neutral' }: { tone?: string }) {
+  return MARKS[tone] ? <span className={`widget-mark widget-mark-${tone}`} role="img" aria-label={tone}>{MARKS[tone]}</span> : null
+}
+
+function Sparkline({ values, tone }: { values: number[]; tone?: string }) {
+  const line = sparklinePath(values)
+  return (
+    <svg className={`widget-spark${tone ? ` widget-spark-${tone}` : ''}`} viewBox={`0 0 ${SPARK.width} ${SPARK.height}`}
+      preserveAspectRatio="none" role="img"
+      aria-label={`Trend of ${values.length} values, lowest ${Math.min(...values)}, highest ${Math.max(...values)}`}>
+      <path className="widget-spark-area" d={`${line} L${SPARK.width} ${SPARK.height} L0 ${SPARK.height} Z`} />
+      <path className="widget-spark-line" d={line} />
+    </svg>
+  )
+}
+
+/** One bar split by share; the legend says in words what the bar shows. */
+function Segments({ segments }: { segments: WidgetSegment[] }) {
+  const shares = segmentShares(segments)
+  return (
+    <div className="widget-segments">
+      <div className="widget-segment-bar" aria-hidden="true">
+        {shares.map((s, index) => <span key={index} className={`widget-accent-${s.accent}`} style={{ width: `${s.width}%` }} />)}
+      </div>
+      <ul className="widget-legend">
+        {shares.map((s, index) => (
+          <li key={index} className={`widget-accent-${s.accent}`}>
+            <span className="widget-legend-label">{s.label}</span><span className="widget-legend-share">{s.text}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function Cells({ rows }: { rows: WidgetRow[] }) {
+  return (
+    <ul className="widget-cells">
+      {rows.map((row, index) => (
+        <li key={index} className={`widget-cell widget-tone-${row.tone ?? 'neutral'}`}>
+          <span className="widget-row-label"><ToneMark tone={row.tone} />{row.label}</span>
+          {row.value && <span className="widget-row-value">{row.value}</span>}
+          {row.progress != null && <Bar value={row.progress} />}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Table({ table }: { table: WidgetTable }) {
+  const align = (column: number) => `widget-align-${table.columns[column]?.align ?? 'left'}`
+  return (
+    <table className="widget-table">
+      <thead>
+        <tr>{table.columns.map((column, i) => <th key={i} scope="col" className={align(i)}>{column.label}</th>)}</tr>
+      </thead>
+      <tbody>
+        {table.rows.map((row, index) => (
+          <tr key={index} className={`widget-tone-${row.tone ?? 'neutral'}`}>
+            {row.cells.map((cell, i) => (
+              <td key={i} className={i === 0 ? align(i) : `widget-row-value ${align(i)}`}>
+                {i === 0 && <ToneMark tone={row.tone} />}{cell}
+              </td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
 /**
- * One declarative widget card (#771): a metric, a list or a progress bar, as the iOS widgets show it.
+ * One declarative widget card (#771): a metric, a list, a progress bar, a status grid or a table (#992).
+ * Any of them may add a trend line and a bar split by share. All text is shown as plain text.
  * Refresh is offered when the card can be refreshed and the page passes <code>onRefresh</code>.
  */
 export default function WidgetCardTile({ card, onRefresh, refreshing = false, note }: {
@@ -22,6 +100,8 @@ export default function WidgetCardTile({ card, onRefresh, refreshing = false, no
   note?: string | null
 }) {
   const { payload } = card
+  const table = card.layout === 'table' ? payload.table : undefined
+  const hasHeadline = card.layout === 'metric' || ((card.layout === 'grid' || card.layout === 'table') && !!payload.value)
   return (
     <div className={`widget-tile widget-accent-${card.accent}`} data-widget={card.id}>
       <div className="widget-tile-head">
@@ -37,7 +117,7 @@ export default function WidgetCardTile({ card, onRefresh, refreshing = false, no
         )}
       </div>
 
-      {card.layout === 'metric' && (
+      {hasHeadline && (
         <div className="widget-metric">
           <span className="widget-value">{payload.value ?? '—'}</span>
           {payload.delta && <span className="widget-delta">{payload.delta}</span>}
@@ -49,7 +129,11 @@ export default function WidgetCardTile({ card, onRefresh, refreshing = false, no
           <Bar value={payload.progress ?? 0} />
         </div>
       )}
-      {(payload.rows?.length ?? 0) > 0 && (
+      {payload.sparkline && <Sparkline values={payload.sparkline} tone={payload.sparklineTone} />}
+      {payload.segments && <Segments segments={payload.segments} />}
+      {table && <Table table={table} />}
+      {card.layout === 'grid' && <Cells rows={payload.rows ?? []} />}
+      {card.layout !== 'grid' && !table && (payload.rows?.length ?? 0) > 0 && (
         <ul className="widget-rows">
           {payload.rows!.map((row, index) => (
             <li key={`${row.label}-${index}`} className={`widget-row widget-tone-${row.tone ?? 'neutral'}`}>

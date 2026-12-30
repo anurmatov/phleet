@@ -4,7 +4,13 @@
 export const PROVIDER_QUOTAS_ID = 'provider-quotas'
 
 export interface WidgetRow { label: string; value?: string | null; progress?: number | null; tone?: string }
-export interface WidgetPayload { value?: string | null; delta?: string | null; progress?: number | null; rows?: WidgetRow[] | null }
+export interface WidgetSegment { label: string; value: number; accent?: string | null }
+export interface WidgetTable { columns: { label: string; align?: string }[]; rows: { cells: string[]; tone?: string }[] }
+export interface WidgetPayload {
+  value?: string | null; delta?: string | null; progress?: number | null; rows?: WidgetRow[] | null
+  /** The rest is #992, and absent when unused. */
+  sparkline?: number[]; sparklineTone?: string; segments?: WidgetSegment[]; table?: WidgetTable
+}
 
 export interface WidgetCard {
   id: string
@@ -12,7 +18,7 @@ export interface WidgetCard {
   subtitle?: string | null
   accent: string
   icon?: string | null
-  layout: 'metric' | 'list' | 'progress' | string
+  layout: 'metric' | 'list' | 'progress' | 'grid' | 'table' | string
   readOnly: boolean
   createdByAgent: string
   updatedAt: string
@@ -25,7 +31,45 @@ export interface WidgetCard {
 }
 
 export const ACCENTS = ['blue', 'green', 'amber', 'red', 'purple', 'neutral'] as const
-export const LAYOUTS = ['metric', 'list', 'progress'] as const
+export const LAYOUTS = ['metric', 'list', 'progress', 'grid', 'table'] as const
+
+// ── Drawing (#992) ───────────────────────────────────────────────────────────
+
+export const SPARK = { width: 100, height: 24, pad: 2 }
+
+/** The trend line, scaled to its own lowest and highest value; equal values lie at mid-height. */
+export function sparklinePath(values: readonly number[]): string {
+  const min = Math.min(...values)
+  const span = Math.max(...values) - min
+  return values.map((value, i) => {
+    const x = (i / (values.length - 1)) * SPARK.width
+    const up = span === 0 ? 0.5 : (value - min) / span
+    const y = SPARK.height - SPARK.pad - up * (SPARK.height - 2 * SPARK.pad)
+    return `${i === 0 ? 'M' : 'L'}${Number(x.toFixed(2))} ${Number(y.toFixed(2))}`
+  }).join(' ')
+}
+
+const SEGMENT_ACCENTS = ['blue', 'purple', 'green', 'amber', 'neutral', 'red']
+
+/**
+ * Each segment's part of the whole, as a width in percent and as the legend says it. Segments without
+ * a colour take the ones no other segment names, in order.
+ */
+export function segmentShares(segments: readonly WidgetSegment[]): { label: string; accent: string; width: number; text: string }[] {
+  const sum = segments.reduce((total, segment) => total + segment.value, 0)
+  const unnamed = SEGMENT_ACCENTS.filter(accent => !segments.some(segment => segment.accent === accent))
+  const free = unnamed.length > 0 ? unnamed : SEGMENT_ACCENTS
+  let taken = 0
+  return segments.map(segment => {
+    const percent = (segment.value / sum) * 100
+    return {
+      label: segment.label,
+      accent: segment.accent ?? free[taken++ % free.length],
+      width: Number(percent.toFixed(2)),
+      text: percent < 1 ? '<1%' : `${Math.round(percent)}%`,
+    }
+  })
+}
 
 /** The stored cards pinned to the dashboard: by order, then the newest first. */
 export function pinnedWidgets(cards: readonly WidgetCard[]): WidgetCard[] {

@@ -504,6 +504,7 @@
   border: 1px solid var(--border); border-top: 3px solid var(--widget-accent); border-radius: var(--r-l);
   background: var(--surface);
 }
+.widget-accent-blue { --widget-accent: var(--info); }
 .widget-accent-green { --widget-accent: var(--accent); }
 .widget-accent-amber { --widget-accent: var(--warn); }
 .widget-accent-red { --widget-accent: var(--danger); }
@@ -530,6 +531,43 @@
 .widget-tone-good .widget-bar-fill { background: var(--accent); }
 .widget-tone-warn .widget-bar-fill { background: var(--warn); }
 .widget-tone-bad .widget-bar-fill { background: var(--danger); }
+/* #992: trend line, bar split by share, status grid and table. Long words break inside such a card. */
+.widget-tile:has(> :is(.widget-spark, .widget-segments, .widget-cells, .widget-table)) { overflow-wrap: anywhere; }
+.widget-spark { display: block; width: 100%; height: 32px; color: var(--widget-accent); }
+.widget-spark-neutral { color: var(--text-3); }
+.widget-spark-good { color: var(--accent); }
+.widget-spark-warn { color: var(--warn); }
+.widget-spark-bad { color: var(--danger); }
+.widget-spark-line { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.widget-spark-area { fill: currentColor; opacity: 0.14; }
+.widget-segments { display: flex; flex-direction: column; gap: 6px; }
+.widget-segment-bar { display: flex; height: 8px; border-radius: var(--r-pill); overflow: hidden; }
+.widget-segment-bar span { background: var(--widget-accent); }
+.widget-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: var(--fs-xs); }
+.widget-legend li { display: flex; align-items: baseline; gap: 5px; min-width: 0; max-width: 100%; }
+.widget-legend li::before { content: ''; flex-shrink: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--widget-accent); }
+.widget-legend-label { min-width: 0; }
+.widget-legend-share { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.widget-cells { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.widget-cell { display: flex; flex-direction: column; gap: 3px; padding: 7px 8px; border-radius: var(--r-m); background: var(--surface-2); }
+.widget-cell .widget-row-label { color: var(--text-2); font-size: var(--fs-xs); }
+.widget-cell .widget-row-value { font-size: var(--fs-m); font-weight: 600; }
+.widget-cell .widget-bar { margin-top: auto; }
+.widget-mark {
+  display: inline-flex; align-items: center; justify-content: center; width: 13px; height: 13px; margin-right: 5px;
+  border-radius: 50%; font-size: 9px; font-weight: 700; line-height: 1; vertical-align: 1px;
+}
+.widget-mark-good { background: var(--accent); color: var(--on-accent); }
+.widget-mark-warn { background: var(--warn); color: var(--on-warn); }
+.widget-mark-bad { background: var(--danger); color: var(--on-danger); }
+.widget-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.widget-table th { color: var(--text-3); font-weight: 500; }
+.widget-table th, .widget-table td { padding: 4px 8px 4px 0; vertical-align: top; }
+.widget-table :is(th, td):last-child { padding-right: 0; }
+.widget-table td { border-top: 1px solid var(--border); }
+.widget-align-left { text-align: left; }
+.widget-align-center { text-align: center; }
+.widget-align-right { text-align: right; }
 .pinned-widgets .section-header { display: flex; align-items: center; }
 .pinned-widgets-manage { margin-left: auto; font-size: var(--fs-s); }
 .widget-manage-list { display: flex; flex-direction: column; gap: 12px; }

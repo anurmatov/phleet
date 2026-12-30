@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Widget cards:** Four new ways to draw a card: a trend line (`sparkline`), one bar split by share (`segments`), status tiles (`layout: "grid"`) and a small table (`layout: "table"`). Existing cards look and read as before. Upgrade the orchestrator, then the dashboard, and reload open dashboard pages; publish cards that use them only after all three. Older iOS builds show the card's `value` or `rows` instead. No migration.
+
 - **Delete chat messages:** Web chat has **Delete** beside **Copy link**. The owner can delete any message in the chats and rooms they are in, a member only their own. After a confirmation the message, its reactions and its files are removed for good, and it disappears from every open client. What an agent already read stays in that agent's session. For clients: `DELETE /v1/conversations/{id}/events/{eventId}` and the `event.deleted` stream event.
 
 - **Two new agent permissions, both off:** **Allow search across all chats** (`allowCrossChatSearch`) lets `search_chat_messages` and `get_chat_message` read every first-party chat and room. **Allow deleting messages in all chats** (`allowCrossChatDelete`) lets an agent granted the new `delete_chat_message` tool delete any message in them. Only the operator can turn them on, in the agent's **Config → Advanced**. They apply on save and are checked on every call. Upgrade the orchestrator (it adds two columns at startup), then Comms, then the dashboard.

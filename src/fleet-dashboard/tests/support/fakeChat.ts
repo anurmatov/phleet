@@ -150,9 +150,13 @@ export class FakeChat {
   async install(page: Page) {
     await page.route('**/api/chat/agents', route => route.fulfill({ json: { available: true, agents: this.agents } }))
     await page.routeWebSocket(/\/v1\/conversations\/[^/]+\/stream/, ws => {
-      const id = new URL(ws.url()).pathname.split('/')[3]
+      const url = new URL(ws.url())
+      const id = url.pathname.split('/')[3]
       this.sockets[id] = ws
       ws.send(JSON.stringify({ protocol: PROTOCOL, kind: 'hello', conversationId: id }))
+      // As the real stream does: what was appended since the page's catch-up read comes first.
+      const after = Number(url.searchParams.get('afterSeq'))
+      for (const event of this.events[id] ?? []) if (Number(event.seq) > after) ws.send(JSON.stringify(event))
     })
     await page.route('**/v1/**', async route => {
       const request = route.request()

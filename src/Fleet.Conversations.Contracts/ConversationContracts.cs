@@ -238,6 +238,12 @@ public sealed record AcceptSubmissionRequest
     public bool? Transcribed { get; init; }
 
     /// <summary>
+    /// The message is a forwarded one (#996): written on the transcript entry, whose files then keep
+    /// the order of <see cref="AttachmentIds"/>. Null for any other.
+    /// </summary>
+    public ForwardedMessage? Forwarded { get; init; }
+
+    /// <summary>
     /// Attachment ids this submission references, in client order (#308 D3).
     /// </summary>
     /// <remarks>
@@ -798,6 +804,12 @@ public sealed record ReplyTarget
 
     /// <summary>Who wrote it, in a room (#877).</summary>
     public EventActor? Actor { get; init; }
+
+    /// <summary>Whose words it passes on, when it was itself forwarded (#996).</summary>
+    public ForwardedMessage? Forwarded { get; init; }
+
+    /// <summary>The files it shows, in its order.</summary>
+    public IReadOnlyList<string> AttachmentIds { get; init; } = [];
 
     /// <summary>The kinds a reply may point at.</summary>
     public static readonly IReadOnlySet<string> Kinds = new HashSet<string>(StringComparer.Ordinal)

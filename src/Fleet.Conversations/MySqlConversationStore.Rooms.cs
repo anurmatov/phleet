@@ -479,7 +479,9 @@ public sealed partial class MySqlConversationStore
 
         // Before anything else is decided: a resend is the message it repeats, whoever is in the
         // room by now and whatever it would be routed to today.
-        if (await ReadRoomReplayAsync(connection, transaction, request, ct) is { } replay) return replay;
+        if (await ReadRoomReplayAsync(
+                connection, transaction, room.Id, request.Author.Id, request.ExternalSubmissionId,
+                request.IdempotencyKey, request.PayloadFingerprint, ct) is { } replay) return replay;
 
         ReplyTarget? replyTo = null;
         if (request.ReplyToEventId is { } replyToEventId)
@@ -510,9 +512,12 @@ public sealed partial class MySqlConversationStore
         // several; the pictures are bound to it and to the event, not to anyone's copy.
         var messageId = Ulid.NewUlid();
         var eventId = Ulid.NewUlid();
-        IReadOnlyList<AttachmentDescriptor>? attachments = request.AttachmentIds is { Count: > 0 } attachmentIds
-            ? Describe(await BindAttachmentsAsync(connection, transaction, room.Id, messageId, seq, attachmentIds, ct))
-            : null;
+        IReadOnlyList<AttachmentDescriptor>? attachments = null;
+        if (request.AttachmentIds is { Count: > 0 } attachmentIds)
+        {
+            var bound = await BindAttachmentsAsync(connection, transaction, room.Id, messageId, seq, attachmentIds, ct);
+            attachments = Describe(request.Forwarded is null ? bound : InOrder(bound, attachmentIds));
+        }
 
         await WriteEventAsync(
             connection, transaction, room,
@@ -521,7 +526,7 @@ public sealed partial class MySqlConversationStore
             payloadJson: FleetProtocolJson.Serialize(new SubmissionTextPayload
             {
                 Text = request.Text, Attachments = attachments, ReplyToEventId = request.ReplyToEventId,
-                Transcribed = request.Transcribed == true ? true : null,
+                Transcribed = request.Transcribed == true ? true : null, Forwarded = request.Forwarded,
             }),
             submissionId: messageId,
             attemptId: null,
@@ -533,7 +538,9 @@ public sealed partial class MySqlConversationStore
 
         var agents = await ReadNamesAsync(
             connection, transaction, "conversation_agents", "agent_name", "added_at", [room.Id], ct);
-        var targets = RoomRouting.Route(request.Text, [.. agents[room.Id]], replyTo?.Actor);
+        // What was forwarded was said elsewhere, to others: only the note is addressed to this room.
+        var addressed = request.Forwarded is { } forwarded ? forwarded.Note ?? "" : request.Text;
+        var targets = RoomRouting.Route(addressed, [.. agents[room.Id]], replyTo?.Actor);
 
         if (targets.Count > 0)
         {
@@ -561,7 +568,8 @@ public sealed partial class MySqlConversationStore
 
     /// <summary>What this person already sent under either id, answered; null for a new message.</summary>
     private static async Task<AcceptSubmissionResult?> ReadRoomReplayAsync(
-        MySqlConnection connection, MySqlTransaction transaction, AcceptRoomMessageRequest request, CancellationToken ct)
+        MySqlConnection connection, MySqlTransaction? transaction, string roomId, string authorId,
+        string externalSubmissionId, string? idempotencyKey, string payloadFingerprint, CancellationToken ct)
     {
         await using var command = Command(
             """
@@ -571,15 +579,15 @@ public sealed partial class MySqlConversationStore
              ORDER BY (idempotency_key <=> @key) DESC
              LIMIT 1
             """, connection, transaction);
-        command.Parameters.AddWithValue("@conv", request.RoomId);
-        command.Parameters.AddWithValue("@principal", request.Author.Id);
-        command.Parameters.AddWithValue("@key", (object?)request.IdempotencyKey ?? DBNull.Value);
-        command.Parameters.AddWithValue("@ref", request.ExternalSubmissionId);
+        command.Parameters.AddWithValue("@conv", roomId);
+        command.Parameters.AddWithValue("@principal", authorId);
+        command.Parameters.AddWithValue("@key", (object?)idempotencyKey ?? DBNull.Value);
+        command.Parameters.AddWithValue("@ref", externalSubmissionId);
 
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
 
-        return string.Equals(reader.GetString(1), request.PayloadFingerprint, StringComparison.Ordinal)
+        return string.Equals(reader.GetString(1), payloadFingerprint, StringComparison.Ordinal)
             ? Accepted(AcceptOutcome.Replay, reader.GetString(0), reader.GetUInt64(2))
             : new AcceptSubmissionResult { Outcome = AcceptOutcome.Conflict };
     }
@@ -616,7 +624,8 @@ public sealed partial class MySqlConversationStore
     {
         await using var command = Command(
             $"""
-            SELECT e.actor_kind, e.actor_name, LEFT({MySqlChatHistoryReadStore.TextExpression}, @chars)
+            SELECT e.actor_kind, e.actor_name, LEFT({MySqlChatHistoryReadStore.TextExpression}, @chars),
+                   JSON_EXTRACT(e.payload_json, '$.forwarded')
               FROM conversation_events e
              WHERE e.conversation_id = @conv AND e.seq < @before AND e.seq >= @floor
                AND e.kind IN ({MySqlChatHistoryReadStore.KindList}) AND e.actor_kind IS NOT NULL
@@ -636,6 +645,8 @@ public sealed partial class MySqlConversationStore
         {
             // Pictures only: nothing to read.
             if (reader.IsDBNull(2) || reader.GetString(2) is not { Length: > 0 } text) continue;
+            if (!reader.IsDBNull(3) && FleetProtocolJson.Deserialize<ForwardedMessage>(reader.GetString(3)) is { } forwarded)
+                text = $"[Forwarded from {forwarded.PlainName()}] {text}";
 
             // Newest first, so what does not fit is the oldest.
             var message = new RoomRecentMessage(reader.GetString(0), reader.GetString(1), text);

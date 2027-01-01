@@ -589,9 +589,10 @@ public sealed partial class MySqlConversationStore : IConversationStore
 
         if (request.AttachmentIds is { Count: > 0 } attachmentIds)
         {
-            descriptors = Describe(await BindAttachmentsAsync(
+            var bound = await BindAttachmentsAsync(
                 connection, transaction, request.ConversationId, submissionId,
-                eventSeq: acceptFloorSeq, attachmentIds, ct));
+                eventSeq: acceptFloorSeq, attachmentIds, ct);
+            descriptors = Describe(request.Forwarded is null ? bound : InOrder(bound, attachmentIds));
         }
 
         // #305. Outside the catch above on purpose: that filter exists to recognise a lost race on
@@ -613,7 +614,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
                     new SubmissionTextPayload
                     {
                         Text = transcript, Attachments = descriptors, ReplyToEventId = request.ReplyToEventId,
-                        Transcribed = request.Transcribed == true ? true : null,
+                        Transcribed = request.Transcribed == true ? true : null, Forwarded = request.Forwarded,
                     }),
                 submissionId: submissionId,
                 attemptId: null,
@@ -707,7 +708,7 @@ public sealed partial class MySqlConversationStore : IConversationStore
         ulong AcceptFloorSeq, ulong? AcceptedSeq, ulong? TerminalSeq);
 
     private static async Task<SubmissionRow?> ReadSubmissionByKeyAsync(
-        MySqlConnection connection, MySqlTransaction transaction,
+        MySqlConnection connection, MySqlTransaction? transaction,
         string conversationId, string key, CancellationToken ct)
     {
         await using var command = Command(
@@ -779,7 +780,8 @@ public sealed partial class MySqlConversationStore : IConversationStore
         // another conversation is the same answer as one that exists nowhere.
         await using var command = Command(
             """
-            SELECT kind, JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.text')), actor_kind, actor_id, actor_name
+            SELECT kind, JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.text')), actor_kind, actor_id, actor_name,
+                   JSON_EXTRACT(payload_json, '$.forwarded'), JSON_EXTRACT(payload_json, '$.attachments[*].attachmentId')
             FROM conversation_events
             WHERE event_id = @event AND conversation_id = @conversation
               AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(payload_json, '$.reactionOnly')), '') <> 'true'
@@ -798,6 +800,8 @@ public sealed partial class MySqlConversationStore : IConversationStore
             Kind = kind,
             Text = reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
             Actor = ReadActor(reader, 2),
+            Forwarded = reader.IsDBNull(5) ? null : FleetProtocolJson.Deserialize<ForwardedMessage>(reader.GetString(5)),
+            AttachmentIds = reader.IsDBNull(6) ? [] : FleetProtocolJson.Deserialize<string[]>(reader.GetString(6)) ?? [],
         };
     }
 

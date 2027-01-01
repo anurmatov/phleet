@@ -109,6 +109,7 @@ public static class ConversationEndpoints
         app.MapRoomApi();
         app.MapReactionApi();
         app.MapMessageDeletionApi();
+        app.MapForwardApi();
         app.MapAvatarProxy();
         return app;
     }
@@ -244,7 +245,7 @@ public static class ConversationEndpoints
     /// that could not be answered passes through it to the north edge.
     /// </para>
     /// </remarks>
-    private static async Task<(IResult? Refusal, RoomInfo? Room)> RefuseUnlessChatAsync(
+    internal static async Task<(IResult? Refusal, RoomInfo? Room)> RefuseUnlessChatAsync(
         HttpContext http, ISignInCheck signIn, IConversationStore store, string id,
         AuthenticatedPrincipal caller, CancellationToken ct, bool requiresReply = false)
     {
@@ -606,7 +607,7 @@ public static class ConversationEndpoints
         });
     }
 
-    private static IResult SubmitAnswer(AcceptSubmissionResult result, string submissionId) =>
+    internal static IResult SubmitAnswer(AcceptSubmissionResult result, string submissionId) =>
         result.Outcome switch
         {
             AcceptOutcome.Conflict => Error(
@@ -988,7 +989,7 @@ public static class ConversationEndpoints
     /// Set for a message to a room (#877): it marks the command as one, and carries what the room
     /// said before. The principal is then the one who wrote THIS message.
     /// </param>
-    private static string CommandPayload(
+    internal static string CommandPayload(
         string kind, AuthenticatedPrincipal caller, string conversationId, string submissionId,
         string? idempotencyKey, string text, string? replyToEventId,
         IReadOnlyList<string> attachmentIds, ReplyTarget? replyTarget, bool? transcribed, string eventId,

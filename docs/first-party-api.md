@@ -88,6 +88,7 @@ This is the complete list. Anything not here is not reachable with a client cred
 | `DELETE` | `/v1/conversations/{id}/events/{eventId}` |
 | `GET` | `/v1/conversations/{id}/avatars/{kind}/{actorId}` |
 | `POST` | `/v1/conversations/{id}/submissions` |
+| `POST` | `/v1/conversations/{id}/forwards` |
 | `POST` | `/v1/conversations/{id}:cancel` |
 | `POST` | `/v1/conversations/{id}/cursor` |
 | `GET` | `/v1/conversations/{id}/stream` (WebSocket upgrade) |
@@ -229,6 +230,7 @@ All routes are under `/v1/`. Every request and response body carries
 | `DELETE` | `/v1/conversations/{id}/events/{eventId}` | Delete a message for good ([Deleting a message](#deleting-a-message-986)) |
 | `GET` | `/v1/conversations/{id}/avatars/{kind}/{actorId}` | The picture of someone in a room ([Pictures](#pictures-878)) |
 | `POST` | `/v1/conversations/{id}/submissions` | Create **or** steer |
+| `POST` | `/v1/conversations/{id}/forwards` | Forward a message of another conversation into this one ([Forwarding a message](#forwarding-a-message-996)) |
 | `POST` | `/v1/conversations/{id}:cancel` | `scope: "current" \| "all"` |
 | `POST` | `/v1/conversations/{id}/cursor` | `conversation.ack { deliveredSeq, readSeq? }` |
 | `GET` | `/v1/conversations/{id}/stream` | WebSocket upgrade |
@@ -774,6 +776,45 @@ request counts towards the same rate limit as every other one here.
   downloaded to its workspace. Resetting that agent's session clears its context. A message still waiting
   for a busy agent is not delivered to it any more.
 
+#### Forwarding a message (#996)
+
+`POST /v1/conversations/{id}/forwards` sends one message the caller can read as a new message of theirs in
+`{id}`, the **target**: a direct chat or a room. It uses the sign-in and rate limit of `/submissions`.
+
+```json
+{ "protocol": "fleet.conversation.v1", "submissionId": "s_9Qw1Ez",
+  "sourceConversationId": "01JEXAMPLE0000000000000001", "sourceEventId": "01JEXAMPLE0000000000000002",
+  "note": "Can you check this?" }
+```
+
+`note` is optional, trimmed, at most 1,000 characters; blank means none. `submissionId` is also the
+idempotency key: the same request again, also at the same moment, is one message. It is answered as
+`/submissions` answers, and a retry works after the source was deleted.
+
+The target gets one `submission.text` event with `forwarded` (see `docs/conversation-protocol.md`):
+
+```json
+{ "text": "Can you check this?\n\nThe build is green.",
+  "forwarded": { "fromKind": "agent", "fromName": "agent1", "note": "Can you check this?" } }
+```
+
+- **Files** are copied, in their order, with new ids. Everyone in the target can open them, and deleting
+  either message leaves the other whole. They count against the same caps as an upload.
+- **Forwarding a forwarded message** passes on the first author's name and words, without the earlier note.
+- **In a room** only the note is addressed to it: an `@name` in the forwarded words starts no agent.
+- **Where it came from** is not stored, sent or logged.
+
+| Answer | When |
+|---|---|
+| 404 `conversation_not_found`, 409 `agent_unavailable` | the caller may not send to the target, as on `/submissions` |
+| 404 `event_not_found` | the source cannot be forwarded: unknown, not the caller's to read, deleted, or not a message with words or files. One answer for all, so it does not say which |
+| 410 `attachment_gone` | a file of the source is no longer there, or file storage is off |
+| 409 `attachment_limit`, 507 `internal` | no room for the files, as on upload |
+| 413 `payload_too_large` | the note is too long, or what the agent would read is above the inbound text bound. Nothing is shortened |
+| 409 `idempotency_conflict` | the same `submissionId` with another source or note |
+
+A refusal sends nothing and leaves no file behind.
+
 #### Pictures (#878)
 
 In the list, and in the answer to creating or changing a room, a room also has `participants`: its people,
@@ -808,11 +849,11 @@ appear inside a terminal event payload and have no status at all.
 | `unsupported_attachments` | **400** | non-empty attachment array where the feature is unconfigured |
 | `reply_target_not_found` | **400** on submit | `replyToEventId` is not a message of this conversation; nothing is made durable |
 | `attachment_not_found` § | **400** on submit, **404** on `PUT`/`GET` | unknown, foreign, unsealed, expired or already-bound attachment; also a failed seal (**422**) |
-| `attachment_limit` § | **400** on submit, **409** on reserve | over 4 per submission, a duplicate id, or a live-byte cap |
+| `attachment_limit` § | **400** on submit, **409** on reserve and forward | over 4 per submission, a duplicate id, or a live-byte cap |
 | `unsupported_media_type` § | **415** | a reservation declaring anything but the four accepted image types |
-| `attachment_gone` § | **410** | the row survives and its bytes do not |
+| `attachment_gone` § | **410** | the row survives and its bytes do not; also forwarding a message with a file while file storage is off |
 | `invalid_cursor` † | **400** | catch-up, cursor write |
-| `event_not_found` (#978) | **404** | catch-up with an `aroundEventId` that names no event of this conversation; deleting anything that is not a message of it (#986) |
+| `event_not_found` (#978) | **404** | catch-up with an `aroundEventId` that names no event of this conversation; deleting anything that is not a message of it (#986); forwarding anything the caller cannot forward (#996) |
 | `conversation_not_found` | **404** | every conversation-scoped route |
 | `reply_unavailable` (#581) | **409** | reply submission when the current runtime cannot prove quotation support; remove the quotation before retrying |
 | `agent_unavailable` (#530) | **409** | open, submit, cancel and attachment reservation, when the conversation's agent does not accept chat; creating or changing a room with such an agent |
@@ -821,9 +862,9 @@ appear inside a terminal event payload and have no status at all.
 | `reaction_target_not_found` (#878) | **404** | reacting to anything that is not a message of this conversation |
 | `invalid_emoji` (#878) | **400** | a reaction that is not exactly one emoji |
 | `reaction_limit` (#878) | **422** | a message with as many different reactions as it may have |
-| `idempotency_conflict` † | **409** | submissions |
+| `idempotency_conflict` † | **409** | submissions, forwards |
 | `device_limit` ‡ | **409** | no longer produced here: device registration moved to the orchestrator (#530), which answers `409 device_limit` itself |
-| `payload_too_large` | **413** | submissions above the inbound text bound (32 KiB) |
+| `payload_too_large` | **413** | submissions and forwards above the inbound text bound (32 KiB); a forward's note above 1,000 characters |
 | `rate_limited` | **429**, with `Retry-After` | any route; see §5.4 |
 | `internal` | **500** *or* **503** — see below | any route |
 | `runtime_busy` | **503** | any route, while the runtime cannot admit work |

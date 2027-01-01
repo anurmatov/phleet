@@ -227,6 +227,22 @@ public sealed record SubmitBody
 }
 
 /// <summary>
+/// `POST /v1/conversations/{id}/forwards` request (#996): the message to pass on, and what the
+/// person adds to it. The conversation in the path is where it goes.
+/// </summary>
+public sealed record ForwardBody
+{
+    public string? Protocol { get; init; }
+
+    /// <summary>Also the idempotency key: a retry sends the same one.</summary>
+    public string? SubmissionId { get; init; }
+
+    public string? SourceConversationId { get; init; }
+    public string? SourceEventId { get; init; }
+    public string? Note { get; init; }
+}
+
+/// <summary>
 /// One attachment reference on a submission. Only the id is load-bearing.
 /// </summary>
 /// <remarks>

@@ -331,6 +331,43 @@ public class ProtocolContractTests
         Assert.Null(FleetProtocolJson.Deserialize<SubmissionTextPayload>("""{"text":"hi"}""")!.Transcribed);
     }
 
+    /// <summary>
+    /// A forwarded message (#996) names whose words it has, and its <c>text</c> has the note and the
+    /// words, so they can be told apart again. Any other message has no such key.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "The build is green.", "The build is green.")]
+    [InlineData("Look", "The build is green.", "Look\n\nThe build is green.")]
+    [InlineData("Look", "\n\nindented", "Look\n\n\n\nindented")]
+    [InlineData("Look", "", "Look")]
+    [InlineData(null, "", "")]
+    public void A_forwarded_messages_text_is_the_note_and_the_words(string? note, string words, string text)
+    {
+        var forwarded = new ForwardedMessage { FromKind = EventActor.Agent, FromName = "agent1", Note = note };
+
+        Assert.Equal(text, forwarded.TextWith(words));
+        Assert.Equal(words, forwarded.WordsIn(text));
+    }
+
+    [Fact]
+    public void A_forwarded_message_is_an_optional_object_on_the_transcript_entry()
+    {
+        Assert.Equal(
+            """{"text":"Look\n\nhi","forwarded":{"fromKind":"agent","fromName":"agent1","note":"Look"}}""",
+            FleetProtocolJson.Serialize(new SubmissionTextPayload
+            {
+                Text = "Look\n\nhi",
+                Forwarded = new ForwardedMessage { FromKind = EventActor.Agent, FromName = "agent1", Note = "Look" },
+            }));
+        Assert.Equal(
+            """{"text":"hi","forwarded":{"fromKind":"user","fromName":"Ann"}}""",
+            FleetProtocolJson.Serialize(new SubmissionTextPayload
+            {
+                Text = "hi", Forwarded = new ForwardedMessage { FromKind = EventActor.User, FromName = "Ann" },
+            }));
+        Assert.Equal("""{"text":"hi"}""", FleetProtocolJson.Serialize(new SubmissionTextPayload { Text = "hi" }));
+    }
+
     /// <summary>The four terminal kinds are exactly the ones that route through the outbox.</summary>
     [Fact]
     public void TerminalKinds_AreExactlyTheFour()

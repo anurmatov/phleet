@@ -5,7 +5,7 @@ import {
   cancelBody, closeAction, errorCode, eventsUrl, failureAction, isValidIdentifier, loadClientInstanceId,
   newIdentifier, openBody, parseFrame, pickAgent, readAcceptedSeq, readCatchUp, readChatAgents, readLimits, readOpen, readSpeech,
   reactionBody, reactionProblem, reactionsPath, readReactionAnswer,
-  deletedIn, deletionProblem, messagePath, readEvent,
+  deletedIn, deletionProblem, messagePath, readEvent, forwardBody, forwardProblem, forwardsPath, readForwarded,
   reconnectDelayMs, sendProblem, shouldSendOnKey, sizeNote, streamUrl, submitBody, utf8Bytes, wsBaseFor,
   attachmentContentPath, attachmentViewer, isImageAttachment, readAttachments, readReservation, readThreads, uploadProblem,
 } from './chatProtocol.ts'
@@ -454,6 +454,41 @@ test('a reply names what it answers; a message that answers nothing has no such 
   const refused = sendProblem({ httpStatus: 400, code: 'reply_target_not_found' })
   assert.equal(refused.canRetry, false)
   assert.match(refused.message, /no longer in the conversation/)
+})
+
+test('forwarding (#996): what is asked for, and how the note and the words come apart again', () => {
+  assert.equal(forwardsPath('R1'), '/v1/conversations/R1/forwards')
+  assert.deepEqual(forwardBody('S1', 'C1', 'E1', ' look\n'),
+    { protocol: PROTOCOL, submissionId: 'S1', sourceConversationId: 'C1', sourceEventId: 'E1', note: 'look' })
+  assert.equal('note' in forwardBody('S1', 'C1', 'E1', ' \n'), false)
+
+  const read = (text: string, forwarded: unknown) => readForwarded({ text, forwarded })
+  const from = { fromKind: 'agent', fromName: 'agent1' }
+  assert.deepEqual(read('words', from), { ...from, note: '', words: 'words' })
+  assert.deepEqual(read('look\n\nwords\n\nmore', { ...from, note: 'look' }), { ...from, note: 'look', words: 'words\n\nmore' })
+  // Files only: the note is all of it, or there is nothing.
+  assert.deepEqual(read('look', { ...from, note: 'look' }), { ...from, note: 'look', words: '' })
+  assert.deepEqual(read('', { fromKind: 'user', fromName: 'Ann' }), { fromKind: 'user', fromName: 'Ann', note: '', words: '' })
+  // What cannot be told apart is shown whole, and a kind this page does not know is never Markdown.
+  assert.deepEqual(read('words', { fromKind: 'bot', fromName: 'x', note: 'look' }), { fromKind: 'user', fromName: 'x', note: '', words: 'words' })
+  for (const none of [undefined, null, 'x', {}]) assert.equal(read('words', none), null)
+})
+
+test('why a message was not forwarded: each answer of the chat service, and of one too old to forward', () => {
+  const said = (httpStatus: number, code = '') => forwardProblem({ httpStatus, code })
+  assert.match(said(404, 'event_not_found'), /can no longer be forwarded/)
+  assert.match(said(404, 'conversation_not_found'), /no longer write to this chat/)
+  assert.match(said(404), /Upgrade it first/)
+  assert.match(said(409, 'agent_unavailable'), /Chat is off/)
+  assert.match(said(409, 'attachment_limit'), /too many files/)
+  assert.match(said(410, 'attachment_gone'), /no longer available/)
+  assert.match(said(413, 'payload_too_large'), /too long/)
+  assert.match(said(507, 'internal'), /no room/)
+  assert.match(said(0), /cannot be sent twice/)
+  assert.match(said(503, 'internal'), /cannot be sent twice/)
+  assert.match(said(401, 'unauthorized'), /signed out/)
+  assert.match(said(429), /Too many requests/)
+  assert.match(said(409, 'idempotency_conflict'), /idempotency_conflict/)
 })
 
 test('Reply is available only for an explicitly capable runtime', () => {

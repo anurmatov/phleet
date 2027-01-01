@@ -13,8 +13,8 @@
 //   running turn never receives a terminal naming it; closing it any other way leaves it working
 //   forever.
 
-import { isImageAttachment, readAttachments } from './chatProtocol.ts'
-import type { Actor, AttachmentRef, Gap, WireEvent } from './chatProtocol'
+import { isImageAttachment, readAttachments, readForwarded } from './chatProtocol.ts'
+import type { Actor, AttachmentRef, Forwarded, Gap, WireEvent } from './chatProtocol'
 
 export type SubmissionStatus =
   /** The message is durable; the agent has not said what it did with it yet. */
@@ -44,6 +44,8 @@ export type Entry = { from?: Actor } & (
       type: 'you'; key: string; seq: number; at: number | null; submissionId: string; text: string; attachments: AttachmentRef[]
       /** The `key` of the message this one answers, when it answers one. */
       replyTo?: string
+      /** Whose words it passes on (#996), when it was forwarded. */
+      forwarded?: Forwarded
     }
   /**
    * What the agent wrote. Shown as Markdown. `note` qualifies it; `text` may be empty. `interim`
@@ -298,6 +300,11 @@ function replyTarget(payload: Record<string, unknown>): { replyTo?: string } {
   return replyTo ? { replyTo } : {}
 }
 
+function forwardedFrom(payload: Record<string, unknown>): { forwarded?: Forwarded } {
+  const forwarded = readForwarded(payload)
+  return forwarded ? { forwarded } : {}
+}
+
 /** The files an answer carries, read as a message's are; absent when it carries none. */
 function agentFiles(payload: Record<string, unknown>): { attachments?: AttachmentRef[] } {
   const attachments = readAttachments(payload)
@@ -332,7 +339,7 @@ function apply(t: Transcript, event: WireEvent): void {
       t.entries.push({
         type: 'you', ...from, key: event.eventId, seq: event.seq, at: event.emittedAt, submissionId,
         text: text(payload.text), attachments: readAttachments(payload),
-        ...replyTarget(payload),
+        ...replyTarget(payload), ...forwardedFrom(payload),
       })
       return
 

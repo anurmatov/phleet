@@ -85,6 +85,54 @@ public sealed record SubmissionTextPayload
     /// the payload it always had and a client that never sends the field sees no change.
     /// </remarks>
     public bool? Transcribed { get; init; }
+
+    /// <summary>
+    /// The message was forwarded from another chat (#996): whose words it passes on. <see cref="Text"/>
+    /// then holds the forwarder's note and the words. Nullable and omitted, so a message that was
+    /// written here keeps the payload it always had.
+    /// </summary>
+    public ForwardedMessage? Forwarded { get; init; }
+}
+
+/// <summary>
+/// What a forwarded message says of where its words are from (#996): who wrote them, and the
+/// forwarder's own note. Never the chat they are from, which its readers may have no access to.
+/// </summary>
+public sealed record ForwardedMessage
+{
+    private const string Break = "\n\n";
+
+    /// <summary><see cref="EventActor.User"/> or <see cref="EventActor.Agent"/>.</summary>
+    public required string FromKind { get; init; }
+
+    /// <summary>The author's name at the moment the message was forwarded.</summary>
+    public required string FromName { get; init; }
+
+    /// <summary>What the forwarder added. Null and omitted when that is nothing.</summary>
+    public string? Note { get; init; }
+
+    /// <summary>
+    /// The <c>text</c> of the message: the note, a blank line, the words. A reader that does not know
+    /// this record misses neither. A message with files and no words has only the note, or nothing.
+    /// </summary>
+    public string TextWith(string words) =>
+        Note is null ? words : words.Length == 0 ? Note : Note + Break + words;
+
+    /// <summary>The words alone, out of what <see cref="TextWith"/> made.</summary>
+    public string WordsIn(string text) =>
+        Note is null ? text : text.Length > Note.Length + Break.Length ? text[(Note.Length + Break.Length)..] : "";
+
+    /// <summary>
+    /// The name as an agent is given it, inside a bracketed line of its prompt: on one line, and with
+    /// nothing in it that could close the bracket.
+    /// </summary>
+    public string PlainName()
+    {
+        var plain = string.Concat(FromName.Select(c =>
+            char.IsControl(c) || char.IsSeparator(c) || c is '[' or ']' ? ' ' : c));
+        var name = string.Join(' ', plain.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return name.Length > 0 ? name : "someone";
+    }
 }
 
 /// <summary>What dispatch did with the submission (D5).</summary>

@@ -95,6 +95,9 @@ public static class ProtocolLimits
     /// </summary>
     public const int MaxReplyQuoteChars = 600;
 
+    /// <summary>The note a person adds to a message they forward (#996), in UTF-16 units.</summary>
+    public const int MaxForwardNoteChars = 1000;
+
     // ── Rooms (#877) ─────────────────────────────────────────────────────────────────
 
     public const int MaxRoomTitleChars = 120;

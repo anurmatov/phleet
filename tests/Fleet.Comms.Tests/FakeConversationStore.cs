@@ -273,6 +273,16 @@ internal sealed class FakeConversationStore : IConversationStore
         return Task.FromResult(NextDeletion ?? new DeleteMessageResult(DeleteMessageOutcome.Deleted, ConversationId, []));
     }
 
+    // ── forwarding (#996): what the real store does with these is its own tests' to show ──
+
+    public Task<AcceptSubmissionResult?> FindReplayAsync(
+        string conversationId, string? roomAuthor, string submissionId, string payloadFingerprint,
+        CancellationToken ct = default) => Task.FromResult<AcceptSubmissionResult?>(null);
+
+    public Task<IReadOnlyList<string>> DiscardAttachmentsAsync(
+        IReadOnlyList<string> attachmentIds, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
     public Task<string?> FindDirectPrincipalAsync(
         string conversationId, string agentName, CancellationToken ct = default)
     {

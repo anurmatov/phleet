@@ -4,6 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createServer } from 'vite'
 import { fileURLToPath } from 'node:url'
+import type { AttachmentRef, Forwarded } from './chatProtocol'
 import type { Entry } from './chatTranscript'
 import type { ChatState, PendingSend, StopReason } from './chatConnection'
 
@@ -90,7 +91,7 @@ test('agent replies are Markdown with safe links and no raw HTML; the person’s
     assert.ok(html.includes('keep my words'))
     assert.ok(html.includes('Sending…'))
     // Read-aloud is off unless the chat service offers it.
-    assert.doesNotMatch(html, /Listen to reply/)
+    assert.doesNotMatch(html, /Stop reading/)
   } finally { await server.close() }
 })
 
@@ -128,7 +129,7 @@ test('reactions: chips say who reacted and which are the reader’s; without a w
   } finally { await server.close() }
 })
 
-test('#978: each message someone wrote has Copy link, one said mid-turn too; without a link to give there is none', async () => {
+test('#996: each message someone wrote has Reply, React and ··· on its line, in that order, one said mid-turn too', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
   try {
@@ -144,15 +145,24 @@ test('#978: each message someone wrote has Copy link, one said mid-turn too; wit
     const render = (props: object) => renderToStaticMarkup(createElement(ChatTranscript, {
       entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, cards: new Map([['turn:T', true]]), ...props,
     }))
-    const buttons = (html: string) => (html.match(/aria-label="Copy link"/g) ?? []).length
+    /** What is on each message's line. What is behind `···` exists once it is open: the browser suite has it. */
+    const lines = (html: string) => html.split('class="chat-meta"').slice(1)
+      .map(line => [...line.split('</div>')[0].matchAll(/<button[^>]*aria-label="([^"]*)"/g)].map(m => m[1]))
 
-    assert.equal(buttons(render({ linkTo: (key: string) => { linked.push(key); return key } })), 4)
+    const all = render({
+      onReply: () => {}, onReact: () => {}, onForward: () => {}, onDelete: () => {}, deleteAny: true, canListen: true,
+      linkTo: (key: string) => { linked.push(key); return key },
+    })
+    const three = ['Reply', 'React', 'More actions']
+    // The last has neither words nor files: nothing to reply to, but it can be linked to and deleted.
+    assert.deepEqual(lines(all), [three, three, three, ['React', 'More actions']])
     assert.deepEqual(linked, ['e1', 'e2', 'e3', 'e4'])
-    assert.equal(buttons(render({})), 0)
+    // What an agent wrote can be copied in any case. Otherwise there is no menu without something in it.
+    assert.deepEqual(lines(render({})), [['More actions'], ['More actions']])
   } finally { await server.close() }
 })
 
-test('#986: Delete is on what the reader may delete, never beside Reply or the emoji; what answers a deleted message says so', async () => {
+test('#986: what answers a deleted message says so', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
   try {
@@ -170,24 +180,7 @@ test('#986: Delete is on what the reader may delete, never beside Reply or the e
       entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, cards: new Map([['turn:T', true]]), principalId: 'u_1',
       onReply: () => {}, onReact: () => {}, linkTo: (key: string) => `#${key}`, ...props,
     }))
-    const deletable = (html: string) => html.split(/id="chat-e-/).slice(1)
-      .filter(row => row.includes('aria-label="Delete message"')).map(row => row.slice(0, row.indexOf('"')))
-
     const owner = render({ onDelete: () => {}, deleteAny: true, deleted: new Set(['gone']) })
-    assert.deepEqual(deletable(owner), ['mine', 'theirs', 'said', 'answer'])
-    assert.deepEqual(deletable(render({ onDelete: () => {} })), ['mine'])
-    assert.deepEqual(deletable(render({ deleteAny: true })), [])
-
-    // In every row it stands beside Copy link, with neither Reply nor the emoji next to it.
-    for (const row of owner.split(/id="chat-e-/).slice(1)) {
-      const labels = [...row.matchAll(/<button[^>]*aria-label="([^"]*)"/g)].map(m => m[1])
-      assert.ok(labels.includes('Reply') && labels.includes('React'), labels.join())
-      const at = labels.indexOf('Delete message')
-      const beside = [labels[at - 1], labels[at + 1]]
-      assert.ok(beside.includes('Copy link'), labels.join())
-      assert.ok(!beside.includes('Reply') && !beside.includes('React'), labels.join())
-    }
-
     assert.ok(owner.includes('<div class="chat-quote chat-quote--gone">Deleted message</div>'))
     assert.ok(owner.includes('<div class="chat-quote chat-quote--gone">In reply to an earlier message</div>'))
   } finally { await server.close() }
@@ -301,23 +294,25 @@ test('pictures: the writer’s where they have one, initials where not; in a dir
   } finally { await server.close() }
 })
 
-test('with read-aloud on, Listen is offered on finished replies only', async () => {
+test('#996: a forwarded message is its note, whose words follow, and those: Markdown only when an agent wrote them', async () => {
   const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
     server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
   try {
     const { default: ChatTranscript } = await server.ssrLoadModule('/src/components/ChatTranscript.tsx')
-    const entries: Entry[] = [
-      { type: 'you', key: 'e1', seq: 1, at: null, attachments: [], submissionId: 'S1', text: 'question' },
-      { type: 'agent', key: 'e2', seq: 2, at: null, note: null, text: 'Working on it', interim: true },
-      { type: 'agent', key: 'e3', seq: 3, at: null, note: null, text: 'The answer.' },
-      { type: 'agent', key: 'e4', seq: 4, at: null, text: '', note: 'The agent had nothing to add.' },
-    ]
+    const you = (key: string, text: string, forwarded: Forwarded, attachments: AttachmentRef[] = []): Entry =>
+      ({ type: 'you', key, seq: 1, at: null, attachments, submissionId: key, text, forwarded })
     const html = renderToStaticMarkup(createElement(ChatTranscript, {
-      entries, status: {}, pending: [], onRetry: () => {}, onDiscard: () => {}, canListen: true,
+      entries: [
+        you('a', '*look*\n\n**green**', { fromKind: 'agent', fromName: 'agent1', note: '*look*', words: '**green**' }),
+        you('b', '**green** <b>', { fromKind: 'user', fromName: 'Ann', note: '', words: '**green** <b>' }),
+        you('c', '', { fromKind: 'user', fromName: 'Ann', note: '', words: '' }, [{ attachmentId: 'f', kind: 'other', contentType: 'application/pdf', byteSize: 3, fileName: 'plan.pdf' }]),
+      ],
+      status: {}, pending: [], onRetry: () => {}, onDiscard: () => {},
     }))
-    assert.equal((html.match(/aria-label="Listen to reply"/g) ?? []).length, 1, html)
-    const answer = html.slice(html.indexOf('id="chat-e-e3"'), html.indexOf('chat-e-e4') === -1 ? undefined : html.indexOf('The agent had nothing'))
-    assert.match(answer, /Listen to reply/)
+    const [a, b, c] = html.split(/id="chat-e-/).slice(1)
+    assert.match(a, /\*look\*<div class="chat-forwarded chat-forwarded--below-note"><div class="chat-forwarded-from">.*Forwarded from agent1<\/div><div class="chat-markdown">.*<strong>green<\/strong>/)
+    assert.match(b, /You: <\/span><div class="chat-forwarded"><div class="chat-forwarded-from">.*Forwarded from Ann<\/div><div class="chat-forwarded-plain">\*\*green\*\* &lt;b&gt;<\/div>/)
+    assert.match(c, /plan\.pdf.*Forwarded from Ann<\/div><\/div>/)
   } finally { await server.close() }
 })
 

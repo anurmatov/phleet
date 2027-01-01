@@ -7,6 +7,10 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Forward chat messages:** Web chat can send a message with its files to another agent or room, with an optional note. It shows who wrote it, not which chat it came from. In a room only the note can call an agent. For clients: `POST /v1/conversations/{id}/forwards` and the optional `forwarded` field of `submission.text`. Upgrade fleet-comms, then the dashboard; no migration.
+
+- **Quieter messages in web chat:** A message shows **Reply**, **React** and `···`. Listen, Forward, Copy text, Copy link and Delete are in the `···` menu. **Stop** appears on the line while a reply is read aloud. Upgrade the dashboard; no migration.
+
 ## [0.7.0] - 2026-12-30
 
 - **Widget cards:** Four new ways to draw a card: a trend line (`sparkline`), one bar split by share (`segments`), status tiles (`layout: "grid"`) and a small table (`layout: "table"`). Existing cards look and read as before. Upgrade the orchestrator, then the dashboard, and reload open dashboard pages; publish cards that use them only after all three. Older iOS builds show the card's `value` or `rows` instead. No migration.

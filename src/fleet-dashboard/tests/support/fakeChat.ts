@@ -44,6 +44,11 @@ export class FakeChat {
   searchGate: Promise<void> | null = null
   /** Answers the next change of a reaction (#878) with this refusal instead. */
   reactionRefusal: { status: number; code: string } | null = null
+  /** While set, opening a conversation waits for it. */
+  openGate: Promise<void> | null = null
+  /** Answers the next forward (#996) with this refusal instead; with `sent`, after it was sent all the same. */
+  forwardRefusal: { status: number; code: string; sent?: boolean } | null = null
+  private forwarded = new Set<string>()
   /** While set, a deletion (#986) waits for it. */
   deleteGate: Promise<void> | null = null
   /** File downloads that never answer, so a player is looked at before it can fail to play (#847). */
@@ -212,6 +217,7 @@ export class FakeChat {
         return json(method === 'POST' ? 201 : 200, { room: this.listed(id) })
       }
       if (method === 'POST' && path === '/v1/conversations') {
+        if (this.openGate) await this.openGate
         const agent = (body as { agent: string }).agent
         this.events[`c-${agent}`] ??= []
         return json(200, { conversationId: `c-${agent}`, agent, nextSeq: this.lastSeq(`c-${agent}`) + 1, retainedFloorSeq: 1 })
@@ -299,6 +305,34 @@ export class FakeChat {
           ? this.pushRoom(m[1], this.me, 'submission.text', `msg-${this.lastSeq(m[1]) + 1}`, payload)
           : this.append(m[1], 'submission.text', sent.submissionId, payload, new Date().toISOString())
         return json(201, { submissionId: sent.submissionId, acceptedSeq: seq })
+      }
+      // Forwarding (#996): the words and files of one message, as a message of this conversation. Once per id.
+      m = path.match(/^\/v1\/conversations\/([^/]+)\/forwards$/)
+      if (method === 'POST' && m) {
+        const refusal = this.forwardRefusal
+        this.forwardRefusal = null
+        const wanted = body as { submissionId: string; sourceConversationId: string; sourceEventId: string; note?: string }
+        const source = this.events[wanted.sourceConversationId]?.find(e => e.eventId === wanted.sourceEventId)
+        if (!source) return json(404, { code: 'event_not_found' })
+        if ((!refusal || refusal.sent) && !this.forwarded.has(wanted.submissionId)) {
+          this.forwarded.add(wanted.submissionId)
+          const { text, attachments, forwarded } = source.payload as { text: string; attachments?: unknown[]; forwarded?: { fromKind: string; fromName: string; note?: string } }
+          const words = forwarded?.note ? text.slice(forwarded.note.length + 2) : text
+          const fromUser = source.kind === 'submission.text'
+          const payload = {
+            text: [wanted.note, words].filter(Boolean).join('\n\n'), ...(attachments ? { attachments } : {}),
+            forwarded: {
+              ...(forwarded ?? {
+                fromKind: fromUser ? 'user' : 'agent',
+                fromName: (source.actor as { name: string } | undefined)?.name ?? (fromUser ? this.me.name : wanted.sourceConversationId.slice(2)),
+              }), note: wanted.note,
+            },
+          }
+          if (this.rooms[m[1]]) this.pushRoom(m[1], this.me, 'submission.text', `msg-${this.lastSeq(m[1]) + 1}`, payload)
+          else this.append(m[1], 'submission.text', wanted.submissionId, payload, new Date().toISOString())
+        }
+        if (refusal) return json(refusal.status, { code: refusal.code })
+        return json(201, { submissionId: wanted.submissionId, acceptedSeq: this.lastSeq(m[1]) })
       }
       m = path.match(/^\/v1\/conversations\/([^/]+):cancel$/)
       if (method === 'POST' && m) return json(200, {})

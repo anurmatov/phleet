@@ -80,6 +80,7 @@ public class ConversationRouteTests
         var expected = NorthEndpoints.Routes.Concat(ConversationEndpoints.Routes).Concat(RoomEndpoints.Routes)
             .Concat(ReactionEndpoints.Routes)
             .Concat(MessageDeletionEndpoint.Routes)
+            .Concat(ForwardEndpoint.Routes)
             .Concat(AvatarProxyEndpoints.Routes)
             .OrderBy(x => x, StringComparer.Ordinal)
             .ToList();

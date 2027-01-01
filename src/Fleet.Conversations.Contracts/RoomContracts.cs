@@ -110,6 +110,13 @@ public sealed record AcceptRoomMessageRequest
     public required string Text { get; init; }
     public string? ReplyToEventId { get; init; }
     public bool? Transcribed { get; init; }
+
+    /// <summary>
+    /// As <see cref="AcceptSubmissionRequest.Forwarded"/>. Which agents the message is for is then
+    /// read from its note alone: the forwarded words name nobody here.
+    /// </summary>
+    public ForwardedMessage? Forwarded { get; init; }
+
     public IReadOnlyList<string>? AttachmentIds { get; init; }
     public required string CommandKind { get; init; }
 

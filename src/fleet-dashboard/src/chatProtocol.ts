@@ -363,6 +363,50 @@ export function deletionProblem({ httpStatus, code }: Refusal): string {
   return `The message was not deleted (${code || `HTTP ${httpStatus}`}).`
 }
 
+// ── forwarding a message (#996) ─────────────────────────────────────────────
+
+export const MAX_FORWARD_NOTE_CHARS = 1000
+
+/** Where a message is forwarded to: another conversation. */
+export function forwardsPath(conversationId: string): string {
+  return `${conversationPath(conversationId)}/forwards`
+}
+
+/** A retry sends the same body, so one whose first answer was lost is not sent twice. */
+export function forwardBody(submissionId: string, sourceConversationId: string, sourceEventId: string, note: string) {
+  return { protocol: PROTOCOL, submissionId, sourceConversationId, sourceEventId, ...(note.trim() ? { note: note.trim() } : {}) }
+}
+
+/** Whose words a forwarded message has, what whoever forwarded it wrote above them, and the words. */
+export interface Forwarded { fromKind: 'user' | 'agent'; fromName: string; note: string; words: string }
+
+/** Null for a message that was not forwarded. Its `text` is the note, a blank line, then the words. */
+export function readForwarded(payload: Record<string, unknown>): Forwarded | null {
+  const fields = record(payload.forwarded)
+  const fromName = text(fields?.fromName)
+  if (!fields || !fromName) return null
+  const all = text(payload.text)
+  const note = all.startsWith(text(fields.note)) ? text(fields.note) : ''
+  return { fromKind: fields.fromKind === 'agent' ? 'agent' : 'user', fromName, note, words: note ? all.slice(note.length).replace(/^\n\n/, '') : all }
+}
+
+/** Why a message was not forwarded, in words. */
+export function forwardProblem({ httpStatus, code }: Refusal): string {
+  if (httpStatus === 0) return 'The chat service did not answer. Trying again is safe: it cannot be sent twice.'
+  if (httpStatus === 429) return 'Too many requests just now. Try again in a moment.'
+  if (httpStatus === 507) return 'The chat service has no room for these files just now.'
+  if (httpStatus >= 500) return 'The chat service is not available just now. Trying again is safe: it cannot be sent twice.'
+  if (httpStatus === 401) return 'This browser is signed out of chat. Reload the page to sign in.'
+  if (code === 'agent_unavailable') return AGENT_UNAVAILABLE
+  if (code === 'conversation_not_found') return 'You can no longer write to this chat.'
+  if (code === 'event_not_found') return 'This message can no longer be forwarded.'
+  if (code === 'attachment_gone') return 'A file of this message is no longer available, so it cannot be forwarded.'
+  if (code === 'attachment_limit') return 'The chat service is holding too many files for this chat just now.'
+  if (code === 'payload_too_large') return 'This message is too long to forward.'
+  if (httpStatus === 404) return 'The chat service cannot forward messages yet. Upgrade it first.'
+  return `The message was not forwarded (${code || `HTTP ${httpStatus}`}).`
+}
+
 export function readActor(value: unknown): Actor | null {
   const fields = record(value)
   const id = text(fields?.id)

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   MAX_FORWARD_NOTE_CHARS, errorCode, forwardBody, forwardProblem, forwardsPath, newIdentifier, openBody, readOpen,
   type ChatAgent, type Refusal,
@@ -45,6 +45,12 @@ export default function ForwardDialog({ message, rooms, agents, clientInstanceId
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const target = targets.find(({ ref }) => ref === chosen)
+  // The page can take the dialog away while a chat is being opened: nothing is sent after that.
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => { gone.current = true }
+  }, [])
 
   async function send(event: FormEvent) {
     event.preventDefault()
@@ -54,6 +60,7 @@ export default function ForwardDialog({ message, rooms, agents, clientInstanceId
     let { conversationId } = target
     if (!conversationId) {
       const opened = await post('/v1/conversations', openBody(target.ref, clientInstanceId))
+      if (gone.current) return
       conversationId = (opened.refusal.httpStatus === 200 && readOpen(opened.body)) || undefined
       if (!conversationId) { setBusy(false); setError(forwardProblem(opened.refusal)); return }
     }
@@ -64,7 +71,8 @@ export default function ForwardDialog({ message, rooms, agents, clientInstanceId
   }
 
   return (
-    <Modal label="Forward message" overlayClassName="ct-overlay" className="ct-confirm chat-forward" onClose={onClose}>
+    // Not closed by hand while it is being sent: opened again, it would be sent as another message.
+    <Modal label="Forward message" overlayClassName="ct-overlay" className="ct-confirm chat-forward" onClose={() => { if (!busy) onClose() }}>
       <form onSubmit={send}>
         <h2>Forward message</h2>
         <div className="chat-quote chat-forward-message">
@@ -86,7 +94,7 @@ export default function ForwardDialog({ message, rooms, agents, clientInstanceId
           onChange={event => { setNote(event.target.value); setSubmissionId(newIdentifier()) }} />
         {error && <p className="chat-forward-error" role="alert">{error}</p>}
         <div className="ct-buttons">
-          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button>
           <button type="submit" className="btn btn-primary" disabled={busy || !target}>{busy ? 'Forwarding…' : 'Forward'}</button>
         </div>
       </form>

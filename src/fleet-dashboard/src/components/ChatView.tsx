@@ -569,6 +569,10 @@ function ChatThread({
     const timer = window.setTimeout(() => setForwardedTo(''), 6000)
     return () => window.clearTimeout(timer)
   }, [forwardedTo])
+  // Deleted while the person is asked where to: nothing of it stays on the page.
+  useEffect(() => {
+    if (forwarding && deleted?.has(forwarding.eventId)) setForwarding(null)
+  }, [deleted, forwarding])
 
   const lastSeq = state?.transcript.lastSeq ?? 0
   useEffect(() => {
@@ -1222,7 +1226,7 @@ function ChatThread({
       {forwarding && (
         <ForwardDialog message={forwarding} rooms={rooms} agents={agents} clientInstanceId={loadClientInstanceId(storage())}
           onClose={() => setForwarding(null)}
-          // Another may have been started while this one was on its way.
+          // Its message may have been deleted while it was on its way, and another be started since.
           onForwarded={name => { setForwardedTo(name); setForwarding(held => (held === forwarding ? null : held)) }} />
       )}
       {canSend && deleting !== null && !state.deleted.has(deleting) && (

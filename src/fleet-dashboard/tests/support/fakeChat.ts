@@ -44,6 +44,8 @@ export class FakeChat {
   searchGate: Promise<void> | null = null
   /** Answers the next change of a reaction (#878) with this refusal instead. */
   reactionRefusal: { status: number; code: string } | null = null
+  /** While set, opening a conversation waits for it. */
+  openGate: Promise<void> | null = null
   /** Answers the next forward (#996) with this refusal instead; with `sent`, after it was sent all the same. */
   forwardRefusal: { status: number; code: string; sent?: boolean } | null = null
   private forwarded = new Set<string>()
@@ -215,6 +217,7 @@ export class FakeChat {
         return json(method === 'POST' ? 201 : 200, { room: this.listed(id) })
       }
       if (method === 'POST' && path === '/v1/conversations') {
+        if (this.openGate) await this.openGate
         const agent = (body as { agent: string }).agent
         this.events[`c-${agent}`] ??= []
         return json(200, { conversationId: `c-${agent}`, agent, nextSeq: this.lastSeq(`c-${agent}`) + 1, retainedFloorSeq: 1 })

@@ -3763,6 +3763,75 @@ test('chat: another target or another note is another message; Cancel sends noth
   expect(new Set(ids).size).toBe(3)
 })
 
+/** The Forward dialog with its message on the way to Beta, whose chat is not open until `release`. */
+async function forwardWhileOpening(page: Page) {
+  const { chat } = await openChat(page, 'chat/alpha', c => exchange(c, 'alpha', 's1', 'how is it?', 'swordfish'))
+  await choose(page.locator('.chat-row--agent'), 'Forward')
+  const dialog = forwardDialog(page)
+  await dialog.getByLabel('Beta').check()
+  let release = () => {}
+  chat.openGate = new Promise(resolve => { release = resolve })
+  await dialog.getByRole('button', { name: 'Forward', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: 'Forwarding…' })).toBeDisabled()
+  await expect.poll(() => chat.writes('POST', /^\/v1\/conversations$/).length).toBe(2)
+  return { chat, dialog, release }
+}
+
+test('chat: the Forward dialog stays until its message is sent, so it cannot be sent twice', async ({ page }) => {
+  const { chat, dialog, release } = await forwardWhileOpening(page)
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await page.locator('.ct-overlay').click({ position: { x: 5, y: 5 } })
+  await expect(dialog).toBeVisible()
+  expect(forwards(chat)).toHaveLength(0)
+
+  // Refused, it can be closed again; sent, it closes itself.
+  chat.forwardRefusal = { status: 503, code: 'internal' }
+  release()
+  await expect(dialog.getByRole('alert')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+  await dialog.getByRole('button', { name: 'Forward', exact: true }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.chat-composer-note')).toHaveText('Forwarded to Beta')
+  expect(chat.events['c-beta']).toHaveLength(1)
+})
+
+for (const [how, leave] of [
+  ['its message is deleted', async (_page: Page, chat: FakeChat) => chat.remove('c-alpha', 'c-alpha-e3')],
+  ['the page is left', (page: Page) => page.evaluate(() => { window.location.hash = '#agents' })],
+] as const) {
+  test(`chat: nothing is forwarded once ${how}, though the chat it was going to opens after that`, async ({ page }) => {
+    const { chat, dialog, release } = await forwardWhileOpening(page)
+    await leave(page, chat)
+    await expect(dialog).toHaveCount(0)
+    const opened = page.waitForResponse(r => r.request().method() === 'POST' && new URL(r.url()).pathname === '/v1/conversations')
+    release()
+    await (await opened).finished()
+    // Long enough for the page to go on to the next request, if it did.
+    await page.waitForTimeout(300)
+    expect(forwards(chat)).toHaveLength(0)
+    expect(chat.events['c-beta']).toEqual([])
+  })
+}
+
+test('chat: a message deleted while it is asked where to forward it leaves the dialog too', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    exchange(c, 'alpha', 's1', 'how is it?', 'swordfish')
+    exchange(c, 'alpha', 's2', 'and now?', 'another')
+  })
+  await choose(page.locator('.chat-row--agent', { hasText: 'swordfish' }), 'Forward')
+  const dialog = forwardDialog(page)
+  await expect(dialog).toContainText('swordfish')
+  // Only its own message closes it.
+  chat.remove('c-alpha', 'c-alpha-e6')
+  await expect(page.getByText('another', { exact: true })).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+  chat.remove('c-alpha', 'c-alpha-e3')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.getByText('swordfish')).toHaveCount(0)
+  expect(forwards(chat)).toHaveLength(0)
+})
+
 test('rooms: what is forwarded into a room says whose it is, as it arrives and when it is read again', async ({ page }) => {
   const picture = { attachmentId: 'pic-1', kind: 'image', contentType: 'image/png', byteSize: 4, fileName: 'board.png' }
   const chat = await openRoomAsMember(page, c => {

@@ -47,6 +47,7 @@ client needs it. Leave it on loopback.
 | `POST` | `/v1/conversations` | open or resume a conversation with an agent (`agent`, `externalRef`) |
 | `GET` | `/v1/conversations/{id}/events` | catch-up |
 | `POST` | `/v1/conversations/{id}/submissions` | create **or** steer |
+| `POST` | `/v1/conversations/{id}/forwards` | forward a message of another conversation into this one |
 | `POST` | `/v1/conversations/{id}:cancel` | stop the current turn (`current`) or all of it (`all`) |
 | `POST` | `/v1/conversations/{id}/cursor` | advance the durable cursor |
 | `GET` | `/v1/conversations/{id}/stream` | WebSocket upgrade |
@@ -266,9 +267,19 @@ of the errors above (`not_granted`, `chat_unavailable`, `user_not_reachable`, `u
 the dashboard. Agents need the new image only to use `set_reaction`. Going back to an older Comms needs the
 database from before the migration, as for [rooms](#rooms).
 
+#### Forwarding messages
+
+Every message in web chat has **Forward** in its `···` menu (#996). It sends the message with its files to an
+agent or a room from the person's chat list, with a note if they write one. People forward what they can
+read to where they can write; there is nothing to configure. The message shows who wrote it, not which chat
+it came from. Its files are copies and count against the file limits again. In a room only the note can call
+an agent.
+
+**To upgrade:** Comms, then the dashboard. Agents and the database do not change.
+
 #### Deleting messages
 
-Web chat has **Delete** beside **Copy link** (#986). The owner deletes any message in the chats and rooms
+Web chat has **Delete** in the `···` menu of a message (#986). The owner deletes any message in the chats and rooms
 they are in, a member only their own. It asks first, and it cannot be undone: the message, its reactions
 and its files are removed, and it disappears from every open client. What an agent already read stays in
 that agent's session, and a file it downloaded stays in its workspace. Resetting the session clears its

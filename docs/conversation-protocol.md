@@ -102,7 +102,7 @@ originally. Inbound attachments ride `submission.text`; outbound ones ride `turn
 | `kind` | Payload |
 |---|---|
 | `protocol.rejected` | `code`, `message` — intake refusal, before any turn exists |
-| `submission.text` | `text` — the transcript entry: what the user actually sent |
+| `submission.text` | `text` — the transcript entry: what the user actually sent; `forwarded?` — whose words it passes on (#996) |
 | `submission.accepted` | `disposition` ∈ `ran`\|`injected`\|`queued`\|`queue_full`\|`dropped`, `queuePosition?` |
 | `turn.started` | — |
 | `turn.progress` | `activity` ∈ `typing`\|`tool`, `toolName?` |
@@ -199,6 +199,16 @@ it, and its first 600 characters) rendered ahead of the person's words. See
 `transcribed: true` says the words were dictated (#831). It is echoed on the transcript entry and
 reaches the agent as the same `[voice_transcription: whisper; may_contain_errors=true]` marker a
 Telegram voice message gets. Only `true` is carried; absent and `false` are one answer and omitted.
+
+`forwarded: { fromKind, fromName, note? }` on a transcript entry says the message was forwarded from
+another chat (#996): `fromKind` is `user` or `agent`, `fromName` the author's name at that moment, and
+`note` what the person who forwarded it wrote. `text` is the note, a blank line, then the forwarded
+words; without a note only the words, and for a message with only files only the note, or empty. To
+show the words alone, drop `note` and the two line breaks after it. A client that does not know the
+field shows `text` and loses nothing. Every other message omits it. Where the message came from is
+never on the wire. There is no command for it: the chat service builds an ordinary
+`submission.create`, whose `text` quotes the forwarded words line by line, so an agent needs nothing
+new to read it. See `docs/first-party-api.md`, *Forwarding a message*.
 
 That is the complete Phase-0 client command set. There is **no** client equivalent of `/new`,
 `/reset`, `/stop`, `/run`, `/status`, `/tts` or `/cancel_bg` — see *Constraints* below.

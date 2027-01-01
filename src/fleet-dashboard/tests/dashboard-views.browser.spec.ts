@@ -2397,6 +2397,26 @@ async function openChat(page: Page, hash: string, prepare?: (chat: FakeChat) => 
 const chatAgent = (page: Page, name: string): Locator =>
   page.locator('.chat-agent', { has: page.locator('.chat-agent-name', { hasText: new RegExp(`^${name}$`) }) })
 
+const moreActions = (row: Locator): Locator => row.getByRole('button', { name: 'More actions', exact: true })
+const menuItem = (row: Locator, name: string): Locator => row.locator('.chat-more-menu').getByRole('button', { name, exact: true })
+
+/** Open the `···` menu of a message (#996) and press one of its items. */
+async function choose(row: Locator, name: string) {
+  await row.hover()
+  await moreActions(row).click()
+  await menuItem(row, name).click()
+}
+
+/** What the `···` menu of a message has, from the top; it is closed again. */
+async function offered(row: Locator): Promise<string[]> {
+  await row.hover()
+  if (await moreActions(row).count() === 0) return []
+  await moreActions(row).click()
+  const names = await row.locator('.chat-more-menu button').allTextContents()
+  await row.page().keyboard.press('Escape')
+  return names
+}
+
 /** A finished exchange: a message and its answer. */
 function exchange(chat: FakeChat, agent: string, id: string, question: string, answer: string) {
   chat.push(agent, 'submission.text', id, { text: question })
@@ -3224,7 +3244,7 @@ test('chat: with dictation on, Mic records until Stop and adds the words to the 
   expect(chat.writes('POST', /\/submissions$/)).toHaveLength(0)
   expect((await speechSeen(page)).tracksStopped).toBe(1)
   // Read-aloud is a separate switch, and it is off.
-  await expect(page.getByRole('button', { name: 'Listen to reply' })).toHaveCount(0)
+  expect(await offered(page.locator('.chat-row--agent'))).toEqual(['Forward', 'Copy text', 'Copy link', 'Delete'])
 })
 
 test('chat: a dictated message is sent as transcribed; typed or re-typed words are not', async ({ page }) => {
@@ -3322,11 +3342,18 @@ test('chat: Listen reads one finished reply at a time and lets its audio go when
     exchange(c, 'alpha', 's2', 'second?', 'answer two')
   })
   await expect(page.getByRole('button', { name: 'Dictate' })).toHaveCount(0)
-  const listen = page.getByRole('button', { name: 'Listen to reply' })
-  await expect(listen).toHaveCount(2)
+  const reply = (text: string) => page.locator('.chat-row--agent', { hasText: text })
+  const line = (text: string) => reply(text).locator('.chat-meta button')
+  const names = (...more: string[]) => ['Reply', 'React', ...more, 'More actions']
+  const labels = (text: string) => line(text).evaluateAll(all => all.map(b => b.getAttribute('aria-label')))
+  await expect.poll(() => labels('answer one')).toEqual(names())
 
-  await listen.first().click()
+  await choose(reply('answer one'), 'Listen')
+  // Only while it is read, and only there: Stop, just before `···`. Listen is not offered meanwhile.
   await expect(page.getByRole('button', { name: 'Stop reading' })).toHaveCount(1)
+  expect(await labels('answer one')).toEqual(names('Stop reading'))
+  expect(await labels('answer two')).toEqual(names())
+  expect(await offered(reply('answer one'))).not.toContain('Listen')
   expect(chat.writes('POST', /^\/v1\/speech\/synthesize$/).map(c => c.body)).toEqual([{ text: 'answer **one**' }])
   // Stop is offered while the audio loads; it plays once it has arrived.
   await expect.poll(async () => (await speechSeen(page)).played.length).toBe(1)
@@ -3334,7 +3361,7 @@ test('chat: Listen reads one finished reply at a time and lets its audio go when
   expect(first).toMatch(/^blob:/)
 
   // The other reply: the first stops and its audio is let go.
-  await page.getByRole('button', { name: 'Listen to reply' }).click()
+  await choose(reply('answer two'), 'Listen')
   await expect.poll(async () => (await speechSeen(page)).played.length).toBe(2)
   const seen = await speechSeen(page)
   expect(seen.paused).toContain(first)
@@ -3342,12 +3369,18 @@ test('chat: Listen reads one finished reply at a time and lets its audio go when
   await expect(page.getByRole('button', { name: 'Stop reading' })).toHaveCount(1)
 
   await page.evaluate(() => { const s = (window as unknown as { __speech: { audios: Array<{ onended: (() => void) | null }> } }).__speech; s.audios[1].onended?.() })
-  await expect(page.getByRole('button', { name: 'Listen to reply' })).toHaveCount(2)
+  await expect(page.getByRole('button', { name: 'Stop reading' })).toHaveCount(0)
   expect((await speechSeen(page)).revoked).toContain(seen.played[1])
 
+  // Stopped by hand.
+  await choose(reply('answer two'), 'Listen')
+  await page.getByRole('button', { name: 'Stop reading' }).click()
+  await expect(page.getByRole('button', { name: 'Stop reading' })).toHaveCount(0)
+
   chat.speechFails = true
-  await page.getByRole('button', { name: 'Listen to reply' }).first().click()
+  await choose(reply('answer one'), 'Listen')
   await expect(page.locator('.chat-listen-failed')).toHaveText('Couldn’t read this aloud.')
+  expect(await labels('answer one')).toEqual(names())
 })
 
 test('chat: an agent’s row on the Agents page opens its thread; an agent without chat has no such button', async ({ page }) => {
@@ -3550,8 +3583,7 @@ test('rooms: a member copies a link to a message, and the link opens the room at
     for (let i = 1; i <= 150; i++) c.pushRoom('R1', memberOne, 'submission.text', `M${i}`, { text: `note ${i}` })
   })
   const row = (text: string) => page.locator('.chat-row', { has: needleBubble(page, text) })
-  await row('note 150').hover()
-  await row('note 150').getByRole('button', { name: 'Copy link' }).click()
+  await choose(row('note 150'), 'Copy link')
   await expect(row('note 150').getByRole('status')).toHaveText('Copied')
   const copied = await page.evaluate(() => navigator.clipboard.readText())
   expect(copied).toBe(`${new URL(page.url()).origin}/#chat/room%3AR1/R1-e150`)
@@ -3563,6 +3595,200 @@ test('rooms: a member copies a link to a message, and the link opens the room at
   await page.reload()
   await expect(row('note 20')).toBeInViewport()
   await expect(page.locator('.chat-row--flash')).toContainText('note 20')
+})
+
+// ── the action line and forwarding (#996) ────────────────────────────────────
+
+/** A room seen by a member, with a message in each of the places that draw an action line. */
+async function openEveryPlace(page: Page) {
+  const chat = await openRoomAsMember(page, c => {
+    c.speech = { stt: false, tts: true }
+    c.agents = [{ agentName: 'alpha', displayName: 'Alpha', replySupported: true }]
+    c.pushRoom('R1', { id: 'owner', name: 'Owner' }, 'submission.text', 'M1', { text: 'from the owner' })
+    c.pushRoom('R1', memberOne, 'submission.text', 'M2', { text: 'from me' })
+    c.pushRoom('R1', 'alpha', 'turn.message', 'M2', { text: 'said on the way' })
+    c.pushRoom('R1', 'alpha', 'turn.final', 'M2', { text: 'the **answer**', completion: 'completed' })
+  })
+  await page.locator('.chat-turn .act-head').click()
+  return {
+    chat,
+    theirs: page.locator('.chat-row--other'), mine: page.locator('.chat-row--you'),
+    step: page.locator('.act-step-message'), answer: page.locator('.chat-row--agent'),
+  }
+}
+
+test('chat: every message has Reply, React and ··· on its line, and everything else in the menu', async ({ page, context }) => {
+  await fakeSpeechBrowser(page)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const { theirs, mine, step, answer } = await openEveryPlace(page)
+  for (const row of [theirs, mine, step, answer]) {
+    expect(await row.locator('.chat-meta button').evaluateAll(all => all.map(b => b.getAttribute('aria-label')))).toEqual(['Reply', 'React', 'More actions'])
+  }
+  expect(await offered(theirs)).toEqual(['Forward', 'Copy link'])
+  expect(await offered(mine)).toEqual(['Forward', 'Copy link', 'Delete'])
+  expect(await offered(step)).toEqual(['Forward', 'Copy text', 'Copy link'])
+  expect(await offered(answer)).toEqual(['Listen', 'Forward', 'Copy text', 'Copy link'])
+  await expect(page.locator('.chat-more-menu')).toHaveCount(0)
+  await expect(moreActions(answer)).toBeFocused()
+
+  // A press outside closes it, and so does tabbing out of it.
+  await moreActions(answer).click()
+  await page.locator('.chat-thread-title').click()
+  await expect(page.locator('.chat-more-menu')).toHaveCount(0)
+  await moreActions(answer).click()
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Tab')
+  await expect(page.locator('.chat-more-menu')).toHaveCount(0)
+
+  // Each item with the mouse, then with the keys alone.
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText())
+  const byKeys = async (row: Locator, name: string) => {
+    await moreActions(row).focus()
+    await page.keyboard.press('Enter')
+    await expect(row.locator('.chat-more-menu button').first()).toBeFocused()
+    for (let i = 0; i < 5 && !(await menuItem(row, name).evaluate(b => b === document.activeElement)); i++) await page.keyboard.press('Tab')
+    await expect(menuItem(row, name)).toBeFocused()
+    await page.keyboard.press('Enter')
+  }
+  for (const press of [choose, byKeys]) {
+    for (const [row, name, copied] of [
+      [step, 'Copy text', /^said on the way$/], [answer, 'Copy text', /^the \*\*answer\*\*$/],
+      [theirs, 'Copy link', /R1-e1$/], [answer, 'Copy link', /R1-e4$/],
+    ] as const) {
+      await page.evaluate(() => navigator.clipboard.writeText('-'))
+      await press(row, name)
+      // It stays open and says that it went.
+      await expect(row.locator('.chat-more-menu').getByText('Copied', { exact: true })).toBeVisible()
+      expect(await clipboard()).toMatch(copied)
+      await page.keyboard.press('Escape')
+      await expect(page.locator('.chat-more-menu')).toHaveCount(0)
+    }
+
+    await press(answer, 'Listen')
+    await page.getByRole('button', { name: 'Stop reading' }).press('Enter')
+    await expect(page.getByRole('button', { name: 'Stop reading' })).toHaveCount(0)
+    await expect(moreActions(answer)).toBeFocused()
+
+    for (const [row, name, dialog] of [[theirs, 'Forward', 'Forward message'], [mine, 'Delete', 'Delete message']] as const) {
+      await press(row, name)
+      await expect(page.getByRole('dialog', { name: dialog })).toBeVisible()
+      await expect(page.locator('.chat-more-menu')).toHaveCount(0)
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+      await expect(moreActions(row)).toBeFocused()
+    }
+  }
+})
+
+const forwardDialog = (page: Page): Locator => page.getByRole('dialog', { name: 'Forward message' })
+const forwards = (chat: FakeChat) => chat.writes('POST', /\/forwards$/)
+
+test('chat: an answer is forwarded to an agent without a chat yet; what fails first is sent again as the same', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => {
+    exchange(c, 'alpha', 's1', 'how is it?', 'The build is **green**.')
+    c.rooms.R1 = release()
+  })
+  const answer = page.locator('.chat-row--agent')
+  await choose(answer, 'Forward')
+  const dialog = forwardDialog(page)
+  await expect(dialog.locator('.chat-quote')).toHaveText('AlphaThe build is **green**.')
+  await expect(dialog.getByRole('radio')).toHaveCount(3)
+  await expect(dialog.locator('label')).toHaveText(['Release(room)', 'Alpha(alpha)', 'Beta(beta)'])
+  const send = dialog.getByRole('button', { name: 'Forward', exact: true })
+  await expect(send).toBeDisabled()
+
+  await dialog.getByLabel('Beta').check()
+  await dialog.getByLabel('Note').fill('Can you check this?')
+  chat.forwardRefusal = { status: 410, code: 'attachment_gone' }
+  await send.click()
+  await expect(dialog.getByRole('alert')).toHaveText('A file of this message is no longer available, so it cannot be forwarded.')
+  // All of it is still there. The next one arrives, but its answer does not.
+  await expect(dialog.getByLabel('Beta')).toBeChecked()
+  await expect(dialog.getByLabel('Note')).toHaveValue('Can you check this?')
+  chat.forwardRefusal = { status: 503, code: 'internal', sent: true }
+  await send.click()
+  await expect(dialog.getByRole('alert')).toContainText('Trying again is safe')
+  await send.click()
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.chat-composer-note')).toHaveText('Forwarded to Beta')
+  await expect(page.locator('.chat-thread-title')).toHaveText('Alpha')
+  await expect(page).toHaveURL(/#chat\/alpha$/)
+
+  const sent = forwards(chat)
+  expect(sent.map(c => c.path)).toEqual(Array(3).fill('/v1/conversations/c-beta/forwards'))
+  expect(sent[0].body).toMatchObject({ sourceConversationId: 'c-alpha', sourceEventId: 'c-alpha-e3', note: 'Can you check this?' })
+  expect(new Set(sent.map(c => JSON.stringify(c.body))).size).toBe(1)
+  expect(sent[0].headers['x-fleet-request']).toBeTruthy()
+  expect(chat.events['c-beta']).toHaveLength(1)
+
+  await chatAgent(page, 'Beta').click()
+  const there = page.locator('.chat-row--you .chat-bubble')
+  await expect(there).toHaveText('You: Can you check this?Forwarded from alphaThe build is green.')
+  await expect(there.locator('.chat-forwarded strong')).toHaveText('green')
+
+  // Passed on again it is the author's still, without that note.
+  await choose(page.locator('.chat-row--you'), 'Forward')
+  await expect(dialog.locator('.chat-quote')).toHaveText('alphaThe build is **green**.')
+  await dialog.getByLabel('Alpha').check()
+  await send.click()
+  await expect(dialog).toHaveCount(0)
+  await chatAgent(page, 'Alpha').click()
+  await expect(page.locator('.chat-row--you .chat-bubble').last()).toHaveText('You: Forwarded from alphaThe build is green.')
+})
+
+test('chat: another target or another note is another message; Cancel sends nothing', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha', c => exchange(c, 'alpha', 's1', 'how is it?', 'Green.'))
+  const dialog = forwardDialog(page)
+  const send = dialog.getByRole('button', { name: 'Forward', exact: true })
+  await choose(page.locator('.chat-row--agent'), 'Forward')
+  await dialog.getByLabel('Alpha').check()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toHaveCount(0)
+  expect(forwards(chat)).toHaveLength(0)
+
+  await choose(page.locator('.chat-row--agent'), 'Forward')
+  const attempt = async (change: () => Promise<void>) => {
+    await change()
+    chat.forwardRefusal = { status: 503, code: 'internal' }
+    const before = forwards(chat).length
+    await send.click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await expect.poll(() => forwards(chat).length).toBe(before + 1)
+  }
+  await attempt(() => dialog.getByLabel('Beta').check())
+  await attempt(async () => {})
+  await attempt(() => dialog.getByLabel('Note').fill('look'))
+  await attempt(() => dialog.getByLabel('Alpha').check())
+  const ids = forwards(chat).map(c => (c.body as { submissionId: string }).submissionId)
+  expect(ids[1]).toBe(ids[0])
+  expect(new Set(ids).size).toBe(3)
+})
+
+test('rooms: what is forwarded into a room says whose it is, as it arrives and when it is read again', async ({ page }) => {
+  const picture = { attachmentId: 'pic-1', kind: 'image', contentType: 'image/png', byteSize: 4, fileName: 'board.png' }
+  const chat = await openRoomAsMember(page, c => {
+    c.rooms.R2 = { ...release(), title: 'Planning' }
+    c.pushRoom('R1', { id: 'owner', name: 'Owner' }, 'submission.text', 'M1', { text: '**not** bold', attachments: [picture] })
+  })
+  const dialog = forwardDialog(page)
+  await choose(page.locator('.chat-row--other'), 'Forward')
+  await expect(dialog.locator('.chat-quote')).toHaveText('Owner**not** bold')
+  await dialog.getByLabel('Planning').check()
+  await dialog.getByRole('button', { name: 'Forward', exact: true }).click()
+  await expect(page.locator('.chat-composer-note')).toHaveText('Forwarded to Planning')
+  expect(forwards(chat).map(c => [c.path, 'note' in (c.body as object)])).toEqual([['/v1/conversations/R2/forwards', false]])
+
+  // Into the room that is open: it comes in live.
+  await choose(page.locator('.chat-row--other'), 'Forward')
+  await dialog.getByLabel('Release').check()
+  await dialog.getByLabel('Note').fill('@alpha look')
+  await dialog.getByRole('button', { name: 'Forward', exact: true }).click()
+  const arrived = page.locator('.chat-row--you')
+  for (const again of [false, true]) {
+    if (again) await page.reload()
+    await expect(arrived.locator('.chat-bubble')).toHaveText('You: @alpha lookForwarded from Owner**not** bold')
+    await expect(arrived.locator('.chat-forwarded strong')).toHaveCount(0)
+    await expect(arrived.getByRole('button', { name: 'View board.png' })).toBeVisible()
+  }
 })
 
 // ── rooms (#877) ────────────────────────────────────────────────────────────
@@ -3692,7 +3918,6 @@ test('rooms: a member reacts to someone’s message and sees who else did', asyn
 
 // ── deleting a message (#986) ───────────────────────────────────────────────
 
-const deleteButton = (row: Locator): Locator => row.getByRole('button', { name: 'Delete message' })
 const confirmDelete = (page: Page): Locator => page.getByRole('dialog', { name: 'Delete message' })
 const deletions = (chat: FakeChat) => chat.writes('DELETE', /\/events\/[^/]+$/).map(c => c.path)
 
@@ -3704,7 +3929,7 @@ test('chat: deleting an answer asks first, then it is gone for good, and what qu
   await expect(page.locator('.chat-status--live')).toBeVisible()
   const answer = page.locator('.chat-row--agent')
   await expect(page.locator('.chat-quote-text')).toHaveText('The code is swordfish.')
-  await expect(deleteButton(page.locator('.chat-row--you'))).toHaveCount(2)
+  for (const mine of await page.locator('.chat-row--you').all()) expect(await offered(mine)).toContain('Delete')
 
   // It says what goes and what an agent keeps. Cancel, Escape and the backdrop delete nothing.
   for (const leave of [
@@ -3712,8 +3937,7 @@ test('chat: deleting an answer asks first, then it is gone for good, and what qu
     () => page.keyboard.press('Escape'),
     () => page.locator('.ct-overlay').click({ position: { x: 5, y: 5 } }),
   ]) {
-    await answer.hover()
-    await deleteButton(answer).click()
+    await choose(answer, 'Delete')
     await expect(confirmDelete(page)).toContainText('permanently removes the message and its attachments from Comms, for everyone')
     await expect(confirmDelete(page)).toContainText('Resetting that agent’s session clears the message from its context too')
     await leave()
@@ -3725,8 +3949,7 @@ test('chat: deleting an answer asks first, then it is gone for good, and what qu
   await answer.hover()
   await answer.getByRole('button', { name: 'Reply', exact: true }).click()
   await page.keyboard.type('and the other one?')
-  await answer.hover()
-  await deleteButton(answer).click()
+  await choose(answer, 'Delete')
   await confirmDelete(page).getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(answer).toHaveCount(0)
   await expect(confirmDelete(page)).toHaveCount(0)
@@ -3759,8 +3982,7 @@ test('chat: a message deleted elsewhere leaves the thread, the list, the search 
   await page.keyboard.press('Enter')
   await expect(page.locator('.chat-search-count')).toHaveText('1 of 1')
 
-  await row('secret four').hover()
-  await deleteButton(row('secret four')).click()
+  await choose(row('secret four'), 'Delete')
   await expect(confirmDelete(page)).toBeVisible()
   chat.remove('c-alpha', 'c-alpha-e4')
   await expect(confirmDelete(page)).toHaveCount(0)
@@ -3783,7 +4005,7 @@ test('chat: what a deleted message was still playing or showing stops', async ({
     exchange(c, 'alpha', 's1', 'first?', 'answer one')
     c.push('alpha', 'submission.text', 's2', { text: 'look', attachments: [{ attachmentId: 'pic-1', kind: 'image', contentType: 'image/png', byteSize: 4, fileName: 'board.png' }] })
   })
-  await page.getByRole('button', { name: 'Listen to reply' }).click()
+  await choose(page.locator('.chat-row--agent'), 'Listen')
   await expect.poll(async () => (await speechSeen(page)).played.length).toBe(1)
   await page.getByRole('button', { name: 'View board.png' }).click()
   const viewer = page.locator('.chat-lightbox')
@@ -3806,19 +4028,26 @@ test('rooms: a member deletes only their own messages; the owner anyone’s (#98
   const chat = await openRoomAsMember(page, says)
   await page.locator('.chat-turn .act-head').click()
   await expect(page.getByText('said on the way')).toBeVisible()
-  await expect(deleteButton(page.locator('.chat-thread'))).toHaveCount(1)
   const mine = page.locator('.chat-row--you')
+  const everywhere = (on: Page) => [
+    on.locator('.chat-row', { hasText: 'from the owner' }), on.locator('.chat-row', { hasText: 'from the member' }),
+    on.locator('.act-step-message'), on.locator('.chat-row--agent'),
+  ]
+  const deletable = async (on: Page) => {
+    const has: boolean[] = []
+    for (const row of everywhere(on)) has.push((await offered(row)).includes('Delete'))
+    return has
+  }
+  expect(await deletable(page)).toEqual([false, true, false, false])
 
   // The chat service has the last word: what it refuses stays, and the page says why.
   chat.me = { id: 'u_m2', name: 'Someone else' }
-  await mine.hover()
-  await deleteButton(mine).click()
+  await choose(mine, 'Delete')
   await confirmDelete(page).getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(page.locator('.chat-notice')).toContainText('you can delete only your own messages')
   await expect(mine).toContainText('from the member')
   chat.me = memberOne
-  await mine.hover()
-  await deleteButton(mine).click()
+  await choose(mine, 'Delete')
   await confirmDelete(page).getByRole('button', { name: 'Delete', exact: true }).click()
   await expect(mine).toHaveCount(0)
   await expect(page.locator('.chat-notice')).toHaveCount(0)
@@ -3827,7 +4056,7 @@ test('rooms: a member deletes only their own messages; the owner anyone’s (#98
   await openChat(other, 'chat/room%3AR1', c => { c.rooms.R1 = release(); says(c) })
   await expect(other.locator('.chat-status--live')).toBeVisible()
   await other.locator('.chat-turn .act-head').click()
-  await expect(deleteButton(other.locator('.chat-thread'))).toHaveCount(4)
+  expect(await deletable(other)).toEqual([true, true, true, true])
   await other.close()
 })
 
@@ -4077,6 +4306,33 @@ test.describe('chat on a phone', () => {
     await page.getByRole('button', { name: 'All chats' }).click()
     await expect(chatAgent(page, 'Alpha')).toBeVisible()
     await expect(page.locator('.chat-thread')).toBeHidden()
+  })
+
+  test('the ··· menu of the first and the last message is all on screen (#996)', async ({ page }) => {
+    await openChat(page, 'chat/alpha', chat => {
+      for (let i = 1; i <= 12; i++) exchange(chat, 'alpha', `s${i}`, `question ${i}`, i % 2 ? `answer ${i}` : `answer ${i} `.repeat(30))
+      chat.push('alpha', 'submission.text', 's13', { text: 'ok' })
+      chat.push('alpha', 'turn.message', 's13', { text: 'On it.' })
+    })
+    await expect(page.locator('.chat-status--live')).toBeAttached()
+    await expect(page.locator('.act-step')).toBeInViewport()
+    const shown = async (row: Locator) => {
+      const scroller = page.locator('.chat-scroll')
+      const at = await scroller.evaluate(el => el.scrollTop)
+      await moreActions(row).click()
+      for (const item of await row.locator('.chat-more-menu button').all()) await expect(item).toBeInViewport({ ratio: 1 })
+      // In the thread, not only on the page: what the header or the composer covers cannot be read.
+      const [menu, view] = [(await row.locator('.chat-more-menu').boundingBox())!, (await scroller.boundingBox())!]
+      expect(menu.y).toBeGreaterThanOrEqual(view.y)
+      expect(menu.y + menu.height).toBeLessThanOrEqual(view.y + view.height)
+      expect([menu.x >= 0, menu.x + menu.width <= 390]).toEqual([true, true])
+      expect(await scroller.evaluate(el => [el.scrollTop, el.scrollWidth - el.clientWidth])).toEqual([at, 0])
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390)
+      await page.keyboard.press('Escape')
+    }
+    for (const row of [page.locator('.act-step'), page.locator('.chat-row--you').last()]) await shown(row)
+    await page.locator('.chat-scroll').evaluate(el => { el.scrollTop = 0 })
+    for (const row of [page.locator('.chat-row--you').first(), page.locator('.chat-row--agent').first()]) await shown(row)
   })
 })
 

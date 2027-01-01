@@ -3,15 +3,15 @@ import AgentMarkdown from './AgentMarkdown'
 import ChatLinkPreview from './ChatLinkPreview'
 import Avatar from './Avatar'
 import { CardFrame, Elapsed, Step } from './ActivityCard'
-import CopyButton from './CopyButton'
 import Icon from './Icon'
 import ImageLightbox, { type LightboxImage } from './ImageLightbox'
+import MessageMenu from './MessageMenu'
 import { ReactionChips, ReactionPicker, type OnReact } from './Reactions'
 import {
   attachmentWords, cardId, dayKey, dayLabel, excerpt, foldSteps, linesIn, quotedBy, statusLabel, stepsLabel, timeLabel,
   type Entry, type Quoted, type SubmissionStatus, type TurnCard,
 } from '../chatTranscript'
-import { attachmentContentPath, attachmentViewer, type Actor, type AttachmentRef, type Reaction } from '../chatProtocol'
+import { attachmentContentPath, attachmentViewer, type Actor, type AttachmentRef, type Forwarded, type Reaction } from '../chatProtocol'
 import { NO_REACTIONS, reactionsOn, type Reactions } from '../chatReactions'
 import { sizeLabel } from '../chatFiles'
 import type { PendingSend } from '../chatConnection'
@@ -222,31 +222,26 @@ function ReplyButton({ onReply }: { onReply: () => void }) {
   )
 }
 
-function CopyLinkButton({ url }: { url: string }) {
-  return <CopyButton text={url} label="Copy link" icon="integrations" />
-}
-
-/** Ask to delete a message (#986). Beside Copy link in every row, away from Reply and the emoji. */
-function DeleteButton({ onDelete }: { onDelete: () => void }) {
+/** Stop reading a reply aloud: on the line only while it is being read (#996). Listen is in the menu. */
+function StopReadingButton({ loading, onStop }: { loading: boolean; onStop: () => void }) {
+  // The button goes once it is pressed, so the focus moves to the one after it.
+  const stop = (button: HTMLButtonElement) => { button.parentElement?.querySelector<HTMLButtonElement>('.chat-more-btn')?.focus(); onStop() }
   return (
-    <button type="button" className="copy-btn chat-delete-btn" onClick={onDelete} title="Delete" aria-label="Delete message">
-      <Icon name="trash" size={14} />
+    <button type="button" className="copy-btn chat-listen-btn chat-listen-btn--on" onClick={event => stop(event.currentTarget)} title="Stop" aria-label="Stop reading">
+      <Icon name="stop" size={14} />{loading ? 'Loading…' : 'Stop'}
     </button>
   )
 }
 
-/** Read a reply aloud, or stop reading it. */
-function ListenButton({ phase, failed, onToggle }: { phase: Playback['phase'] | null; failed: boolean; onToggle: () => void }) {
-  const active = phase === 'loading' || phase === 'playing'
+/** The words a message passes on, under whose they are (#996). Only an agent's are read as Markdown. */
+function ForwardedWords({ forwarded }: { forwarded: Forwarded }) {
   return (
-    <>
-      <button type="button" className={`copy-btn chat-listen-btn${active ? ' chat-listen-btn--on' : ''}`} onClick={onToggle}
-        aria-label={active ? 'Stop reading' : 'Listen to reply'} title={active ? 'Stop' : 'Listen'} aria-pressed={active}>
-        <Icon name={active ? 'stop' : 'speaker'} size={14} />
-        {phase === 'loading' ? 'Loading…' : phase === 'playing' ? 'Stop' : 'Listen'}
-      </button>
-      {failed && <span className="chat-listen-failed" role="alert">Couldn’t read this aloud.</span>}
-    </>
+    <div className={`chat-forwarded${forwarded.note ? ' chat-forwarded--below-note' : ''}`}>
+      <div className="chat-forwarded-from"><Icon name="forward" size={12} />Forwarded from {forwarded.fromName}</div>
+      {forwarded.words !== '' && (forwarded.fromKind === 'agent'
+        ? <div className="chat-markdown"><AgentMarkdown text={forwarded.words} copyCode /></div>
+        : <div className="chat-forwarded-plain">{forwarded.words}</div>)}
+    </div>
   )
 }
 
@@ -279,13 +274,14 @@ const isoTime = (at: number | null) => (at === null ? null : new Date(at).toISOS
  * What a turn did on the way to its answer (#876): the tools it used and what the agent said
  * between them. While the turn runs, its line says what the agent is doing.
  */
-const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open, onToggle, onReply, linkTo, onDelete, reactions, principalId, onReact, agentLabel, stop = null, onStop }: {
+const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open, onToggle, onReply, onForward, linkTo, onDelete, reactions, principalId, onReact, agentLabel, stop = null, onStop }: {
   turn: TurnCard
   endedAt?: number | null
   live?: boolean
   open: boolean
   onToggle: (id: string, open: boolean) => void
   onReply?: (quoted: Quoted) => void
+  onForward?: (message: Quoted) => void
   linkTo?: (key: string) => string
   onDelete?: (key: string) => void
   /** What is on the messages (#878): those said inside the card are found in it. */
@@ -326,11 +322,10 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
                 <ReactionChips eventId={step.key} reactions={reactionsOn(reactions, step.key)} principalId={principalId} onReact={onReact} />
                 <div className="chat-meta">
                   {step.note && <span>{step.note}</span>}
-                  {onReact && <ReactionPicker eventId={step.key} reactions={reactionsOn(reactions, step.key)} principalId={principalId} onReact={onReact} />}
-                  <CopyButton text={step.text} label="Copy message" />
-                  {onDelete && <DeleteButton onDelete={() => onDelete(step.key)} />}
-                  {linkTo && <CopyLinkButton url={linkTo(step.key)} />}
                   {onReply && <ReplyButton onReply={() => onReply({ key: step.key, who: 'agent', text: excerpt(step.text), from: step.from })} />}
+                  {onReact && <ReactionPicker eventId={step.key} reactions={reactionsOn(reactions, step.key)} principalId={principalId} onReact={onReact} />}
+                  <MessageMenu text={step.text} link={linkTo?.(step.key)} onDelete={onDelete && (() => onDelete(step.key))}
+                    onForward={onForward && (() => onForward({ key: step.key, who: 'agent', text: excerpt(step.text), from: step.from }))} />
                 </div>
               </Step>
             )))}
@@ -340,7 +335,7 @@ const TurnRow = memo(function TurnRow({ turn, endedAt = null, live = false, open
   )
 })
 
-const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, label, quoted, onReply, linkTo, onDelete, reactions, onReact, onGoTo, agentLabel, principalId, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
+const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, label, quoted, onReply, onForward, linkTo, onDelete, reactions, onReact, onGoTo, agentLabel, principalId, onOpenImage, onListen, listening = null, listenFailed = false, reducedMotion = false }: {
   entry: Exclude<Entry, { type: 'turn' }>
   /** Who to name above the message. Null where that is clear: the reader's own, or as the one before. */
   sender?: Actor | null
@@ -349,6 +344,7 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
   label: string | null
   quoted: Quoted | null
   onReply?: (quoted: Quoted) => void
+  onForward?: (message: Quoted) => void
   linkTo?: (key: string) => string
   /** Absent on a message the reader may not delete. */
   onDelete?: (key: string) => void
@@ -369,6 +365,14 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
   if (entry.type === 'you') {
     const words = entry.text.trim() !== '' ? entry.text : attachmentWords(entry.attachments)
     const mine = isMine(entry.from, principalId)
+    const { forwarded } = entry
+    // One that was itself forwarded is passed on as its author's, without the note it came with.
+    const passedOn: Quoted = forwarded
+      ? {
+          key: entry.key, who: forwarded.fromKind === 'agent' ? 'agent' : 'you', from: { kind: forwarded.fromKind, id: '', name: forwarded.fromName },
+          text: excerpt(forwarded.words) || attachmentWords(entry.attachments),
+        }
+      : { key: entry.key, who: 'you', text: excerpt(words), from: entry.from }
     return (
       <div className={`chat-row chat-row--${mine ? 'you' : 'other'}`} id={entryElementId(entry.key)}>
         {sender && !mine && <Sender from={sender} avatar={avatar} inRoom />}
@@ -378,19 +382,20 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
             {entry.attachments.map(a => <Attachment key={a.attachmentId} attachment={a} onOpenImage={onOpenImage} reducedMotion={reducedMotion} />)}
           </div>
         )}
-        {entry.text !== '' && (
+        {(entry.text !== '' || forwarded) && (
           <div className={`chat-bubble chat-bubble--${mine ? 'you' : 'other'}`}>
-            {mine && <span className="chat-sr-only">You: </span>}{entry.text}
+            {mine && <span className="chat-sr-only">You: </span>}{forwarded ? forwarded.note : entry.text}
+            {forwarded && <ForwardedWords forwarded={forwarded} />}
             <ChatLinkPreview text={entry.text} />
           </div>
         )}
         <ReactionChips eventId={entry.key} reactions={reactions} principalId={principalId} onReact={onReact} />
-        {(onReply || onReact || linkTo || onDelete || entry.at !== null || label) && (
+        {(onReply || onReact || onForward || linkTo || onDelete || entry.at !== null || label) && (
           <div className="chat-meta">
-            {picker}
             {onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'you', text: excerpt(words), from: entry.from })} />}
-            {linkTo && <CopyLinkButton url={linkTo(entry.key)} />}
-            {onDelete && <DeleteButton onDelete={() => onDelete(entry.key)} />}
+            {picker}
+            <MessageMenu link={linkTo?.(entry.key)} onDelete={onDelete && (() => onDelete(entry.key))}
+              onForward={onForward && passedOn.text !== '' ? () => onForward(passedOn) : undefined} />
             <Time at={entry.at} />{label && <span>{label}</span>}
           </div>
         )}
@@ -399,6 +404,8 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
   }
   if (entry.type === 'agent') {
     const empty = entry.text.trim() === ''
+    const reading = listening === 'loading' || listening === 'playing'
+    const start = excerpt(entry.text) || attachmentWords(entry.attachments ?? [])
     return (
       <div className="chat-row chat-row--agent" id={entryElementId(entry.key)}>
         {sender && <Sender from={sender} avatar={avatar} inRoom={entry.from !== undefined} />}
@@ -416,18 +423,17 @@ const EntryRow = memo(function EntryRow({ entry, sender = null, avatar = null, l
           </div>
         )}
         <ReactionChips eventId={entry.key} reactions={reactions} principalId={principalId} onReact={onReact} />
-        {(entry.at !== null || entry.note || onReact || linkTo || onDelete || !empty) && (
+        {(entry.at !== null || entry.note || onReact || onForward || linkTo || onDelete || !empty) && (
           <div className="chat-meta">
             <Time at={entry.at} />
             {entry.note && <span>{entry.note}</span>}
-            {!empty && <CopyButton text={entry.text} label="Copy reply" />}
-            {onDelete && <DeleteButton onDelete={() => onDelete(entry.key)} />}
-            {linkTo && <CopyLinkButton url={linkTo(entry.key)} />}
-            {!empty && !entry.interim && onListen && (
-              <ListenButton phase={listening} failed={listenFailed} onToggle={() => onListen(entry.key, entry.text)} />
-            )}
             {!empty && onReply && <ReplyButton onReply={() => onReply({ key: entry.key, who: 'agent', text: excerpt(entry.text), from: entry.from })} />}
             {picker}
+            {reading && onListen && <StopReadingButton loading={listening === 'loading'} onStop={() => onListen(entry.key, entry.text)} />}
+            <MessageMenu text={empty ? undefined : entry.text} link={linkTo?.(entry.key)} onDelete={onDelete && (() => onDelete(entry.key))}
+              onListen={!empty && !entry.interim && !reading && onListen ? () => onListen(entry.key, entry.text) : undefined}
+              onForward={onForward && start !== '' ? () => onForward({ key: entry.key, who: 'agent', text: start, from: entry.from }) : undefined} />
+            {listenFailed && <span className="chat-listen-failed" role="alert">Couldn’t read this aloud.</span>}
           </div>
         )}
       </div>
@@ -495,7 +501,7 @@ const noAvatar = () => null
  */
 export default function ChatTranscript({
   entries, turns = NO_TURNS, live = false, cards = NO_CARDS, onToggleCard = nothing, onGoTo = nothing,
-  status, pending, onRetry, onDiscard, onRemoveReply, onReply, linkTo, onDelete, deleteAny = false, deleted = NONE_DELETED, reactions = NO_REACTIONS, onReact, agentLabel = 'Agent', agent, avatarOf = noAvatar, principalId = '', stopOf, onStop, canListen = false, now = Date.now(), reducedMotion,
+  status, pending, onRetry, onDiscard, onRemoveReply, onReply, onForward, linkTo, onDelete, deleteAny = false, deleted = NONE_DELETED, reactions = NO_REACTIONS, onReact, agentLabel = 'Agent', agent, avatarOf = noAvatar, principalId = '', stopOf, onStop, canListen = false, now = Date.now(), reducedMotion,
 }: {
   entries: Entry[]
   /** The turns whose ending these entries do not hold: one, or in a room one per agent. */
@@ -525,6 +531,8 @@ export default function ChatTranscript({
   onStop?: (turn: TurnCard) => void
   /** Start a reply to a message. Absent where replying is not offered. */
   onReply?: (quoted: Quoted) => void
+  /** Ask where to forward a message (#996). Absent where it is not offered. */
+  onForward?: (message: Quoted) => void
   /** The link to the message with this `key` (#978), for Copy link. Absent where it is not offered. */
   linkTo?: (key: string) => string
   /** Ask to delete the message with this `key` (#986): the reader's own ones, or with `deleteAny` any. */
@@ -591,13 +599,13 @@ export default function ChatTranscript({
     }
     if (entry.type === 'turn') {
       rows.push(<TurnRow key={entry.key} turn={entry.turn} endedAt={entry.at} open={cards.get(entry.key) ?? false}
-        onToggle={onToggleCard} onReply={onReply} linkTo={linkTo} onDelete={deleteAgents} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} />)
+        onToggle={onToggleCard} onReply={onReply} onForward={onForward} linkTo={linkTo} onDelete={deleteAgents} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} />)
       continue
     }
     const sender = entry.from ?? (entry.type === 'agent' && !agentNamed ? agent : null) ?? null
     agentNamed = entry.type === 'agent'
     rows.push(
-      <EntryRow key={entry.key} entry={entry} sender={sender} avatar={sender && avatarOf(sender)} quoted={quotedBy(entry, byKey, deleted)} onReply={onReply} linkTo={linkTo} onGoTo={onGoTo} agentLabel={agentLabel} principalId={principalId} onOpenImage={openImage}
+      <EntryRow key={entry.key} entry={entry} sender={sender} avatar={sender && avatarOf(sender)} quoted={quotedBy(entry, byKey, deleted)} onReply={onReply} onForward={onForward} linkTo={linkTo} onGoTo={onGoTo} agentLabel={agentLabel} principalId={principalId} onOpenImage={openImage}
         reactions={reactionsOn(reactions, entry.key)} onReact={onReact}
         onDelete={entry.type === 'you' && isMine(entry.from, principalId) ? onDelete : deleteAgents}
         label={entry.type === 'you' ? statusLabel(status[entry.submissionId]) : null}
@@ -617,7 +625,7 @@ export default function ChatTranscript({
       ))}
       {turns.map(turn => (live || turn.steps.length > 0) && (
         <TurnRow key={turn.agent?.id ?? ''} turn={live ? turn : { ...turn, partial: true }} live={live} open={cards.get(cardId(turn, live)) ?? live}
-          onToggle={onToggleCard} onReply={onReply} linkTo={linkTo} onDelete={deleteAgents} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} stop={live && stopOf ? stopOf(turn) : null} onStop={onStop} />
+          onToggle={onToggleCard} onReply={onReply} onForward={onForward} linkTo={linkTo} onDelete={deleteAgents} reactions={reactions} principalId={principalId} onReact={onReact} agentLabel={agentLabel} stop={live && stopOf ? stopOf(turn) : null} onStop={onStop} />
       ))}
     </>
   )

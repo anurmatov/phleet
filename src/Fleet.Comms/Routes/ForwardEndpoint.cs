@@ -224,7 +224,9 @@ public static class ForwardEndpoint
 
             // Nobody uploads to this one: the digest of bytes that are not kept.
             UploadTokenSha256 = Convert.ToHexStringLower(SHA256.HashData(RandomNumberGenerator.GetBytes(32))),
-        }, ct);
+
+            // Not given up with the client: a row whose id never came back could not be taken back.
+        }, CancellationToken.None);
 
         if (reserved.Outcome != ReserveOutcome.Reserved)
         {

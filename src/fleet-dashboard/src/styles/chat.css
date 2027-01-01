@@ -370,6 +370,11 @@
   box-shadow: var(--shadow-2);
 }
 .chat-row--you .chat-react-options { right: 0; left: auto; }
+/* What is behind `···` (#996), placed as the emoji are, and above the line where only that is in view. */
+.chat-more-menu { top: calc(100% + 4px); left: 0; }
+.chat-more-menu--up { top: auto; bottom: calc(100% + 4px); }
+.chat-row--you .chat-more-menu { right: 0; left: auto; }
+.chat-more-divider { height: 1px; margin: 4px 0; background: var(--border); }
 .chat-react-options button {
   width: 32px;
   height: 32px;
@@ -426,6 +431,22 @@ button.chat-quote:hover { border-left-color: var(--accent); color: var(--text); 
   line-clamp: 2;
   overflow-wrap: anywhere;
 }
+/* What a message passes on (#996): on a surface of its own, so an agent's Markdown reads as it does in its thread. */
+.chat-forwarded {
+  padding: 8px 10px;
+  border-radius: var(--r-m);
+  background: var(--surface);
+  color: var(--text);
+  white-space: normal;
+}
+.chat-forwarded--below-note { margin-top: 6px; }
+.chat-forwarded-from { display: flex; align-items: center; gap: 5px; color: var(--text-3); font-size: var(--fs-2xs); font-weight: 600; }
+.chat-forwarded-plain { white-space: pre-wrap; }
+.chat-forward-message { margin: 14px 0; }
+.chat-forward-targets { display: flex; flex-direction: column; max-height: 38vh; overflow-y: auto; }
+.chat-forward-target { display: flex; align-items: center; gap: 8px; min-height: var(--control); font-size: var(--fs-m); cursor: pointer; }
+.chat-forward-note { width: 100%; margin: 12px 0; resize: vertical; }
+.chat-forward .chat-forward-error { margin: 0 0 12px; color: var(--danger); font-size: var(--fs-s); }
 /* The message a quote was pressed for, pointed out for a moment. */
 .chat-row--flash > .chat-bubble { animation: chat-flash 1.4s ease-out; }
 @keyframes chat-flash {
@@ -800,7 +821,6 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
   cursor: pointer;
 }
 .copy-btn:hover { background: var(--hover); color: var(--text); }
-.chat-delete-btn:hover { color: var(--danger); }
 .copy-btn--copied { color: var(--accent); }
 .copy-btn--failed { color: var(--danger); }
 .copy-btn-said:empty { display: none; }
@@ -814,11 +834,13 @@ a.chat-file:hover { border-color: var(--border-strong); background: var(--surfac
   .chat-row .chat-meta .copy-btn--copied,
   .chat-row .chat-meta .copy-btn--failed,
   .chat-row .chat-meta .chat-react-btn--open,
+  .chat-row .chat-meta .chat-more-btn--open,
   .chat-row .chat-meta .chat-listen-btn--on { opacity: 1; }
   .act-step .chat-meta .copy-btn { opacity: 0; }
   .act-step:hover .chat-meta .copy-btn,
   .act-step .chat-meta .copy-btn:focus-visible,
   .act-step .chat-meta .chat-react-btn--open,
+  .act-step .chat-meta .chat-more-btn--open,
   .act-step .chat-meta .copy-btn--copied,
   .act-step .chat-meta .copy-btn--failed { opacity: 1; }
 }

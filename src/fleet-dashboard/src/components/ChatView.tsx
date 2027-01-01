@@ -27,6 +27,7 @@ import { WELCOME_GREETING_PROMPT } from '../setupWizard'
 import type { AgentState } from '../types'
 import Avatar from './Avatar'
 import ChatTranscript, { entryElementId, quotedName, type StopState } from './ChatTranscript'
+import ForwardDialog, { type Forwarding } from './ForwardDialog'
 import Icon from './Icon'
 import Modal from './Modal'
 import { RoomModal, RoomsSection, roomPath, sendRoomChange } from './Rooms'
@@ -385,7 +386,7 @@ export default function ChatView({
       </nav>}
       {agent
         ? <ChatThread key={`${principalId}:${agent.agentName}`} principalId={principalId} isMember={isMember}
-            agent={agent} room={room} fleetAgent={fleetAgents[agent.agentName]} link={link}
+            agent={agent} room={room} agents={sortedAgents} rooms={rooms} fleetAgent={fleetAgents[agent.agentName]} link={link}
             autoWelcome={autoWelcomeAgent === agent.agentName}
             onAutoWelcomeSent={onAutoWelcomeSent}
             linkedMessage={linked?.param === agent.agentName ? linked.eventId : undefined} onLinkTaken={linkTaken}
@@ -407,13 +408,16 @@ export default function ChatView({
 }
 
 function ChatThread({
-  principalId, isMember, agent, room, fleetAgent, link, autoWelcome, onAutoWelcomeSent, linkedMessage, onLinkTaken, onBack, onOpenAgent, onEditRoom, onRoomGone,
+  principalId, isMember, agent, room, agents, rooms, fleetAgent, link, autoWelcome, onAutoWelcomeSent, linkedMessage, onLinkTaken, onBack, onOpenAgent, onEditRoom, onRoomGone,
 }: {
   principalId: string
   isMember: boolean
   /** What the thread is with; in a room, the room. */
   agent: ChatAgent
   room?: RoomThread
+  /** Where a message can be forwarded to (#996). */
+  agents: readonly ChatAgent[]
+  rooms: readonly RoomThread[]
   fleetAgent: AgentState | undefined
   /** The page's address, a new object each time it changes. */
   link?: ViewHash
@@ -550,6 +554,22 @@ function ChatThread({
   // Where this thread stands, for the list and the mark on the Chat tab. It counts as shown only
   // while the page is in front: an answer that lands in a hidden tab is still news.
   const conversationId = state?.conversationId ?? null
+
+  // ── forwarding a message (#996) ──
+  const [forwarding, setForwarding] = useState<Forwarding | null>(null)
+  /** Where the last one went, said for a moment. */
+  const [forwardedTo, setForwardedTo] = useState('')
+  const forward = useCallback((message: Quoted) => {
+    if (!conversationId) return
+    setForwardedTo('')
+    setForwarding({ conversationId, eventId: message.key, who: quotedName(message, agent.displayName, principalId), text: message.text })
+  }, [conversationId, agent.displayName, principalId])
+  useEffect(() => {
+    if (!forwardedTo) return
+    const timer = window.setTimeout(() => setForwardedTo(''), 6000)
+    return () => window.clearTimeout(timer)
+  }, [forwardedTo])
+
   const lastSeq = state?.transcript.lastSeq ?? 0
   useEffect(() => {
     if (!conversationId || lastSeq === 0) return
@@ -1051,7 +1071,7 @@ function ChatThread({
             onStop={turn => { if (turn.agent) void chat?.stopRoomTurn({ agent: turn.agent.id, submissionId: turn.submissionId }) }}
             pending={state.jump ? [] : pendingToShow(state.transcript, state.pending, principalId)}
             onRetry={id => chat?.retry(id)} onDiscard={id => chat?.discard(id)} onRemoveReply={id => chat?.removeReply(id)}
-            onReply={canSend && agent.replySupported === true ? startReply : undefined} linkTo={linkTo} agentLabel={agent.displayName}
+            onReply={canSend && agent.replySupported === true ? startReply : undefined} onForward={forward} linkTo={linkTo} agentLabel={agent.displayName}
             onDelete={canSend ? setDeleting : undefined} deleteAny={!isMember} deleted={state.deleted}
             reactions={state.reactions} onReact={canSend && state.canReact ? react : undefined}
             canListen={state.speech.tts} />
@@ -1195,9 +1215,16 @@ function ChatThread({
           {composerError || note?.text}
         </div>
       )}
+      {forwardedTo && <div className="chat-composer-note" role="status">Forwarded to {forwardedTo}</div>}
       <div className="chat-composer-hint">
         Enter to send, Shift+Enter for a new line.{room && ' @ asks an agent.'}{!state.filesOff && ' Paste or drop files to attach them.'}
       </div>
+      {forwarding && (
+        <ForwardDialog message={forwarding} rooms={rooms} agents={agents} clientInstanceId={loadClientInstanceId(storage())}
+          onClose={() => setForwarding(null)}
+          // Another may have been started while this one was on its way.
+          onForwarded={name => { setForwardedTo(name); setForwarding(held => (held === forwarding ? null : held)) }} />
+      )}
       {canSend && deleting !== null && !state.deleted.has(deleting) && (
         <Modal label="Delete message" overlayClassName="ct-overlay" className="ct-confirm" onClose={() => setDeleting(null)}>
           <h2>Delete this message?</h2>

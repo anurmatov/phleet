@@ -41,9 +41,9 @@ public sealed class MemoryToolSizeTests : IDisposable
             .EmbedAsync(Arg.Do<string>(_embedded.Add), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<float[]>(new HttpRequestException("simulated")));
 
-        var qdrant = Options.Create(new QdrantOptions { Url = "http://localhost:1", SimilarityThreshold = 0 });
+        var qdrant = Options.Create(new QdrantOptions { Url = "http://localhost:1" });
         var vectors = new VectorStore(qdrant, Options.Create(new EmbeddingOptions()), NullLogger<VectorStore>.Instance);
-        return new MemoryService(_store, vectors, embedder, qdrant, new MemorySizeGuidance(guidanceBytes, NullLogger.Instance), NullLogger<MemoryService>.Instance);
+        return new MemoryService(_store, vectors, embedder, Options.Create(new DuplicateHintOptions { SimilarityThreshold = 0 }), new MemorySizeGuidance(guidanceBytes, NullLogger.Instance), NullLogger<MemoryService>.Instance);
     }
 
     private static AclCacheService DisabledAcl()

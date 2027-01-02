@@ -257,7 +257,7 @@ public sealed class MemoryStartupIndexTests : IDisposable
         // The read of the index has the memory's points in hand; before it records them, the memory
         // is deleted through the API.
         var index = new PausingIndex(_f.Index);
-        var service = new MemoryService(_f.Store, index, _f.Embedder, Options.Create(new QdrantOptions { Url = "http://localhost:1", SimilarityThreshold = 0 }),
+        var service = new MemoryService(_f.Store, index, _f.Embedder, Options.Create(new DuplicateHintOptions { SimilarityThreshold = 0 }),
             new MemorySizeGuidance(0, NullLogger.Instance), NullLogger<MemoryService>.Instance, new MemoryCatalogue(), Small);
         var load = service.LoadIndexStateAsync();
         await index.Reading.Task;

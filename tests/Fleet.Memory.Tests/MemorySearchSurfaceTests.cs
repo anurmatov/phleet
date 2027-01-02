@@ -428,7 +428,7 @@ public sealed class MemorySearchSurfaceTests : IDisposable
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton(Options.Create(new StorageOptions { Path = _f.Dir }));
-        services.AddSingleton(Options.Create(new QdrantOptions { Url = "http://localhost:1", SimilarityThreshold = 0 }));
+        services.AddSingleton(Options.Create(new DuplicateHintOptions { SimilarityThreshold = 0 }));
         services.AddSingleton<MemoryFileStore>();
         services.AddSingleton<IVectorIndex>(_f.Index);
         services.AddSingleton<IEmbeddingService>(_f.Embedder);

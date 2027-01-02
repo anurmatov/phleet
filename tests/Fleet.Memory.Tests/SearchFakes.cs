@@ -15,7 +15,8 @@ namespace Fleet.Memory.Tests;
 /// The search index, in memory. It keeps what Qdrant would keep and answers the way Qdrant is asked
 /// to: a point replaces the one with the same id (the ids are the real ones, from
 /// <see cref="VectorStore.PointIdFor"/>), the meaning side is cosine similarity, the keyword side is
-/// the overlap of the sparse terms, and the filters are the ones <see cref="VectorStore"/> builds.
+/// the overlap of the sparse terms, the rarer ones weighing more, and the filters are the ones
+/// <see cref="VectorStore"/> builds.
 /// </summary>
 internal sealed class FakeVectorIndex : IVectorIndex
 {
@@ -116,13 +117,19 @@ internal sealed class FakeVectorIndex : IVectorIndex
         ThrowIfDown();
         Interlocked.Increment(ref SearchCalls);
         var (queryIndices, queryValues) = Bm25Tokenizer.Tokenize(queryText);
-        var query = queryIndices.Zip(queryValues).ToDictionary(p => p.First, p => p.Second);
+        var all = Points.Select(p => (Point: p, Terms: Bm25Tokenizer.Tokenize(p.SparseText))).ToList();
+        // Qdrant's IDF modifier: the fewer points hold a word, the more it weighs.
+        var query = queryIndices.Zip(queryValues).ToDictionary(q => q.First, q =>
+        {
+            var holding = all.Count(p => p.Terms.Indices.Contains(q.First));
+            return q.Second * MathF.Log(1 + (all.Count - holding + 0.5f) / (holding + 0.5f));
+        });
 
-        return Task.FromResult(Points
-            .Where(p => Passes(p, filter))
-            .Select(p =>
+        return Task.FromResult(all
+            .Where(x => Passes(x.Point, filter))
+            .Select(x =>
             {
-                var (indices, values) = Bm25Tokenizer.Tokenize(p.SparseText);
+                var (p, (indices, values)) = x;
                 var score = 0f;
                 for (var i = 0; i < indices.Length; i++)
                     if (query.TryGetValue(indices[i], out var weight)) score += weight * values[i];
@@ -283,8 +290,8 @@ internal sealed class MemoryFixture : IDisposable
 
     private MemoryService NewService(MemoryIndexSettings? settings)
     {
-        var qdrant = Options.Create(new QdrantOptions { Url = "http://localhost:1", SimilarityThreshold = _similarityThreshold });
-        return new MemoryService(Store, Index, Embedder, qdrant, new MemorySizeGuidance(0, NullLogger.Instance), Log,
+        var duplicateHint = Options.Create(new DuplicateHintOptions { SimilarityThreshold = _similarityThreshold });
+        return new MemoryService(Store, Index, Embedder, duplicateHint, new MemorySizeGuidance(0, NullLogger.Instance), Log,
             new MemoryCatalogue(), settings ?? new MemoryIndexSettings());
     }
 

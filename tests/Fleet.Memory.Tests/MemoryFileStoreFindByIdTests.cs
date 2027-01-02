@@ -48,9 +48,9 @@ public sealed class MemoryFileStoreFindByIdTests : IDisposable
         embedder.EmbedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<float[]>(new HttpRequestException("simulated")));
 
-        var qdrant = Options.Create(new QdrantOptions { Url = "http://localhost:1", SimilarityThreshold = 0 });
+        var qdrant = Options.Create(new QdrantOptions { Url = "http://localhost:1" });
         var vectors = new VectorStore(qdrant, Options.Create(new EmbeddingOptions()), NullLogger<VectorStore>.Instance);
-        return new MemoryService(_store, vectors, embedder, qdrant, new MemorySizeGuidance(0, NullLogger.Instance), NullLogger<MemoryService>.Instance);
+        return new MemoryService(_store, vectors, embedder, Options.Create(new DuplicateHintOptions { SimilarityThreshold = 0 }), new MemorySizeGuidance(0, NullLogger.Instance), NullLogger<MemoryService>.Instance);
     }
 
     private static AclCacheService DisabledAcl()

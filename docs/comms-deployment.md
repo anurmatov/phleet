@@ -484,12 +484,13 @@ missing `--entrypoint`, and on a swallowed cleanup error — the four defects th
 | `FLEET_COMMS_MEDIA_STORE` | scripts-only choice: `seaweedfs` or legacy `minio`; preserve once recorded |
 | `FLEET_COMMS_SEAWEEDFS_SIGNING_KEY` | SeaweedFS administrative signing key; server only |
 | `FLEET_COMMS_MEDIA_ENDPOINT` | **the switch.** the bucket URL on the internal network; also derives each agent's `Journal:MediaEnabled` |
+| `FLEET_COMMS_MEDIA_BACKEND` / `_ROOT_PATH` | `local` and a directory: media [without a bucket](comms-journal.md#media-in-a-local-directory), and the same agent flag. Not in the shipped compose file |
 | `FLEET_COMMS_MEDIA_BUCKET` | default `comms-journal`; `phleet enable comms-media` records it if absent; Compose defaults it |
 | `FLEET_COMMS_MEDIA_ACCESS_KEY` / `_SECRET_KEY` | the **scoped** runtime credentials, not the root ones |
 | `FLEET_COMMS_MINIO_ROOT_USER` / `_PASSWORD` | root credentials, used only by the init container and the sidecar |
 | `FLEET_COMMS_MEDIA_BACKUP_DIR` | host directory the ops container writes `media backup` output to |
 
-Because the agent-side flag is **derived at provisioning**, changing `FLEET_COMMS_MEDIA_ENDPOINT`
+Because the agent-side flag is **derived at provisioning**, changing the endpoint, the backend or the root path
 means **reprovisioning** the agents that journal media — restarting a container does not pick it up.
 
 Only the documented runtime/store consumers receive the scoped pair. The config API cannot read

@@ -824,8 +824,8 @@ public sealed class ContainerProvisioningService(
     /// </summary>
     public long? PrimaryHumanUserIdOrNull() => _policy.PrimaryHumanUserIdOrNull();
 
-    /// <inheritdoc cref="ProvisioningPolicy.MediaEndpointIsConfigured"/>
-    internal bool MediaEndpointIsConfigured() => _policy.MediaEndpointIsConfigured();
+    /// <inheritdoc cref="ProvisioningPolicy.MediaIsConfigured"/>
+    internal bool MediaIsConfigured() => _policy.MediaIsConfigured();
 
     /// <summary>
     /// Returns the effective HostPort for an agent.

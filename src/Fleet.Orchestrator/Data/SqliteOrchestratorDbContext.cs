@@ -15,6 +15,8 @@ namespace Fleet.Orchestrator.Data;
 /// </summary>
 public sealed class SqliteOrchestratorDbContext(DbContextOptions<SqliteOrchestratorDbContext> options) : OrchestratorDbContext(options)
 {
+    private const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
     /// <summary>Names are equal, and unique, whatever their case, as in MySQL's default collation. SQLite does it for ASCII only.</summary>
     protected override void ConfigureConventions(ModelConfigurationBuilder configuration) =>
         configuration.Properties<string>().UseCollation("NOCASE");
@@ -35,13 +37,14 @@ public sealed class SqliteOrchestratorDbContext(DbContextOptions<SqliteOrchestra
     }
 
     /// <summary>
-    /// What a start does before the migrations: makes the file when there is none, and refuses one the
-    /// migrations would damage or fail on half-way. Throws to refuse.
+    /// What a start does before the migrations: makes the file when there is none, closes it to other
+    /// users, and refuses one the migrations would damage or fail on half-way. Throws to refuse.
     /// </summary>
     public async Task PrepareFileAsync()
     {
         var file = Database.GetDbConnection().DataSource;
         if (!File.Exists(file)) CreatePrivateFile(file);
+        CloseToOthers(file);
 
         var applied = (await Database.GetAppliedMigrationsAsync()).ToList();
         if (applied.Except(Database.GetMigrations()).Any())
@@ -61,7 +64,40 @@ public sealed class SqliteOrchestratorDbContext(DbContextOptions<SqliteOrchestra
         await Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"__EFMigrationsLock\"");
     }
 
-    /// <summary>Sign-in records are in it, so only this user may read it. SQLite gives the files it puts beside it the same mode.</summary>
+    /// <summary>
+    /// What a start does after the migrations: refuses a file that lacks a table, which the recorded
+    /// migrations do not show and the first request for it would find.
+    /// </summary>
+    public async Task EnsureTablesAsync()
+    {
+        var present = await Database.SqlQueryRaw<string>("SELECT name AS Value FROM sqlite_master WHERE type = 'table'").ToListAsync();
+        var missing = Model.GetEntityTypes().Select(e => e.GetTableName()!).Except(present).Order(StringComparer.Ordinal).ToList();
+        if (missing.Count > 0)
+            throw new InvalidOperationException(
+                $"The SQLite database lacks tables its migrations made: {string.Join(", ", missing)}. Restore a backup.");
+    }
+
+    /// <summary>
+    /// Sign-in records are in it, so no other user may read it. SQLite gives the files it puts beside
+    /// it the mode of the file, so this comes before it is opened; those a crash left are there already.
+    /// </summary>
+    private static void CloseToOthers(string file)
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        // SQLite puts them beside the file itself, not beside a link to it.
+        file = File.ResolveLinkTarget(file, returnFinalTarget: true)?.FullName ?? file;
+        foreach (var path in new[] { file, file + "-wal", file + "-shm" }.Where(File.Exists))
+        {
+            if ((File.GetUnixFileMode(path) & ~OwnerOnly) == 0) continue;
+            File.SetUnixFileMode(path, OwnerOnly);
+            // Some mounts report success and change nothing.
+            if ((File.GetUnixFileMode(path) & ~OwnerOnly) != 0)
+                throw new InvalidOperationException(
+                    "The SQLite database can be read by other users, and its mode cannot be changed. It must be on a file system that keeps file modes.");
+        }
+    }
+
     private static void CreatePrivateFile(string file)
     {
         var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
@@ -71,8 +107,8 @@ public sealed class SqliteOrchestratorDbContext(DbContextOptions<SqliteOrchestra
         }
         else
         {
-            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!, options.UnixCreateMode.Value | UnixFileMode.UserExecute);
+            options.UnixCreateMode = OwnerOnly;
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!, OwnerOnly | UnixFileMode.UserExecute);
         }
         new FileStream(file, options).Dispose();
     }

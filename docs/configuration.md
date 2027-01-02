@@ -31,9 +31,10 @@ The orchestrator keeps its data in MySQL. On a single machine it can keep it in 
 With `sqlite`:
 
 - The first start makes the directory and the file, readable by the service's user only, and creates the tables. Nothing is copied from MySQL. Later starts keep what is there and apply the migrations of a new release.
+- A start takes other users' access away from an existing file, and from the files SQLite keeps beside it. When the file system does not keep that change, the start is refused.
 - The file must be on a local disk, not a network share, and only one orchestrator may use it. It runs in WAL mode, so `-wal` and `-shm` files beside it belong to it. A power cut can lose the last few writes, but does not damage the file.
 - To back it up, stop the orchestrator and copy the three files, or run `sqlite3 orchestrator.db ".backup copy.db"` while it runs.
-- The start is refused when a newer release has used the file, or when the file has tables this service did not make. To go back to an older release, restore a backup from before the upgrade.
+- The start is refused when a newer release has used the file, when the file has tables this service did not make, or when one of this service's tables is missing. To go back to an older release, restore a backup from before the upgrade.
 - As in MySQL, names that differ only in case are the same name, but only for the letters A to Z.
 
 ## Size warnings

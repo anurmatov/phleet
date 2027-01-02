@@ -37,6 +37,7 @@ public static class DbSeeder
         // ContextRemovalBlockedException, having migrated nothing, when a project would lose its only text.
         logger?.LogInformation("Running database migrations...");
         await ContextRemovalPreflight.MigrateAsync(db, logger, projectContextLimitBytes);
+        if (db is SqliteOrchestratorDbContext sqlite) await sqlite.EnsureTablesAsync();
 
         logger?.LogInformation("Seeding instructions from {RolesDir}...", rolesDir);
         await SeedInstructionsAsync(db, rolesDir, logger);

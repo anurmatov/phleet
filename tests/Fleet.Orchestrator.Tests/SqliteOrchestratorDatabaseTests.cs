@@ -10,6 +10,9 @@ namespace Fleet.Orchestrator.Tests;
 /// </summary>
 public sealed class SqliteOrchestratorDatabaseTests : OrchestratorDatabaseContractTests
 {
+    private const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+    private const UnixFileMode ReadableByAll = OwnerOnly | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+
     private string DatabaseFile => Path.Combine(Root, "not-there-yet", "data", "orchestrator.db");
     private string ConnectionString => $"Data Source={DatabaseFile}";
 
@@ -32,10 +35,47 @@ public sealed class SqliteOrchestratorDatabaseTests : OrchestratorDatabaseContra
         Assert.Equal("wal", await PragmaAsync(db, "journal_mode"));
         if (OperatingSystem.IsWindows()) return;
 
-        const UnixFileMode file = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-        Assert.Equal(file | UnixFileMode.UserExecute, File.GetUnixFileMode(Path.GetDirectoryName(DatabaseFile)!));
-        Assert.Equal((file, file), (File.GetUnixFileMode(DatabaseFile), File.GetUnixFileMode(DatabaseFile + "-wal")));
+        Assert.Equal(OwnerOnly | UnixFileMode.UserExecute, File.GetUnixFileMode(Path.GetDirectoryName(DatabaseFile)!));
+        Assert.Equal((OwnerOnly, OwnerOnly), (File.GetUnixFileMode(DatabaseFile), File.GetUnixFileMode(DatabaseFile + "-wal")));
     });
+
+    /// <summary>
+    /// The file and those SQLite keeps beside it, as an earlier process or an operator can have left
+    /// them. Beside a link to the file there are none.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileOthersCanRead_IsClosedToThem_WithThoseBesideIt(bool throughALink)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        string[] files = [DatabaseFile, DatabaseFile + "-wal", DatabaseFile + "-shm"];
+        foreach (var file in files) File.SetUnixFileMode(file, ReadableByAll);
+        if (throughALink)
+        {
+            var link = Path.Combine(Root, "link.db");
+            File.CreateSymbolicLink(link, DatabaseFile);
+            Configuration["ConnectionStrings:OrchestratorDb"] = $"Data Source={link};Pooling=False";
+        }
+
+        Assert.Null(await StartAsync());
+
+        foreach (var file in files) Assert.Equal(OwnerOnly, File.GetUnixFileMode(file));
+    }
+
+    /// <summary>An operator can make the file first. What SQLite then puts beside it has the file's mode.</summary>
+    [Fact]
+    public async Task AnEmptyFileOthersCanRead_IsClosedToThem_BeforeAnythingIsWritten()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        await ReplaceFileAsync("");
+        File.SetUnixFileMode(DatabaseFile, ReadableByAll);
+
+        Assert.Null(await StartAsync());
+
+        foreach (var file in new[] { DatabaseFile, DatabaseFile + "-wal", DatabaseFile + "-shm" })
+            Assert.Equal(OwnerOnly, File.GetUnixFileMode(file));
+    }
 
     /// <summary>The settings are a connection's own, so they have to be there on new ones and on those from the pool.</summary>
     [Fact]
@@ -101,8 +141,23 @@ public sealed class SqliteOrchestratorDatabaseTests : OrchestratorDatabaseContra
         Assert.StartsWith("The SQLite database was last used by a newer release.", await StartAsync());
     }
 
+    /// <summary>The recorded migrations are all there, so nothing would make the table again.</summary>
     [Fact]
-    public async Task AFileWithTablesOfUnknownOrigin_IsRefused_AndLeftAsItIs()
+    public async Task AFileThatLostATable_IsRefused_BeforeAnythingIsSeeded()
+    {
+        await ExecuteAsync("DELETE FROM repositories; DROP TABLE auth_devices");
+
+        Assert.Equal("The SQLite database lacks tables its migrations made: auth_devices. Restore a backup.", await StartAsync());
+
+        await WithDb(async db =>
+        {
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            Assert.Empty(await db.Repositories.ToListAsync());
+        });
+    }
+
+    [Fact]
+    public async Task AFileWithTablesOfUnknownOrigin_IsRefused_AndItsTablesAreLeftAlone()
     {
         await ReplaceFileAsync("CREATE TABLE notes (text TEXT)");
 
@@ -113,6 +168,8 @@ public sealed class SqliteOrchestratorDatabaseTests : OrchestratorDatabaseContra
             Assert.Equal(["notes"], await db.Database.SqlQueryRaw<string>("SELECT name AS Value FROM sqlite_master").ToListAsync());
             Assert.Equal("delete", await PragmaAsync(db, "journal_mode"));
         });
+        // Closed to others before it was opened, and so before it was known whose it is.
+        if (!OperatingSystem.IsWindows()) Assert.Equal(OwnerOnly, File.GetUnixFileMode(DatabaseFile));
     }
 
     /// <summary>In memory, as on some network file systems, there is no WAL mode.</summary>

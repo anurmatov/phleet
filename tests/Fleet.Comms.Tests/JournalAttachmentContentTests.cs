@@ -355,6 +355,7 @@ public sealed class JournalAttachmentContentTests
         public Task DeleteAsync(string key, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<JournalObjectListing>> ListAsync(string prefix, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<bool> ProbeAsync(CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<bool> ProbeAnonymousAsync(CancellationToken ct = default) => throw new NotSupportedException();
     }
     private sealed class Host(WebApplication app, HttpClient client, Source source, Objects objects, JournalRuntimeStats stats) : IAsyncDisposable
     {

@@ -24,15 +24,14 @@ namespace Fleet.Conversations.Journal;
 /// </para>
 /// <para>
 /// ⚠️ A store whose credentials are wrong is NOT degraded. That is refused at startup by
-/// <see cref="S3ObjectStore.ProbeAsync"/>, because it will not repair itself and a service that
+/// <see cref="IJournalObjectStore.ProbeAsync"/>, because it will not repair itself and a service that
 /// starts degraded forever is how a bad deployment hides.
 /// </para>
 /// </remarks>
 public sealed class JournalMediaHealth(
     IJournalObjectStore store,
     ILogger logger,
-    TimeProvider? time = null,
-    Func<CancellationToken, Task<bool>>? anonymousProbe = null) : BackgroundService, JournalMediaGate
+    TimeProvider? time = null) : BackgroundService, JournalMediaGate
 {
     /// <summary>How long a probe answer is trusted.</summary>
     public static readonly TimeSpan CacheDuration = TimeSpan.FromSeconds(30);
@@ -70,10 +69,7 @@ public sealed class JournalMediaHealth(
         bool reachable;
         try
         {
-            reachable = await store.ProbeAsync(ct)
-                && await (anonymousProbe is not null
-                    ? anonymousProbe(ct)
-                    : store is S3ObjectStore s3 ? s3.ProbeAnonymousAsync(ct) : Task.FromResult(false));
+            reachable = await store.ProbeAsync(ct) && await store.ProbeAnonymousAsync(ct);
         }
         catch (JournalAnonymousAccessException)
         {

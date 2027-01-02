@@ -585,15 +585,7 @@ public static class JournalMediaCommands
             throw new OperatorCommandException(e.Message);
         }
 
-        return new S3ObjectStore(new JournalMediaOptions
-        {
-            Endpoint = media.Endpoint,
-            Bucket = media.Bucket,
-            AccessKey = media.AccessKey,
-            SecretKey = media.SecretKey,
-            Region = media.Region,
-            RequestTimeout = media.RequestTimeout,
-        }, NullLogger.Instance);
+        return JournalObjectStoreRegistration.Open(media.ToObjectStoreOptions(), NullLoggerFactory.Instance);
     }
 
     private static string Required(string[] args, string name) =>

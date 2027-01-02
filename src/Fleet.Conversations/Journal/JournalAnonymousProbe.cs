@@ -2,7 +2,7 @@ using System.Net;
 
 namespace Fleet.Conversations.Journal;
 
-public static class JournalAnonymousProbe
+internal static class JournalAnonymousProbe
 {
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(5) };
 

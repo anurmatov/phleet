@@ -127,20 +127,9 @@ static async Task<int> RunServiceAsync(string[] args)
     {
         var mediaLogger = northApp.Services
             .GetRequiredService<ILoggerFactory>().CreateLogger("Fleet.Comms.Journal.Media");
-        var objectLogger = northApp.Services
-            .GetRequiredService<ILoggerFactory>().CreateLogger("Fleet.Conversations.Journal.S3ObjectStore");
 
-        var bucket = new Fleet.Conversations.Journal.S3ObjectStore(
-            new Fleet.Conversations.Journal.JournalMediaOptions
-            {
-                Endpoint = options.Media.Endpoint,
-                Bucket = options.Media.Bucket,
-                AccessKey = options.Media.AccessKey,
-                SecretKey = options.Media.SecretKey,
-                Region = options.Media.Region,
-                RequestTimeout = options.Media.RequestTimeout,
-            },
-            objectLogger);
+        var bucket = Fleet.Conversations.Journal.JournalObjectStoreRegistration.Open(
+            options.Media.ToObjectStoreOptions(), northApp.Services.GetRequiredService<ILoggerFactory>());
 
         var gate = new Fleet.Conversations.Journal.JournalMediaHealth(bucket, mediaLogger);
 
@@ -307,7 +296,7 @@ static async Task<int> RunServiceAsync(string[] args)
 /// would retry for its full configured timeout, and a container that spends 30 s in "starting"
 /// before exiting 1 looks like a slow start rather than a refusal.
 /// </remarks>
-static async Task<bool> ProbeWithinBudgetAsync(Fleet.Conversations.Journal.S3ObjectStore bucket)
+static async Task<bool> ProbeWithinBudgetAsync(Fleet.Conversations.Contracts.IJournalObjectStore bucket)
 {
     // Shorter than the SDK's own 30 s request timeout on purpose.
     using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));

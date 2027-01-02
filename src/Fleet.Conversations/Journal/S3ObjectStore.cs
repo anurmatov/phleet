@@ -54,7 +54,7 @@ namespace Fleet.Conversations.Journal;
 /// line is the easiest way for one to leak.
 /// </para>
 /// </remarks>
-public sealed class S3ObjectStore : IJournalObjectStore, IDisposable
+internal sealed class S3ObjectStore : IJournalObjectStore, IDisposable
 {
     private readonly IAmazonS3 _s3;
     private readonly string _bucket;

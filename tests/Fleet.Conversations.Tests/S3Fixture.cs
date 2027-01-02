@@ -116,7 +116,7 @@ public sealed class S3Fixture : IAsyncLifetime
     /// the client is the same one Comms builds. Unlike <see cref="Store"/>, this signs.
     /// </summary>
     /// <exception cref="InvalidOperationException">No signed bucket was supplied to the run.</exception>
-    public S3ObjectStore SignedStore()
+    internal S3ObjectStore SignedStore()
     {
         if (SignedEndpoint is null)
             throw new InvalidOperationException(
@@ -346,7 +346,7 @@ public sealed class S3Fixture : IAsyncLifetime
     /// <see cref="JournalMediaOptions.Validate"/> — the same guard that protects the real
     /// deployment, which is also under test here.
     /// </remarks>
-    public S3ObjectStore Store(string? bucket = null) => new(
+    internal S3ObjectStore Store(string? bucket = null) => new(
         new JournalMediaOptions
         {
             Endpoint = Endpoint,

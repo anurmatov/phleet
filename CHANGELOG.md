@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **`.env` values that a shell can read:** When the orchestrator writes a value with spaces or other special characters to `.env`, it now quotes it, so a script that sources the file reads it correctly and does not run part of it as a command. A value written before stays as it is until you save it again. In a double-quoted value, `\\`, `\"` and `\$` now lose their backslash when read, as in Docker Compose. Spaces at the start or end of a value are kept. A value that has a backtick and also a single quote or a final backslash is refused. Upgrade the orchestrator; no migration.
+
 - **Orchestrator without MySQL (opt-in):** With `Database__Provider=sqlite` and `ConnectionStrings__OrchestratorDb=Data Source=/data/orchestrator.db`, the orchestrator keeps its data in one SQLite file, which the first start creates. It starts empty: nothing is copied from MySQL. Unset, nothing changes. See [Orchestrator database](docs/configuration.md#orchestrator-database). Upgrade the orchestrator; no migration.
 
 - **Conversation media without a bucket (opt-in):** With `Comms__Media__Backend=local` and `Comms__Media__RootPath`, fleet-comms keeps journal media as files in a local directory and needs no S3 store. The backup, restore and verify commands work on it too. Agents still start uploading only when `FLEET_COMMS_MEDIA_ENDPOINT` is set. Unset, nothing changes. See [Media in a local directory](docs/comms-journal.md#media-in-a-local-directory). Upgrade fleet-comms; no migration.

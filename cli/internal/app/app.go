@@ -130,7 +130,7 @@ Usage:
   phleet down [--dir PATH]
   phleet uninstall [--dir PATH] [--purge] [--yes|-y]
   phleet status [--dir PATH]
-  phleet doctor [--dir PATH]
+  phleet doctor [--dir PATH] [--pre-install]
   phleet enable <profile> [--dir PATH]
   phleet disable <profile> [--dir PATH]
   phleet upgrade [vX.Y.Z] [--build] [--source DIR] [--dir PATH] [--skip-restart]
@@ -178,6 +178,10 @@ func (a *App) cmdInit(args []string) error {
 		return err
 	}
 
+	if !a.printPrerequisiteChecks(false) {
+		return fmt.Errorf("Docker prerequisites are not met; fix the failures above and run `phleet init` again")
+	}
+
 	stateDir, err := state.ResolveDir(*dirFlag, a.EnvPhleetDir, a.Cwd, a.HomeDir)
 	if err != nil {
 		return err
@@ -222,10 +226,6 @@ func (a *App) cmdInit(args []string) error {
 	fmt.Fprintf(a.Stdout, "Initialized Phleet state in %s\n", stateDir)
 	if *noStart {
 		return nil
-	}
-
-	if err := a.Docker.CheckAvailable(); err != nil {
-		return err
 	}
 	project := state.ProjectName(env)
 	profs, err = a.prepareShareStore(env, envPath, project)
@@ -562,12 +562,33 @@ func (a *App) cmdStatus(args []string) error {
 	return a.Docker.ComposeRun(stateDir, state.ProjectName(env), profiles.ComposeArgs(profs), "ps")
 }
 
+func (a *App) printPrerequisiteChecks(showOK bool) bool {
+	ok := true
+	for _, check := range a.Docker.CheckPrerequisites() {
+		if check.Err != nil {
+			ok = false
+			fmt.Fprintf(a.Stdout, "  [FAIL] %s: %s\n", check.Label, check.Fix)
+		} else if showOK {
+			fmt.Fprintf(a.Stdout, "  [OK]   %s\n", check.Label)
+		}
+	}
+	return ok
+}
+
 func (a *App) cmdDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(a.Stderr)
 	dirFlag := fs.String("dir", "", "State directory")
+	preInstall := fs.Bool("pre-install", false, "Check prerequisites without requiring a state directory")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *preInstall {
+		fmt.Fprintln(a.Stdout, "Phleet Doctor (pre-install)")
+		if !a.printPrerequisiteChecks(true) {
+			return fmt.Errorf("one or more checks failed")
+		}
+		return nil
 	}
 	ok := true
 	check := func(label string, err error) {

@@ -28,6 +28,8 @@ type mockRunner struct {
 	volumes           string
 	volErr            error
 	hasMinio          bool
+	infoErr           error
+	composeVersionErr error
 	// ports answers `docker compose port <service> <port>`; a service missing here is not running.
 	ports           map[string]string
 	psIDs           string
@@ -75,8 +77,14 @@ func (m *mockRunner) Output(_ string, args ...string) (string, error) {
 		}
 		return "", errors.New("service is not running")
 	case strings.HasPrefix(cmd, "info "):
+		if m.infoErr != nil {
+			return "", m.infoErr
+		}
 		return "27.0.0", nil
 	case cmd == "compose version":
+		if m.composeVersionErr != nil {
+			return "", m.composeVersionErr
+		}
 		return "Docker Compose version v2.29.0", nil
 	case cmd == "volume ls -q":
 		if m.qdrantVolume {
@@ -536,6 +544,102 @@ func TestInitNoOpenAndFallbackBehavior(t *testing.T) {
 			t.Fatal("sign-in code leaked in output after browser error")
 		}
 	})
+}
+
+func TestDoctorPreInstallChecksPrerequisitesWithoutStateDir(t *testing.T) {
+	r := &mockRunner{}
+	a, out, errBuf := newTestApp(t, r)
+
+	if code := a.Run([]string{"doctor", "--pre-install"}); code != 0 {
+		t.Fatalf("doctor --pre-install exited %d\nstdout:\n%s\nstderr:\n%s", code, out.String(), errBuf.String())
+	}
+	joined := out.String()
+	for _, want := range []string{
+		"[OK]   Docker CLI & daemon",
+		"[OK]   Docker Compose v2",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("stdout lacks %q:\n%s", want, joined)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(a.HomeDir, ".phleet")); !os.IsNotExist(err) {
+		t.Fatalf("doctor --pre-install created state directory: %v", err)
+	}
+}
+
+func TestDoctorPreInstallReportsFailuresWithActionableFixes(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		infoErr    error
+		composeErr error
+		wantOK     []string
+		wantFail   []string
+	}{
+		{
+			name:    "missing daemon",
+			infoErr: errors.New("Cannot connect to the Docker daemon"),
+			wantOK:  []string{"[OK]   Docker Compose v2"},
+			wantFail: []string{
+				"[FAIL] Docker CLI & daemon: install Docker and start the Docker daemon",
+			},
+		},
+		{
+			name:       "missing compose v2",
+			composeErr: errors.New("unknown command compose"),
+			wantOK:     []string{"[OK]   Docker CLI & daemon"},
+			wantFail: []string{
+				"[FAIL] Docker Compose v2: install Docker Compose v2",
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &mockRunner{infoErr: tt.infoErr, composeVersionErr: tt.composeErr}
+			a, out, _ := newTestApp(t, r)
+
+			if code := a.Run([]string{"doctor", "--pre-install"}); code != 1 {
+				t.Fatalf("doctor --pre-install exited %d, want 1\nstdout:\n%s", code, out.String())
+			}
+			for _, want := range append(tt.wantOK, tt.wantFail...) {
+				if !strings.Contains(out.String(), want) {
+					t.Fatalf("stdout lacks %q:\n%s", want, out.String())
+				}
+			}
+			if _, err := os.Stat(filepath.Join(a.HomeDir, ".phleet")); !os.IsNotExist(err) {
+				t.Fatalf("doctor --pre-install created state directory: %v", err)
+			}
+		})
+	}
+}
+
+func TestInitFailsBeforeWritingStateWhenDockerUnavailable(t *testing.T) {
+	r := &mockRunner{infoErr: errors.New("Cannot connect to the Docker daemon")}
+	a, out, errBuf := newTestApp(t, r)
+
+	if code := a.Run([]string{"init"}); code != 1 {
+		t.Fatalf("init exited %d, want 1\nstdout:\n%s\nstderr:\n%s", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "[FAIL] Docker CLI & daemon: install Docker and start the Docker daemon") {
+		t.Fatalf("stdout lacks actionable Docker fix:\n%s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(a.HomeDir, ".phleet")); !os.IsNotExist(err) {
+		t.Fatalf("init wrote state directory despite failed prerequisite: %v", err)
+	}
+	joined := strings.Join(r.calls, "\n")
+	if strings.Contains(joined, "up -d") || strings.Contains(joined, "pull ") {
+		t.Fatalf("init attempted to start or pull after failed prerequisite:\n%s", joined)
+	}
+}
+
+func TestInitBuildStillRequiresDocker(t *testing.T) {
+	r := &mockRunner{infoErr: errors.New("Cannot connect to the Docker daemon")}
+	a, out, _ := newTestApp(t, r)
+
+	if code := a.Run([]string{"init", "--build"}); code != 1 {
+		t.Fatalf("init --build exited %d, want 1\nstdout:\n%s", code, out.String())
+	}
+	if _, err := os.Stat(filepath.Join(a.HomeDir, ".phleet")); !os.IsNotExist(err) {
+		t.Fatalf("init --build wrote state directory despite failed prerequisite: %v", err)
+	}
 }
 
 func TestOpenCommand(t *testing.T) {

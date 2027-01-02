@@ -64,6 +64,77 @@ func (f *fakeRunner) RunInteractive(_ string, args ...string) error {
 	return nil
 }
 
+func TestCheckPrerequisites(t *testing.T) {
+	const (
+		infoCmd    = "info --format {{.ServerVersion}}"
+		composeCmd = "compose version"
+	)
+	for _, tt := range []struct {
+		name     string
+		errs     map[string]error
+		wantOK   []string
+		wantFail []string
+	}{
+		{
+			name:   "all prerequisites pass",
+			wantOK: []string{"Docker CLI & daemon", "Docker Compose v2"},
+		},
+		{
+			name:     "missing docker daemon",
+			errs:     map[string]error{infoCmd: errors.New("Cannot connect to the Docker daemon")},
+			wantOK:   []string{"Docker Compose v2"},
+			wantFail: []string{"Docker CLI & daemon: install Docker and start the Docker daemon"},
+		},
+		{
+			name:     "missing docker compose v2",
+			errs:     map[string]error{composeCmd: errors.New("unknown command compose")},
+			wantOK:   []string{"Docker CLI & daemon"},
+			wantFail: []string{"Docker Compose v2: install Docker Compose v2"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &fakeRunner{errs: tt.errs}
+			checks := (&Client{Runner: r}).CheckPrerequisites()
+			if len(checks) != 2 {
+				t.Fatalf("checks = %+v, want 2", checks)
+			}
+			for _, check := range checks {
+				if check.Err == nil && !contains(tt.wantOK, check.Label) {
+					t.Fatalf("unexpected passing check %q", check.Label)
+				}
+				if check.Err != nil && !hasPrefixItem(tt.wantFail, check.Label+": "+check.Fix) {
+					t.Fatalf("unexpected failing check %q: %s", check.Label, check.Fix)
+				}
+			}
+			if len(tt.wantFail) == 0 {
+				for _, check := range checks {
+					if check.Err != nil {
+						t.Fatalf("unexpected failure: %+v", check)
+					}
+				}
+			}
+		})
+	}
+}
+
+func contains(items []string, want string) bool {
+	for _, item := range items {
+		if item == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPrefixItem(items []string, value string) bool {
+	for _, item := range items {
+		if strings.HasPrefix(value, item) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestCheckQdrantUpgradeProbesVolumeWithoutContainer(t *testing.T) {
 	const container = `container inspect qdrant --format {{ index .Config.Labels "org.opencontainers.image.version" }}`
 	const probe = "run --rm --pull=never --network=none --mount type=volume,source=fleet_qdrant_data,target=/probe,readonly,volume-nocopy --entrypoint /bin/sh qdrant/qdrant:v1.20.0 -c ls -A /probe"

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { WorkflowActions } from '../hooks/useWorkflowActions.ts'
 import type { WorkflowDefinitionDetail, WorkflowSummary } from '../types.ts'
+import { sameRun } from '../workflowTree.ts'
 import { apiGet, decodeUnicode } from '../utils'
 import InspectorClose from './WorkflowEditor/InspectorClose.tsx'
 import Modal from './Modal.tsx'
@@ -17,6 +18,7 @@ type DetailTab = 'graph' | 'timeline'
 
 interface WorkflowHistoryPanelProps {
   actions: WorkflowActions
+  visibleRuns?: WorkflowSummary[]
   onEditDefinition?: (defName: string) => void
 }
 
@@ -26,21 +28,15 @@ interface WorkflowHistoryPanelProps {
  * live n8n-style Graph view overlaid with runtime status alongside the Timeline view.
  * For compiled workflows (no UWE definition), stays cleanly on the Timeline view.
  */
-export default function WorkflowHistoryPanel({ actions, onEditDefinition }: WorkflowHistoryPanelProps) {
-  if (!actions.selectedWf) return null
-  return (
-    <WorkflowHistoryPanelOpen
-      key={`${actions.selectedWf.namespace}/${actions.selectedWf.workflowId}/${actions.selectedWf.runId}`}
-      actions={actions}
-      selectedWf={actions.selectedWf}
-      onEditDefinition={onEditDefinition}
-    />
-  )
+export default function WorkflowHistoryPanel(props: WorkflowHistoryPanelProps) {
+  if (!props.actions.selectedWf) return null
+  return <WorkflowHistoryPanelOpen {...props} selectedWf={props.actions.selectedWf} />
 }
 
 function WorkflowHistoryPanelOpen({
   actions,
   selectedWf,
+  visibleRuns,
   onEditDefinition,
 }: WorkflowHistoryPanelProps & { selectedWf: WorkflowSummary }) {
   const { history, historyLoading, historyError, expandedEvents, toggleEvent, closeDetail, refreshDetail } = actions
@@ -49,6 +45,13 @@ function WorkflowHistoryPanelOpen({
   const [selection, setSelection] = useState<RunSelection | null>(null)
 
   const wfType = selectedWf.workflowType
+  const runKey = `${selectedWf.namespace}/${selectedWf.workflowId}/${selectedWf.runId}`
+  const index = visibleRuns?.findIndex(run => sameRun(run, selectedWf)) ?? -1
+
+  function navigate(run: WorkflowSummary) {
+    setSelection(null)
+    actions.openDetail(run)
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -126,6 +129,19 @@ function WorkflowHistoryPanelOpen({
           <span className="wf-detail-id">{selectedWf.workflowId}</span>
         </span>
         <div className="wf-detail-header-actions">
+          {visibleRuns && (
+            <div className="wf-run-nav" role="group" aria-label="Run navigation">
+              <button type="button" className="icon-btn" aria-label="Previous run" title="Previous run"
+                disabled={index <= 0} onClick={() => navigate(visibleRuns[index - 1])}>
+                <Icon name="chevronLeft" size={16} />
+              </button>
+              <span aria-live="polite">{index < 0 ? '—' : index + 1} / {visibleRuns.length}</span>
+              <button type="button" className="icon-btn" aria-label="Next run" title="Next run"
+                disabled={index < 0 || index + 1 >= visibleRuns.length} onClick={() => navigate(visibleRuns[index + 1])}>
+                <Icon name="chevronRight" size={16} />
+              </button>
+            </div>
+          )}
           {activeDef && (
             <div className="seg wf-detail-tabs" role="tablist" aria-label="Execution view">
               <button
@@ -181,7 +197,7 @@ function WorkflowHistoryPanelOpen({
       </div>
 
       {showGraph && activeDef ? (
-        <div className="wf-detail-graph-wrap">
+        <div key={runKey} className="wf-detail-graph-wrap">
           <div className="wf-detail-graph-canvas">
             <WorkflowFlowCanvas
               root={activeDef}
@@ -338,7 +354,7 @@ function WorkflowHistoryPanelOpen({
           )}
         </div>
       ) : (
-        <div className="wf-detail-body">
+        <div key={runKey} className="wf-detail-body">
           {historyLoading && <div className="wf-detail-loading">Loading history…</div>}
           {historyError && <div className="wf-detail-error">Error: {historyError}</div>}
           {!historyLoading && !historyError && history.length === 0 && (

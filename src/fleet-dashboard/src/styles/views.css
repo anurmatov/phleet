@@ -378,6 +378,16 @@ code > .memory-ref-link { font: inherit; }
 .wf-detail-phase { background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn-line); font-family: var(--mono); font-size: var(--fs-2xs); }
 .wf-detail-id { overflow: hidden; color: var(--text-3); font-family: var(--mono); font-size: var(--fs-xs); font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .wf-detail-header-actions { display: flex; align-items: center; flex-shrink: 0; gap: 6px; }
+.wf-run-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: var(--fs-s);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wf-run-nav button:disabled { opacity: 0.4; cursor: default; }
 .wf-detail-tabs { margin-right: 4px; }
 .wf-detail-edit-btn { display: inline-flex; align-items: center; gap: 5px; }
 .wf-detail-body { flex: 1; padding: 6px 12px 12px; overflow-y: auto; }

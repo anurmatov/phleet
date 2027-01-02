@@ -29,3 +29,25 @@ test('Run info displays readable truncated payloads and start delays', async () 
     await server.close()
   }
 })
+
+test('Run History disables navigation at boundaries and for a replaced run', async () => {
+  const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null }, appType: 'custom' })
+  try {
+    const { default: Panel } = await server.ssrLoadModule('/src/components/WorkflowHistoryPanel.tsx')
+    const runs = ['first', 'last'].map(runId => ({
+      namespace: 'demo', workflowId: 'build', workflowType: 'Build', runId, status: 'Completed',
+    }))
+    const render = (runId: string, visibleRuns?: typeof runs) => renderToStaticMarkup(createElement(Panel, {
+      actions: { selectedWf: { ...runs[0], runId }, history: [] }, visibleRuns,
+    }))
+    assert.doesNotMatch(render('first'), /Run navigation/)
+    for (const [id, previous, next] of [['first', true, false], ['last', false, true], ['gone', true, true]] as const) {
+      const html = render(id, runs)
+      assert.equal(/aria-label="Previous run"[^>]*disabled/.test(html), previous)
+      assert.equal(/aria-label="Next run"[^>]*disabled/.test(html), next)
+    }
+  } finally {
+    await server.close()
+  }
+})

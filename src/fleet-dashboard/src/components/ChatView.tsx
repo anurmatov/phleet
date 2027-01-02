@@ -6,7 +6,7 @@ import { apiFetch } from '../utils'
 import { messageUrl, type ViewHash } from '../activeViews'
 import { avatarSrc, roomAvatarSrc } from '../avatar'
 import {
-  MAX_ATTACHMENTS, PROTOCOL, avatarKey, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, roomIdOf, shouldSendOnKey, sizeNote,
+  CLIENT_INSTANCE_KEY, MAX_ATTACHMENTS, PROTOCOL, avatarKey, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, roomIdOf, shouldSendOnKey, sizeNote,
   utf8Bytes, wsBaseFor, type Actor, type ChatAgent, type SearchMatch,
 } from '../chatProtocol'
 import { composerPlaceholder, mayStop, mentionAt, mentionMatches, roomParticipants, roomsOf, type RoomThread } from '../chatRooms'
@@ -65,7 +65,12 @@ let instanceId: string | undefined
 function tabInstanceId(): string {
   if (instanceId) return instanceId
   let session: Storage | null = null
-  try { session = window.sessionStorage } catch { /* use the in-memory id */ }
+  try {
+    // New tabs can inherit the opener's sessionStorage. Only a reload should resume its stream ID.
+    const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+    if (navigation?.type !== 'reload') window.sessionStorage.removeItem(CLIENT_INSTANCE_KEY)
+    session = window.sessionStorage
+  } catch { /* use the in-memory id */ }
   instanceId = loadClientInstanceId(session)
   return instanceId
 }

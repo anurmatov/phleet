@@ -3502,7 +3502,7 @@ test('chat: Latest while the next page of matches is on its way leaves the arrow
   await expect(page.locator('.chat-search-count')).toHaveText(/^20 of /)
 })
 
-test('chat: tabs have separate stream identities, retained on reload, and share local drafts', async ({ page, context }) => {
+test('chat: opener and child have separate stream identities, retained on reload, and share local drafts', async ({ page }) => {
   const key = 'fleet.chat.clientInstanceId'
   const { chat } = await openChat(page, 'chat/alpha')
   await expect(page.locator('.chat-status--live')).toBeVisible()
@@ -3512,7 +3512,11 @@ test('chat: tabs have separate stream identities, retained on reload, and share 
   await page.getByLabel('Message Alpha').fill('unsent draft')
   expect(await page.evaluate(() => localStorage.getItem('fleet.chat.owner.draft.alpha'))).toBe('unsent draft')
 
-  const other = await context.newPage()
+  const popup = page.waitForEvent('popup')
+  await page.evaluate(() => { window.open('about:blank') })
+  const other = await popup
+  // A child initially inherits a copy of its opener's session storage.
+  expect(await other.evaluate(k => sessionStorage.getItem(k), key)).toBe(first)
   const { chat: otherChat } = await openChat(other, 'chat/alpha')
   await expect(other.locator('.chat-status--live')).toBeVisible()
   const second = await other.evaluate(k => sessionStorage.getItem(k), key)
@@ -3520,6 +3524,9 @@ test('chat: tabs have separate stream identities, retained on reload, and share 
   expect(second).not.toBe(first)
   expect(otherChat.writes('POST', /^\/v1\/conversations$/)[0].body).toMatchObject({ clientInstanceId: second })
   await expect(other.getByLabel('Message Alpha')).toHaveValue('unsent draft')
+  await other.reload()
+  await expect(other.locator('.chat-status--live')).toBeVisible()
+  expect(await other.evaluate(k => sessionStorage.getItem(k), key)).toBe(second)
 
   await page.reload()
   await expect(page.locator('.chat-status--live')).toBeVisible()

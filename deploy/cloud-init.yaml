@@ -1,0 +1,71 @@
+#cloud-config
+# Ubuntu 24.04 LTS. Replace both values, keeping one line per setting.
+write_files:
+  - path: /root/phleet-settings
+    permissions: '0600'
+    content: |
+      PHLEET_DOMAIN=REPLACE_ME
+      PHLEET_SETUP_KEY=REPLACE_ME_WITH_OUTPUT_OF_OPENSSL_RAND_HEX_32
+
+  - path: /etc/phleet-metadata.nft
+    permissions: '0644'
+    content: |
+      add table inet phleet_metadata
+      flush table inet phleet_metadata
+      table inet phleet_metadata {
+        chain forward {
+          type filter hook forward priority -10; policy accept;
+          ip daddr 169.254.169.254/32 drop
+        }
+      }
+
+  - path: /etc/systemd/system/phleet-metadata.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=Block forwarded container access to instance metadata
+      After=nftables.service
+      Before=docker.service
+
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/sbin/nft -f /etc/phleet-metadata.nft
+      RemainAfterExit=yes
+
+      [Install]
+      RequiredBy=docker.service
+
+  - path: /root/phleet-provision
+    permissions: '0700'
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      # Read user data as values, never shell commands.
+      mapfile -t settings < /root/phleet-settings
+      domain=${settings[0]#PHLEET_DOMAIN=}
+      key=${settings[1]#PHLEET_SETUP_KEY=}
+      if [[ ! "$domain" =~ ^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$ ]]; then
+        echo 'Set PHLEET_DOMAIN to a public DNS name without a scheme or port.' >&2
+        exit 1
+      fi
+      if [[ "$key" == REPLACE_ME* ]] || (( ${#key} < 32 )); then
+        echo 'Replace PHLEET_SETUP_KEY with the output of openssl rand -hex 32.' >&2
+        exit 1
+      fi
+
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update
+      apt-get install -y ca-certificates curl nftables
+      # Install the Docker dependency before its package can start the daemon.
+      systemctl daemon-reload
+      systemctl enable --now phleet-metadata.service
+      apt-get install -y docker.io docker-compose-v2 caddy
+      systemctl enable --now docker.service
+
+      curl -fsSL https://raw.githubusercontent.com/anurmatov/phleet/main/deploy/bootstrap-host.sh -o /root/bootstrap-host.sh
+      PHLEET_SETUP_KEY="$key" bash /root/bootstrap-host.sh
+      printf '%s {\n    reverse_proxy 127.0.0.1:3700\n}\n' "$domain" > /etc/caddy/Caddyfile
+      systemctl enable --now caddy
+      systemctl reload caddy
+runcmd:
+  - [/root/phleet-provision]

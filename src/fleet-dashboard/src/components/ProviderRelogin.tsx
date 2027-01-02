@@ -79,7 +79,7 @@ export default function ProviderRelogin({ provider, profile, label, buttonText =
       if (mounted.current) setAttempt(next)
       else await cancel(next.id)
     } catch {
-      if (mounted.current) setError('Re-login is unavailable or another sign-in is in progress. You can use the host command instead.')
+      if (mounted.current) setError('Browser sign-in is unavailable or another sign-in is in progress. You can use the host command instead.')
     } finally {
       if (mounted.current) setStarting(false)
     }

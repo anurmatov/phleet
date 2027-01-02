@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -188,6 +189,49 @@ func validSigningKeys(value string, allowPadding bool) bool {
 	return found
 }
 
+const minSetupKeyLength = 32
+
+// ApplyInitEnvironment takes what `phleet init` accepts from its own environment into .env, for hosts
+// set up without a shell: on a fresh install the sign-in token (PHLEET_SETUP_KEY), and on any run the
+// host addresses of the two ports published on every interface by default.
+func ApplyInitEnvironment(env *envfile.File, isFresh bool, getenv func(string) string) error {
+	if key := getenv("PHLEET_SETUP_KEY"); isFresh && key != "" {
+		if err := validateSetupKey(key); err != nil {
+			return err
+		}
+		if err := env.Set("ORCHESTRATOR_AUTH_TOKEN", key); err != nil {
+			return err
+		}
+	}
+	for _, name := range []string{"FLEET_ORCHESTRATOR_BIND_ADDRESS", "FLEET_DASHBOARD_BIND_ADDRESS"} {
+		address := strings.TrimSpace(getenv(name))
+		if address == "" {
+			continue
+		}
+		if net.ParseIP(address) == nil {
+			return fmt.Errorf("%s must be an IP address without a port, such as 127.0.0.1", name)
+		}
+		if err := env.Set(name, address); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateSetupKey refuses a short key, and characters Compose reads as syntax in .env: the stored
+// token would then differ from the one the owner types. The error never contains the key.
+func validateSetupKey(key string) error {
+	if len(key) < minSetupKeyLength {
+		return fmt.Errorf("PHLEET_SETUP_KEY must be at least %d characters; generate one with `openssl rand -hex 32`", minSetupKeyLength)
+	}
+	for _, c := range key {
+		if c <= ' ' || c > '~' || strings.ContainsRune("$#'\"", c) {
+			return fmt.Errorf("PHLEET_SETUP_KEY must not contain spaces, quotes, $, # or non-ASCII characters")
+		}
+	}
+	return nil
+}
+
 // BootstrapEnv ensures every required core secret and safe default exists in env.
 // On a fresh install (isFresh == true), enables built-in Web Chat (Fleet.Comms) by default.
 func BootstrapEnv(env *envfile.File, stateDir string, isFresh bool) error {
@@ -248,7 +292,10 @@ func BootstrapEnv(env *envfile.File, stateDir string, isFresh bool) error {
 				return err
 			}
 		}
-
+		// Every service of a fresh install is the same release, which browser provider sign-in needs.
+		if err := env.Set("PROVIDERRELOGIN__ENABLED", "true"); err != nil {
+			return err
+		}
 	}
 
 	// Safe opt-in feature flags default off on both fresh installs and upgrades.

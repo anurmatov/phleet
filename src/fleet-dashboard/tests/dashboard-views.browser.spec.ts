@@ -2491,6 +2491,51 @@ test('first-run: waits through the first agent refresh and opens Chat with one g
   await expect.poll(() => greeting().map(call => (call.body as { text: string }).text)).toEqual([WELCOME_GREETING_PROMPT])
 })
 
+test('first-run: a provider is connected from the browser in step 1, by keyboard, without a terminal', async ({ page }) => {
+  const { fleet } = await openFirstRun(page, true)
+  const status = (connected: boolean) => ({ status: 200, json: {
+    telegram: { configured: false }, gitHub: { configured: false }, chatAvailable: true,
+    providers: { codex: { connected, expired: false, expiresAt: null } },
+  } })
+  fleet.refuse['GET /api/setup/status'] = status(false)
+  let stage = 'paste'
+  const sent: unknown[] = []
+  await page.route(url => url.pathname.startsWith('/api/setup/providers/relogin'), async route => {
+    const request = route.request()
+    if (request.method() === 'POST') {
+      sent.push(request.postDataJSON())
+      if (!request.url().endsWith('/code')) return route.fulfill({ json: { id: 'attempt-first', stage: 'starting' } })
+      stage = 'saved'
+      fleet.refuse['GET /api/setup/status'] = status(true)
+      return route.fulfill({ status: 204 })
+    }
+    if (request.method() === 'DELETE') return route.fulfill({ status: 204 })
+    await route.fulfill({ json: { id: 'attempt-first', stage, url: 'https://example.test/authorize' } })
+  })
+  await page.goto('/')
+  const card = page.locator('.wizard-option', { hasText: 'Codex (OpenAI)' })
+  await expect(card.getByText('phleet auth codex')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Continue' })).toBeDisabled()
+
+  await card.getByRole('button', { name: 'Browser sign-in' }).press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Browser sign-in to Codex (OpenAI)' })
+  await expect(dialog.getByRole('link', { name: 'Open provider sign-in' })).toBeVisible()
+  await dialog.getByLabel('Authorization code').fill('synthetic-code')
+  await dialog.getByLabel('Authorization code').press('Enter')
+  await expect(card.locator('.wizard-badge')).toHaveText('✓ Connected')
+  expect(sent).toEqual([{ provider: 'codex' }, { code: 'synthetic-code' }])
+
+  // Connecting the provider does not take the dialog away before it says how the sign-in ended.
+  await expect(dialog.getByRole('status')).toContainText('Broadcasting update…')
+  stage = 'broadcast'
+  await expect(dialog.getByRole('status')).toContainText('Update broadcast')
+  await dialog.getByRole('button', { name: 'Close' }).press('Enter')
+  await expect(dialog).toHaveCount(0)
+  await expect(card.getByRole('button', { name: /^Codex/ })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await expect(page.getByRole('button', { name: 'Skip for now' })).toBeVisible()
+})
+
 test('first-run: retry template fetch, then recover a saved agent without creating it again', async ({ page }) => {
   const { fleet } = await openFirstRun(page, true)
   const template = fleet.refuse['GET /api/agent-templates/cto']

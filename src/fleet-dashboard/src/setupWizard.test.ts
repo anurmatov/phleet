@@ -78,7 +78,7 @@ test('connectedCloudProviders skips expired credentials and defaultWizardProvide
 test('validateProviderSelection enforces cloud login or valid local server fields', () => {
   const missing = validateProviderSelection(baseSelection, disconnected)
   assert.equal(missing.ok, false)
-  if (!missing.ok) assert.match(missing.error, /phleet auth claude/)
+  if (!missing.ok) assert.match(missing.error, /Browser sign-in or run `phleet auth claude`/)
 
   const connectedClaude: SetupStatus = {
     ...disconnected,

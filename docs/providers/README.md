@@ -27,15 +27,17 @@ phleet auth claude    # or: codex | gemini
 
 If you already signed in on your host machine, pass `--from-host` (for example `phleet auth claude --from-host`, which also reads the macOS keychain entry for Claude).
 
-## Browser re-login
+## Browser sign-in
 
-After upgrading the orchestrator, Temporal bridge, and all agent receivers, set
-`ProviderRelogin__Enabled=true` in the orchestrator's environment and recreate it. The signed-in
-owner can then use **Credentials → AI Providers → Re-login**. Follow the provider's prompt to
+New installs have this on: use **Browser sign-in** in step 1 of the setup wizard, or **Credentials →
+AI Providers → Re-login** later. Only the signed-in owner can use it. To turn it on for an older
+install, first upgrade the orchestrator, Temporal bridge, and all agent receivers, then set
+`PROVIDERRELOGIN__ENABLED=true` in `.env` and run `phleet up`. If you already set
+`ProviderRelogin__Enabled`, it still works; keep one spelling, not both. Follow the provider's prompt to
 enter a device code on its website or paste an authorization code back into the dashboard.
 The dashboard reports when credentials are saved and when an update is broadcast, not when
 every agent has received it. Keep `phleet auth <provider>` as a fallback; do not run it concurrently
-with browser re-login.
+with browser sign-in.
 
 ## Token health & live sync
 

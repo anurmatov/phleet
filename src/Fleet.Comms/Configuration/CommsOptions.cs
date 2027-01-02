@@ -285,6 +285,17 @@ public sealed class MediaOptions
     /// <summary>The per-request budget, as a value the store can hand to the SDK.</summary>
     public TimeSpan RequestTimeout => RequestTimeoutValue;
 
+    /// <summary>These settings, as the object store takes them.</summary>
+    public Fleet.Conversations.Journal.JournalMediaOptions ToObjectStoreOptions() => new()
+    {
+        Endpoint = Endpoint,
+        Bucket = Bucket,
+        AccessKey = AccessKey,
+        SecretKey = SecretKey,
+        Region = Region,
+        RequestTimeout = RequestTimeout,
+    };
+
     /// <summary>
     /// Names every field that is missing or unusable. Never contains a value of any field.
     /// </summary>

@@ -10,8 +10,8 @@ public sealed class JournalMediaHealthTests
     public async Task Recovery_requires_confirmed_anonymous_denial()
     {
         var denied = false;
-        using var gate = new JournalMediaHealth(new FakeBucket(), NullLogger.Instance,
-            anonymousProbe: _ => Task.FromResult(denied));
+        using var gate = new JournalMediaHealth(
+            new FakeBucket { AnonymousProbe = () => Task.FromResult(denied) }, NullLogger.Instance);
         Assert.False(await gate.ProbeOnceAsync(default));
         Assert.Equal("degraded", gate.MediaState);
         denied = true;
@@ -23,8 +23,8 @@ public sealed class JournalMediaHealthTests
     [Fact]
     public async Task Anonymous_transport_failure_never_enables_media()
     {
-        using var gate = new JournalMediaHealth(new FakeBucket(), NullLogger.Instance,
-            anonymousProbe: _ => throw new HttpRequestException());
+        using var gate = new JournalMediaHealth(
+            new FakeBucket { AnonymousProbe = () => throw new HttpRequestException() }, NullLogger.Instance);
         Assert.False(await gate.ProbeOnceAsync(default));
         Assert.Equal("degraded", gate.MediaState);
     }

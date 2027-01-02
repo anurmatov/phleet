@@ -721,8 +721,8 @@ public static class CommsApp
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Factories, not instances: <see cref="S3ObjectStore"/> builds an SDK client, and a client
-    /// constructed on an install with no bucket is a credential holder that exists for no reason.
+    /// Factories, not instances: the object store builds a client, and a client constructed on an
+    /// install with no bucket is a credential holder that exists for no reason.
     /// </para>
     /// <para>
     /// These are on the NORTH container's provider, which is where the maintenance loop lives. The
@@ -732,7 +732,7 @@ public static class CommsApp
     /// </remarks>
     public static IServiceCollection AddJournalMedia(this IServiceCollection services)
     {
-        services.TryAddSingleton<IJournalObjectStore>(provider =>
+        services.AddJournalObjectStore(provider =>
         {
             var media = provider.GetRequiredService<IOptions<CommsOptions>>().Value.Media;
 
@@ -742,17 +742,7 @@ public static class CommsApp
                     + "resolve. Reaching this means an upload route or a sweep was registered on an "
                     + "install that did not enable media.");
 
-            return new S3ObjectStore(
-                new JournalMediaOptions
-                {
-                    Endpoint = media.Endpoint,
-                    Bucket = media.Bucket,
-                    AccessKey = media.AccessKey,
-                    SecretKey = media.SecretKey,
-                    Region = media.Region,
-                    RequestTimeout = media.RequestTimeout,
-                },
-                provider.GetRequiredService<ILogger<S3ObjectStore>>());
+            return media.ToObjectStoreOptions();
         });
 
         // The bucket is wired into the row store so a dedup loser's bytes can be deleted once the

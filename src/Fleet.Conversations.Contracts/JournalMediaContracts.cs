@@ -79,6 +79,13 @@ public interface IJournalObjectStore
     /// that the configuration is wrong — a wrong configuration is refused at startup.
     /// </summary>
     Task<bool> ProbeAsync(CancellationToken ct = default);
+
+    /// <summary>
+    /// The store turns away a caller that presents no credentials. False means that could not be
+    /// confirmed, and media stay off until it is. A store that lets such a caller in is a throw
+    /// (<c>JournalAnonymousAccessException</c>): it will not repair itself.
+    /// </summary>
+    Task<bool> ProbeAnonymousAsync(CancellationToken ct = default);
 }
 
 /// <summary>Outcome of streaming one object's bytes.</summary>

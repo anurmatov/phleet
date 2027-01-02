@@ -1324,18 +1324,23 @@ internal sealed class S3UploadHost : IAsyncDisposable
         var sha = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         var uploadId = await DeclareAsync(subject, sha, bytes.LongLength, "image/jpeg");
 
+        var response = await PutAsync(subject, uploadId, bytes);
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException(
+                $"PUT {uploadId} ({bytes.Length} bytes) -> {(int)response.StatusCode} "
+                + await response.Content.ReadAsStringAsync());
+        return new Uploaded(uploadId, sha, subject);
+    }
+
+    public Task<HttpResponseMessage> PutAsync(string subject, string uploadId, byte[] bytes)
+    {
         // A body that reports no length of its own. `ByteArrayContent` always states one, and TestServer
         // then hands the route a Content-Length request — a shape no real chunked upload ever has. The
         // defect this file reproduces is only reachable when the body cannot speak for itself, so the
         // test body must not be able to either.
         var put = new ChunkedContent(bytes);
         put.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
-        var response = await SendAsync(HttpMethod.Put, $"/journal/v1/uploads/{uploadId}", subject, put);
-        if (!response.IsSuccessStatusCode)
-            throw new InvalidOperationException(
-                $"PUT {uploadId} ({bytes.Length} bytes) -> {(int)response.StatusCode} "
-                + await response.Content.ReadAsStringAsync());
-        return new Uploaded(uploadId, sha, subject);
+        return SendAsync(HttpMethod.Put, $"/journal/v1/uploads/{uploadId}", subject, put);
     }
 
     public Task<HttpResponseMessage> CommitAsync(string subject, string record) =>

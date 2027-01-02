@@ -762,13 +762,14 @@ internal sealed class FakeBucket : IJournalObjectStore
     }
 
     public Task<JournalObjectReadResult?> GetAsync(string objectKey, CancellationToken ct = default) =>
-        Objects.TryGetValue(objectKey, out var bytes)
+        !Reachable ? Down<JournalObjectReadResult?>()
+        : Objects.TryGetValue(objectKey, out var bytes)
             ? Task.FromResult<JournalObjectReadResult?>(
                 new JournalObjectReadResult { Content = new MemoryStream(bytes), ByteSize = bytes.LongLength })
             : Task.FromResult<JournalObjectReadResult?>(null);
 
     public Task<bool> ExistsAsync(string objectKey, CancellationToken ct = default) =>
-        Task.FromResult(Objects.ContainsKey(objectKey));
+        Reachable ? Task.FromResult(Objects.ContainsKey(objectKey)) : Down<bool>();
 
     public async Task DeleteAsync(string objectKey, CancellationToken ct = default)
     {
@@ -789,13 +790,21 @@ internal sealed class FakeBucket : IJournalObjectStore
     public DateTimeOffset ListingAge { get; set; } = new(2026, 9, 27, 10, 0, 0, TimeSpan.Zero);
 
     public Task<IReadOnlyList<JournalObjectListing>> ListAsync(string prefix, CancellationToken ct = default) =>
-        Task.FromResult<IReadOnlyList<JournalObjectListing>>(
+        !Reachable ? Down<IReadOnlyList<JournalObjectListing>>()
+        : Task.FromResult<IReadOnlyList<JournalObjectListing>>(
             Objects.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal))
                 .Select(k => new JournalObjectListing { Key = k, LastModified = ListingAge })
                 .ToArray());
 
-    public Task<bool> ProbeAsync(CancellationToken ct = default) =>
-        Reachable ? Task.FromResult(true) : Task.FromException<bool>(new JournalObjectStoreUnavailableException());
+    public Task<bool> ProbeAsync(CancellationToken ct = default) => Task.FromResult(Reachable);
+
+    /// <summary>What a caller without credentials meets. Private unless a test says otherwise.</summary>
+    public Func<Task<bool>> AnonymousProbe { get; set; } = () => Task.FromResult(true);
+
+    public Task<bool> ProbeAnonymousAsync(CancellationToken ct = default) =>
+        Reachable ? AnonymousProbe() : Task.FromResult(false);
+
+    private static Task<T> Down<T>() => Task.FromException<T>(new JournalObjectStoreUnavailableException());
 
     /// <summary>What the host's cached probe last said — the gate a healthy route consults.</summary>
     public Task<bool> IsAvailableAsync(CancellationToken ct = default) => Task.FromResult(Available);

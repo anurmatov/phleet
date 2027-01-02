@@ -53,11 +53,10 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
         ArgumentOutOfRangeException.ThrowIfNegative(byteSize);
 
         var pendingName = NewPendingName();
-        string? pending = null;
         try
         {
             var path = PathFor(objectKey);
-            pending = Inside(pendingName);
+            var pending = Inside(pendingName);
             Directory.CreateDirectory(Path.GetDirectoryName(pending)!);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
@@ -99,7 +98,7 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
         }
         finally
         {
-            if (pending is not null) Discard(pending);
+            Discard(pendingName);
         }
     }
 
@@ -195,7 +194,8 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
         {
             await Task.Run(() =>
             {
-                var pending = Inside(NewPendingName());
+                var pendingName = NewPendingName();
+                var pending = Inside(pendingName);
                 var directory = Directory.CreateDirectory(Path.GetDirectoryName(pending)!);
 
                 foreach (var left in directory.EnumerateFiles())
@@ -211,7 +211,7 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
                 }
                 finally
                 {
-                    Discard(pending);
+                    Discard(pendingName);
                 }
             }, ct);
             return true;
@@ -298,12 +298,15 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
         return new FileStream(path, options);
     }
 
-    /// <summary>Best effort: what stays behind here is cleared by a later probe.</summary>
-    private static void Discard(string pending)
+    /// <summary>
+    /// Best effort: what stays behind here is cleared by a later probe. The path is looked at again,
+    /// so that a link in the place of <c>.tmp</c> does not get somebody else's file deleted.
+    /// </summary>
+    private void Discard(string pendingName)
     {
         try
         {
-            File.Delete(pending);
+            File.Delete(Inside(pendingName));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

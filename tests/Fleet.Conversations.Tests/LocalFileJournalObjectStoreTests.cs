@@ -156,8 +156,10 @@ public sealed class LocalFileJournalObjectStoreTests : JournalObjectStoreContrac
             "cancelled at the end" => () => { cancel.Cancel(); return []; },
             _ => () => [],
         });
-        var put = Store.PutAsync(
-            Key, body, 2_000, "image/jpeg", cancel.Token, contentLength: end.Contains("stated") ? 2_000 : null);
+        // Cancelled at the end, all of the declared bytes have arrived: only the cancellation is wrong.
+        var declared = end == "cancelled at the end" ? 1_000 : 2_000;
+        var put = Store.PutAsync(Key, body, declared, "image/jpeg", cancel.Token,
+            contentLength: end is "cancelled at the end" or "shorter than its stated length" ? declared : null);
         await body.Paused;
 
         Assert.Single(PendingFiles());
@@ -172,29 +174,33 @@ public sealed class LocalFileJournalObjectStoreTests : JournalObjectStoreContrac
     }
 
     /// <summary>
-    /// A directory is moved out of the root while bytes arrive, and a link to it is left in its
-    /// place. Nothing is published through the link: not into the directory it leads to, and not
-    /// from it.
+    /// While bytes arrive, a directory of the store is replaced by a link to one that is not ours and
+    /// has a file of the very name the upload uses there. That file is not overwritten, not published
+    /// as the object and not deleted.
     /// </summary>
     [Theory]
     [InlineData("j1")]
     [InlineData(".tmp")]
     public async Task A_link_that_appears_during_an_upload_is_not_followed(string directory)
     {
-        byte[] old = [7, 7, 7];
+        byte[] old = [7, 7, 7], notOurs = [8, 8, 8];
         await Store.PutAsync(Key, new MemoryStream(old), old.Length, "image/jpeg");
-        var outside = Path.Combine(_scratch.FullName, "outside");
         var body = new PausedBody([1, 2, 3], () => []);
         var put = Store.PutAsync(Key, body, 3, "image/jpeg");
         await body.Paused;
 
-        Directory.Move(Path.Combine(Root, directory), outside);
-        Directory.CreateSymbolicLink(Path.Combine(Root, directory), outside);
+        var name = Path.GetFileName(directory == "j1" ? Key : Assert.Single(PendingFiles()));
+        var outside = Path.Combine(_scratch.CreateSubdirectory("outside").FullName, name);
+        await File.WriteAllBytesAsync(outside, notOurs);
+        var moved = Path.Combine(_scratch.FullName, "moved");
+        Directory.Move(Path.Combine(Root, directory), moved);
+        Directory.CreateSymbolicLink(Path.Combine(Root, directory), Path.GetDirectoryName(outside)!);
         body.Continue();
 
         Assert.Equal(JournalObjectWriteResult.Failed(), await put);
-        Assert.Equal(old, await File.ReadAllBytesAsync(Path.Combine(Root, Key)));
-        Assert.Equal(directory == "j1" ? 1 : 0, Directory.GetFiles(outside).Length);
+        Assert.Equal(outside, Assert.Single(Directory.GetFiles(Path.GetDirectoryName(outside)!)));
+        Assert.Equal(notOurs, await File.ReadAllBytesAsync(outside));
+        Assert.Equal(old, await File.ReadAllBytesAsync(directory == "j1" ? Path.Combine(moved, name) : Path.Combine(Root, Key)));
     }
 
     [Fact]

@@ -10,6 +10,7 @@ import {
   utf8Bytes, wsBaseFor, type Actor, type ChatAgent, type SearchMatch,
 } from '../chatProtocol'
 import { composerPlaceholder, mayStop, mentionAt, mentionMatches, roomParticipants, roomsOf, type RoomThread } from '../chatRooms'
+import { chatStarters } from '../chatStarters'
 import { ChatConnection, pendingToShow, type ChatDeps, type ChatState, type OutgoingFile } from '../chatConnection'
 import {
   agoLabel, cardHolding, cardId, isTurnRunning, linesOf, openTurns, runningTurns, waitingAgents, type Quoted, type TurnCard,
@@ -774,6 +775,9 @@ function ChatThread({
   const canDictate = state.speech.stt && recordable
   const dictating = dictation.phase !== 'idle'
 
+  const starters = empty && isLive && canSend && !standing?.down && !draft && !dictating
+    ? chatStarters(room?.room.agents) : []
+
   function toLatest() {
     viewTurn.current++
     chat?.leaveJump()
@@ -1065,6 +1069,16 @@ function ChatThread({
                   ? `${agent.displayName} is offline. A message waits until it is started.`
                   : `This is the same thread the phone app opens with ${agent.displayName}.`}
               </p>
+              {starters.length > 0 && (
+                <div className="chat-starters" role="group" aria-label="Prompt starters">
+                  {starters.map(prompt => (
+                    <button key={prompt} type="button" onClick={() => {
+                      setDraft(prompt)
+                      input.current?.focus()
+                    }}>{prompt}</button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           <ChatTranscript entries={shownTranscript.entries} status={shownTranscript.status}

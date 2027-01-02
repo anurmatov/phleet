@@ -198,6 +198,25 @@
 .chat-empty .icon { color: var(--text-3); }
 .chat-empty-hint { max-width: 36ch; color: var(--text-3); font-size: var(--fs-s); text-wrap: balance; }
 
+.chat-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.chat-starters button {
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-s);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.chat-starters button:is(:hover, :focus-visible) { border-color: var(--accent); background: var(--accent-soft); }
+
 .chat-day {
   display: flex;
   align-items: center;

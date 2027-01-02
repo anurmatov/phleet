@@ -34,7 +34,7 @@ public sealed record AgentDeleted(string Name, bool ContainerRemoved);
 public sealed class AgentLifecycle(
     IServiceScopeFactory scopes,
     AgentRegistry registry,
-    DockerService docker,
+    IAgentRuntime runtime,
     ContainerProvisioningService provisioning,
     OperatorStops operatorStops,
     IAclChangeNotifier aclNotifier)
@@ -50,7 +50,7 @@ public sealed class AgentLifecycle(
             return WriteFaults.NotFound("agent_not_registered", $"Agent '{agentName}' not found in registry");
 
         var containerName = agent.ContainerName ?? agentName;
-        if (!await docker.StopContainerAsync(verifiedId ?? containerName))
+        if (!await runtime.StopAsync(verifiedId ?? containerName))
             return WriteFaults.Failed("docker_failed", $"Failed to stop container '{containerName}' — check orchestrator logs");
 
         operatorStops.MarkStopped(agentName);
@@ -87,7 +87,7 @@ public sealed class AgentLifecycle(
                 "The container's applied provider could not be verified against its saved provider; reprovision before starting it.");
 
         // Address the inspected container by immutable ID, not a name that may have been reused.
-        var succeeded = restart ? await docker.RestartContainerAsync(id) : await docker.StartContainerAsync(id);
+        var succeeded = restart ? await runtime.RestartAsync(id) : await runtime.StartAsync(id);
         if (!succeeded)
             return WriteFaults.Failed("docker_failed", $"Failed to {(restart ? "restart" : "start")} container '{containerName}' — check orchestrator logs");
 
@@ -104,46 +104,37 @@ public sealed class AgentLifecycle(
             return default;
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var inspect = await docker.InspectContainerAsync(containerName, deadline.Token);
-        if (inspect is null)
+        var instance = await runtime.InspectAsync(containerName, deadline.Token);
+        if (instance is not { Id: { Length: 64 } id, Mounts: { } mounts, Env: { } env } || !id.All(Uri.IsHexDigit))
             return default;
 
         var path = Path.Combine(baseDir, "workspaces", containerName, ".generated", "appsettings.json");
         try
         {
-            using var document = JsonDocument.Parse(inspect);
-            var root = document.RootElement;
-            var id = root.GetProperty("Id").GetString();
-            if (id is not { Length: 64 } || !id.All(Uri.IsHexDigit))
-                return default;
-
             var configMounts = 0;
-            foreach (var mount in root.GetProperty("Mounts").EnumerateArray())
+            foreach (var mount in mounts)
             {
-                var destination = mount.GetProperty("Destination").GetString();
-                if (destination == "/app/appsettings.json")
+                if (mount.Destination == "/app/appsettings.json")
                 {
-                    if (++configMounts != 1 || mount.GetProperty("Type").GetString() != "bind" ||
-                        mount.GetProperty("Source").GetString() != path ||
-                        mount.GetProperty("RW").ValueKind != JsonValueKind.False)
+                    if (++configMounts != 1 || mount.Type != "bind" || mount.Source != path || !mount.ReadOnly)
                         return default;
                 }
-                else if (destination is "/app" || destination?.StartsWith("/app/appsettings.", StringComparison.Ordinal) == true)
+                else if (mount.Destination is null or "/app" || mount.Destination.StartsWith("/app/appsettings.", StringComparison.Ordinal))
                     return default;
             }
 
             if (configMounts != 1)
                 return default;
-            foreach (var variable in root.GetProperty("Config").GetProperty("Env").EnumerateArray())
+            foreach (var variable in env)
             {
-                var key = variable.GetString()?.Split('=', 2)[0].Replace("__", ":", StringComparison.Ordinal);
+                var key = variable?.Split('=', 2)[0].Replace("__", ":", StringComparison.Ordinal);
                 if (key is null || key.Equals("Agent:Provider", StringComparison.OrdinalIgnoreCase) ||
                     key.Equals("DOTNET_Agent:Provider", StringComparison.OrdinalIgnoreCase) ||
                     key.Equals("ASPNETCORE_Agent:Provider", StringComparison.OrdinalIgnoreCase))
                     return default;
             }
 
-            // Read only the known provisioning bind; never follow a path supplied by Docker.
+            // Read only the known provisioning bind; never follow a path supplied by the runtime.
             using var applied = JsonDocument.Parse(await File.ReadAllTextAsync(path, deadline.Token));
             var provider = applied.RootElement.GetProperty("Agent").GetProperty("Provider").GetString();
             return AgentProviders.IsKnown(provider) ? (id, AgentProviders.Normalize(provider)) : default;
@@ -162,8 +153,8 @@ public sealed class AgentLifecycle(
         return db is null ? null : await db.Agents.AsNoTracking().FirstOrDefaultAsync(a => a.Name == agentName);
     }
 
-    /// <summary>What Docker says about a container now. Read-only; null when it cannot say.</summary>
-    public Task<string?> DescribeContainerAsync(string containerName) => docker.GetContainerStatusAsync(containerName);
+    /// <summary>What the runtime says about a container now. Read-only; null when it cannot say.</summary>
+    public Task<string?> DescribeContainerAsync(string containerName) => runtime.GetStatusAsync(containerName);
 
     /// <summary>
     /// Reprovisions an agent with one instruction at a chosen version. Pinned, the instruction's

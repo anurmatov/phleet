@@ -32,7 +32,7 @@ public sealed class TelegramSetupTests : IDisposable
         var scopes = _services.GetRequiredService<IServiceScopeFactory>();
         var docker = new DockerService(NullLogger<DockerService>.Instance, new HttpClient());
         var provisioning = new ContainerProvisioningService(
-            scopes, docker, config, new JournalTokenService(config), NullLogger<ContainerProvisioningService>.Instance);
+            scopes, new DockerAgentRuntime(docker, NullLogger<DockerAgentRuntime>.Instance), config, new JournalTokenService(config), NullLogger<ContainerProvisioningService>.Instance);
         return (new SetupService(config, docker, provisioning, scopes, NullLogger<SetupService>.Instance,
                 new EnvFileCredentialsReader(config, NullLogger<EnvFileCredentialsReader>.Instance), new UsageReadiness(config)),
             new ConfigService(config, Options.Create(new RabbitMqOptions { Host = "", Exchange = "" }),

@@ -8,8 +8,8 @@ namespace Fleet.Orchestrator.Tests;
 
 public sealed class ReplyCapabilityTests
 {
-    private static string Runtime => System.Text.Json.JsonSerializer.Serialize(new {
-        Id = new string('a', 64), State = new { Running = true, StartedAt = DateTimeOffset.UtcNow.AddMinutes(-1) } });
+    private static AgentInstance Runtime => DockerAgentRuntime.Read(System.Text.Json.JsonSerializer.Serialize(new {
+        Id = new string('a', 64), State = new { Running = true, StartedAt = DateTimeOffset.UtcNow.AddMinutes(-1) } }));
     [Theory]
     [InlineData("idle", true, true)]
     [InlineData("busy", true, true)]
@@ -40,7 +40,7 @@ public sealed class ReplyCapabilityTests
         var state = new AgentState { AgentName = "agent1", ReportedStatus = "idle",
             LastSeen = DateTimeOffset.UtcNow, ContainerName = new string('a', 12),
             Capabilities = [SignIn.ChatReplyCapability] };
-        Assert.False(ChatAgents.SupportsReply(state, inspection));
+        Assert.False(ChatAgents.SupportsReply(state, inspection is null ? null : DockerAgentRuntime.Read(inspection)));
     }
 
     [Fact]

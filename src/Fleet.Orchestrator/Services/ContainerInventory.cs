@@ -7,8 +7,11 @@ using Microsoft.Extensions.Caching.Memory;
 
 namespace Fleet.Orchestrator.Services;
 
-/// <summary>Only this installation's Compose services and provisioned agent containers.</summary>
-public sealed class ContainerInventory(DockerService docker, IConfiguration configuration,
+/// <summary>
+/// Only this installation's Compose services and provisioned agent containers. The container page reads
+/// them from Docker; one agent on its own is read from the <see cref="IAgentRuntime"/>.
+/// </summary>
+public sealed class ContainerInventory(DockerService docker, IAgentRuntime runtime, IConfiguration configuration,
     IServiceProvider services, IMemoryCache samples)
 {
     private static readonly Dictionary<string, string> Groups = new(StringComparer.Ordinal)
@@ -26,6 +29,7 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
     };
 
     internal sealed record Target(FleetContainer Row, string? Agent, [property: JsonIgnore] string[] Environment);
+    private const string ComposePrefix = "com.docker.compose.";
     private readonly ProvisioningOptions _options = ProvisioningOptions.From(configuration);
 
     private string Project => string.IsNullOrWhiteSpace(configuration["COMPOSE_PROJECT_NAME"])
@@ -72,19 +76,42 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
         return info?.Id == id ? Verify(info, await AgentsAsync(ct)) : null;
     }
 
-    internal async Task<Target?> FindAgentAsync(string agentName, CancellationToken ct)
+    /// <summary>The instance of a configured agent, or null unless it is proven to be the one provisioned here.</summary>
+    internal async Task<AgentInstance?> FindAgentAsync(string agentName, CancellationToken ct)
     {
         var agents = await AgentsAsync(ct);
         var name = agents.FirstOrDefault(p => p.Value.Equals(agentName, StringComparison.OrdinalIgnoreCase)).Key;
         if (name is null) return null;
-        var info = await docker.ReadContainerAsync(name, ct);
-        return info?.Name == "/" + name && Verify(info, agents) is { Agent: not null } target ? target : null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        // Without its environment the log filter could not know what to hide.
+        return await runtime.InspectAsync(name, timeout.Token) is { Env: not null, Labels: { } labels, Mounts: { } mounts } instance
+            && instance.Name == name && ValidId(instance.Id) && !IsCompose(labels.Keys) && IsProvisioned(name, mounts)
+            ? instance : null;
     }
+
+    private static bool IsCompose(IEnumerable<string> labels) =>
+        labels.Any(label => label.StartsWith(ComposePrefix, StringComparison.Ordinal));
+
+    /// <summary>It runs on the workspace and the generated settings that provisioning wrote for this name.</summary>
+    private bool IsProvisioned(string name, IReadOnlyList<AgentMount> mounts)
+    {
+        if (Root is not { } root) return false;
+        var workspace = Path.Combine(root, "workspaces", name);
+        var settings = Path.Combine(workspace, ".generated", "appsettings.json");
+        return mounts.Where(m => m.Destination == "/workspace").ToArray() is [{ Type: "bind" } work] &&
+            work.Source == workspace &&
+            mounts.Where(m => m.Destination == "/app/appsettings.json").ToArray() is [{ Type: "bind", ReadOnly: true } bind] &&
+            bind.Source == settings;
+    }
+
+    /// <summary>The installation directory, or null when it is not one that can prove anything.</summary>
+    private string? Root => _options.BaseDir is { } root && Path.IsPathFullyQualified(root) && root != Path.GetPathRoot(root)
+        ? root : null;
 
     private Target? Verify(DockerService.Inspection info, Dictionary<string, string> agents)
     {
-        var root = _options.BaseDir;
-        if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) || root == Path.GetPathRoot(root) ||
+        if (Root is not { } root ||
             info is not { Name: not null, Id: not null, Config: not null, State: not null } ||
             !ValidId(info.Id) || !info.Name.StartsWith('/')) return null;
 
@@ -92,9 +119,9 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
         var labels = info.Config.Labels;
         string? agent = null;
         string group;
-        const string prefix = "com.docker.compose.";
+        const string prefix = ComposePrefix;
         var service = labels?.GetValueOrDefault(prefix + "service");
-        if (labels is not null && labels.Keys.Any(key => key.StartsWith(prefix, StringComparison.Ordinal)))
+        if (labels is not null && IsCompose(labels.Keys))
         {
             // Inspect is authoritative even after a project-filtered list. Actions and log
             // streams reach this same check directly by ID, without going through ListAsync.
@@ -110,13 +137,8 @@ public sealed class ContainerInventory(DockerService docker, IConfiguration conf
         }
         else
         {
-            if (!agents.TryGetValue(name, out agent) || info.Mounts is null) return null;
-            var workspace = Path.Combine(root, "workspaces", name);
-            var settings = Path.Combine(workspace, ".generated", "appsettings.json");
-            if (info.Mounts.Where(m => m.Destination == "/workspace").ToArray() is not [{ Type: "bind" } work] ||
-                work.Source != workspace ||
-                info.Mounts.Where(m => m.Destination == "/app/appsettings.json").ToArray() is not [{ Type: "bind", RW: false } bind] ||
-                bind.Source != settings)
+            if (!agents.TryGetValue(name, out agent) || info.Mounts is null ||
+                !IsProvisioned(name, info.Mounts.Select(m => new AgentMount(m.Type, m.Source, m.Destination, m.RW == false)).ToArray()))
                 return null;
             group = "Agents";
         }

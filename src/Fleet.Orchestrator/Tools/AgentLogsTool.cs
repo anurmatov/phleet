@@ -5,7 +5,7 @@ using ModelContextProtocol.Server;
 namespace Fleet.Orchestrator.Tools;
 
 [McpServerToolType]
-public sealed class AgentLogsTool(AgentRegistry registry, DockerService docker)
+public sealed class AgentLogsTool(AgentRegistry registry, IAgentRuntime runtime)
 {
     [McpServerTool(Name = "agent_logs")]
     [Description("Tail recent container logs for a fleet agent. Returns the last N lines (default 100, max 500).")]
@@ -18,7 +18,7 @@ public sealed class AgentLogsTool(AgentRegistry registry, DockerService docker)
         var agent = registry.Get(name);
         var containerName = agent?.ContainerName ?? name;
 
-        var logs = await docker.GetContainerLogsAsync(containerName, tail);
+        var logs = await runtime.ReadLogsAsync(containerName, tail);
         if (logs is null)
             return $"Could not fetch logs for agent '{name}' (container: {containerName}). Docker socket may be unavailable.";
 

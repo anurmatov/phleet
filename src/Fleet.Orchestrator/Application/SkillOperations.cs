@@ -176,15 +176,11 @@ internal static class SkillOperations
 
     private static async Task<string> MountStatus(IServiceProvider services, Agent agent)
     {
-        var inspect = await services.GetRequiredService<DockerService>().InspectContainerAsync(agent.ContainerName);
-        if (inspect is null) return "not_running";
-        using var json = JsonDocument.Parse(inspect);
+        var instance = await services.GetRequiredService<IAgentRuntime>().InspectAsync(agent.ContainerName);
+        if (instance is null) return "not_running";
         var expected = SkillDirectory(services, agent);
-        return json.RootElement.TryGetProperty("Mounts", out var mounts) && mounts.EnumerateArray().Any(m =>
-            m.TryGetProperty("Destination", out var path) && path.GetString() == "/app/skills"
-            && m.TryGetProperty("Source", out var source) && source.GetString() == expected
-            && m.TryGetProperty("RW", out var writable) && writable.ValueKind == JsonValueKind.False)
-                ? "synced" : "rollout_required";
+        return instance.Mounts?.Any(m => m.Destination == "/app/skills" && m.Source == expected && m.ReadOnly) == true
+            ? "synced" : "rollout_required";
     }
 
     private static string SkillDirectory(IServiceProvider services, Agent agent) =>

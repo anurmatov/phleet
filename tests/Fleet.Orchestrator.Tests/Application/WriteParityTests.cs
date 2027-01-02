@@ -86,6 +86,7 @@ public sealed class WriteParityTests : IAsyncLifetime
         services.AddSingleton(new DockerService(
             NullLogger<DockerService>.Instance,
             new HttpClient(new AcceptingDockerApi(_dockerCalls, () => _containerInspect, () => _beforeContainerCreate)) { BaseAddress = new Uri("http://localhost") }));
+        services.AddSingleton<IAgentRuntime, DockerAgentRuntime>();
         services.AddSingleton(new JournalTokenService(config));
         services.AddSingleton<ContainerProvisioningService>();
         services.AddSingleton(new AgentRegistry(null!, NullLogger<AgentRegistry>.Instance));

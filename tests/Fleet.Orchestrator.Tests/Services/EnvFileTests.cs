@@ -260,7 +260,7 @@ public class EnvFileTests : IDisposable
         var scopes = new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
         var docker = new DockerService(NullLogger<DockerService>.Instance, new HttpClient { BaseAddress = new Uri("http://localhost") });
         var provisioning = new ContainerProvisioningService(
-            scopes, docker, config, new JournalTokenService(config), NullLogger<ContainerProvisioningService>.Instance);
+            scopes, new DockerAgentRuntime(docker, NullLogger<DockerAgentRuntime>.Instance), config, new JournalTokenService(config), NullLogger<ContainerProvisioningService>.Instance);
         var setup = new SetupService(
             config, docker, provisioning, scopes, NullLogger<SetupService>.Instance,
             new EnvFileCredentialsReader(config, NullLogger<EnvFileCredentialsReader>.Instance), new UsageReadiness(config));

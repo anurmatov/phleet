@@ -52,7 +52,8 @@ public static class ContainerEndpoints
             if (!http.WebSockets.IsWebSocketRequest) return Results.BadRequest();
             var target = await inventory.FindAsync(id, ct);
             if (target is null) return Missing();
-            await LiveSocketEndpoints.SendLogsAsync(http, target, docker);
+            await LiveSocketEndpoints.SendLogsAsync(http, target.Row.Name, target.Environment,
+                stop => docker.StreamContainerLogsAsync(target.Row.Id, 200, stop));
             return Results.Empty;
         }).AddEndpointFilter(RequireOwner);
 

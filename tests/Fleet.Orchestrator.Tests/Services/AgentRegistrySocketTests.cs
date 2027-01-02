@@ -125,7 +125,9 @@ public class AgentRegistrySocketTests
         var third = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var monitor = new AgentStateMonitorService(
             NewRegistry(),
-            new DockerService(NullLogger<DockerService>.Instance, new HttpClient { BaseAddress = new Uri("http://localhost") }),
+            new DockerAgentRuntime(
+                new DockerService(NullLogger<DockerService>.Instance, new HttpClient { BaseAddress = new Uri("http://localhost") }),
+                NullLogger<DockerAgentRuntime>.Instance),
             NullLogger<AgentStateMonitorService>.Instance)
         {
             Interval = TimeSpan.FromMilliseconds(10),
@@ -160,7 +162,9 @@ public class AgentRegistrySocketTests
         registry.MarkNotProvisioned("agent1");
         await new AgentStateMonitorService(
             registry,
-            new DockerService(NullLogger<DockerService>.Instance, new HttpClient { BaseAddress = new Uri("http://localhost") }),
+            new DockerAgentRuntime(
+                new DockerService(NullLogger<DockerService>.Instance, new HttpClient { BaseAddress = new Uri("http://localhost") }),
+                NullLogger<DockerAgentRuntime>.Instance),
             NullLogger<AgentStateMonitorService>.Instance).CheckOnceAsync(CancellationToken.None);
         await registry.BroadcastRawAsync("end");
 

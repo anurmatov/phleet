@@ -172,7 +172,8 @@ public sealed class JournalMediaProvisioningTests : IDisposable
 
         return new ContainerProvisioningService(
             new StubScopeFactory(),
-            new DockerService(NullLogger<DockerService>.Instance, configuration),
+            new DockerAgentRuntime(
+                new DockerService(NullLogger<DockerService>.Instance, configuration), NullLogger<DockerAgentRuntime>.Instance),
             configuration,
             new JournalTokenService(configuration),
             NullLogger<ContainerProvisioningService>.Instance);

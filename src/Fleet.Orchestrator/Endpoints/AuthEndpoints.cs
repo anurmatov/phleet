@@ -514,7 +514,7 @@ public static class AuthEndpoints
         app.MapPost(CheckPath, async (HttpContext http, [FromBody] CheckBody? body,
             [FromServices] JournalTokenService tokens, [FromServices] CallerAuthenticator authenticator,
             [FromServices] AuthService auth, [FromServices] IServiceScopeFactory scopes,
-            [FromServices] AgentRegistry registry, [FromServices] DockerService docker, CancellationToken ct) =>
+            [FromServices] AgentRegistry registry, [FromServices] IAgentRuntime runtime, CancellationToken ct) =>
         {
             var presented = CallerAuthenticator.BearerOf(http.Request.Headers.Authorization.FirstOrDefault());
             // 403, never 401: a 401 here means "the caller in the question is not signed in". A
@@ -585,7 +585,7 @@ public static class AuthEndpoints
                     {
                         var configured = await db!.Agents.AsNoTracking().Where(a => a.Name == body.Agent)
                             .Select(a => a.ContainerName).FirstOrDefaultAsync(ct);
-                        agentReplySupported = await ChatAgents.SupportsReplyAsync(registry.Get(body.Agent), configured, docker, ct);
+                        agentReplySupported = await ChatAgents.SupportsReplyAsync(registry.Get(body.Agent), configured, runtime, ct);
                     }
                 }
             }
@@ -608,7 +608,7 @@ public static class AuthEndpoints
 
         app.MapGet("/api/chat/agents", async (HttpContext http, [FromServices] JournalTokenService tokens,
             [FromServices] AuthService auth, [FromServices] IServiceScopeFactory scopes,
-            [FromServices] AgentRegistry registry, [FromServices] DockerService docker, CancellationToken ct) =>
+            [FromServices] AgentRegistry registry, [FromServices] IAgentRuntime runtime, CancellationToken ct) =>
         {
             await using var scope = scopes.CreateAsyncScope();
             var db = scope.ServiceProvider.GetService<Data.OrchestratorDbContext>();
@@ -637,7 +637,7 @@ public static class AuthEndpoints
                 {
                     agentName = row.Name,
                     displayName = string.IsNullOrWhiteSpace(row.DisplayName) ? row.Name : row.DisplayName,
-                    replySupported = await ChatAgents.SupportsReplyAsync(registry.Get(row.Name), row.ContainerName, docker, ct),
+                    replySupported = await ChatAgents.SupportsReplyAsync(registry.Get(row.Name), row.ContainerName, runtime, ct),
                     avatarVersion = avatars.GetValueOrDefault(row.Name),
                 });
             return Results.Ok(new

@@ -65,6 +65,7 @@ public sealed class AgentConfigMcpHeadersTests : IAsyncLifetime
         builder.Services.AddDbContext<OrchestratorDbContext>(o => o.UseSqlite(_connection));
         builder.Services.AddSingleton(new DockerService(
             NullLogger<DockerService>.Instance, new HttpClient(new RefusingDockerApi()) { BaseAddress = new Uri("http://localhost") }));
+        builder.Services.AddSingleton<IAgentRuntime, DockerAgentRuntime>();
         builder.Services.AddSingleton(new JournalTokenService(config));
         builder.Services.AddSingleton<ContainerProvisioningService>();
         builder.Services.AddSingleton(new AgentRegistry(null!, NullLogger<AgentRegistry>.Instance));

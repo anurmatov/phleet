@@ -63,33 +63,28 @@ export const InsertableEdge = memo(function InsertableEdge(props: EdgeProps<Work
       labelX = arcX
       labelY = (sy + ty) / 2
     }
+  } else if (d.labelNearTarget) {
+    // Separate the curves at the named ports; reserve a straight segment for each label.
+    if (d.direction === 'LR') {
+      labelX = targetX - 91
+      labelY = targetY
+      const bend = targetX - 150
+      edgePath = `M ${sourceX} ${sourceY} C ${sourceX + 40} ${sourceY}, ${bend - 40} ${targetY}, ${bend} ${targetY} H ${targetX}`
+    } else {
+      labelX = targetX
+      labelY = targetY - (d.laneInset ?? 0) - 32
+      const bend = labelY - 20
+      edgePath = `M ${sourceX} ${sourceY} C ${sourceX} ${sourceY + 32}, ${targetX} ${bend - 32}, ${targetX} ${bend} V ${targetY}`
+    }
   } else {
     const [path, lx, ly] = getSmoothStepPath({
-      sourceX,
-      sourceY,
-      sourcePosition,
-      targetX,
-      targetY,
-      targetPosition,
+      sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition,
       borderRadius: 14,
       offset: 22,
     })
     edgePath = path
-    if (d.labelNearTarget) {
-      // Place multi-lane branch pills along the flat segment entering the target card so they never collide on the trunk
-      if (d.direction === 'LR') {
-        const midX = (sourceX + targetX) / 2
-        labelX = midX + (targetX - midX) * 0.52
-        labelY = targetY
-      } else {
-        const midY = (sourceY + targetY) / 2
-        labelX = targetX
-        labelY = midY + (targetY - midY) * 0.52
-      }
-    } else {
-      labelX = lx
-      labelY = ly
-    }
+    labelX = lx
+    labelY = ly
   }
 
   const toneClass = d.tone ? `wff-edge-${d.tone}` : 'wff-edge-default'
@@ -128,7 +123,7 @@ export const InsertableEdge = memo(function InsertableEdge(props: EdgeProps<Work
                 type="button"
                 className="wff-edge-add-btn"
                 title="Insert step here"
-                aria-label="Insert step here"
+                aria-label={d.label ? `Insert step on ${d.label}` : 'Insert step here'}
                 onClick={e => {
                   e.stopPropagation()
                   actions.onOpenInsert(d.insertTarget!, { x: e.clientX, y: e.clientY })

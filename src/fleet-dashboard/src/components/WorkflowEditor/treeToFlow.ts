@@ -22,10 +22,10 @@ import {
 
 // ─── Layout dimensions & spacing ─────────────────────────────────────────────
 
-const STEP_W = 240
-const STEP_H = 74
+const STEP_W = 252
+const STEP_H = 102
 const COMPACT_W = 196
-const COMPACT_H = 60
+const COMPACT_H = 102
 const TERMINAL_W = 108
 const TERMINAL_H = 42
 const JOIN_SIZE = 16
@@ -34,10 +34,10 @@ const PLACEHOLDER_H = 48
 
 const MAIN_GAP_LR = 76
 const MAIN_GAP_TB = 64
-const BRANCH_GAP_LR = 128
-const BRANCH_GAP_TB = 82
+const BRANCH_GAP_LR = 222
+const BRANCH_GAP_TB = 110
 const CROSS_GAP = 26
-const NOTIFY_OFFSET = 38
+const NOTIFY_OFFSET = 84
 
 const FRAME_HEADER_H = 34
 const FRAME_PAD_X = 24
@@ -52,12 +52,13 @@ const TERMINAL_FLOW_TYPES = new Set(['break', 'continue', 'fail'])
 
 export type InsertTarget =
   | { kind: 'array'; parentPath: StepPath; index: number }
-  | { kind: 'branchCase'; branchPath: StepPath }
+  | { kind: 'before'; path: StepPath }
   | { kind: 'forEachStep'; parallelPath: StepPath }
   | { kind: 'notifyStep'; waitPath: StepPath }
 
 export interface StepFlowNodeData extends Record<string, unknown> {
   kind: 'step'
+  ports?: string[]
   step: AnyStep
   path: StepPath
   direction: FlowDirection
@@ -115,7 +116,7 @@ export interface PlaceholderNodeData extends Record<string, unknown> {
   kind: 'placeholder'
   label: string
   direction: FlowDirection
-  insertTarget: InsertTarget
+  insertTarget?: InsertTarget
 }
 
 export type WorkflowNodeData =
@@ -137,6 +138,7 @@ export interface WorkflowEdgeData extends Record<string, unknown> {
   loopArcOffset?: number
   /** For branch fan-out edges: place the label pill along the target lane segment to avoid trunk overlap. */
   labelNearTarget?: boolean
+  laneInset?: number
 }
 
 export type WorkflowFlowNode = Node<WorkflowNodeData>
@@ -352,6 +354,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
     insertTarget?: InsertTarget
     loopArcOffset?: number
     labelNearTarget?: boolean
+    laneInset?: number
   }): WorkflowFlowEdge {
     const srcExec = executionOf(params.source)?.status
     const tgtExec = executionOf(params.target)?.status
@@ -377,6 +380,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         executionActive,
         loopArcOffset: params.loopArcOffset,
         labelNearTarget: params.labelNearTarget,
+        laneInset: params.laneInset,
       },
     }
   }
@@ -450,7 +454,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
       selectable: false,
       zIndex: 90,
       style: { width: PLACEHOLDER_W, height: PLACEHOLDER_H },
-      data: { kind: 'placeholder', label, direction, insertTarget },
+      data: { kind: 'placeholder', label: readonly ? 'Empty' : label, direction, insertTarget: readonly ? undefined : insertTarget },
     }
   }
 
@@ -633,9 +637,35 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         inner = chainSequential(boxes, path, mainGap)
       }
 
-      // Root sequence is transparent (Start → steps → Done); nested sequences get a sleek frame
-      if (depth === 0) return inner
-      return wrapInFrame(step, path, depth, inner)
+      // A sequence is a path, not a frame. Keep configured sequences addressable.
+      const configured = Object.keys(step).some(k => !k.startsWith('_') && k !== 'type' && k !== 'steps')
+      if (configured || (step._id && errorsByPath.has(formatStepPath(path)))) {
+        const width = Math.min(260, inner.width)
+        const label = makeGroupFrameNode(step, path, depth, width, FRAME_HEADER_H)
+        if (!isLR) {
+          label.position.x = Math.max(0, inner.anchorCross - width / 2)
+          label.zIndex = 105
+        }
+        shiftNodes(inner.nodes, 0, FRAME_HEADER_H + 6)
+        inner.nodes.unshift(label)
+        inner.width = Math.max(inner.width, label.position.x + width)
+        inner.height += FRAME_HEADER_H + 6
+        if (isLR) inner.anchorCross += FRAME_HEADER_H + 6
+      }
+      // A nested sequence end is distinct from the next outer wire.
+      if (depth > 0 && children.length && !readonly) {
+        const end = makePlaceholderNode(nextAuxId('seq_end'), '+', {
+          kind: 'array', parentPath: path, index: children.length,
+        })
+        end.style = { width: 24, height: 24 }
+        end.position = isLR
+          ? { x: inner.width + 14, y: inner.anchorCross - 12 }
+          : { x: inner.anchorCross - 12, y: inner.height + 14 }
+        if (isLR) inner.width += 52
+        else inner.height += 52
+        inner.nodes.push(end)
+      }
+      return inner
     }
 
     // ── Loop ──────────────────────────────────────────────────────────────
@@ -894,21 +924,29 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
     // ── Branch (decision node + labeled lanes + merge dot) ────────────────
     if (step.type === 'branch') {
       const decisionCard = makeStepCardNode(step, path, siblingIndex, siblingCount)
-      const { w: cardW, h: cardH } = stepDimensions(step)
+
       const caseEntries = Object.entries(step.cases ?? {})
 
       interface BranchLane {
         label: string
         tone: WorkflowEdgeData['tone']
         dashed: boolean
+        insertTarget?: InsertTarget
         box: LayoutBox
       }
 
       // #812: plain no-op cases (often "1" / "True" / "true" of one boolean guard) share one lane,
       // drawn at the first of them and labelled with all their keys. Every case stays in the step.
       const plainNoops = caseEntries.filter(([, caseStep]) => isPlainNoop(caseStep))
-      const grouped = plainNoops.length > 1 ? plainNoops : []
+      // Editing needs one independently addressable wire per case.
+      const grouped = readonly && plainNoops.length > 1 ? plainNoops : []
       const lanes: BranchLane[] = []
+      function before(child: AnyStep, key: string): InsertTarget {
+        const slot = [...path, key]
+        return child.type === 'sequence'
+          ? { kind: 'array', parentPath: slot, index: 0 }
+          : { kind: 'before', path: slot }
+      }
       for (const [caseKey, caseStep] of caseEntries) {
         const inGroup = grouped.some(([key]) => key === caseKey)
         if (inGroup && caseKey !== grouped[0][0]) continue
@@ -921,6 +959,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
           label: inGroup ? grouped.map(([key]) => key).join(' / ') : caseKey,
           tone: classifyBranchTone(caseKey, caseStep),
           dashed: false,
+          insertTarget: before(caseStep, caseKey),
           box: layoutStep(caseStep, [...path, caseKey], depth + 1, null, 1),
         })
       }
@@ -930,9 +969,24 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
           label: 'default',
           tone: step.default.type === 'fail' ? 'danger' : 'muted',
           dashed: true,
+          insertTarget: before(step.default, PATH_DEFAULT),
           box: layoutStep(step.default, [...path, PATH_DEFAULT], depth + 1, null, 1),
         })
       }
+
+      // Give implicit fallthrough its own clear route instead of crossing the case cards.
+      if (lanes.length && !step.default) {
+        const dot = makeJoinNode(nextAuxId('otherwise'), 'merge')
+        lanes.push({
+          label: 'otherwise', tone: 'muted', dashed: true,
+          box: { width: JOIN_SIZE, height: JOIN_SIZE, anchorCross: JOIN_SIZE / 2,
+            entryId: dot.id, exits: [{ nodeId: dot.id }], nodes: [dot], edges: [] },
+        })
+      }
+      const cardW = isLR ? STEP_W : Math.max(STEP_W, lanes.length * 96)
+      const cardH = STEP_H + (isLR ? lanes.length * 26 : 30)
+      decisionCard.style = { width: cardW, height: cardH }
+      if (decisionCard.data.kind === 'step') decisionCard.data.ports = lanes.map(lane => lane.label)
 
       if (lanes.length === 0) {
         return {
@@ -980,10 +1034,13 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
             id: `e:${decisionCard.id}->${lane.box.entryId}:${lane.label}:${i}`,
             source: decisionCard.id,
             target: lane.box.entryId,
+            sourceHandle: `case-${i}`,
+            insertTarget: lane.insertTarget,
             label: lane.label,
             tone: lane.tone,
             dashed: lane.dashed,
-            labelNearTarget: lanes.length > 1,
+            labelNearTarget: true,
+            laneInset: !isLR ? (lane.box.nodes.find(n => n.id === lane.box.entryId)?.position.y ?? dy) - dy : 0,
           }),
         )
 
@@ -991,10 +1048,7 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
         crossCursor += (isLR ? lane.box.height : lane.box.width) + CROSS_GAP
       }
 
-      const hasFallthrough = !step.default
-      const needsMerge = continuingExits.length > 0 || hasFallthrough
-
-      if (!needsMerge) {
+      if (!continuingExits.length) {
         const totalMain = laneStartMain + maxLaneMain
         return {
           width: isLR ? totalMain : totalCross,
@@ -1028,21 +1082,6 @@ export function treeToFlow(root: AnyStep, opts: TreeToFlowOptions): TreeToFlowRe
             label: ex.label,
             tone: ex.tone,
             dashed: ex.dashed,
-          }),
-        )
-      }
-
-      if (hasFallthrough) {
-        allEdges.push(
-          makeEdge({
-            id: `e:${decisionCard.id}->${mergeId}:otherwise`,
-            source: decisionCard.id,
-            target: mergeId,
-            sourceHandle: isLR ? 'bottom' : 'right',
-            targetHandle: isLR ? 'bottom' : 'right',
-            label: 'otherwise',
-            tone: 'muted',
-            dashed: true,
           }),
         )
       }

@@ -1,7 +1,4 @@
-/* The visual workflow editor: a palette of steps, the tree being built, and the settings of the
- * step that is selected. Three panes side by side on a desk; one after another on a phone, where
- * a step is added by pressing it rather than dragging it. */
-
+/* Workflow definition and live run canvases */
 .wfe-overlay {
   position: fixed;
   inset: 0;
@@ -197,46 +194,6 @@
   flex: 1;
   overflow: hidden;
 }
-.wfe-palette-panel {
-  width: 180px;
-  flex-shrink: 0;
-  background: var(--surface-2);
-  border-right: 1px solid var(--border);
-  overflow-y: auto;
-}
-.wfe-palette { padding: 8px; }
-.wfe-palette-title {
-  font-size: var(--fs-2xs);
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-3);
-  padding: 4px 0 8px;
-}
-.wfe-palette-group { margin-bottom: 12px; }
-.wfe-palette-group-label {
-  font-size: var(--fs-2xs);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-3);
-  padding: 4px 0;
-}
-.wfe-palette-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 7px;
-  border-radius: var(--r-s);
-  cursor: grab;
-  font-size: var(--fs-xs);
-  color: var(--text-2);
-  transition: background 0.1s;
-  user-select: none;
-}
-.wfe-palette-item:hover {
-  background: var(--surface-3);
-  color: var(--text);
-}
-.wfe-palette-item.dragging { cursor: grabbing; }
 .wfe-step-dot {
   width: 7px;
   height: 7px;
@@ -961,10 +918,8 @@
 .wfe-view-btn:hover { background: transparent; color: var(--text); }
 .wfe-view-btn.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
 .wfe-meta-row { padding: 10px 12px; background: var(--surface); }
-.wfe-meta-label, .wfe-config-label, .wfe-palette-title, .wfe-palette-group-label { font-weight: 600; letter-spacing: 0.06em; }
-.wfe-palette-panel, .wfe-config-panel-wrap { background: var(--surface); }
-.wfe-palette-item { min-height: var(--control-s); padding: 0 8px; font-size: var(--fs-s); cursor: pointer; }
-.wfe-palette-item:hover { background: var(--hover); }
+.wfe-meta-label, .wfe-config-label { font-weight: 600; letter-spacing: 0.06em; }
+.wfe-config-panel-wrap { background: var(--surface); }
 .wfe-validation-banner { background: var(--surface); }
 .wfe-validation-item.blocking { border-color: var(--danger-line); background: var(--danger-soft); }
 .wfe-validation-item.warning { border-color: var(--warn-line); background: var(--warn-soft); }
@@ -1007,50 +962,6 @@
   transition: filter 0.12s;
 }
 .wfe-validation-item:hover { filter: brightness(1.1); }
-
-/* Palette upgrades */
-.wfe-palette-panel { width: 204px; }
-.wfe-palette-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  padding: 4px 2px 6px;
-}
-.wfe-palette-hint { font-size: var(--fs-2xs); color: var(--text-3); }
-.wfe-palette-search { margin-bottom: 10px; }
-.wfe-palette-search-input { width: 100%; font-size: var(--fs-xs); padding: 4px 8px; }
-.wfe-palette-empty { font-size: var(--fs-xs); color: var(--text-3); padding: 8px 4px; }
-.wfe-palette-item {
-  gap: 8px;
-  border: 1px solid transparent;
-  border-radius: var(--r-s);
-  margin-bottom: 2px;
-  cursor: grab;
-}
-.wfe-palette-item:hover {
-  background: var(--surface-2);
-  border-color: var(--border);
-}
-.wfe-palette-item:active { cursor: grabbing; }
-.wfe-palette-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: var(--r-xs);
-  color: var(--step-color, var(--text-2));
-  background: color-mix(in srgb, var(--step-color, var(--text-2)) 13%, var(--surface));
-  flex-shrink: 0;
-}
-.wfe-palette-label {
-  font-size: var(--fs-xs);
-  font-weight: 500;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* Inspector upgrades */
 .wfe-config-panel-wrap { width: 300px; }
@@ -1196,11 +1107,6 @@
   background: var(--bg);
   overflow: hidden;
 }
-.wff-canvas-shell.is-drag-over {
-  outline: 2px dashed var(--accent);
-  outline-offset: -4px;
-}
-
 /* React Flow theme integration & layering */
 .wff-canvas-shell .react-flow {
   background: var(--bg);
@@ -1232,9 +1138,7 @@
   width: 100%;
   height: 100%;
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 11px 8px 13px;
+  flex-direction: column;
   border-radius: 10px;
   background: var(--surface);
   border: 1px solid var(--border-strong);
@@ -1274,7 +1178,7 @@
 
 /* Read-only execution overlay states */
 .wff-canvas-shell.is-readonly .wff-card:not(.is-exec-completed):not(.is-exec-running):not(.is-exec-waiting):not(.is-exec-failed) {
-  opacity: 0.66;
+  opacity: 0.94;
 }
 .wff-canvas-shell.is-readonly .wff-card:hover {
   opacity: 1;
@@ -1306,29 +1210,8 @@
   50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--warn) 18%, transparent), var(--shadow-2); }
 }
 
-.wff-card-rail {
-  position: absolute;
-  left: 0;
-  top: 6px;
-  bottom: 6px;
-  width: 3.5px;
-  border-radius: 0 3px 3px 0;
-  background: var(--step-color, var(--border-strong));
-}
-.wff-card-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  flex-shrink: 0;
-  color: var(--step-color, var(--text-2));
-  background: color-mix(in srgb, var(--step-color, var(--text-2)) 14%, var(--surface-2));
-  border: 1px solid color-mix(in srgb, var(--step-color, var(--border)) 28%, transparent);
-}
 .wff-card-body {
-  flex: 1;
+  padding: 9px 13px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1341,7 +1224,7 @@
   min-width: 0;
 }
 .wff-card-title {
-  font-size: var(--fs-s);
+  font-size: 16px;
   font-weight: 600;
   color: var(--text);
   overflow: hidden;
@@ -1356,14 +1239,9 @@
   min-width: 0;
   font-size: var(--fs-2xs);
 }
-.wff-card-type {
-  color: var(--text-3);
-  font-weight: 500;
-  flex-shrink: 0;
-}
 .wff-card-summary {
   color: var(--text-2);
-  font-family: var(--mono);
+  font-size: 14px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1649,7 +1527,7 @@
 .wff-edge-pill.wff-edge-muted { border-color: var(--border); color: var(--text-3); }
 
 .wff-edge-add-btn {
-  width: 20px;
+  width: 22px;
   height: 20px;
   border-radius: 50%;
   border: 1px solid var(--border-strong);
@@ -1662,7 +1540,7 @@
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  opacity: 0.52;
+  opacity: 0.82;
   box-shadow: var(--shadow-1);
   transition: opacity 0.12s, transform 0.12s, background 0.12s, color 0.12s, border-color 0.12s;
 }
@@ -1800,7 +1678,7 @@
   z-index: 800;
   display: flex;
   flex-direction: column;
-  max-height: 390px;
+  max-height: min(420px, 100dvh - 24px);
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--r-l);
@@ -1889,30 +1767,6 @@
   white-space: nowrap;
 }
 
-@media (max-width: 899px) {
-  /* One column that scrolls as a whole: the steps to choose from, the graph, then the settings. */
-  .wfe-editor { overflow-y: auto; }
-  .wfe-topbar { flex-wrap: wrap; position: sticky; z-index: 5; top: 0; }
-  .wfe-topbar-meta { flex: 1 1 0; min-width: 0; }
-  .wfe-name-input { flex: 1; width: auto; min-width: 120px; }
-  .wfe-topbar-actions { width: 100%; margin-left: 0; flex-wrap: wrap; }
-  .wfe-topbar-actions .wfe-save-btn { margin-left: auto; }
-  .wfe-main { display: block; flex: none; overflow: visible; }
-  .wfe-palette-panel { width: auto; overflow: visible; border-right: none; border-bottom: 1px solid var(--border); }
-  .wfe-palette { display: flex; gap: 14px; padding: 8px 12px; overflow-x: auto; scrollbar-width: none; }
-  .wfe-palette-header, .wfe-palette-search { display: none; }
-  .wfe-palette-group { display: flex; align-items: center; flex-shrink: 0; gap: 4px; margin: 0; }
-  .wfe-palette-group-label { padding: 0 4px 0 0; }
-  .wfe-palette-item { flex-shrink: 0; border: 1px solid var(--border); border-radius: var(--r-pill); padding: 0 10px; }
-  .wfe-center { display: block; overflow: visible; }
-  .wfe-canvas-area.wfe-canvas-flow { height: 56vh; min-height: 360px; padding: 0; }
-  .wfe-json-area { padding: 0; min-height: 320px; }
-  .wfe-config-panel-wrap { width: auto; overflow: visible; border-top: 1px solid var(--border); border-left: none; padding-bottom: env(safe-area-inset-bottom, 0px); }
-  .wfe-meta-field { min-width: 0; flex: 1; }
-  .wf-detail-graph-wrap { flex-direction: column; }
-  .wf-detail-inspector { width: auto; max-height: 44%; border-left: none; border-top: 1px solid var(--border); }
-}
-
 /* Markdown editors (#810): an Edit / Preview toggle over the textarea. The preview reuses the memory
  * view's markdown typography (.memory-cv-content--md) so every rendered note reads the same. */
 .md-editor { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -1925,3 +1779,124 @@
 
 /* #812: from a step that starts another workflow, its definition in a new tab. */
 .wfe-open-def { align-self: flex-start; font-size: var(--fs-xs); color: var(--accent); }
+
+/* Canvas-first editor: controls and drawers float without resizing the graph. */
+.wfe-main, .wf-detail-graph-wrap { position: relative; isolation: isolate; }
+.wfe-editor { position: relative; }
+.wfe-topbar { flex-wrap: wrap; }
+.wfe-topbar-meta, .wfe-meta-field, .wff-search-input { min-width: 0; }
+.wfe-def-name, .wff-frame-title, .wff-frame-summary, .wff-port span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wfe-topbar-actions { flex-wrap: wrap; }
+.wfe-save-btn.error { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+.wfe-issues, .wff-add, .wff-popover-more {
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--fs-s);
+  font-weight: 600;
+  border: 1px solid var(--accent-line);
+  background: var(--surface);
+  color: var(--accent);
+  border-radius: var(--r-pill);
+  padding: 6px 12px;
+}
+.wfe-issues.has-issues { color: var(--warn); border-color: var(--warn-line); }
+.wfe-menu-anchor { position: relative; z-index: 300; }
+.wfe-dismiss { position: fixed; inset: 0; z-index: 1; }
+.wfe-dropdown {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  z-index: 2;
+  width: min(340px, 100% - 16px);
+  background: var(--surface);
+  border-radius: var(--r-l);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-2);
+  padding: 14px;
+  max-height: 70dvh;
+  overflow: auto;
+  display: grid;
+  gap: 12px;
+}
+.wfe-validation-item { overflow-wrap: anywhere; padding: 8px; }
+.wfe-queues { display: flex; gap: 8px; }
+.wfe-queues select, .wfe-view-btn { flex: 1; min-width: 0; }
+.wfe-view-btn { text-transform: capitalize; }
+.wfe-dropdown .wfe-meta-input { width: 100%; }
+.wfe-main .wfe-config-panel-wrap, .wf-detail-graph-wrap .wf-detail-inspector {
+  position: absolute;
+  z-index: 200;
+  inset: 8px 8px 64px auto;
+  width: min(360px, 100% - 16px);
+  border-radius: var(--r-l);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+}
+.wfe-main .wfe-config-panel-wrap { top: 58px; }
+.wfe-config-panel-wrap .wfe-history-header { position: sticky; top: 0; z-index: 1; background: var(--surface); }
+.wfe-config-panel[data-advanced="false"] .wfe-advanced { display: none; }
+.wfe-advanced-toggle { margin-bottom: 12px; }
+.wff-canvas-shell { container-type: inline-size; }
+.wff-add {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: var(--shadow-2);
+}
+.wff-popover-more { margin: 6px; }
+.wff-card-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 12px;
+  height: 33px;
+  font-size: 12px;
+  font-weight: 600;
+  color: color-mix(in srgb, var(--step-color) 65%, var(--text));
+  background: color-mix(in srgb, var(--step-color) 12%, var(--surface));
+  border-radius: 9px 9px 0 0;
+}
+.wff-ports { margin-top: auto; font: 600 12px var(--mono); }
+.wff-ports-LR { padding-bottom: 5px; }
+.wff-ports-TB { display: flex; }
+.wff-port {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 26px;
+  justify-content: flex-end;
+  padding: 0 12px;
+  color: var(--text);
+}
+.wff-ports-TB .wff-port { flex: 1; min-width: 0; justify-content: center; padding: 0 4px; }
+.wff-port .react-flow__handle { background: var(--step-color); border: 2px solid var(--surface); width: 10px; height: 10px; }
+.wff-edge-pill { font-size: 12px; max-width: 136px; }
+.wff-frame.wff-frame-sequence { border: none; background: none; }
+.wff-frame-sequence .wff-frame-header { border: none; border-radius: var(--r-pill); }
+.wff-minimap { bottom: 56px !important; }
+.wff-toolbar { max-width: calc(100% - 24px); flex-wrap: wrap; }
+.wff-search-bar { max-width: calc(100% - 142px); }
+@container (max-width: 650px) {
+  .wff-exec-legend { top: 58px; left: 12px; right: auto; max-width: calc(100% - 24px); }
+  .wff-tb-btn { padding: 0 4px; }
+  .wff-search-bar:focus-within { max-width: calc(100% - 24px); }
+}
+@media (max-width: 899px) {
+  .wfe-topbar-meta { flex: 1 1 0; }
+  .wfe-name-input { flex: 1; width: auto; min-width: 90px; }
+  .wfe-topbar-actions { width: 100%; gap: 5px; }
+  .wfe-topbar-actions .wfe-save-btn { margin-left: auto; }
+  .wfe-center { flex-direction: column; }
+  .wf-detail-header { flex-wrap: wrap; gap: 6px; padding: 10px; }
+  .wf-detail-header-actions { flex-wrap: wrap; max-width: 100%; }
+  .wf-detail-title-row { overflow-wrap: anywhere; }
+  .wfe-main .wfe-config-panel-wrap, .wf-detail-graph-wrap .wf-detail-inspector { top: 42%; }
+}
+.wff-placeholder[aria-label="Append to sequence"] { background: var(--surface); border-radius: 50%; }

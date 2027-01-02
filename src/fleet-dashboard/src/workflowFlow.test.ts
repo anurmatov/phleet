@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import {
+  STEP_TYPES,
   PATH_DEFAULT,
   PATH_FOREACH_STEP,
   PATH_NOTIFY_STEP,
@@ -792,7 +793,7 @@ test('#812 plain no-op branch cases share one lane; other cases keep their own',
   assert.equal(isPlainNoop({ type: 'noop', ignoreFailure: true }), false)
   assert.equal(isPlainNoop(cases.false), false)
 
-  const opts = { direction: 'LR' as const, selectedPath: [], collapsedIds: new Set<string>() }
+  const opts = { direction: 'LR' as const, selectedPath: [], collapsedIds: new Set<string>(), readonly: true }
   const { nodes, edges } = treeToFlow(root, opts)
   const stepIds = new Set(nodes.filter(n => n.type === 'stepNode').map(n => n.id))
   assert.ok(stepIds.has(cases['1']._id!))
@@ -821,4 +822,44 @@ test('#812 plain no-op branch cases share one lane; other cases keep their own',
   // One plain no-op is not grouped.
   const single = treeToFlow(ensureIds({ type: 'branch', on: '{{x}}', cases: { a: { type: 'noop' }, b: { type: 'fail' } } }), opts)
   assert.ok(single.edges.some(e => e.data?.label === 'a'))
+})
+
+test('workflow canvas: every type survives projection, with exact lane and slot targets', () => {
+  const raw = {
+    type: 'sequence',
+    steps: [
+      { type: 'wait_for_signal', signalName: 'decision', notifyStep: { target: 'agent1', instruction: 'Ask' } },
+      { type: 'branch', on: '{{vars.decision}}', cases: {
+        Approved: { type: 'noop' }, approved: { type: 'noop' },
+        Rejected: { type: 'sequence', name: 'Revise', steps: [{ type: 'sleep', seconds: 90 }] },
+      }, default: { type: 'sequence', steps: [] } },
+      { type: 'parallel', forEach: '{{input.items}}', itemVar: 'item', step: { type: 'noop' } },
+      { type: 'signal_workflow', payload: { count: 3, reviewed: false, tags: ['draft'] } },
+      ...STEP_TYPES.map(makeStep),
+    ],
+  }
+  const root = deserializeStep(JSON.stringify(raw))
+  for (const direction of ['LR', 'TB'] as const) {
+    const options = { direction, selectedPath: [], collapsedIds: new Set<string>() }
+    const { nodes, edges } = treeToFlow(root, options)
+    const decision = root.steps![1]._id
+    const outputs = edges.filter(e => e.source === decision)
+    assert.deepEqual(outputs.map(e => e.data?.label), ['Approved', 'approved', 'Rejected', 'default'])
+    assert.deepEqual(outputs.map(e => e.sourceHandle), ['case-0', 'case-1', 'case-2', 'case-3'])
+    assert.deepEqual(outputs.map(e => e.data?.insertTarget), [
+      { kind: 'before', path: [1, 'Approved'] }, { kind: 'before', path: [1, 'approved'] },
+      { kind: 'array', parentPath: [1, 'Rejected'], index: 0 },
+      { kind: 'array', parentPath: [1, PATH_DEFAULT], index: 0 },
+    ])
+    assert.deepEqual(edges.filter(e => e.source === root.steps![0]._id).map(e => e.data?.label), ['notify', undefined])
+    assert.ok(nodes.some(n => n.id === root.steps![1].cases!.Rejected._id))
+    assert.equal(nodes.some(n => n.id === root.steps![1].default!._id), false)
+    const history = treeToFlow(root, { ...options, readonly: true })
+    assert.ok(history.edges.every(edge => !edge.data?.insertTarget))
+    assert.ok(history.nodes.every(node => !node.data.insertTarget))
+    assert.deepEqual(JSON.parse(serializeStep(root)), raw)
+  }
+  const edited = updateStepAtPath(root, [0, PATH_NOTIFY_STEP], s => ({ ...s, instruction: 'Ask again' }))
+  raw.steps[0].notifyStep!.instruction = 'Ask again'
+  assert.deepEqual(JSON.parse(serializeStep(edited)), raw)
 })

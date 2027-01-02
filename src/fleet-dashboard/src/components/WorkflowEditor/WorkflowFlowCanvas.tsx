@@ -31,13 +31,11 @@ import {
   ancestorIdsForPath,
   buildNodeMap,
   cloneStepWithNewIds,
-  dropStepIntoFrame,
   ensureIds,
   getStepAtPath,
   insertStepAtPath,
   moveStep,
   removeStepAtPath,
-  updateBranchCase,
   updateStepAtPath,
   wrapStepInContainer,
 } from './treeUtils.ts'
@@ -50,7 +48,6 @@ import AddStepPopover from './AddStepPopover.tsx'
 import { ToolIcon } from './StepIcons.tsx'
 import Icon from '../Icon.tsx'
 
-export const PALETTE_DRAG_MIME = 'application/x-phleet-step-type'
 
 export interface WorkflowFlowCanvasProps {
   root: AnyStep
@@ -99,26 +96,23 @@ function WorkflowFlowCanvasInner({
     computeInitialCollapsed(root, execution),
   )
   const [userToggledIds, setUserToggledIds] = useState<Set<string>>(() => new Set())
-  const [showMiniMap, setShowMiniMap] = useState(true)
+  const [showMiniMap, setShowMiniMap] = useState(false)
+  const [pan, setPan] = useState(true)
   const [searchQuery, setSearchQuery] = useState('')
   const [searchCursor, setSearchCursor] = useState(0)
   const [insertPopover, setInsertPopover] = useState<{
     target: InsertTarget
     anchor: { x: number; y: number }
   } | null>(null)
-  const [dragOverCanvas, setDragOverCanvas] = useState(false)
-  const didInitialFitRef = useRef(false)
+  const framedDirection = useRef<FlowDirection | null>(null)
   const lastFocusTokenRef = useRef<number>(-1)
 
   // Effective collapsed set automatically uncollapses ancestors of active execution focus or
-  // external focusRequest (unless the user explicitly re-collapsed them).
+  // live updates unless explicitly re-collapsed.
   const effectiveCollapsedIds = useMemo(() => {
     const autoOpen = new Set<string>()
     if (execution?.focusPath) {
       for (const id of ancestorIdsForPath(root, execution.focusPath)) autoOpen.add(id)
-    }
-    if (focusRequest?.path) {
-      for (const id of ancestorIdsForPath(root, focusRequest.path)) autoOpen.add(id)
     }
     if (autoOpen.size === 0) return collapsedIds
     const next = new Set(collapsedIds)
@@ -126,7 +120,7 @@ function WorkflowFlowCanvasInner({
       if (!userToggledIds.has(id)) next.delete(id)
     }
     return next
-  }, [collapsedIds, execution, focusRequest, root, userToggledIds])
+  }, [collapsedIds, execution, root, userToggledIds])
 
   const { nodes, edges, matchedIds } = useMemo(
     () =>
@@ -180,8 +174,15 @@ function WorkflowFlowCanvasInner({
       if (!target) return
       const w = Number(target.style?.width ?? 220)
       const h = Number(target.style?.height ?? 74)
-      void rf.setCenter(target.position.x + w / 2, target.position.y + h / 2, {
-        zoom: Math.max(rf.getZoom(), 0.9),
+      const width = shellRef.current?.clientWidth ?? 0
+      const height = shellRef.current?.clientHeight ?? 0
+      const narrow = window.innerWidth < 900
+      const zoom = Math.min(Math.max(rf.getZoom(), 0.92), Math.max(0.76, (width - 30) / w))
+      // Leave the selected card visible beside the desktop drawer or above the phone sheet.
+      const dx = !narrow && width > 800 ? 180 / zoom : 0
+      const dy = narrow ? height * 0.24 / zoom : 0
+      void rf.setCenter(target.position.x + w / 2 + dx, target.position.y + h / 2 + dy, {
+        zoom,
         duration: 240,
       })
     },
@@ -194,10 +195,11 @@ function WorkflowFlowCanvasInner({
   // - For wide/tall graphs that would shrink tiny under fitView, frame Start + opening steps at readable 0.85 zoom.
   const focusNodeId = execution?.focusNodeId ?? null
   useEffect(() => {
+    if (framedDirection.current === direction) return
     const timer = window.setTimeout(() => {
+      framedDirection.current = direction
       const currentNodes = nodesRef.current
-      if (focusNodeId && !didInitialFitRef.current) {
-        didInitialFitRef.current = true
+      if (focusNodeId) {
         const focusNode = currentNodes.find(n => n.id === focusNodeId)
         if (focusNode) {
           const w = Number(focusNode.style?.width ?? 220)
@@ -209,7 +211,6 @@ function WorkflowFlowCanvasInner({
           return
         }
       }
-      didInitialFitRef.current = true
 
       const rect = shellRef.current?.getBoundingClientRect()
       if (rect && rect.width > 0 && rect.height > 0 && currentNodes.length > 0) {
@@ -233,9 +234,9 @@ function WorkflowFlowCanvasInner({
           const startNode = currentNodes.find(n => n.id === '__start__') ?? currentNodes[0]
           const startW = Number(startNode.style?.width ?? 108)
           const startH = Number(startNode.style?.height ?? 42)
-          const zoom = 0.86
+          const zoom = 0.9
           if (direction === 'LR') {
-            const x = 44 - startNode.position.x * zoom
+            const x = (rect.width < 500 ? 14 : 44) - startNode.position.x * zoom
             const y = rect.height / 2 - (startNode.position.y + startH / 2) * zoom
             void rf.setViewport({ x, y, zoom }, { duration: 220 })
           } else {
@@ -255,10 +256,17 @@ function WorkflowFlowCanvasInner({
   // Pan viewport when parent requests focusing a specific path (e.g. clicking a validation error pill)
   useEffect(() => {
     if (!focusRequest || focusRequest.token === lastFocusTokenRef.current) return
-    lastFocusTokenRef.current = focusRequest.token
+    setCollapsedIds(current => {
+      const next = new Set(current)
+      for (const id of ancestorIdsForPath(root, focusRequest.path)) next.delete(id)
+      return next
+    })
     const step = getStepAtPath(root, focusRequest.path)
     if (!step?._id) return
-    const timer = window.setTimeout(() => focusNodeById(step._id!), 60)
+    const timer = window.setTimeout(() => {
+      lastFocusTokenRef.current = focusRequest.token
+      focusNodeById(nodesRef.current.some(n => n.id === step._id) ? step._id! : '__start__')
+    }, 60)
     return () => window.clearTimeout(timer)
   }, [focusRequest, root, focusNodeById])
 
@@ -272,15 +280,10 @@ function WorkflowFlowCanvasInner({
         const next = insertStepAtPath(root, target.parentPath, target.index, newStep)
         onChange(next)
         onSelect([...target.parentPath, target.index])
-      } else if (target.kind === 'branchCase') {
-        const branch = getStepAtPath(root, target.branchPath)
-        const existingKeys = Object.keys(branch?.cases ?? {})
-        let idx = existingKeys.length + 1
-        let key = `case${idx}`
-        while (existingKeys.includes(key)) key = `case${++idx}`
-        const next = updateBranchCase(root, target.branchPath, key, newStep)
-        onChange(next)
-        onSelect([...target.branchPath, key])
+      } else if (target.kind === 'before') {
+        onChange(updateStepAtPath(root, target.path, existing =>
+          ensureIds({ type: 'sequence', steps: [newStep, existing] })))
+        onSelect([...target.path, 0])
       } else if (target.kind === 'forEachStep') {
         const next = updateStepAtPath(root, target.parallelPath, s => ({ ...s, step: newStep }))
         onChange(next)
@@ -291,8 +294,9 @@ function WorkflowFlowCanvasInner({
         onSelect([...target.waitPath, PATH_NOTIFY_STEP])
       }
       setInsertPopover(null)
+      window.requestAnimationFrame(() => focusNodeById(newStep._id!))
     },
-    [onChange, readonly, root, onSelect],
+    [onChange, readonly, root, onSelect, focusNodeById],
   )
 
   const handleToggleCollapse = useCallback((nodeId: string) => {
@@ -386,100 +390,6 @@ function WorkflowFlowCanvasInner({
     ],
   )
 
-  // ── HTML5 Drag & Drop from StepPalette onto the canvas ───────────────────
-
-  const handleDragOver = useCallback(
-    (e: React.DragEvent) => {
-      if (readonly) return
-      if (e.dataTransfer.types.includes(PALETTE_DRAG_MIME)) {
-        e.preventDefault()
-        e.dataTransfer.dropEffect = 'copy'
-        setDragOverCanvas(true)
-      }
-    },
-    [readonly],
-  )
-
-  const handleDragLeave = useCallback(() => setDragOverCanvas(false), [])
-
-  const handleDrop = useCallback(
-    (e: React.DragEvent) => {
-      setDragOverCanvas(false)
-      if (readonly || !onChange) return
-      const stepType = e.dataTransfer.getData(PALETTE_DRAG_MIME) as StepType | ''
-      if (!stepType || !(stepType in STEP_META)) return
-      e.preventDefault()
-
-      const dropPos = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY })
-      const newStep = ensureIds(makeStep(stepType))
-
-      // 1. Drop inside deepest expanded container frame
-      const frames = nodes
-        .filter(n => n.type === 'groupFrame')
-        .filter(n => {
-          const w = Number(n.style?.width ?? 0)
-          const h = Number(n.style?.height ?? 0)
-          return (
-            dropPos.x >= n.position.x &&
-            dropPos.x <= n.position.x + w &&
-            dropPos.y >= n.position.y &&
-            dropPos.y <= n.position.y + h
-          )
-        })
-        .sort((a, b) => (b.zIndex ?? 0) - (a.zIndex ?? 0))
-
-      if (frames.length > 0) {
-        const frameData = frames[0].data
-        if (frameData.kind === 'group') {
-          // A forEach that already has a template declines: replacing it would discard its subtree.
-          const placed = dropStepIntoFrame(root, frameData.path, newStep)
-          if (placed === 'decline') return
-          if (placed) {
-            onChange(placed.root)
-            onSelect(placed.path)
-            return
-          }
-        }
-      }
-
-      // 2. Otherwise insert after the nearest step card in its parent sequence/loop
-      const stepNodes = nodes.filter(n => n.type === 'stepNode')
-      let bestNode: Node<WorkflowNodeData> | null = null
-      let bestDist = 180
-      for (const n of stepNodes) {
-        const w = Number(n.style?.width ?? 220)
-        const h = Number(n.style?.height ?? 74)
-        const cx = n.position.x + w / 2
-        const cy = n.position.y + h / 2
-        const dist = Math.hypot(dropPos.x - cx, dropPos.y - cy)
-        if (dist < bestDist) {
-          bestDist = dist
-          bestNode = n
-        }
-      }
-
-      if (bestNode && bestNode.data.kind === 'step' && bestNode.data.path.length > 0) {
-        const path = bestNode.data.path
-        const last = path[path.length - 1]
-        if (typeof last === 'number') {
-          const parentPath = path.slice(0, -1)
-          const insertIdx = last + 1
-          onChange(insertStepAtPath(root, parentPath, insertIdx, newStep))
-          onSelect([...parentPath, insertIdx])
-          return
-        }
-      }
-
-      // 3. Fallback: append to root sequence
-      if (root.type === 'sequence') {
-        const idx = root.steps?.length ?? 0
-        onChange(insertStepAtPath(root, [], idx, newStep))
-        onSelect([idx])
-      }
-    },
-    [readonly, onChange, rf, nodes, root, onSelect],
-  )
-
   // ── Search jump navigation ────────────────────────────────────────────────
 
   const jumpToSearchMatch = useCallback(
@@ -528,10 +438,8 @@ function WorkflowFlowCanvasInner({
     <FlowActionsContext.Provider value={flowActions}>
       <div
         ref={shellRef}
-        className={`wff-canvas-shell${dragOverCanvas ? ' is-drag-over' : ''}${readonly ? ' is-readonly' : ''}`}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
+        tabIndex={-1}
+        className={`wff-canvas-shell${readonly ? ' is-readonly' : ''}`}
       >
         <ReactFlow
           nodes={nodes}
@@ -546,11 +454,10 @@ function WorkflowFlowCanvasInner({
           nodesConnectable={false}
           elementsSelectable
           panOnScroll
-          selectionOnDrag={false}
-          onPaneClick={() => {
-            setInsertPopover(null)
-            if (!readonly) onSelect([])
-          }}
+          panOnDrag={pan}
+          selectionOnDrag={!pan}
+          autoPanOnNodeFocus={false}
+          onPaneClick={() => setInsertPopover(null)}
         >
           <Background
             variant={BackgroundVariant.Dots}
@@ -569,12 +476,19 @@ function WorkflowFlowCanvasInner({
           )}
         </ReactFlow>
 
+        {!readonly && root.type === 'sequence' && (
+          <button className="wff-add" type="button" onClick={e => {
+            const rect = e.currentTarget.getBoundingClientRect()
+            setInsertPopover({ target: { kind: 'array', parentPath: [], index: root.steps?.length ?? 0 },
+              anchor: { x: rect.left, y: rect.bottom } })
+          }}>+ Add step</button>
+        )}
         {/* Top-left floating search & jump bar */}
         <div className="wff-search-bar">
           <Icon name="search" size={14} className="wff-search-icon" />
           <input
             className="wff-search-input"
-            placeholder="Find step, agent, signal…"
+            placeholder="Find a step…"
             value={searchQuery}
             onChange={e => {
               setSearchQuery(e.target.value)
@@ -695,6 +609,8 @@ function WorkflowFlowCanvasInner({
           >
             <ToolIcon name="fitView" />
           </button>
+          <button type="button" className="wff-tb-btn" title={pan ? 'Switch to select' : 'Switch to pan'}
+            aria-label="Toggle pan/select" onClick={() => setPan(!pan)}>{pan ? 'Pan' : 'Select'}</button>
           <span className="wff-tb-sep" />
           <button
             type="button"
@@ -735,15 +651,14 @@ function WorkflowFlowCanvasInner({
           </button>
         </div>
 
-        {/* Add Step command popover */}
-        {insertPopover && !readonly && (
-          <AddStepPopover
-            anchor={insertPopover.anchor}
-            onPick={type => applyInsert(insertPopover.target, type)}
-            onClose={() => setInsertPopover(null)}
-          />
-        )}
       </div>
+      {insertPopover && !readonly && (
+        <AddStepPopover
+          anchor={insertPopover.anchor}
+          onPick={type => applyInsert(insertPopover.target, type)}
+          onClose={() => setInsertPopover(null)}
+        />
+      )}
     </FlowActionsContext.Provider>
   )
 }

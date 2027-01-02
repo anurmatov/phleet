@@ -15,12 +15,15 @@ export interface NavItem {
 
 export interface NavGroup {
   label: string
+  /** Always unfolded. Every other group can be folded, and starts that way. */
+  primary?: true
   items: NavItem[]
 }
 
 export const NAV_GROUPS: readonly NavGroup[] = [
   {
     label: 'Fleet',
+    primary: true,
     items: [
       { view: 'agents', label: 'Agents', icon: 'agents' },
       { view: 'activity', label: 'Activity', icon: 'activity' },
@@ -75,4 +78,33 @@ export function navItem(view: ActiveView): NavItem {
 export function navigationCoversEveryView(): boolean {
   const listed = NAV_ITEMS.map(item => item.view)
   return new Set(listed).size === listed.length && ACTIVE_VIEWS.every(view => listed.includes(view))
+}
+
+/** The groups opened by hand in this browser, by label. A group not listed is folded. */
+export const OPEN_GROUPS_KEY = 'fleet.nav.openGroups'
+
+export function readOpenGroups(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(OPEN_GROUPS_KEY) ?? '[]')
+    return Array.isArray(saved) ? saved.filter(label => typeof label === 'string') : []
+  } catch { return [] }
+}
+
+export function saveOpenGroups(labels: readonly string[]): void {
+  try { localStorage.setItem(OPEN_GROUPS_KEY, JSON.stringify(labels)) } catch { /* not remembered */ }
+}
+
+export function groupHolds(group: NavGroup, view: ActiveView): boolean {
+  return group.items.some(item => item.view === view)
+}
+
+/**
+ * Whether a group shows its pages. The group of the page on screen does, whatever was saved,
+ * unless it was folded while that page was on screen (`foldedOn`).
+ */
+export function isGroupOpen(
+  group: NavGroup, activeView: ActiveView, openGroups: readonly string[], foldedOn: ActiveView | null,
+): boolean {
+  if (group.primary) return true
+  return groupHolds(group, activeView) ? foldedOn !== activeView : openGroups.includes(group.label)
 }

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ActiveView, ReprovisionAllState, WsStatus } from '../types'
-import { NAV_GROUPS } from '../navigation'
+import { NAV_GROUPS, groupHolds, isGroupOpen, readOpenGroups, saveOpenGroups, type NavGroup } from '../navigation'
 import BrandMark from './BrandMark'
 import Icon, { type IconName } from './Icon'
 import SessionChoice from './SessionChoice'
@@ -55,7 +55,8 @@ function ReprovisionAllConfirm({ onStillDeciding, onConfirm, onCancel }: {
  * opened from the tab bar's More and closed by choosing something.
  *
  * The pages are grouped by what they are for rather than listed flat: the fleet as it runs,
- * what agents are told, what runs on its own, and the settings.
+ * what agents are told, what runs on its own, and the settings. Only the fleet is always shown;
+ * the others fold, and the one that holds the page on screen opens by itself.
  */
 export default function Sidenav({
   activeView, usageEnabled, usersEnabled, onNavigate, counts, attentionWorkflowCount, unreadAlertCount, unreadChatCount,
@@ -63,6 +64,23 @@ export default function Sidenav({
   onReprovisionAll, onReprovisionAllConfirm, onReprovisionAllCancel,
   onNewAgent, wsStatus, lastUpdated, navOpen, onNavClose,
 }: SidenavProps) {
+  const [openGroups, setOpenGroups] = useState(readOpenGroups)
+  const [foldedOn, setFoldedOn] = useState<ActiveView | null>(null)
+  // Folding the current page's group lasts while that page is shown; the next page opens its own.
+  if (foldedOn !== null && foldedOn !== activeView) setFoldedOn(null)
+
+  function toggleGroup(group: NavGroup, open: boolean) {
+    const next = openGroups.filter(label => label !== group.label)
+    if (!open) next.push(group.label)
+    setOpenGroups(next)
+    saveOpenGroups(next)
+    if (groupHolds(group, activeView)) setFoldedOn(open ? activeView : null)
+  }
+
+  const urgent: Partial<Record<ActiveView, number>> = {
+    workflows: attentionWorkflowCount, chat: unreadChatCount, alerts: unreadAlertCount,
+  }
+
   function badge(view: ActiveView) {
     if (view === 'workflows' && attentionWorkflowCount > 0) {
       return <span className="sidenav-badge sidenav-badge-attention" title="Waiting for you">{attentionWorkflowCount}</span>
@@ -96,25 +114,45 @@ export default function Sidenav({
         </div>
 
         <div className="sidenav-scroll">
-          {NAV_GROUPS.map(group => (
-            <div className="sidenav-group" key={group.label}>
-              <div className="sidenav-section-label">{group.label}</div>
-              {group.items
-                .filter(item => (item.view !== 'usage' || usageEnabled) && (item.view !== 'users' || usersEnabled))
-                .map(item => (
-                <button
-                  key={item.view}
-                  className={`sidenav-item${activeView === item.view ? ' active' : ''}`}
-                  aria-current={activeView === item.view ? 'page' : undefined}
-                  onClick={() => { onNavigate(item.view); onNavClose() }}
-                >
-                  <Icon name={item.icon as IconName} />
-                  <span className="sidenav-item-label">{item.label}</span>
-                  {badge(item.view)}
-                </button>
-              ))}
-            </div>
-          ))}
+          {NAV_GROUPS.map(group => {
+            const open = isGroupOpen(group, activeView, openGroups, foldedOn)
+            const pagesId = `sidenav-pages-${group.label}`
+            return (
+              <div className="sidenav-group" key={group.label}>
+                {group.primary ? <div className="sidenav-section-label">{group.label}</div> : (
+                  <button
+                    type="button"
+                    className="sidenav-section-label sidenav-group-toggle"
+                    aria-expanded={open}
+                    aria-controls={pagesId}
+                    onClick={() => toggleGroup(group, open)}
+                  >
+                    <span>{group.label}</span>
+                    {!open && group.items.some(item => urgent[item.view]) && (
+                      <span className="sidenav-group-dot" role="img" aria-label="needs attention" title="Needs attention" />
+                    )}
+                    <span className={`sidenav-group-chevron${open ? ' open' : ''}`}><Icon name="chevronRight" size={14} /></span>
+                  </button>
+                )}
+                <div id={pagesId} hidden={!open}>
+                  {group.items
+                    .filter(item => (item.view !== 'usage' || usageEnabled) && (item.view !== 'users' || usersEnabled))
+                    .map(item => (
+                    <button
+                      key={item.view}
+                      className={`sidenav-item${activeView === item.view ? ' active' : ''}`}
+                      aria-current={activeView === item.view ? 'page' : undefined}
+                      onClick={() => { onNavigate(item.view); onNavClose() }}
+                    >
+                      <Icon name={item.icon as IconName} />
+                      <span className="sidenav-item-label">{item.label}</span>
+                      {badge(item.view)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
         </div>
 
         <div className="sidenav-foot">

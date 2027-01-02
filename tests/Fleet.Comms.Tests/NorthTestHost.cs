@@ -58,10 +58,11 @@ internal sealed class NorthTestHost : IAsyncDisposable
         Fleet.Conversations.Contracts.IConversationStore? conversations = null,
         string? attachmentRoot = null, ISignInCheck? issuer = null,
         IDictionary<string, string?>? settings = null, Fleet.Comms.Routes.SpeechClient? speech = null,
-        Action<IServiceCollection>? services = null)
+        Action<IServiceCollection>? services = null, bool kestrel = false)
     {
         var builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseTestServer();
+        if (kestrel) builder.WebHost.UseUrls("http://127.0.0.1:0");
+        else builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
 
         if (trustForwardedHeaders is not null)
@@ -126,7 +127,8 @@ internal sealed class NorthTestHost : IAsyncDisposable
             && !ReferenceEquals(app.Services.GetRequiredService<ISignInCheck>(), issuer ?? signIn))
             throw new InvalidOperationException("The fake sign-in check was not the resolved ISignInCheck.");
 
-        return new NorthTestHost(app, signIn, time, app.GetTestClient());
+        var client = kestrel ? new HttpClient { BaseAddress = new Uri(app.Urls.Single()) } : app.GetTestClient();
+        return new NorthTestHost(app, signIn, time, client);
     }
 
     /// <summary>The client over an orchestrator that knows no such route (#878).</summary>

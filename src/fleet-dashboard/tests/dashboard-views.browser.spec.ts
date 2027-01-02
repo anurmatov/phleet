@@ -3502,6 +3502,52 @@ test('chat: Latest while the next page of matches is on its way leaves the arrow
   await expect(page.locator('.chat-search-count')).toHaveText(/^20 of /)
 })
 
+test('chat: opener and child have separate stream identities, retained on reload, and share local drafts', async ({ page }) => {
+  const key = 'fleet.chat.clientInstanceId'
+  const { chat } = await openChat(page, 'chat/alpha')
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  const first = await page.evaluate(k => sessionStorage.getItem(k), key)
+  expect(first).toBeTruthy()
+  expect(await page.evaluate(k => localStorage.getItem(k), key)).toBeNull()
+  await page.getByLabel('Message Alpha').fill('unsent draft')
+  expect(await page.evaluate(() => localStorage.getItem('fleet.chat.owner.draft.alpha'))).toBe('unsent draft')
+
+  const popup = page.waitForEvent('popup')
+  await page.evaluate(() => { window.open('about:blank') })
+  const other = await popup
+  // A child initially inherits a copy of its opener's session storage.
+  expect(await other.evaluate(k => sessionStorage.getItem(k), key)).toBe(first)
+  const { chat: otherChat } = await openChat(other, 'chat/alpha')
+  await expect(other.locator('.chat-status--live')).toBeVisible()
+  const second = await other.evaluate(k => sessionStorage.getItem(k), key)
+  expect(second).toBeTruthy()
+  expect(second).not.toBe(first)
+  expect(otherChat.writes('POST', /^\/v1\/conversations$/)[0].body).toMatchObject({ clientInstanceId: second })
+  await expect(other.getByLabel('Message Alpha')).toHaveValue('unsent draft')
+  await other.reload()
+  await expect(other.locator('.chat-status--live')).toBeVisible()
+  expect(await other.evaluate(k => sessionStorage.getItem(k), key)).toBe(second)
+
+  await page.reload()
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  expect(await page.evaluate(k => sessionStorage.getItem(k), key)).toBe(first)
+  expect(chat.writes('POST', /^\/v1\/conversations$/).map(call => call.body))
+    .toMatchObject([{ clientInstanceId: first }, { clientInstanceId: first }])
+})
+
+test('chat: blocked session storage keeps a single in-memory identity across threads', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'sessionStorage', {
+    get() { throw new Error('storage blocked') },
+  }))
+  const { chat } = await openChat(page, 'chat/alpha')
+  await expect(page.locator('.chat-status--live')).toBeVisible()
+  await chatAgent(page, 'Beta').click()
+  await expect(page.getByLabel('Message Beta')).toBeEnabled()
+  const ids = chat.writes('POST', /^\/v1\/conversations$/).map(call => (call.body as { clientInstanceId: string }).clientInstanceId)
+  expect(ids[0]).toBeTruthy()
+  expect(ids).toEqual([ids[0], ids[0]])
+})
+
 test('chat: what was typed and not sent is still there after a reload', async ({ page }) => {
   await openChat(page, 'chat/alpha')
   await page.getByLabel('Message Alpha').fill('half a thought')

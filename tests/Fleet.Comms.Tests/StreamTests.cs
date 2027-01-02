@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using System.Net.WebSockets;
 using System.Text;
 using Fleet.Comms.Contracts;
@@ -266,6 +269,53 @@ public class StreamTests
         Assert.True(frames > 1, "exercise continuous outgoing traffic, not an idle socket");
         Assert.Equal(StreamEndpoint.Close.Unauthorized, (int)result.CloseStatus!);
         await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "ack", deadline.Token);
+    }
+
+    // TestServer's in-memory WebSocket does not reproduce ManagedWebSocket aborts on TCP.
+    [Fact]
+    public async Task Kestrel_supersedes_with_4409_and_acknowledges_peer_close_without_warnings()
+    {
+        var store = new FakeConversationStore { ConversationId = Ulid.NewUlid() };
+        var logs = new StreamWarnings();
+        await using var host = await NorthTestHost.StartAsync(conversations: store, kestrel: true,
+            services: services => services.AddSingleton<ILoggerProvider>(logs));
+        var token = await AuthorizeAsync(host);
+        var url = new UriBuilder(host.Client.BaseAddress!)
+        {
+            Scheme = "ws", Path = $"/v1/conversations/{store.ConversationId}/stream", Query = "clientInstanceId=tab"
+        }.Uri;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var first = new ClientWebSocket();
+        using var second = new ClientWebSocket();
+        foreach (var client in new[] { first, second })
+        {
+            client.Options.SetRequestHeader("Authorization", $"Bearer {token}");
+            await client.ConnectAsync(url, deadline.Token);
+            await ReceiveAsync(client);
+        }
+
+        var close = await first.ReceiveAsync(new byte[4096], deadline.Token);
+        Assert.Equal(WebSocketMessageType.Close, close.MessageType);
+        Assert.Equal(StreamEndpoint.Close.Superseded, (int)close.CloseStatus!);
+        await first.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "ack", deadline.Token);
+
+        await second.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", deadline.Token);
+        Assert.Equal(WebSocketCloseStatus.NormalClosure, second.CloseStatus);
+        while (StreamEndpoint.HasLiveStream(store.ConversationId))
+            await Task.Delay(10, deadline.Token);
+        Assert.Empty(logs.Warnings);
+    }
+
+    private sealed class StreamWarnings : ILoggerProvider, ILogger
+    {
+        public ConcurrentQueue<string> Warnings { get; } = new();
+        public ILogger CreateLogger(string categoryName) => categoryName == typeof(StreamEndpoint).FullName
+            ? this : Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => level >= LogLevel.Warning;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error,
+            Func<TState, Exception?, string> formatter) => Warnings.Enqueue(formatter(state, error));
+        public void Dispose() { }
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

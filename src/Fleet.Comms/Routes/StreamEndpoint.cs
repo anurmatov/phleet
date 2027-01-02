@@ -280,7 +280,12 @@ public static class StreamEndpoint
             }
         });
 
-        var reader = Task.Run(() => ReadFramesAsync(socket, pongs, lifetime, logger));
+        // Cancelling an in-flight ManagedWebSocket operation aborts the transport. Stop
+        // producing frames immediately, but give the current I/O and Close handshake
+        // one shared five-second deadline. Only the reader ever receives, including the ack.
+        using var io = new CancellationTokenSource();
+        using var shutdown = lifetime.Token.Register(() => io.CancelAfter(TimeSpan.FromSeconds(5)));
+        var reader = Task.Run(() => ReadFramesAsync(socket, pongs, lifetime, io.Token, logger));
 
         var tail = Task.Run(async () =>
         {
@@ -325,7 +330,7 @@ public static class StreamEndpoint
                 NextSeq = head.NextSeq,
                 RetainedFloorSeq = head.RetainedFloorSeq,
                 Limits = SessionLimitsSnapshot,
-            }), lifetime.Token);
+            }), lifetime.Token, io.Token);
             while (!lifetime.IsCancellationRequested)
             {
                 var send = outbound.Reader.WaitToReadAsync(lifetime.Token).AsTask();
@@ -336,19 +341,20 @@ public static class StreamEndpoint
                 if (completed == send && await send)
                 {
                     while (outbound.Reader.TryRead(out var frame))
-                        await SendAsync(socket, frame, lifetime.Token);
+                        await SendAsync(socket, frame, lifetime.Token, io.Token);
 
                     continue;
                 }
 
-                await SendAsync(socket, """{"kind":"ping"}""", lifetime.Token);
+                await SendAsync(socket, """{"kind":"ping"}""", lifetime.Token, io.Token);
 
-                using var deadline = new CancellationTokenSource(PongTimeout);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                deadline.CancelAfter(PongTimeout);
                 try
                 {
                     await pongs.Reader.ReadAsync(deadline.Token);
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
                 {
                     closeCode = Close.PongTimeout;
                     closeReason = "pong timeout";
@@ -398,7 +404,12 @@ public static class StreamEndpoint
                 closeCode = refusal;
                 closeReason = refusal == Close.Forbidden ? "forbidden" : "unauthorized";
             }
-            await CloseAsync(socket, closeCode, closeReason);
+            else if (socket.State == WebSocketState.CloseReceived)
+            {
+                closeCode = (int)WebSocketCloseStatus.NormalClosure;
+                closeReason = "closed";
+            }
+            await CloseAsync(socket, closeCode, closeReason, io.Token);
             await Task.WhenAll(reader, tail, auth);
         }
     }
@@ -411,19 +422,20 @@ public static class StreamEndpoint
     /// its own parsing, and §9 is explicit that there is not one.
     /// </remarks>
     private static async Task ReadFramesAsync(
-        WebSocket socket, ChannelWriter<bool> pongs, CancellationTokenSource lifetime, ILogger logger)
+        WebSocket socket, ChannelWriter<bool> pongs, CancellationTokenSource lifetime, CancellationToken io, ILogger logger)
     {
         var buffer = new byte[1024];
 
         try
         {
-            while (socket.State == WebSocketState.Open && !lifetime.IsCancellationRequested)
+            while (socket.State is WebSocketState.Open or WebSocketState.CloseSent)
             {
-                var received = await socket.ReceiveAsync(buffer, lifetime.Token);
+                var received = await socket.ReceiveAsync(buffer, io);
 
                 if (received.MessageType == WebSocketMessageType.Close)
                     break;
 
+                if (lifetime.IsCancellationRequested) continue;
                 var text = Encoding.UTF8.GetString(buffer, 0, received.Count);
 
                 if (text.Contains("\"pong\"", StringComparison.Ordinal))
@@ -434,35 +446,32 @@ public static class StreamEndpoint
 
                 logger.LogInformation("conversation stream received an unsupported client frame");
                 await lifetime.CancelAsync();
-                break;
             }
         }
-        catch (Exception)
-        {
-            await lifetime.CancelAsync();
-        }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException) { }
         finally
         {
-            pongs.TryComplete();
+            // Peer Close must wake the pump even while it is waiting for a pong.
+            await lifetime.CancelAsync();
         }
     }
 
-    private static async Task SendAsync(WebSocket socket, string frame, CancellationToken ct)
+    private static async Task SendAsync(WebSocket socket, string frame, CancellationToken lifetime, CancellationToken io)
     {
+        lifetime.ThrowIfCancellationRequested();
         if (socket.State != WebSocketState.Open) return;
 
         await socket.SendAsync(
-            Encoding.UTF8.GetBytes(frame), WebSocketMessageType.Text, endOfMessage: true, ct);
+            Encoding.UTF8.GetBytes(frame), WebSocketMessageType.Text, endOfMessage: true, io);
     }
 
-    private static async Task CloseAsync(WebSocket socket, int code, string reason)
+    private static async Task CloseAsync(WebSocket socket, int code, string reason, CancellationToken io)
     {
         if (socket.State is not (WebSocketState.Open or WebSocketState.CloseReceived)) return;
 
         try
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            await socket.CloseAsync((WebSocketCloseStatus)code, reason, deadline.Token);
+            await socket.CloseOutputAsync((WebSocketCloseStatus)code, reason, io);
         }
         catch (Exception ex) when (ex is WebSocketException or OperationCanceledException)
         {

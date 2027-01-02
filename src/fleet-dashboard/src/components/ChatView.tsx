@@ -6,7 +6,7 @@ import { apiFetch } from '../utils'
 import { messageUrl, type ViewHash } from '../activeViews'
 import { avatarSrc, roomAvatarSrc } from '../avatar'
 import {
-  MAX_ATTACHMENTS, PROTOCOL, avatarKey, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, roomIdOf, shouldSendOnKey, sizeNote,
+  CLIENT_INSTANCE_KEY, MAX_ATTACHMENTS, PROTOCOL, avatarKey, loadClientInstanceId, newIdentifier, pickAgent, readChatAgents, roomIdOf, shouldSendOnKey, sizeNote,
   utf8Bytes, wsBaseFor, type Actor, type ChatAgent, type SearchMatch,
 } from '../chatProtocol'
 import { composerPlaceholder, mayStop, mentionAt, mentionMatches, roomParticipants, roomsOf, type RoomThread } from '../chatRooms'
@@ -60,6 +60,21 @@ function storage(): Storage | null {
   try { return window.localStorage } catch { return null }
 }
 
+// One stream identity per tab, including reconnects when storage is blocked.
+let instanceId: string | undefined
+function tabInstanceId(): string {
+  if (instanceId) return instanceId
+  let session: Storage | null = null
+  try {
+    // New tabs can inherit the opener's sessionStorage. Only a reload should resume its stream ID.
+    const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined
+    if (navigation?.type !== 'reload') window.sessionStorage.removeItem(CLIENT_INSTANCE_KEY)
+    session = window.sessionStorage
+  } catch { /* use the in-memory id */ }
+  instanceId = loadClientInstanceId(session)
+  return instanceId
+}
+
 /** Unsent words per principal+agent, kept in this browser so a reload or a closed tab loses nothing. */
 function readDraft(principalId: string, agentName: string): string {
   return readScopedDraft(storage(), principalId, agentName)
@@ -107,7 +122,7 @@ function browserDeps(): ChatDeps {
     random: Math.random,
     now: Date.now,
     wsBase: wsBaseFor(window.location),
-    clientInstanceId: loadClientInstanceId(storage()),
+    clientInstanceId: tabInstanceId(),
   }
 }
 
@@ -1238,7 +1253,7 @@ function ChatThread({
         Enter to send, Shift+Enter for a new line.{room && ' @ asks an agent.'}{!state.filesOff && ' Paste or drop files to attach them.'}
       </div>
       {forwarding && (
-        <ForwardDialog message={forwarding} rooms={rooms} agents={agents} clientInstanceId={loadClientInstanceId(storage())}
+        <ForwardDialog message={forwarding} rooms={rooms} agents={agents} clientInstanceId={tabInstanceId()}
           onClose={() => setForwarding(null)}
           // Its message may have been deleted while it was on its way, and another be started since.
           onForwarded={name => { setForwardedTo(name); setForwarding(held => (held === forwarding ? null : held)) }} />

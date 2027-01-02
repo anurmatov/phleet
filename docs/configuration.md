@@ -1,6 +1,6 @@
 # Configuration
 
-Agent config is database-driven (MySQL via EF Core). On first run, the orchestrator seeds default roles and workflow definitions from `seed.json`, and you create your first agent in the 3-step Setup Wizard (or via the dashboard / co-CTO).
+Agent config is database-driven (EF Core on MySQL, or on [a SQLite file](#orchestrator-database)). On first run, the orchestrator seeds default roles and workflow definitions from `seed.json`, and you create your first agent in the 3-step Setup Wizard (or via the dashboard / co-CTO).
 
 Runtime state lives under `~/.phleet/` by default (auto-detecting `./fleet/` when `./fleet/.env` already exists, or override with `--dir PATH` / `PHLEET_DIR`). Configuration priority is: `.env` overrides > orchestrator-generated per-agent `appsettings.json` > container image defaults.
 
@@ -18,6 +18,24 @@ Runtime state lives under `~/.phleet/` by default (auto-detecting `./fleet/` whe
 | `src/Fleet.Agent/appsettings.json` | Agent image defaults |
 
 The tracked repo root stays clean — only source, `.env.example`, `seed.example.json`, and `docker-compose.example.yml` live there. All runtime state stays inside your Phleet state directory (`~/.phleet/` or legacy `./fleet/`).
+
+## Orchestrator database
+
+The orchestrator keeps its data in MySQL. On a single machine it can keep it in one SQLite file instead, with no MySQL for it. Both settings are read once at start; `Database__Provider` is not in the shipped compose file, so add it to the `fleet-orchestrator` service's `environment:`, with a volume for the file's directory, and recreate the service.
+
+| Key (env form) | Default | Meaning |
+|---|---|---|
+| `Database__Provider` | `mysql` (or `sqlite`) | Which database `ConnectionStrings__OrchestratorDb` is for. An empty value is the default; any other value ends the start with exit code 1 |
+| `ConnectionStrings__OrchestratorDb` | empty (no database) | For `sqlite`: `Data Source=` and the absolute path of the file, such as `Data Source=/data/orchestrator.db`. Anything else ends the start with exit code 1 |
+
+With `sqlite`:
+
+- The first start makes the directory and the file, readable by the service's user only, and creates the tables. Nothing is copied from MySQL. Later starts keep what is there and apply the migrations of a new release.
+- A start takes other users' access away from an existing file, and from the files SQLite keeps beside it. When the file system does not keep that change, the start is refused.
+- The file must be on a local disk, not a network share, and only one orchestrator may use it. It runs in WAL mode, so `-wal` and `-shm` files beside it belong to it. A power cut can lose the last few writes, but does not damage the file.
+- To back it up, stop the orchestrator and copy the three files, or run `sqlite3 orchestrator.db ".backup copy.db"` while it runs.
+- The start is refused when a newer release has used the file, when the file has tables this service did not make, or when one of this service's tables is missing. To go back to an older release, restore a backup from before the upgrade.
+- As in MySQL, names that differ only in case are the same name, but only for the letters A to Z.
 
 ## Size warnings
 

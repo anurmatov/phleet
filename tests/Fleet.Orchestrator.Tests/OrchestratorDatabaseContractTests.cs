@@ -1,14 +1,10 @@
-using System.Text;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Services;
 using Fleet.Shared;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
-using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,17 +22,17 @@ public abstract class OrchestratorDatabaseContractTests : IAsyncLifetime
 {
     private const string SecretKey = "EXAMPLE_API_KEY";
 
-    private readonly string _root = Path.Combine(Path.GetTempPath(), $"orchestrator-database-{Guid.NewGuid():N}");
-    private IConfiguration _configuration = null!;
     private ServiceProvider _services = null!;
 
-    private string StateFile => Path.Combine(_root, SecretProxyState.StateDirectory, SecretProxyState.FileName);
+    /// <summary>The test's own directory, deleted when it ends.</summary>
+    protected string Root { get; } = Path.Combine(Path.GetTempPath(), $"orchestrator-database-{Guid.NewGuid():N}");
 
-    /// <summary>Makes an empty database and registers it.</summary>
-    protected abstract Task AddDatabaseAsync(IServiceCollection services);
+    protected IConfiguration Configuration { get; private set; } = null!;
 
-    /// <summary>For a database the migrations cannot build: give it the schema before the first start.</summary>
-    protected virtual Task BeforeFirstStartAsync(OrchestratorDbContext db) => Task.CompletedTask;
+    private string StateFile => Path.Combine(Root, SecretProxyState.StateDirectory, SecretProxyState.FileName);
+
+    /// <summary>Makes an empty database, or leaves that to the first start, and returns the settings an operator gives for it.</summary>
+    protected abstract Task<Dictionary<string, string?>> CreateDatabaseAsync();
 
     protected abstract Task DropDatabaseAsync();
 
@@ -59,25 +55,16 @@ public abstract class OrchestratorDatabaseContractTests : IAsyncLifetime
             }
             """);
 
-        _configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        Configuration = new ConfigurationBuilder().AddInMemoryCollection(await CreateDatabaseAsync()).AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Provisioning:BaseDir"] = _root,
-            ["Provisioning:EnvFilePath"] = Path.Combine(_root, ".env"),
-            ["Provisioning:RolesDir"] = Path.Combine(_root, "roles"),
-            ["Provisioning:ProjectsDir"] = Path.Combine(_root, "projects"),
-            ["Provisioning:SeedFilePath"] = Path.Combine(_root, "seed.json"),
+            ["Provisioning:BaseDir"] = Root,
+            ["Provisioning:EnvFilePath"] = Path.Combine(Root, ".env"),
+            ["Provisioning:RolesDir"] = Path.Combine(Root, "roles"),
+            ["Provisioning:ProjectsDir"] = Path.Combine(Root, "projects"),
+            ["Provisioning:SeedFilePath"] = Path.Combine(Root, "seed.json"),
             ["SecretProxy:Enabled"] = "true",
         }).Build();
 
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton(_configuration);
-        services.AddSingleton(SecretProxySettings.FromConfiguration(_configuration));
-        services.AddSingleton<SecretProxyStateWriter>();
-        await AddDatabaseAsync(services);
-        _services = services.BuildServiceProvider();
-
-        await WithDb(BeforeFirstStartAsync);
         Assert.Null(await StartAsync());
     }
 
@@ -85,7 +72,7 @@ public abstract class OrchestratorDatabaseContractTests : IAsyncLifetime
     {
         if (_services is not null) await _services.DisposeAsync();
         await DropDatabaseAsync();
-        Directory.Delete(_root, recursive: true);
+        Directory.Delete(Root, recursive: true);
     }
 
     /// <summary>A model change whose migration was forgotten or is incomplete fails here.</summary>
@@ -168,11 +155,21 @@ public abstract class OrchestratorDatabaseContractTests : IAsyncLifetime
             (await db.OutputStyles.FirstAsync()).Body = "changed by an operator";
             await db.SaveChangesAsync();
         });
-        var before = await CountRowsAsync();
+        await AddBindingAsync();
+        await WithDb(async db =>
+        {
+            db.AuthDevices.Add(new AuthDevice
+            {
+                DeviceId = "device-1", UserId = "user-1", Kind = "app", Name = "example", SecretHash = "synthetic-hash",
+                User = new AuthUser { UserId = "user-1", DisplayName = "Example", TelegramUserId = 1001 },
+            });
+            await db.SaveChangesAsync();
+        });
+        var before = await ReadAllRowsAsync();
 
         Assert.Null(await StartAsync());
 
-        Assert.Equal(before, await CountRowsAsync());
+        Assert.Equal(before, await ReadAllRowsAsync());
         await WithDb(async db =>
         {
             Assert.Equal("changed-model", (await db.Agents.SingleAsync()).Model);
@@ -231,9 +228,35 @@ public abstract class OrchestratorDatabaseContractTests : IAsyncLifetime
         await WithDb(async db => Assert.Equal(SecretKey, (await db.SecretBindings.SingleAsync()).EnvKeyName));
     }
 
-    private Task<string?> StartAsync() => OrchestratorDatabase.MigrateAndSeedAsync(
-        _services, ProvisioningOptions.From(_configuration),
-        PromptSizePolicy.FromConfiguration(_configuration, NullLogger.Instance));
+    /// <summary>Lookups by name, and what may not be there twice, go by the database's rules.</summary>
+    [Fact]
+    public async Task AName_IsFound_AndTaken_WhateverItsCase()
+    {
+        await WithDb(async db => Assert.Equal("agent1", (await db.Agents.SingleAsync(a => a.Name == "AGENT1")).Name));
+
+        await WithDb(async db =>
+        {
+            db.Agents.Add(NewAgent("Agent1"));
+            await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        });
+    }
+
+    /// <summary>A start of the service: what it registers is new each time, the database is not.</summary>
+    protected async Task<string?> StartAsync()
+    {
+        if (_services is not null) await _services.DisposeAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(Configuration);
+        services.AddSingleton(SecretProxySettings.FromConfiguration(Configuration));
+        services.AddSingleton<SecretProxyStateWriter>();
+        services.AddOrchestratorDatabase(Configuration);
+        _services = services.BuildServiceProvider();
+
+        return await OrchestratorDatabase.MigrateAndSeedAsync(
+            _services, ProvisioningOptions.From(Configuration),
+            PromptSizePolicy.FromConfiguration(Configuration, NullLogger.Instance));
+    }
 
     private Task AddBindingAsync() => WithDb(async db =>
     {
@@ -241,24 +264,32 @@ public abstract class OrchestratorDatabaseContractTests : IAsyncLifetime
         await db.SaveChangesAsync();
     });
 
-    private async Task<string> CountRowsAsync()
+    private async Task<List<string>> ReadAllRowsAsync()
     {
-        var counts = new StringBuilder();
+        var rows = new List<string>();
         await WithDb(async db =>
         {
             var sql = db.GetService<ISqlGenerationHelper>();
-            foreach (var table in db.Model.GetEntityTypes().Select(e => e.GetTableName()!).Distinct().Order(StringComparer.Ordinal))
+            await db.Database.OpenConnectionAsync();
+            foreach (var table in db.Model.GetEntityTypes().Select(e => e.GetTableName()!).Distinct())
             {
-                var rows = await db.Database
-                    .SqlQueryRaw<long>($"SELECT COUNT(*) AS {sql.DelimitIdentifier("Value")} FROM {sql.DelimitIdentifier(table)}").SingleAsync();
-                counts.AppendLine($"{table}: {rows}");
+                await using var command = db.Database.GetDbConnection().CreateCommand();
+                command.CommandText = $"SELECT * FROM {sql.DelimitIdentifier(table)}";
+                await using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var values = new object[reader.FieldCount];
+                    reader.GetValues(values);
+                    rows.Add($"{table}: {string.Join(" | ", values)}");
+                }
             }
         });
-        return counts.ToString();
+        rows.Sort(StringComparer.Ordinal);
+        return rows;
     }
 
     /// <summary>Each call is its own scope, as each request is, so nothing is answered from a tracked entity.</summary>
-    private async Task WithDb(Func<OrchestratorDbContext, Task> act)
+    protected async Task WithDb(Func<OrchestratorDbContext, Task> act)
     {
         await using var scope = _services.CreateAsyncScope();
         await act(scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>());
@@ -266,45 +297,16 @@ public abstract class OrchestratorDatabaseContractTests : IAsyncLifetime
 
     private void WriteFile(string relative, string content)
     {
-        var path = Path.Combine(_root, relative);
+        var path = Path.Combine(Root, relative);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, content);
     }
 
-    private static Agent NewAgent(string name) => new()
+    protected static Agent NewAgent(string name) => new()
     {
         Name = name, DisplayName = "Агент 2", Role = "developer", Model = "model-x", ContainerName = $"fleet-{name}",
         MemoryLimitMb = 2048, IsEnabled = false,
         Tools = [new AgentTool { ToolName = "Read", IsEnabled = false }],
         McpEndpoints = [new AgentMcpEndpoint { McpName = "example-mcp", Url = "http://mcp.example.test/mcp", TransportType = "http" }],
     };
-}
-
-/// <summary>
-/// The contract on the in-memory SQLite the rest of this project's tests use. The migrations are
-/// MySQL's, so the schema comes from the model and is recorded as migrated; the start then runs as
-/// it does on a database that is up to date.
-/// </summary>
-public sealed class SqliteOrchestratorDatabaseTests : OrchestratorDatabaseContractTests
-{
-    private readonly SqliteConnection _connection = new("Data Source=:memory:");
-
-    protected override async Task AddDatabaseAsync(IServiceCollection services)
-    {
-        await _connection.OpenAsync();
-        services.AddOrchestratorDatabase(options => options.UseSqlite(_connection)
-            // The model snapshot was made for MySQL, so EF always finds it different here.
-            .ConfigureWarnings(w => w.Ignore(RelationalEventId.PendingModelChangesWarning)));
-    }
-
-    protected override async Task BeforeFirstStartAsync(OrchestratorDbContext db)
-    {
-        await db.Database.EnsureCreatedAsync();
-        var history = db.GetService<IHistoryRepository>();
-        await db.Database.ExecuteSqlRawAsync(history.GetCreateScript());
-        foreach (var migration in db.Database.GetMigrations())
-            await db.Database.ExecuteSqlRawAsync(history.GetInsertScript(new HistoryRow(migration, ProductInfo.GetVersion())));
-    }
-
-    protected override async Task DropDatabaseAsync() => await _connection.DisposeAsync();
 }

@@ -318,7 +318,8 @@ schema (`fleet_orchestrator` database):
 
 | section | key | purpose |
 |---------|-----|---------|
-| ConnectionStrings | OrchestratorDb | MySQL connection (empty = DB disabled) |
+| Database | Provider | `mysql` (default) or `sqlite` |
+| ConnectionStrings | OrchestratorDb | database connection (empty = DB disabled) |
 | RabbitMq | Host, Exchange | heartbeat consumer |
 | Temporal | Address | temporal server (empty = poller disabled) |
 | Temporal | Namespaces | namespaces to poll (no default — must be explicitly configured via env vars in docker-compose) |

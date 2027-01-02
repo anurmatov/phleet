@@ -1,6 +1,3 @@
-using Fleet.Orchestrator.Data;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using MySqlConnector;
 
 namespace Fleet.Orchestrator.Tests.Migrations;
@@ -19,13 +16,10 @@ public sealed class MySqlOrchestratorDatabaseTests : OrchestratorDatabaseContrac
             : throw new InvalidOperationException(
                 $"{RemovedProviderColumnMigrationTests.ConnectionVariable} is not set, see {nameof(RemovedProviderColumnMigrationTests)}.");
 
-    protected override async Task AddDatabaseAsync(IServiceCollection services)
+    protected override async Task<Dictionary<string, string?>> CreateDatabaseAsync()
     {
         await ExecuteAsync($"CREATE DATABASE `{_database}` CHARACTER SET utf8mb4");
-        services.AddOrchestratorDatabase(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["ConnectionStrings:OrchestratorDb"] = new MySqlConnectionStringBuilder(Server) { Database = _database }.ConnectionString,
-        }).Build());
+        return new() { ["ConnectionStrings:OrchestratorDb"] = new MySqlConnectionStringBuilder(Server) { Database = _database }.ConnectionString };
     }
 
     protected override Task DropDatabaseAsync() => ExecuteAsync($"DROP DATABASE IF EXISTS `{_database}`");

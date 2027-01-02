@@ -21,6 +21,13 @@ if (TemporalConnect.DescribeStartupFault(builder.Configuration) is { } temporalT
     Environment.Exit(1);
 }
 
+// The database settings, likewise: a provider that is not known is never taken for the default.
+if (OrchestratorDatabase.DescribeFault(builder.Configuration) is { } databaseSettingsFault)
+{
+    Console.Error.WriteLine($"Fleet.Orchestrator startup aborted, exiting 1: {databaseSettingsFault}");
+    Environment.Exit(1);
+}
+
 // Configuration
 builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection(RabbitMqOptions.Section));
 builder.Services.Configure<TemporalOptions>(builder.Configuration.GetSection(TemporalOptions.Section));

@@ -206,7 +206,7 @@ public sealed class FileWatcherService(
                 // Scan all .md files on disk
                 foreach (var filePath in Directory.EnumerateFiles(_basePath, "*.md", SearchOption.AllDirectories))
                 {
-                    if (filePath.Contains("/_archived/") || filePath.Contains("\\_archived\\"))
+                    if (IsOutsideTheMemories(filePath))
                         continue;
 
                     // Skip temp files (belt-and-suspenders; *.md glob already excludes *.md.tmp.*)
@@ -255,10 +255,14 @@ public sealed class FileWatcherService(
         }
     }
 
+    /// <summary>Below the storage path, but not a memory: the archive, and the SQLite index's own directory.</summary>
+    private bool IsOutsideTheMemories(string filePath) =>
+        filePath.Contains("/_archived/") || filePath.Contains("\\_archived\\")
+        || filePath.StartsWith(Path.Combine(_basePath, SqliteVectorIndex.DirectoryName) + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+
     private void EnqueueChange(string filePath, FileChangeType changeType)
     {
-        // Skip _archived directory
-        if (filePath.Contains("/_archived/") || filePath.Contains("\\_archived\\"))
+        if (IsOutsideTheMemories(filePath))
             return;
 
         // Skip temp files from atomic write operations (belt-and-suspenders; they don't

@@ -87,6 +87,31 @@ a value that cannot be used is the default with one warning in the log.
 Changing `Search__SectionChars`, `Search__MaxSections`, the embedding provider, its model or the
 dimensions re-indexes every memory at the next start. `Search__MinMeaningScore` does not.
 
+## Where the index is kept
+
+| `Index__Backend` | The index |
+|---|---|
+| `qdrant`, the default | A Qdrant collection, reached as the `Qdrant__*` settings say. |
+| `sqlite` | One file, `.index/memory-index.db`, below `Storage__Path`. No Qdrant is needed, and no Qdrant connection setting is read. |
+
+Any other value ends the start with exit code 1. The variable is not in the shipped compose file:
+add `- Index__Backend=sqlite` to the `fleet-memory` service's `environment:` and recreate it.
+
+Both answer a search the same way. With `sqlite`:
+
+- **The first start embeds every memory once**, as [below](#what-a-start-costs). Later starts read
+  the file. A change of backend touches nothing of the other one, so going back is setting the old
+  value: that start embeds only what changed meanwhile.
+- **Every vector is held in memory**, and a search looks at each. Measured with 18,000 sections of
+  1,024 dimensions: 140 MB of memory, a file of 112 MB, about 10 ms per search
+  (0.3 s for the keywords of a 200-word query).
+- **The file can be deleted** while fleet-memory is stopped. The Markdown files are the source of
+  truth, and the next start makes it again. A damaged file is replaced at the start, with one warning.
+- **Only one fleet-memory may use a memory directory.** A second one would not see the first one's writes.
+- Nothing in `.index/` is ever read as a memory. A backup of the memories can leave it out.
+
+`Qdrant__SimilarityThreshold`, the duplicate hint of `memory_store`, applies to both.
+
 ## What a start costs
 
 At start fleet-memory reads every memory file, then reads once what the index holds. A file the

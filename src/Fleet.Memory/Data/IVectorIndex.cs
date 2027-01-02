@@ -2,8 +2,8 @@ namespace Fleet.Memory.Data;
 
 /// <summary>
 /// What the memory service needs from the search index. <see cref="VectorStore"/> is the Qdrant
-/// implementation; the tests use one that lives in memory, so indexing, sectioning, search and the
-/// start-up scan are tested without a Qdrant.
+/// implementation and <see cref="SqliteVectorIndex"/> the one inside this process; the tests use one
+/// that lives in memory, so indexing, sectioning, search and the start-up scan are tested without either.
 ///
 /// A memory is one or more points, one per section, all carrying the memory's file path.
 /// </summary>

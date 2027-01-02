@@ -78,7 +78,7 @@ public sealed class JournalMediaProvisioningTests : IDisposable
             FLEET_COMMS_MEDIA_ENDPOINT=http://comms-minio:9000
             """);
 
-        Assert.True(Service().MediaEndpointIsConfigured());
+        Assert.True(Service().MediaIsConfigured());
     }
 
     /// <summary>
@@ -89,7 +89,7 @@ public sealed class JournalMediaProvisioningTests : IDisposable
     public void A_blank_endpoint_is_media_off()
     {
         WriteEnv("FLEET_COMMS_MEDIA_ENDPOINT=");
-        Assert.False(Service().MediaEndpointIsConfigured());
+        Assert.False(Service().MediaIsConfigured());
     }
 
     /// <summary>Never asked is the third state: the line is commented out in <c>.env.example</c>.</summary>
@@ -97,7 +97,7 @@ public sealed class JournalMediaProvisioningTests : IDisposable
     public void A_commented_endpoint_is_media_off()
     {
         WriteEnv("#FLEET_COMMS_MEDIA_ENDPOINT=http://comms-minio:9000");
-        Assert.False(Service().MediaEndpointIsConfigured());
+        Assert.False(Service().MediaIsConfigured());
     }
 
     /// <summary>Whitespace is not a value; a stray <c>KEY= </c> must not start a media plane.</summary>
@@ -105,7 +105,7 @@ public sealed class JournalMediaProvisioningTests : IDisposable
     public void A_whitespace_endpoint_is_media_off()
     {
         WriteEnv("FLEET_COMMS_MEDIA_ENDPOINT=   ");
-        Assert.False(Service().MediaEndpointIsConfigured());
+        Assert.False(Service().MediaIsConfigured());
     }
 
     /// <summary>
@@ -116,7 +116,7 @@ public sealed class JournalMediaProvisioningTests : IDisposable
     public void A_missing_env_file_is_media_off()
     {
         Assert.False(Service(envFile: Path.Combine(Path.GetTempPath(), $"absent-{Guid.NewGuid():N}.env"))
-            .MediaEndpointIsConfigured());
+            .MediaIsConfigured());
     }
 
     /// <summary>
@@ -127,16 +127,27 @@ public sealed class JournalMediaProvisioningTests : IDisposable
     [InlineData("FLEET_COMMS_MEDIA_ENDPOINT=http://comms-minio:9000", true)]
     [InlineData("FLEET_COMMS_MEDIA_ENDPOINT=", false)]
     [InlineData("#FLEET_COMMS_MEDIA_ENDPOINT=http://comms-minio:9000", false)]
-    public void The_gate_and_the_emitted_key_agree(string envLine, bool expected)
+    // A local directory instead of a bucket (#1040): it has no endpoint.
+    [InlineData("FLEET_COMMS_MEDIA_BACKEND=local\nFLEET_COMMS_MEDIA_ROOT_PATH=/var/lib/fleet-comms/media", true)]
+    [InlineData("FLEET_COMMS_MEDIA_BACKEND=' Local '\nFLEET_COMMS_MEDIA_ROOT_PATH=/var/lib/fleet-comms/media", true)]
+    [InlineData("FLEET_COMMS_MEDIA_BACKEND=local\nFLEET_COMMS_MEDIA_ENDPOINT=\nFLEET_COMMS_MEDIA_ROOT_PATH=/var/lib/fleet-comms/media", true)]
+    [InlineData("FLEET_COMMS_MEDIA_BACKEND=local", false)]
+    [InlineData("FLEET_COMMS_MEDIA_BACKEND=local\nFLEET_COMMS_MEDIA_ROOT_PATH=\"  \"", false)]
+    // The directory alone is not the switch: the backend is still the bucket, which has no endpoint.
+    [InlineData("FLEET_COMMS_MEDIA_ROOT_PATH=/var/lib/fleet-comms/media", false)]
+    [InlineData("FLEET_COMMS_MEDIA_BACKEND=s3\nFLEET_COMMS_MEDIA_ROOT_PATH=/var/lib/fleet-comms/media", false)]
+    [InlineData("FLEET_COMMS_MEDIA_BACKEND=s3\nFLEET_COMMS_MEDIA_ENDPOINT=http://comms-minio:9000", true)]
+    [InlineData("FLEET_COMMS_JOURNAL_ENABLED=true", false)]
+    public void The_gate_and_the_emitted_key_agree(string envLines, bool expected)
     {
-        WriteEnv(envLine);
+        WriteEnv(envLines);
         var service = Service();
 
-        Assert.Equal(expected, service.MediaEndpointIsConfigured());
+        Assert.Equal(expected, service.MediaIsConfigured());
 
         var json = ContainerProvisioningService.GenerateAppsettingsJson(
             AgentWithJournal(), "coordinator",
-            journal: new JournalProvisioning("ingest-token", [], null, service.MediaEndpointIsConfigured()));
+            journal: new JournalProvisioning("ingest-token", [], null, service.MediaIsConfigured()));
 
         // `true` is written; `false` is ABSENT (the one-write rollback), so the assertion is on
         // presence rather than on a value that never appears.

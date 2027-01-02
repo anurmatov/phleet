@@ -341,7 +341,7 @@ the old key and recreate again. Its tokens then answer `401`.
 | `FLEET_COMMS_JOURNAL_KEY` | `Comms__Journal__TokenKeys` (`fleet-comms` and `fleet-comms-ops` only) | empty |
 | `FLEET_COMMS_JOURNAL_EXCLUDED_CHAT_IDS` | `Comms__Journal__ExcludedChatIds` (`fleet-comms`) and `Journal__ExcludedChatIds` (`fleet-orchestrator`) | empty |
 | `FLEET_COMMS_JOURNAL_RETENTION` | `Comms__Journal__MessageRetention` | `365.00:00:00`, minimum `1.00:00:00` |
-| `FLEET_COMMS_MEDIA_ENDPOINT` | `Journal:MediaEnabled` **on each agent** (see below) | `false` |
+| `FLEET_COMMS_MEDIA_ENDPOINT`, or `FLEET_COMMS_MEDIA_BACKEND=local` with `FLEET_COMMS_MEDIA_ROOT_PATH` | `Journal:MediaEnabled` **on each agent** (see below) | `false` |
 | `FLEET_COMMS_JOURNAL_ENABLED` | `Journal__ToolSendReceipts` on `fleet-telegram` (see [Tool sends](#tool-sends-slice-5)) | `false` |
 | `FLEET_COMMS_JOURNAL_READ_ALL_SUBJECTS` | `Comms__Journal__ReadAllSubjects` (`fleet-comms`). Comma-separated read subjects with scope `all` | empty |
 
@@ -351,15 +351,16 @@ Two settings enable media, on two different containers, and only one of them is 
 
 | setting | container | what it does |
 |---|---|---|
-| `Comms__Media__Endpoint` | Comms | makes the upload route and the object store exist |
+| `Comms__Media__Endpoint`, or `Comms__Media__Backend=local` | Comms | makes the upload route and the object store exist |
 | `Journal:MediaEnabled` | each agent | makes the agent's drainer upload the bytes it captures |
 
 **`Journal:MediaEnabled` is derived at provisioning, never configured per agent.** The orchestrator
 writes it into the agent's `appsettings.json` when — and only when — this deployment's provisioning
-env file sets `FLEET_COMMS_MEDIA_ENDPOINT` to a non-blank value
-(`ProvisioningPolicy.MediaEndpointIsConfigured`).
+env file sets `FLEET_COMMS_MEDIA_ENDPOINT` to a non-blank value, or
+`FLEET_COMMS_MEDIA_BACKEND=local` and a non-blank `FLEET_COMMS_MEDIA_ROOT_PATH`
+(`ProvisioningPolicy.MediaIsConfigured`).
 
-The endpoint is the only setting that gates the agent flag. Compose passes it to Comms as
+With a bucket, the endpoint is the only setting that gates the agent flag. Compose passes it to Comms as
 `Comms__Media__Endpoint`, and with Comms enabled the CLI uses it to resolve the media store
 profile. Use `phleet enable comms-media` or `phleet disable comms-media`, then `phleet up`
 (see [Comms deployment](comms-deployment.md#enabling-and-upgrading)).
@@ -411,8 +412,15 @@ For a deployment on one machine, without a bucket:
 | `Comms__Media__RootPath` | with `local`, the absolute path of an existing directory. Comms never creates it, so a mount that is missing is an error and not an empty store |
 
 With `local`, media are on without an endpoint, no other `Comms__Media__*` setting is read, and
-nothing is asked over the network. Neither variable is in the shipped compose file: add both, and
-the same mount, to `fleet-comms` **and** to `fleet-comms-ops`, which runs the backup commands.
+nothing is asked over the network. Neither variable is in the shipped compose file. Set
+`FLEET_COMMS_MEDIA_BACKEND=local` and `FLEET_COMMS_MEDIA_ROOT_PATH` in `.env`, and add these two
+lines and the same mount to `fleet-comms` **and** to `fleet-comms-ops`, which runs the backup
+commands:
+
+```yaml
+      - Comms__Media__Backend=${FLEET_COMMS_MEDIA_BACKEND:-}
+      - Comms__Media__RootPath=${FLEET_COMMS_MEDIA_ROOT_PATH:-}
+```
 
 - **One file per object**, at its key: `<root>/j1/<id>`, readable by its owner only. Uploads are
   written in `<root>/.tmp` and renamed when complete. The directory is for Comms alone, and a
@@ -420,9 +428,9 @@ the same mount, to `fleet-comms` **and** to `fleet-comms-ops`, which runs the ba
 - **Startup** exits 1 with `media_backend_invalid`, `media_root_invalid` (not absolute, or not
   there) or `root_not_writable`. A directory that goes away later is the degraded mode below, and
   Comms picks it up again when it is back.
-- **Agents are not told.** `Journal:MediaEnabled` still comes from `FLEET_COMMS_MEDIA_ENDPOINT`
-  alone ([above](#journalmediaenabled--the-agents-half-of-the-media-switch)). Without it, agents
-  record attachments as `not_archived(media_disabled)`.
+- **Agents** start uploading when they are reprovisioned with both keys in `.env`
+  ([above](#journalmediaenabled--the-agents-half-of-the-media-switch)). With the values only in the
+  compose file, they record attachments as `not_archived(media_disabled)`.
 - **Changing the backend moves nothing.** Run `media backup` with the old one, change the setting,
   then run `media restore` with the new one.
 

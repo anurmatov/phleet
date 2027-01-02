@@ -3,7 +3,7 @@ namespace Fleet.Orchestrator.Services;
 /// <summary>
 /// Background service that periodically scans all registered agents and pushes
 /// state-change WebSocket events when an agent transitions to Stale or Dead.
-/// Also refreshes container start times from Docker every 60 seconds.
+/// Also refreshes container start times from the agent runtime every 60 seconds.
 /// </summary>
 public sealed class AgentStateMonitorService : BackgroundService
 {
@@ -11,7 +11,7 @@ public sealed class AgentStateMonitorService : BackgroundService
     private static readonly TimeSpan ContainerRefreshInterval = TimeSpan.FromSeconds(60);
 
     private readonly AgentRegistry _registry;
-    private readonly DockerService _docker;
+    private readonly IAgentRuntime _runtime;
     private readonly ILogger<AgentStateMonitorService> _logger;
 
     private DateTimeOffset _lastContainerRefresh = DateTimeOffset.MinValue;
@@ -22,10 +22,10 @@ public sealed class AgentStateMonitorService : BackgroundService
     /// <summary>One check. Replaced in tests; null means <see cref="CheckOnceAsync"/>.</summary>
     internal Func<CancellationToken, Task>? Check { get; init; }
 
-    public AgentStateMonitorService(AgentRegistry registry, DockerService docker, ILogger<AgentStateMonitorService> logger)
+    public AgentStateMonitorService(AgentRegistry registry, IAgentRuntime runtime, ILogger<AgentStateMonitorService> logger)
     {
         _registry = registry;
-        _docker   = docker;
+        _runtime  = runtime;
         _logger   = logger;
     }
 
@@ -80,7 +80,7 @@ public sealed class AgentStateMonitorService : BackgroundService
             if (string.IsNullOrEmpty(agent.ContainerName)) continue;
             try
             {
-                var startedAt = await _docker.GetContainerStartedAtAsync(agent.ContainerName);
+                var startedAt = await _runtime.GetStartedAtAsync(agent.ContainerName);
                 _registry.UpdateContainerStartedAt(agent.AgentName, startedAt);
             }
             catch (Exception ex)

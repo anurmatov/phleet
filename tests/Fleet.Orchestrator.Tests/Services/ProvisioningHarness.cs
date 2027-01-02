@@ -70,7 +70,7 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
             Task.FromResult(labels.TryGetValue(image, out var found) ? found : null);
     }
 
-    private ProvisioningHarness(IReadOnlyDictionary<string, string?>? extraConfig)
+    private ProvisioningHarness(IReadOnlyDictionary<string, string?>? extraConfig, IAgentRuntime? runtime)
     {
         BaseDir = Path.Combine(Path.GetTempPath(), $"prov-harness-{Guid.NewGuid():N}");
         Directory.CreateDirectory(BaseDir);
@@ -93,6 +93,7 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
         var config = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
 
         var services = new ServiceCollection();
+        services.AddSingleton<IConfiguration>(config);
         services.AddDbContext<OrchestratorDbContext>(o => o.UseSqlite(_connection));
         // #817: the image inspector reads ImageLabels, so a test decides which images support profiles.
         services.AddSingleton<IAgentImageInspector>(new FakeImageInspector(ImageLabels));
@@ -113,12 +114,15 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
             Services.GetRequiredService<IServiceScopeFactory>(), config, SecretSettings, Logs.For<SecretProxyStateWriter>());
 
         Service = new ContainerProvisioningService(
-            Services.GetRequiredService<IServiceScopeFactory>(), docker, config,
+            Services.GetRequiredService<IServiceScopeFactory>(),
+            runtime ?? new DockerAgentRuntime(docker, Logs.For<DockerAgentRuntime>()), config,
             new JournalTokenService(config), Logs.For<ContainerProvisioningService>(), SecretSettings, SecretState,
             Registry);
     }
 
-    public static ProvisioningHarness Create(IReadOnlyDictionary<string, string?>? extraConfig = null) => new(extraConfig);
+    /// <param name="runtime">What runs the agents, when it is not the fake Docker API.</param>
+    public static ProvisioningHarness Create(
+        IReadOnlyDictionary<string, string?>? extraConfig = null, IAgentRuntime? runtime = null) => new(extraConfig, runtime);
 
     public async Task SeedAsync(Action<OrchestratorDbContext> seed)
     {

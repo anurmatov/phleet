@@ -6,7 +6,7 @@ using ModelContextProtocol.Server;
 namespace Fleet.Orchestrator.Tools;
 
 [McpServerToolType]
-public sealed class GetAgentStatusTool(AgentRegistry registry, DockerService docker)
+public sealed class GetAgentStatusTool(AgentRegistry registry, IAgentRuntime runtime)
 {
     [McpServerTool(Name = "get_agent_status")]
     [Description("Get detailed status for a specific fleet agent including container info from Docker.")]
@@ -18,7 +18,7 @@ public sealed class GetAgentStatusTool(AgentRegistry registry, DockerService doc
             return $"Agent '{name}' not found in registry. Use list_agents to see registered agents.";
 
         var containerName = agent.ContainerName ?? name;
-        var dockerStatus  = await docker.GetContainerStatusAsync(containerName);
+        var dockerStatus  = await runtime.GetStatusAsync(containerName);
 
         var age = DateTimeOffset.UtcNow - agent.LastSeen;
         var ageStr = age.TotalSeconds < 60

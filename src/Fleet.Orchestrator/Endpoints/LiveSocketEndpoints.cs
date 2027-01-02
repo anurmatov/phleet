@@ -49,7 +49,7 @@ public static class LiveSocketEndpoints
         });
 
         // WebSocket: real-time container log streaming per agent
-        app.Map("/ws/logs/{agentName}", async (string agentName, HttpContext context, ContainerInventory inventory, DockerService docker) =>
+        app.Map("/ws/logs/{agentName}", async (string agentName, HttpContext context, ContainerInventory inventory, IAgentRuntime runtime) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)
             {
@@ -62,7 +62,7 @@ public static class LiveSocketEndpoints
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            await SendLogsAsync(context, target, docker);
+            await SendLogsAsync(context, target, ct => runtime.FollowLogsAsync(target.Row.Id, 200, ct));
         });
 
         // WebSocket: what changed on the owner's activity feed (#876). Server to client only.
@@ -122,7 +122,8 @@ public static class LiveSocketEndpoints
         }
     }
 
-    internal static async Task SendLogsAsync(HttpContext context, ContainerInventory.Target target, DockerService docker)
+    internal static async Task SendLogsAsync(
+        HttpContext context, ContainerInventory.Target target, Func<CancellationToken, IAsyncEnumerable<string>> follow)
     {
         var filter = await ContainerLogFilter.CreateAsync(target.Environment,
             context.RequestServices.GetService<OrchestratorDbContext>(), context.RequestAborted);
@@ -149,7 +150,7 @@ public static class LiveSocketEndpoints
 
         try
         {
-            await foreach (var line in docker.StreamContainerLogsAsync(target.Row.Id, 200, cts.Token))
+            await foreach (var line in follow(cts.Token))
             {
                 if (socket.State != WebSocketState.Open) break;
                 var bytes = System.Text.Encoding.UTF8.GetBytes(filter.Filter(line));

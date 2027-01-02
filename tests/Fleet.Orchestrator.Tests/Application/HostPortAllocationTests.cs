@@ -64,6 +64,7 @@ public sealed class HostPortAllocationTests : IAsyncLifetime
         services.AddSingleton(Writers.InertPublisher());
         services.AddSingleton(new DockerService(
             NullLogger<DockerService>.Instance, new HttpClient(new NoDockerApi()) { BaseAddress = new Uri("http://localhost") }));
+        services.AddSingleton<IAgentRuntime, DockerAgentRuntime>();
         services.AddSingleton(new JournalTokenService(config));
         services.AddSingleton<ContainerProvisioningService>();
         services.AddSingleton(new AgentRegistry(null!, NullLogger<AgentRegistry>.Instance));

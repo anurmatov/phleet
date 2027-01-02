@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
 using Fleet.Shared;
@@ -8,7 +7,8 @@ namespace Fleet.Orchestrator.Services;
 
 /// <summary>
 /// The lifecycle of an agent's container: preview, provision, deprovision and reprovision, one at
-/// a time per agent. It holds the per-agent lock, talks to Docker and records secret grants.
+/// a time per agent. It holds the per-agent lock, drives the <see cref="IAgentRuntime"/> and records
+/// secret grants.
 /// </summary>
 /// <remarks>
 /// What the container gets is decided elsewhere, and none of it needs Docker:
@@ -21,7 +21,7 @@ namespace Fleet.Orchestrator.Services;
 /// </remarks>
 public sealed class ContainerProvisioningService(
     IServiceScopeFactory scopeFactory,
-    DockerService docker,
+    IAgentRuntime runtime,
     IConfiguration config,
     JournalTokenService journalTokens,
     ILogger<ContainerProvisioningService> logger,
@@ -205,7 +205,7 @@ public sealed class ContainerProvisioningService(
         // about to replace is still there, and stays there if anything below refuses.
         if (containerMustBeAbsent)
         {
-            var existing = await docker.InspectContainerAsync(agent.ContainerName, ct);
+            var existing = await runtime.InspectAsync(agent.ContainerName, ct);
             if (existing is not null)
                 return Refuse(
                     $"container '{agent.ContainerName}' already exists — deprovision first or use reprovision_agent");
@@ -317,8 +317,6 @@ public sealed class ContainerProvisioningService(
                 agentName);
         }
 
-        var primaryNetwork = spec.Networks[0];
-
         logger.LogInformation(
             "Provisioning '{Agent}' container='{Container}' image='{Image}'",
             agentName, agent.ContainerName, spec.Image);
@@ -332,7 +330,7 @@ public sealed class ContainerProvisioningService(
         if (await RecordSecretGrantsAsync(db, agent.Id, secretPlan, ct) is { } recordFault)
             return ProvisionResult.Fail(agentName, recordFault);
 
-        // The agent's signing-socket directory must exist before Docker mounts it; fleet-secrets
+        // The agent's signing-socket directory must exist before the runtime mounts it; fleet-secrets
         // puts the socket in it once it has read the state written just above.
         if (secretPlan.SshBind is not null && SecretProxySsh.AgentDirectoryName(agent.Name) is { } sshDirectory)
         {
@@ -347,56 +345,32 @@ public sealed class ContainerProvisioningService(
             }
         }
 
-        var containerId = await docker.CreateContainerAsync(
-            agent.ContainerName,
-            spec.Image,
-            spec.MemoryBytes,
-            spec.Env,
-            expandedBinds,
-            primaryNetwork,
-            GetEffectiveHostPort(agent),
-            ct,
-            logMaxSize,
-            logMaxFile,
-            spec.ExtraHosts);
+        var launched = await runtime.ProvisionAsync(
+            new AgentLaunch(
+                agent.ContainerName, spec with { Binds = expandedBinds }, GetEffectiveHostPort(agent), logMaxSize, logMaxFile),
+            ct);
 
-        if (containerId is null)
-            return ProvisionResult.Fail(agentName, "Docker API failed to create container — check orchestrator logs");
-
-        // Connect to additional networks
-        var extraNetworks = spec.Networks.Skip(1).ToList();
-        foreach (var network in extraNetworks)
+        switch (launched.Fault)
         {
-            if (network == SecretProxyNetwork.NetworkName && spec.SecretNetworkAddress is { } secretAddress)
-            {
-                // Not optional: without its fixed address here the agent cannot use any bound secret.
-                if (await docker.ConnectToNetworkAsync(network, containerId, ct, secretAddress))
-                    continue;
-                await docker.RemoveContainerAsync(agent.ContainerName, ct);
+            case AgentLaunchFault.NotCreated:
+                return ProvisionResult.Fail(agentName, "Docker API failed to create container — check orchestrator logs");
+
+            case AgentLaunchFault.SecretNetworkUnavailable:
                 var cleanupFault = await RecordSecretGrantsAsync(db, agent.Id, SecretPlan.None, ct);
                 return ProvisionResult.Fail(agentName,
-                    $"secret_proxy_network_unavailable: could not attach '{agent.ContainerName}' to {network} at {secretAddress}. "
+                    $"secret_proxy_network_unavailable: could not attach '{agent.ContainerName}' to {SecretProxyNetwork.NetworkName} at {spec.SecretNetworkAddress}. "
                     + "Check that fleet-secrets is running, that the network exists with the configured subnet, "
                     + "and that no other container holds that address."
                     + (cleanupFault is null ? "" : $" Also: {cleanupFault}"));
-            }
 
-            var ok = await docker.ConnectToNetworkAsync(network, containerId, ct);
-            if (!ok)
-                logger.LogWarning(
-                    "Failed to connect '{Container}' to network '{Network}' — continuing",
-                    agent.ContainerName, network);
+            case AgentLaunchFault.NotStarted:
+                return ProvisionResult.Fail(agentName,
+                    $"container created (id={launched.Id![..12]}) but failed to start — check Docker logs");
         }
-
-        // Start the container
-        var started = await docker.StartContainerAsync(agent.ContainerName);
-        if (!started)
-            return ProvisionResult.Fail(agentName,
-                $"container created (id={containerId[..12]}) but failed to start — check Docker logs");
 
         var networksMsg = string.Join(", ", spec.Networks);
         return ProvisionResult.Ok(agentName,
-            $"container '{agent.ContainerName}' created and started (id={containerId[..12]}, networks=[{networksMsg}])");
+            $"container '{agent.ContainerName}' created and started (id={launched.Id![..12]}, networks=[{networksMsg}])");
     }
 
     /// <summary>
@@ -426,27 +400,24 @@ public sealed class ContainerProvisioningService(
         if (agent is null)
             return ProvisionResult.Fail(agentName, "agent not found in DB") with { Failure = ProvisionFailure.AgentNotFound };
 
-        var existing = await docker.InspectContainerAsync(agent.ContainerName, ct);
+        var existing = await runtime.InspectAsync(agent.ContainerName, ct);
         if (existing is null)
             return ProvisionResult.Fail(agentName,
                 $"container '{agent.ContainerName}' not found — nothing to deprovision") with { Failure = ProvisionFailure.ContainerNotFound };
 
-        using var inspected = JsonDocument.Parse(existing);
-        var containerId = inspected.RootElement.TryGetProperty("Id", out var id) ? id.GetString() : null;
-
         logger.LogInformation("Deprovisioning '{Agent}' (container='{Container}')", agentName, agent.ContainerName);
 
         // Stop first (graceful), then remove with force
-        var stopped = await docker.StopContainerAsync(agent.ContainerName);
+        var stopped = await runtime.StopAsync(agent.ContainerName);
         if (!stopped)
             logger.LogWarning("Stop returned false for '{Container}' — will still attempt remove", agent.ContainerName);
 
-        var removed = await docker.RemoveContainerAsync(agent.ContainerName, ct);
+        var removed = await runtime.RemoveAsync(agent.ContainerName, ct);
         if (!removed)
             return ProvisionResult.Fail(agentName,
                 $"failed to remove container '{agent.ContainerName}' — check orchestrator logs");
 
-        registry?.ContainerRemoved(agent.ContainerName, containerId, replacing);
+        registry?.ContainerRemoved(agent.ContainerName, existing.Id, replacing);
 
         // The container is gone, and its placeholders with it: the forwarder forgets them now. If it
         // could not be told, that is not a clean deprovision: say so rather than report success while
@@ -663,8 +634,8 @@ public sealed class ContainerProvisioningService(
             .Select(a => new { a.Name, a.ContainerName })
             .ToListAsync(ct);
 
-        // 2. Fetch set of currently running container names from Docker
-        var runningNames = await docker.ListRunningContainerNamesAsync(ct);
+        // 2. Fetch set of currently running container names from the runtime
+        var runningNames = await runtime.ListRunningAsync(ct);
         if (runningNames is null)
             return [ProvisionResult.Fail("(all)", "Docker API unavailable — cannot list running containers")];
 
@@ -719,7 +690,7 @@ public sealed class ContainerProvisioningService(
 
         foreach (var networkName in allNetworks)
         {
-            var ok = await docker.CreateNetworkIfMissingAsync(networkName, ct);
+            var ok = await runtime.EnsureNetworkAsync(networkName, ct);
             if (!ok)
             {
                 failed.Add(networkName);
@@ -748,16 +719,16 @@ public sealed class ContainerProvisioningService(
         string containerName, CancellationToken ct = default)
     {
         // Try DB name first (used when orchestrator provisions directly)
-        var json = await docker.InspectContainerAsync(containerName, ct);
+        var instance = await runtime.InspectAsync(containerName, ct);
 
         // Fallback to Docker Compose v2 naming: {project}-{service}-1
         var resolvedName = containerName;
-        if (json is null)
+        if (instance is null)
         {
             var project = Options.ComposeProject;
             var composeName = $"{project}-{containerName}-1";
-            json = await docker.InspectContainerAsync(composeName, ct);
-            if (json is not null)
+            instance = await runtime.InspectAsync(composeName, ct);
+            if (instance is not null)
             {
                 resolvedName = composeName;
                 logger.LogDebug(
@@ -766,19 +737,10 @@ public sealed class ContainerProvisioningService(
             }
         }
 
-        if (json is null)
-            return (null, resolvedName);
+        if (instance is { Spec: null })
+            logger.LogWarning("Failed to parse Docker inspect response for {Container}", resolvedName);
 
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            return (ContainerSpecDiff.FromInspect(doc.RootElement), resolvedName);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Failed to parse Docker inspect response for {Container}", resolvedName);
-            return (null, resolvedName);
-        }
+        return (instance?.Spec, resolvedName);
     }
 
     private async Task<string?> DescribeJournalProvisioningFaultAsync(

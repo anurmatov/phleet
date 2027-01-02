@@ -1,5 +1,4 @@
 using System.Text.RegularExpressions;
-using System.Text.Json;
 using Fleet.Orchestrator.Auth;
 using Fleet.Orchestrator.Data;
 using Fleet.Shared;
@@ -39,40 +38,24 @@ public static partial class ChatAgents
         && agent.EffectiveStatus is "idle" or "busy"
         && agent.Capabilities?.Contains(SignIn.ChatReplyCapability, StringComparer.Ordinal) == true;
 
-    /// <summary>Telemetry proves support only for the configured, currently running Docker instance.</summary>
+    /// <summary>Telemetry proves support only for the configured, currently running instance.</summary>
     public static async Task<bool> SupportsReplyAsync(
-        Models.AgentState? agent, string? configuredContainer, DockerService docker, CancellationToken ct)
+        Models.AgentState? agent, string? configuredContainer, IAgentRuntime runtime, CancellationToken ct)
     {
         if (!ReportsReply(agent) || string.IsNullOrWhiteSpace(configuredContainer)) return false;
-        // A stuck Docker socket must withdraw Reply, not exhaust the chat issuer's request budget.
+        // A stuck runtime must withdraw Reply, not exhaust the chat issuer's request budget.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(1));
         // Never let a heartbeat choose the container inspected with the orchestrator's authority.
-        return SupportsReply(agent, await docker.InspectContainerAsync(configuredContainer, deadline.Token));
+        return SupportsReply(agent, await runtime.InspectAsync(configuredContainer, deadline.Token));
     }
 
-    internal static bool SupportsReply(Models.AgentState? agent, string? inspectedRuntime)
-    {
-        if (!ReportsReply(agent) || inspectedRuntime is null) return false;
-        try
-        {
-            using var document = JsonDocument.Parse(inspectedRuntime);
-            var root = document.RootElement;
-            var runtime = root.GetProperty("State");
-            var id = root.GetProperty("Id").GetString();
-            var reported = agent!.ContainerName;
-            return runtime.GetProperty("Running").ValueKind == JsonValueKind.True
-                && id is { Length: 64 } && id.All(Uri.IsHexDigit)
-                && reported is { Length: >= 12 and <= 64 } && reported.All(Uri.IsHexDigit)
-                && id.StartsWith(reported, StringComparison.OrdinalIgnoreCase)
-                && DateTimeOffset.TryParse(runtime.GetProperty("StartedAt").GetString(), out var started)
-                && started.Year > 1 && agent.LastSeen >= started;
-        }
-        catch (Exception e) when (e is JsonException or InvalidOperationException or KeyNotFoundException)
-        {
-            return false;
-        }
-    }
+    internal static bool SupportsReply(Models.AgentState? agent, AgentInstance? instance) =>
+        ReportsReply(agent)
+        && instance is { Running: true, Id: { Length: 64 } id, StartedAt: { } started } && id.All(Uri.IsHexDigit)
+        && agent!.ContainerName is { Length: >= 12 and <= 64 } reported && reported.All(Uri.IsHexDigit)
+        && id.StartsWith(reported, StringComparison.OrdinalIgnoreCase)
+        && agent.LastSeen >= started;
 
     /// <summary>Where a chat-enabled agent reaches the chat service's agent-facing listener.</summary>
     public const string DefaultSouthUrl = "http://fleet-comms:8082";

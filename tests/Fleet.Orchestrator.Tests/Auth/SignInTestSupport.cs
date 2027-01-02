@@ -174,6 +174,7 @@ internal sealed class SignInHost : IAsyncDisposable
         builder.Services.AddSingleton(new DockerService(
             Microsoft.Extensions.Logging.Abstractions.NullLogger<DockerService>.Instance,
             new HttpClient(new NoRuntime()) { BaseAddress = new Uri("http://localhost") }));
+        builder.Services.AddSingleton<IAgentRuntime, DockerAgentRuntime>();
         builder.Services.AddRateLimiter(rl =>
         {
             rl.AddSignInPolicy();

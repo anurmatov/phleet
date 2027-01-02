@@ -28,6 +28,13 @@ if (OrchestratorDatabase.DescribeFault(builder.Configuration) is { } databaseSet
     Environment.Exit(1);
 }
 
+// What runs the agents, likewise: an unknown runtime is never taken for Docker.
+if (AgentRuntimeRegistration.DescribeFault(builder.Configuration) is { } agentRuntimeFault)
+{
+    Console.Error.WriteLine($"Fleet.Orchestrator startup aborted, exiting 1: {agentRuntimeFault}");
+    Environment.Exit(1);
+}
+
 // Configuration
 builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection(RabbitMqOptions.Section));
 builder.Services.Configure<TemporalOptions>(builder.Configuration.GetSection(TemporalOptions.Section));
@@ -56,6 +63,7 @@ builder.Services.AddSingleton<AgentRegistry>();
 builder.Services.AddSingleton<WidgetCards>();
 builder.Services.AddSingleton<IWidgetRefreshStarter, TemporalWidgetRefreshStarter>();
 builder.Services.AddSingleton<DockerService>();
+builder.Services.AddAgentRuntime(builder.Configuration);
 builder.Services.AddSingleton<IAgentImageInspector>(sp => sp.GetRequiredService<DockerService>());
 builder.Services.AddSingleton<CredentialProfileGuard>();
 builder.Services.AddMemoryCache();

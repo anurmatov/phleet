@@ -46,6 +46,7 @@ public sealed class ReplyLifecycleTests
         builder.Services.AddSingleton<TaskHistoryStore>();
         builder.Services.AddSingleton<AgentRegistry>();
         builder.Services.AddSingleton(docker);
+        builder.Services.AddSingleton<IAgentRuntime, DockerAgentRuntime>();
         builder.Services.AddRateLimiter(o => o.AddSignInPolicy());
         await using var issuer = builder.Build();
         issuer.UseFleetAccess();
@@ -78,7 +79,7 @@ public sealed class ReplyLifecycleTests
 
         Assert.True(await ListedReply());
         var lifecycle = new AgentLifecycle(issuer.Services.GetRequiredService<IServiceScopeFactory>(), registry,
-            docker, null!, new OperatorStops(), null!);
+            issuer.Services.GetRequiredService<IAgentRuntime>(), null!, new OperatorStops(), null!);
         var stopped = restart ? await lifecycle.RestartAsync("agent1") : await lifecycle.StopAsync("agent1");
         Assert.True(stopped.Saved);
         var invalidated = registry.Get("agent1")!.Capabilities is null;

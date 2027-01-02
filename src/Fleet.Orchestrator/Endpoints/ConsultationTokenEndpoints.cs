@@ -98,13 +98,13 @@ internal static class ConsultationTokenEndpoints
             var registry = services.GetRequiredService<AgentRegistry>();
             // Runtime heartbeats identify agents by short name, not the token target name.
             var heartbeatName = string.IsNullOrEmpty(target.ShortName) ? target.Name : target.ShortName.ToLowerInvariant();
-            var docker = services.GetRequiredService<DockerService>();
+            var runtime = services.GetRequiredService<IAgentRuntime>();
             // Docker can stop accepting work before the previous heartbeat goes stale.
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(TimeSpan.FromSeconds(1));
             if (registry.Get(heartbeatName)?.EffectiveStatus is not ("idle" or "busy") ||
                 string.IsNullOrWhiteSpace(target.ContainerName) ||
-                await docker.GetContainerStatusAsync(target.ContainerName, deadline.Token) != "running" ||
+                await runtime.GetStatusAsync(target.ContainerName, deadline.Token) != "running" ||
                 registry.Get(heartbeatName)?.EffectiveStatus is not ("idle" or "busy"))
                 return Results.Conflict();
 

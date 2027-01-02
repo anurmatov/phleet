@@ -60,6 +60,33 @@ public interface IAgentRuntime
     /// has nothing to create and answers true.
     /// </summary>
     Task<bool> EnsureNetworkAsync(string name, CancellationToken ct = default);
+
+    /// <summary>
+    /// Where the orchestrator reaches the agent's own HTTP endpoints, without a trailing slash.
+    /// </summary>
+    /// <param name="name">The instance's name.</param>
+    /// <param name="hostPort">The agent's port on the host's loopback (<see cref="AgentLaunch.HostPort"/>).</param>
+    string GetControlBaseUrl(string name, int hostPort);
+
+    /// <summary>
+    /// The loopback port of the agent's <c>fleet-journal-files</c> server. Provisioning writes it into
+    /// the agent's settings and its MCP config, so agents that share one loopback need one each.
+    /// </summary>
+    /// <param name="hostPort">The agent's port on the host's loopback (<see cref="AgentLaunch.HostPort"/>).</param>
+    int GetJournalFilesPort(int hostPort);
+
+    /// <summary>
+    /// How <c>fleet-secrets</c> tells the agents apart. Null when each has an address of its own there.
+    /// Otherwise the lowercase hex SHA-256 of the token of each instance that starts or runs, by
+    /// instance name: an instance that is not in it holds no grant.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="SecretProxyStateWriter"/> asks on every write, so a token is granted and revoked by
+    /// writing the state again, and is stored nowhere. A runtime that hands out tokens mints one for
+    /// every start and has the state written (<see cref="SecretProxyStateWriter.WriteAsync"/>) before the
+    /// instance that holds it runs, and again once the instance has stopped.
+    /// </remarks>
+    IReadOnlyDictionary<string, string>? AuthTokenHashes { get; }
 }
 
 /// <summary>What to run.</summary>

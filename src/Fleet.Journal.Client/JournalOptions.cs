@@ -18,6 +18,8 @@ public sealed class JournalOptions
 {
     public const string Section = "Journal";
 
+    public const int DefaultFilesPort = 8091;
+
     /// <summary>Most records the spool holds before a new one is dropped.</summary>
     public const int MaxSpoolRecords = 10_000;
 
@@ -28,6 +30,12 @@ public sealed class JournalOptions
     public string ReadToken { get; set; } = "";
     public bool FilesEnabled { get; set; }
     public bool SendEnabled { get; set; }
+
+    /// <summary>
+    /// The loopback port of the agent's own <c>fleet-journal-files</c> server. Agents that share one
+    /// loopback each need their own; the orchestrator writes the same port into the agent's MCP config.
+    /// </summary>
+    public int FilesPort { get; set; } = DefaultFilesPort;
     public bool CrossChatEnabled { get; set; }
     public string CrossChatToken { get; set; } = "";
 
@@ -73,6 +81,8 @@ public sealed class JournalOptions
             "^cj1\\.read\\.[A-Za-z0-9_-]{1,128}\\.[A-Za-z0-9_-]+={0,2}$", RegexOptions.CultureInvariant)
             || ReadToken.Trim().Split('.')[2] != Subject))
             return "Journal:FilesEnabled requires capture and a matching-subject journal read token.";
+        if ((FilesEnabled || SendEnabled) && FilesPort is < 1 or > 65535)
+            return $"{Section}:{nameof(FilesPort)} is not a port (1 to 65535).";
         if (!Enabled) return null;
 
         if (!TokenShape.IsMatch(IngestToken.Trim()))

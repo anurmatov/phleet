@@ -75,6 +75,28 @@ public sealed class DockerAgentRuntime(DockerService docker, ILogger<DockerAgent
         docker.CreateNetworkIfMissingAsync(name, ct);
 
     /// <summary>
+    /// Container-name routing on the Docker network. Falls back to host-port routing for an agent
+    /// without a container name (e.g. not yet provisioned).
+    /// </summary>
+    public string GetControlBaseUrl(string name, int hostPort)
+    {
+        if (!string.IsNullOrWhiteSpace(name))
+            return $"http://{name}:8080";
+
+        logger.LogWarning(
+            "An agent has no container name — falling back to host port {Port}. " +
+            "This path will fail in containerized context; agent must be provisioned with a container name.",
+            hostPort);
+        return $"http://127.0.0.1:{hostPort}";
+    }
+
+    /// <summary>The same for all: each container has a loopback of its own.</summary>
+    public int GetJournalFilesPort(int hostPort) => AgentConfigFiles.DefaultJournalFilesPort;
+
+    /// <summary>None: each container has its own address on the secrets network.</summary>
+    public IReadOnlyDictionary<string, string>? AuthTokenHashes => null;
+
+    /// <summary>
     /// One <c>docker inspect</c> document. A container whose document cannot be read is still there, so
     /// this never answers null: it answers an instance that proves nothing.
     /// </summary>

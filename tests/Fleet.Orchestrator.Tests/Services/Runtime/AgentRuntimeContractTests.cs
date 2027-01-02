@@ -241,6 +241,33 @@ public abstract class AgentRuntimeContractTests
         Assert.True(await Runtime.EnsureNetworkAsync("fleet-net"));
     }
 
+    /// <summary>
+    /// What <c>fleet-secrets</c> tells agents apart by. A runtime that gives each its own address there
+    /// has no tokens at all, and then none of this applies to it.
+    /// </summary>
+    [Fact]
+    public async Task Each_run_has_a_token_of_its_own_and_only_while_it_lasts()
+    {
+        await ProvisionAsync();
+        await ProvisionAsync("fleet-agent2");
+        if (Runtime.AuthTokenHashes is not { } first) return;
+
+        Assert.Equal([Name, "fleet-agent2"], first.Keys.Order(StringComparer.Ordinal));
+        Assert.All(first.Values, hash => Assert.Matches("^[0-9a-f]{64}$", hash));
+        Assert.NotEqual(first[Name], first["fleet-agent2"]);
+
+        Assert.True(await Runtime.StopAsync(Name));
+        Assert.Equal(["fleet-agent2"], Runtime.AuthTokenHashes!.Keys);
+        Assert.True(await Runtime.StartAsync(Name));
+        var second = Runtime.AuthTokenHashes![Name];
+        Assert.NotEqual(first[Name], second);
+        Assert.True(await Runtime.RestartAsync(Name));
+        Assert.DoesNotContain(Runtime.AuthTokenHashes![Name], new[] { first[Name], second });
+
+        Assert.True(await Runtime.RemoveAsync(Name));
+        Assert.Equal(first["fleet-agent2"], Assert.Single(Runtime.AuthTokenHashes!).Value);
+    }
+
     [Fact]
     public async Task A_runtime_that_does_not_answer_says_no_and_never_throws()
     {

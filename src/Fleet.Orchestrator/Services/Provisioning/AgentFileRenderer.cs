@@ -29,7 +29,8 @@ internal sealed class AgentFileRenderer(
         OutputStyle? style,
         ProjectContextPlan projectContexts,
         IReadOnlyDictionary<string, int>? instructionVersionOverrides,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? mappedHeaders = null)
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? mappedHeaders = null,
+        int journalFilesPort = AgentConfigFiles.DefaultJournalFilesPort)
     {
         var enabledTools  = agent.Tools.Where(t => t.IsEnabled).Select(t => t.ToolName).OrderBy(t => t).ToList();
         var mcpEndpoints  = agent.McpEndpoints.Select(e => e.McpName).OrderBy(e => e).ToList();
@@ -42,7 +43,7 @@ internal sealed class AgentFileRenderer(
             agent.PermissionMode);
 
         var fleetMemoryMcpUrl = AgentConfigFiles.NormalizeFleetMemoryMcpUrl(config["FleetMemory:McpUrl"]);
-        var journal = _policy.BuildJournalProvisioning(agent);
+        var journal = _policy.BuildJournalProvisioning(agent) with { FilesPort = journalFilesPort };
         if (ProvisioningFaults.FilesWarning(agent) is { } filesWarning) logger.LogWarning("{warning}", filesWarning);
         foreach (var warning in ProvisioningFaults.SendWarnings(agent)) logger.LogWarning("{warning}", warning);
         if (agent.JournalEnabled && journal.IngestToken is null)
@@ -65,7 +66,7 @@ internal sealed class AgentFileRenderer(
         var appsettings = AgentConfigFiles.GenerateAppsettingsJson(
             agent, ctoAgentName, style, journal, _policy.PrimaryHumanRawValue(), chat, hasMappedHeaders);
         var mcpJson     = AgentConfigFiles.GenerateMcpJson(
-            agent, fleetMemoryMcpUrl, journal.ReadToken, journal.FilesEnabled || journal.SendEnabled, mappedHeaders);
+            agent, fleetMemoryMcpUrl, journal.ReadToken, journal.FilesEnabled || journal.SendEnabled, mappedHeaders, journal.FilesPort);
         var settings    = AgentConfigFiles.GenerateSettingsJson(agent, ctoAgentName, style);
 
         // #460: the same plan the effective-settings view serves. Written for codex agents only,

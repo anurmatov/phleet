@@ -5,11 +5,13 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Fleet.Journal.Client;
 using ModelContextProtocol.Protocol;
 namespace Fleet.Agent.Services.JournalFiles;
 
 /// <summary>Own loopback-only Kestrel app, started before any task intake or CLI warmup.</summary>
-public sealed class JournalFilesListener(JournalFilesTools? tools, ILoggerFactory logs, JournalSendTools? send = null) : IHostedService, IAsyncDisposable
+public sealed class JournalFilesListener(JournalFilesTools? tools, ILoggerFactory logs, JournalSendTools? send = null,
+    int port = JournalOptions.DefaultFilesPort) : IHostedService, IAsyncDisposable
 {
     public const string ServerName = "fleet-journal-files";
     public const string Path = "/journal-files/v1/mcp";
@@ -32,11 +34,11 @@ public sealed class JournalFilesListener(JournalFilesTools? tools, ILoggerFactor
             if (tools is not null) server.WithTools(tools);
             if (send is not null) server.WithTools([send.CreateTool()]);
             builder.WebHost.UseKestrelCore().ConfigureKestrel(options =>
-            { options.AddServerHeader = false; options.Listen(IPAddress.Loopback, 8091); });
+            { options.AddServerHeader = false; options.Listen(IPAddress.Loopback, port); });
             _app = builder.Build();
             _app.Use(async (context, next) =>
             {
-                if (context.Connection.LocalPort != 8091 || context.Request.Path.Value != Path)
+                if (context.Connection.LocalPort != port || context.Request.Path.Value != Path)
                 { context.Response.StatusCode = 404; return; }
                 await next(context);
             });

@@ -58,6 +58,17 @@ public sealed class DockerAgentRuntimeTests : AgentRuntimeContractTests
     }
 
     [Fact]
+    public async Task A_container_is_reached_by_name_on_the_ports_it_always_had_and_by_its_address_alone()
+    {
+        await Runtime.ProvisionAsync(Launch("fleet-agent1"));
+
+        Assert.Equal("http://fleet-agent1:8080", Runtime.GetControlBaseUrl("fleet-agent1", 18081));
+        Assert.Equal("http://127.0.0.1:18081", Runtime.GetControlBaseUrl("", 18081));
+        Assert.Equal((8091, 8091), (Runtime.GetJournalFilesPort(18081), Runtime.GetJournalFilesPort(18082)));
+        Assert.Null(Runtime.AuthTokenHashes);
+    }
+
+    [Fact]
     public async Task The_host_port_and_the_log_limits_reach_Docker()
     {
         await Runtime.ProvisionAsync(Launch("fleet-agent1") with { LogMaxSize = "50m", LogMaxFile = "7" });

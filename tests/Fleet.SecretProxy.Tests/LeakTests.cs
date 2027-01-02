@@ -155,11 +155,4 @@ public sealed class LeakTests
             Directory.Delete(directory, recursive: true);
         }
     }
-
-    private static int FreePort()
-    {
-        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
 }

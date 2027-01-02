@@ -895,8 +895,8 @@ The headerless, stateless MCP server is
 loopback-only Kestrel app starts before CLI warmup or task intake, so a bind
 failure can be logged without taking down the control listener. The CLI then
 reports the configured server as failed. Nothing listens on 8091 without the
-grant. The container remains one trust domain, not a sandbox against another
-process running inside it.
+grant. Both ports are [settings](configuration.md#agent-listen-ports). The container
+remains one trust domain, not a sandbox against another process running inside it.
 
 `fetch_attachment` accepts the content route's identifiers and ordinal. Its
 literal tool description is:

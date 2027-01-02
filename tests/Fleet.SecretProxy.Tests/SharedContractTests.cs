@@ -90,6 +90,7 @@ public sealed class SharedContractTests
     [InlineData("K", "static", "a.example.test,a.example.test", "Authorization", "secret_binding_hosts_invalid")]
     [InlineData("K", "static", "a.example.test", "Host", "secret_binding_header_invalid")]
     [InlineData("K", "static", "a.example.test", "Cookie", "secret_binding_header_invalid")]
+    [InlineData("K", "static", "a.example.test", "x-fleet-agent-token", "secret_binding_header_invalid")]
     [InlineData("K", "static", "a.example.test", "Bad Header", "secret_binding_header_invalid")]
     [InlineData("K", "static", "a.example.test", "", "secret_binding_header_invalid")]
     [InlineData("K", "github_app", "api.github.com", "X-Api-Key", "secret_binding_header_invalid")]
@@ -142,6 +143,57 @@ public sealed class SharedContractTests
         Assert.Null(SecretProxyState.TryParse(json, out var actual));
         Assert.Equal(fault, actual);
     }
+
+    private const string Hash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // #1047: a grant names its holder by address, by token, or by both.
+    [Theory]
+    [InlineData("10.0.0.5", null, true)]
+    [InlineData(null, Hash, true)]
+    [InlineData("10.0.0.5", Hash, true)]
+    [InlineData(null, null, false)]
+    [InlineData("", Hash, false)]
+    [InlineData("not-an-ip", Hash, false)]
+    [InlineData("10.0.0.5", "", false)]
+    [InlineData("10.0.0.5", "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef", false)]
+    [InlineData(null, "0123456789abcdef", false)]
+    [InlineData(null, Hash + "0", false)]
+    [InlineData(null, "g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", false)]
+    public void State_GrantNeedsAnAddressOrATokenHash_AndNeitherMayBeMalformed(string? sourceIp, string? tokenHash, bool valid)
+    {
+        var grant = new SecretProxyGrant("agent1", sourceIp, "K", Hash, tokenHash);
+
+        var parsed = SecretProxyState.TryParse(StateWith(grant).Serialize(), out var fault);
+
+        Assert.Equal(valid ? null : "state_grant_invalid", fault);
+        Assert.Equal(valid ? grant : null, parsed?.Grants.Single());
+    }
+
+    [Fact]
+    public void State_WithoutAgentTokens_IsTheBytesItAlwaysWas()
+    {
+        // A forwarder built before agent tokens refuses a file with a member it does not know.
+        Assert.Equal(
+            """{"agent":"agent1","sourceIp":"10.213.96.20","key":"K","placeholderSha256":"HASH"}""".Replace("HASH", Hash),
+            GrantJson(new SecretProxyGrant("agent1", "10.213.96.20", "K", Hash)));
+        Assert.Equal(
+            """{"agent":"agent1","key":"K","placeholderSha256":"HASH","authTokenSha256":"HASH"}""".Replace("HASH", Hash),
+            GrantJson(new SecretProxyGrant("agent1", null, "K", Hash, Hash)));
+
+        static string GrantJson(SecretProxyGrant grant)
+        {
+            using var json = System.Text.Json.JsonDocument.Parse(StateWith(grant).Serialize());
+            return System.Text.Json.JsonSerializer.Serialize(json.RootElement.GetProperty("grants")[0]);
+        }
+    }
+
+    private static SecretProxyState StateWith(SecretProxyGrant grant) => new()
+    {
+        Version = SecretProxyState.CurrentVersion,
+        GeneratedAtUtc = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+        Bindings = [new SecretProxyBinding("K", SecretBindingRules.KindStatic, ["api.example.test"], "Authorization", "synthetic")],
+        Grants = [grant],
+    };
 
     // #808: WorkflowAgents is optional and must be a subset of the route's agents.
     [Theory]

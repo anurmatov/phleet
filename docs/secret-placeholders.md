@@ -47,7 +47,7 @@ The forwarder honours a placeholder only when all of these hold:
 | Check | Refusal |
 |---|---|
 | It is a grant in the current state | 403 `secret_grant_unknown` |
-| The request comes from that agent's fixed address | 403 `secret_grant_unknown` (same answer, on purpose) |
+| The request comes from that agent: its fixed address, or its [token](#agents-that-share-an-address) | 403 `secret_grant_unknown` (same answer, on purpose) |
 | The host is one of the binding's hosts | 403 `secret_destination_mismatch` |
 | It sits in the binding's header, and nowhere else in the request head | 403 `secret_slot_mismatch` |
 | `.env` has a usable value (for a GitHub App: a token could be minted) | 503 `secret_unavailable` |
@@ -55,6 +55,24 @@ The forwarder honours a placeholder only when all of these hold:
 Every refusal happens before any upstream call and carries the header `X-Fleet-Secrets-Error`, so an
 agent can tell it from the bound host's own answer. A request with no placeholder is relayed
 unchanged.
+
+### Agents that share an address
+
+An agent in its own container is known by its address. Agents that run as plain processes on one host
+all call from `127.0.0.1`, so each has a token instead. This needs an agent runtime that hands out
+tokens; the Docker runtime does not.
+
+- The agent sends its token in `X-Fleet-Agent-Token`. Its grants carry the SHA-256 of that token
+  (`authTokenSha256`) in place of `sourceIp`. A grant that names both needs both.
+- A missing or wrong token gets the same 403 `secret_grant_unknown` as an unknown placeholder.
+- The header is never relayed or logged, and no secret can be bound to it.
+- The runtime makes a new token for every start. A token ends when its run does and is stored nowhere.
+
+An older `fleet-secrets` refuses a state that holds such a grant, so update `fleet-secrets` first.
+
+`SecretProxy__Port` on `fleet-secrets` (default `443`) may then be an unprivileged port, with
+`SecretProxy__ListenAddress` set to `127.0.0.1`. Requests may name that port or 443. The bound host is
+always called on 443.
 
 ## Enable it
 

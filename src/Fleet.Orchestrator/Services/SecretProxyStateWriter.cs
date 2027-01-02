@@ -164,14 +164,16 @@ public sealed class SecretProxyStateWriter(
         bindings.RemoveAll(SecretGrantPlanner.LegacyGitHubBinding);
         var held = await db.AgentEnvRefs.AsNoTracking()
             .Where(r => r.PlaceholderSha256 != null)
-            .Select(r => new HeldGrant(r.Agent.Id, r.Agent.Name, r.EnvKeyName, r.PlaceholderSha256!))
+            .Select(r => new HeldGrant(r.Agent.Id, r.Agent.Name, r.Agent.ContainerName, r.EnvKeyName, r.PlaceholderSha256!))
             .ToListAsync(ct);
 
         held.RemoveAll(g => SecretGrantPlanner.GitHubCredential(g.EnvKeyName));
         var routes = await AddGitHubGrantsAsync(db, held, EnvFile.PathFrom(config), ct);
         if (routes is not null)
             bindings.Add(SecretGrantPlanner.GitHubBinding());
-        Replace(path, Build(bindings, held, env, settings, logger) with { GitHub = routes }, "current");
+        // Asked here, not injected: a runtime that hands out tokens writes this state itself.
+        var tokens = scope.ServiceProvider.GetService<IAgentRuntime>()?.AuthTokenHashes;
+        Replace(path, Build(bindings, held, env, settings, logger, tokens) with { GitHub = routes }, "current");
         return null;
     }
 
@@ -192,13 +194,13 @@ public sealed class SecretProxyStateWriter(
                           from membership in agent.Projects.DefaultIfEmpty()
                           join link in links on membership.ProjectName.ToLower() equals link.Project.ToLower() into matches
                           from link in matches.DefaultIfEmpty()
-                          select new { agent.Id, agent.Name, agent.GitHubGrantHash, agent.AllowWorkflowWrite, membership.ProjectName,
+                          select new { agent.Id, agent.Name, agent.ContainerName, agent.GitHubGrantHash, agent.AllowWorkflowWrite, membership.ProjectName,
                               link.Project, link.FullName, link.GitHubAppId, link.GitHubInstallationId, link.GitHubRepositoryId })
             .ToListAsync(ct);
         if (rows.Count == 0) return null;
 
         held.AddRange(rows.DistinctBy(r => r.Id)
-            .Select(r => new HeldGrant(r.Id, r.Name, GitHubRoutes.Grant, r.GitHubGrantHash!)));
+            .Select(r => new HeldGrant(r.Id, r.Name, r.ContainerName, GitHubRoutes.Grant, r.GitHubGrantHash!)));
         // A database collation can match more than the project's case-insensitive name.
         var routes = rows.Where(r => r.GitHubRepositoryId.HasValue &&
                 string.Equals(r.ProjectName, r.Project, StringComparison.OrdinalIgnoreCase))
@@ -235,7 +237,7 @@ public sealed class SecretProxyStateWriter(
         }
     }
 
-    internal sealed record HeldGrant(int AgentId, string Agent, string EnvKeyName, string PlaceholderSha256);
+    internal sealed record HeldGrant(int AgentId, string Agent, string Container, string EnvKeyName, string PlaceholderSha256);
 
     private static SecretProxyState Empty() => new()
     {
@@ -250,9 +252,14 @@ public sealed class SecretProxyStateWriter(
     /// key has no binding or whose agent has no address, are left out: the forwarder refuses a state
     /// with one invalid entry, and one bad row must not take every other agent's secrets down.
     /// </summary>
+    /// <param name="tokens">
+    /// <see cref="IAgentRuntime.AuthTokenHashes"/>. When it is not null every grant names its agent by
+    /// token and never by address, and an agent without a token has no grant.
+    /// </param>
     internal static SecretProxyState Build(
         IReadOnlyList<SecretBinding> bindings, IReadOnlyList<HeldGrant> held,
-        IReadOnlyDictionary<string, string> env, SecretProxySettings settings, ILogger? logger = null)
+        IReadOnlyDictionary<string, string> env, SecretProxySettings settings, ILogger? logger = null,
+        IReadOnlyDictionary<string, string>? tokens = null)
     {
         var stateBindings = new List<SecretProxyBinding>();
         foreach (var binding in bindings)
@@ -276,10 +283,12 @@ public sealed class SecretProxyStateWriter(
 
         var known = stateBindings.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
         var grants = held
-            .Where(g => known.Contains(g.EnvKeyName) && settings.Network?.AgentAddress(g.AgentId) is not null)
+            .Where(g => known.Contains(g.EnvKeyName))
             .OrderBy(g => g.Agent, StringComparer.Ordinal).ThenBy(g => g.EnvKeyName, StringComparer.Ordinal)
             .Select(g => new SecretProxyGrant(
-                g.Agent, settings.Network!.AgentAddress(g.AgentId)!.ToString(), g.EnvKeyName, g.PlaceholderSha256))
+                g.Agent, tokens is null ? settings.Network?.AgentAddress(g.AgentId)?.ToString() : null, g.EnvKeyName,
+                g.PlaceholderSha256, tokens?.GetValueOrDefault(g.Container)))
+            .Where(g => tokens is null ? g.SourceIp is not null : SecretPlaceholders.IsHash(g.AuthTokenSha256))
             .ToList();
 
         return new SecretProxyState

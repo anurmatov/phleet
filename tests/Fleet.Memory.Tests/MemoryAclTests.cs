@@ -29,6 +29,17 @@ public class MemoryAclTests
     }
 
     [Fact]
+    public async Task DisposeAsync_AfterHostShutdown_CanRunTwice()
+    {
+        var cache = MakeDisabled();
+        await cache.StartAsync(CancellationToken.None);
+        await cache.StopAsync(CancellationToken.None);
+
+        await cache.DisposeAsync();
+        await cache.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Bootstrap_SendsOwnServiceIdentity_AndDoesNotReplaceSnapshotOnFailure()
     {
         var handler = new BootstrapHandler();

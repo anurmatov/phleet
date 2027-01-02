@@ -182,10 +182,12 @@ public sealed class SqliteVectorIndexTests : VectorIndexContractTests
             await _index.UpsertAsync([Point(Path(writer) + ".other", 0, 1, "harbour")]);
         }
 
-        using var done = new CancellationTokenSource();
+        using var done = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var reads = 0;
         var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
         {
+            await writing.Task.WaitAsync(done.Token);
             while (!done.IsCancellationRequested)
             {
                 var hashes = MemoryIndexPlan.IndexedHashes(await _index.ScrollIndexInfoAsync());
@@ -193,13 +195,22 @@ public sealed class SqliteVectorIndexTests : VectorIndexContractTests
                 Assert.Equal(Writers, (await _index.SearchSparseAsync("ledger", 10)).Count);
                 Assert.InRange((await _index.SearchDenseAsync([1, 0, 0, 0, 0, 0, 0, 0], 20)).Count, Writers, 2 * Writers);
                 Interlocked.Increment(ref reads);
+                await Task.Yield();
             }
         })).ToList();
         try
         {
             await Task.WhenAll(Enumerable.Range(0, Writers).Select(w => Task.Run(async () =>
             {
-                for (var v = 1; v <= Versions; v++) await WriteVersionAsync(w, v);
+                // Keep replacing versions until a reader finishes, then leave the expected final hash.
+                for (var v = 1; v < Versions || Volatile.Read(ref reads) == 0; v++)
+                {
+                    done.Token.ThrowIfCancellationRequested();
+                    await WriteVersionAsync(w, v);
+                    writing.TrySetResult();
+                    await Task.Yield();
+                }
+                await WriteVersionAsync(w, Versions);
             })));
         }
         finally

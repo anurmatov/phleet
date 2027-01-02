@@ -1,5 +1,5 @@
-import { memo } from 'react'
-import { Handle, Position, type NodeProps } from '@xyflow/react'
+import { memo, useEffect } from 'react'
+import { Handle, Position, useUpdateNodeInternals, type NodeProps } from '@xyflow/react'
 import { STEP_META } from './editorTypes.ts'
 import type {
   GroupFrameNodeData,
@@ -50,8 +50,31 @@ function AllHandles() {
   )
 }
 
-export const StepFlowNode = memo(function StepFlowNode({ data }: NodeProps<WorkflowFlowNode>) {
+function cardSummary({ step, previewSummary }: StepFlowNodeData, detail: string) {
+  switch (step.type) {
+    case 'delegate':
+    case 'delegate_with_escalation': {
+      const agent = previewSummary?.replace(/^→ /, '') ?? step.target
+      return agent ? `Ask ${agent} to run the task` : 'Choose an agent'
+    }
+    case 'wait_for_signal': return `Wait for ${detail.replace(/^signal: /, '')}`
+    case 'signal_workflow': return `Send ${detail.replace(/^emit: /, '')}`
+    case 'branch': return `Route by ${detail}`
+    case 'sleep': return `Pause for ${detail}`
+    case 'child_workflow': return `Run ${detail} and wait`
+    case 'fire_and_forget':
+    case 'cross_namespace_start': return `Start ${detail}`
+    case 'set_variable': return `Set ${detail}`
+    case 'set_attribute': return `Update ${detail}`
+    case 'noop': return 'Continue without changes'
+    default: return detail
+  }
+}
+
+export const StepFlowNode = memo(function StepFlowNode({ id, data }: NodeProps<WorkflowFlowNode>) {
   const d = data as StepFlowNodeData
+  const refresh = useUpdateNodeInternals()
+  useEffect(() => { refresh(id) }, [id, refresh, d.direction, d.ports?.length])
   const actions = useFlowActions()
   const meta = STEP_META[d.step.type] ?? {
     label: d.step.type,
@@ -59,7 +82,8 @@ export const StepFlowNode = memo(function StepFlowNode({ data }: NodeProps<Workf
     icon: 'noop' as const,
   }
   const title = d.step.name?.trim() || meta.label
-  const summary = d.previewSummary ?? getStepSummary(d.step)
+  const detail = d.previewSummary ?? getStepSummary(d.step)
+  const summary = cardSummary(d, detail)
   const execStatus = d.execution?.status
 
   const cls = [
@@ -77,10 +101,12 @@ export const StepFlowNode = memo(function StepFlowNode({ data }: NodeProps<Workf
 
   return (
     <div
+      tabIndex={-1}
       className={cls}
       style={{ '--step-color': meta.color } as React.CSSProperties}
       onClick={e => {
         e.stopPropagation()
+        e.currentTarget.focus({ preventScroll: true })
         actions.onSelectPath(d.path)
       }}
       data-step-type={d.step.type}
@@ -88,12 +114,9 @@ export const StepFlowNode = memo(function StepFlowNode({ data }: NodeProps<Workf
     >
       <AllHandles />
 
-      {/* Left category accent bar */}
-      <div className="wff-card-rail" />
-
-      {/* Icon chip */}
-      <div className="wff-card-icon">
-        <StepIcon kind={meta.icon} size={16} />
+      <div className="wff-card-heading">
+        <StepIcon kind={meta.icon} size={15} />
+        {meta.category} · {meta.label}
       </div>
 
       {/* Main body */}
@@ -124,11 +147,20 @@ export const StepFlowNode = memo(function StepFlowNode({ data }: NodeProps<Workf
           )}
         </div>
         <div className="wff-card-sub">
-          <span className="wff-card-type">{d.step.name ? meta.label : d.step.type}</span>
           {summary && <span className="wff-card-summary" title={summary}>{summary}</span>}
         </div>
       </div>
 
+      {d.ports && (
+        <div className={`wff-ports wff-ports-${d.direction}`}>
+          {d.ports.map((label, index) => (
+            <div key={index} className="wff-port">
+              <span title={label}>{label}</span>
+              <Handle type="source" aria-label={label} id={`case-${index}`} position={d.direction === 'LR' ? Position.Right : Position.Bottom} />
+            </div>
+          ))}
+        </div>
+      )}
       {/* Execution overlay pill */}
       <ExecutionPill exec={d.execution} />
 
@@ -222,17 +254,19 @@ export const GroupFrameNode = memo(function GroupFrameNode({ data }: NodeProps<W
       data-step-type={d.step.type}
     >
       <div
+        tabIndex={-1}
         className="wff-frame-header nodrag nopan"
         onClick={e => {
           e.stopPropagation()
+          e.currentTarget.focus({ preventScroll: true })
           actions.onSelectPath(d.path)
         }}
       >
         <span className="wff-frame-icon">
           <StepIcon kind={meta.icon} size={13} />
         </span>
-        <span className="wff-frame-title">{title}</span>
-        {summary && <span className="wff-frame-summary">{summary}</span>}
+        <span className="wff-frame-title" title={title}>{title}</span>
+        {summary && d.step.type !== 'sequence' && <span className="wff-frame-summary">{summary}</span>}
         <ExecutionPill exec={d.execution} />
         {d.errors.length > 0 && (
           <span
@@ -243,7 +277,7 @@ export const GroupFrameNode = memo(function GroupFrameNode({ data }: NodeProps<W
           </span>
         )}
         <div className="wff-frame-tools">
-          {d.step._id && (
+          {d.step._id && d.path.length > 0 && (
             <button
               type="button"
               className="wff-frame-btn"
@@ -322,13 +356,16 @@ export const JoinFlowNode = memo(function JoinFlowNode({ data }: NodeProps<Workf
 export const PlaceholderFlowNode = memo(function PlaceholderFlowNode({ data }: NodeProps<WorkflowFlowNode>) {
   const d = data as PlaceholderNodeData
   const actions = useFlowActions()
+  const target = d.insertTarget
+  if (!target) return <div className="wff-placeholder"><AllHandles />{d.label}</div>
   return (
     <button
       type="button"
       className="wff-placeholder nodrag nopan"
+      aria-label={d.label === '+' ? 'Append to sequence' : d.label}
       onClick={e => {
         e.stopPropagation()
-        actions.onOpenInsert(d.insertTarget, { x: e.clientX, y: e.clientY })
+        actions.onOpenInsert(target, { x: e.clientX, y: e.clientY })
       }}
     >
       <AllHandles />

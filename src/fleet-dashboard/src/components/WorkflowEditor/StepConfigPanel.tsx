@@ -73,6 +73,7 @@ export default function StepConfigPanel({
   onWrap,
   workflowTypes = [],
 }: StepConfigPanelProps) {
+  const [advanced, setAdvanced] = useState(false)
   const [agentNames, setAgentNames] = useState<string[]>(DEFAULT_AGENT_CHIPS)
   const [attributeNames, setAttributeNames] = useState<string[]>(DEFAULT_ATTRIBUTE_NAMES)
 
@@ -141,7 +142,7 @@ export default function StepConfigPanel({
   const canDuplicate = !isRoot && typeof selectedPath[selectedPath.length - 1] === 'number'
 
   return (
-    <div className="wfe-config-panel">
+    <div className="wfe-config-panel" data-advanced={advanced}>
       {/* Breadcrumb trail for nested slots */}
       {selectedPath.length > 0 && onSelect && (
         <div className="wfe-breadcrumb" aria-label="Step path">
@@ -216,6 +217,9 @@ export default function StepConfigPanel({
           </div>
         )}
       </div>
+
+      <button className="wfe-btn-sm wfe-advanced-toggle" aria-expanded={advanced}
+        onClick={() => setAdvanced(!advanced)}>Advanced {advanced ? '▴' : '▾'}</button>
 
       {/* Common fields */}
       <CommonFields step={step} setField={setField} />
@@ -294,7 +298,7 @@ function CommonFields({ step, setField }: FieldProps) {
           placeholder="optional step identifier"
         />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">outputVar</label>
         <input
           className="config-input"
@@ -303,7 +307,7 @@ function CommonFields({ step, setField }: FieldProps) {
           placeholder="optional vars key"
         />
       </div>
-      <div className="wfe-config-row wfe-config-row-toggle">
+      <div className="wfe-config-row wfe-config-row-toggle wfe-advanced">
         <label className="wfe-config-label">ignoreFailure</label>
         <input
           type="checkbox"
@@ -358,7 +362,7 @@ function DelegateFields({ step, setField, agentNames }: DelegateFieldsProps) {
         <ExprInput value={step.instruction ?? ''} onChange={v => setField('instruction', v)} rows={5} placeholder="task description…" />
       </div>
 
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">timeoutMinutes</label>
         <input
           className="config-input"
@@ -367,7 +371,7 @@ function DelegateFields({ step, setField, agentNames }: DelegateFieldsProps) {
           onChange={e => setField('timeoutMinutes', e.target.value ? Number(e.target.value) : undefined)}
         />
       </div>
-      <div className="wfe-config-row wfe-config-row-toggle">
+      <div className="wfe-config-row wfe-config-row-toggle wfe-advanced">
         <label className="wfe-config-label">retryOnIncomplete</label>
         <input
           type="checkbox"
@@ -376,7 +380,7 @@ function DelegateFields({ step, setField, agentNames }: DelegateFieldsProps) {
         />
       </div>
       {(step.retryOnIncomplete ?? true) && (
-        <div className="wfe-config-row">
+        <div className="wfe-config-row wfe-advanced">
           <label className="wfe-config-label">maxIncompleteRetries</label>
           <input
             className="config-input"
@@ -387,7 +391,7 @@ function DelegateFields({ step, setField, agentNames }: DelegateFieldsProps) {
         </div>
       )}
 
-      <details className="wfe-custom-args" open={Boolean(step.repo || step.statusVar || step.noRedelivery)}>
+      <details className="wfe-custom-args wfe-advanced" open={Boolean(step.repo || step.statusVar || step.noRedelivery)}>
         <summary>Advanced delegation options</summary>
         <div className="wfe-config-row">
           <label className="wfe-config-label">repo (owner/name)</label>
@@ -454,7 +458,7 @@ function WaitForSignalFields({ step, setField, agentNames, onEditNotify }: WaitF
         <label className="wfe-config-label">phase</label>
         <input className="config-input" value={step.phase ?? ''} onChange={e => setField('phase', e.target.value || undefined)} />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">timeoutMinutes</label>
         <input
           className="config-input"
@@ -464,7 +468,7 @@ function WaitForSignalFields({ step, setField, agentNames, onEditNotify }: WaitF
           placeholder="indefinite"
         />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">reminderIntervalMinutes</label>
         <input
           className="config-input"
@@ -474,7 +478,7 @@ function WaitForSignalFields({ step, setField, agentNames, onEditNotify }: WaitF
           placeholder="optional"
         />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">maxReminders</label>
         <input
           className="config-input"
@@ -483,7 +487,7 @@ function WaitForSignalFields({ step, setField, agentNames, onEditNotify }: WaitF
           onChange={e => setField('maxReminders', Number(e.target.value))}
         />
       </div>
-      <div className="wfe-config-row wfe-config-row-toggle">
+      <div className="wfe-config-row wfe-config-row-toggle wfe-advanced">
         <label className="wfe-config-label">autoCompleteOnTimeout</label>
         <input
           type="checkbox"
@@ -492,7 +496,7 @@ function WaitForSignalFields({ step, setField, agentNames, onEditNotify }: WaitF
         />
       </div>
 
-      <details className="wfe-custom-args" open={Boolean(step.bindTo || step.bindField || step.visitVar)}>
+      <details className="wfe-custom-args wfe-advanced" open={Boolean(step.bindTo || step.bindField || step.visitVar)}>
         <summary>Correlation &amp; gate visit</summary>
         <div className="wfe-config-row">
           <label className="wfe-config-label">bindTo</label>
@@ -508,7 +512,7 @@ function WaitForSignalFields({ step, setField, agentNames, onEditNotify }: WaitF
         </div>
       </details>
 
-      <div className="wfe-config-row wfe-config-row-toggle" style={{ marginTop: 10 }}>
+      <div className="wfe-config-row wfe-config-row-toggle wfe-advanced" style={{ marginTop: 10 }}>
         <label className="wfe-config-label">notifyStep</label>
         <div style={{ display: 'flex', gap: 4 }}>
           {hasNotify && onEditNotify && (
@@ -521,7 +525,7 @@ function WaitForSignalFields({ step, setField, agentNames, onEditNotify }: WaitF
         </div>
       </div>
       {hasNotify && step.notifyStep && (
-        <div className="wfe-notify-step-section">
+        <div className="wfe-notify-step-section wfe-advanced">
           <div className="wfe-config-sublabel">notifyStep config</div>
           <DelegateFields step={step.notifyStep} setField={setNotifyField} agentNames={agentNames} />
         </div>
@@ -554,7 +558,7 @@ function SignalWorkflowFields({ step, setField }: FieldProps) {
           placeholder="blocker-resolved"
         />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">payload</label>
         <KeyValueEditor
           rows={payloadRows}
@@ -607,7 +611,7 @@ function BranchFields({ step, path, root, onChange, onSelect }: BranchFieldsProp
     let n = Object.keys(cases).length + 1
     let key = `case${n}`
     while (key in cases) key = `case${++n}`
-    onChange(updateBranchCase(root, path, key, makeStep('break')))
+    onChange(updateBranchCase(root, path, key, ensureIds(makeStep('break'))))
   }
 
   function removeCase(key: string) {
@@ -650,7 +654,7 @@ function BranchFields({ step, path, root, onChange, onSelect }: BranchFieldsProp
 
   return (
     <div className="wfe-config-section">
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">on *</label>
         <ExprInput value={step.on ?? ''} onChange={setOn} placeholder="{{vars.result}}" />
       </div>
@@ -776,7 +780,7 @@ function ParallelFields({ step, setField, setForEach, agentNames, onEditTemplate
       </div>
       {isForEach && (
         <>
-          <div className="wfe-config-row">
+          <div className="wfe-config-row wfe-advanced">
             <label className="wfe-config-label">forEach *</label>
             <ExprInput value={step.forEach ?? ''} onChange={v => setField('forEach', v)} placeholder="{{vars.items}}" />
           </div>
@@ -797,7 +801,7 @@ function ParallelFields({ step, setField, setForEach, agentNames, onEditTemplate
             </select>
           </div>
           {step.step && (step.step.type === 'delegate' || step.step.type === 'delegate_with_escalation') && (
-            <div className="wfe-notify-step-section">
+            <div className="wfe-notify-step-section wfe-advanced">
               <div className="wfe-config-sublabel">template step config</div>
               <DelegateFields step={step.step} setField={setTemplateField} agentNames={agentNames} />
             </div>
@@ -847,16 +851,16 @@ function ChildWorkflowFields({ step, setField, workflowTypes, agents }: ChildWor
           </a>
         )}
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">namespace</label>
         <input className="config-input" value={step.namespace ?? ''} onChange={e => setField('namespace', e.target.value || undefined)} placeholder="optional" />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">taskQueue</label>
         <input className="config-input" value={step.taskQueue ?? ''} onChange={e => setField('taskQueue', e.target.value || undefined)} />
       </div>
       {step.type === 'child_workflow' && (
-        <div className="wfe-config-row">
+        <div className="wfe-config-row wfe-advanced">
           <label className="wfe-config-label">executionTimeoutMinutes</label>
           <input
             className="config-input"
@@ -868,7 +872,7 @@ function ChildWorkflowFields({ step, setField, workflowTypes, agents }: ChildWor
           />
         </div>
       )}
-      <div className="wfe-config-row wfe-config-row-col">
+      <div className="wfe-config-row wfe-config-row-col wfe-advanced">
         <label className="wfe-config-label">args</label>
         {schema?.hasFields ? (
           <div className="wfe-schema-args">
@@ -953,11 +957,11 @@ function CrossNamespaceFields({ step, setField, workflowTypes, agents }: ChildWo
         <label className="wfe-config-label">taskQueue *</label>
         <input className="config-input" value={step.taskQueue ?? ''} onChange={e => setField('taskQueue', e.target.value)} />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">workflowId</label>
         <input className="config-input" value={step.workflowId ?? ''} onChange={e => setField('workflowId', e.target.value || undefined)} />
       </div>
-      <div className="wfe-config-row wfe-config-row-col">
+      <div className="wfe-config-row wfe-config-row-col wfe-advanced">
         <label className="wfe-config-label">args</label>
         {schema?.hasFields ? (
           <div className="wfe-schema-args">
@@ -1124,7 +1128,7 @@ function HttpRequestFields({ step, setField }: FieldProps) {
           <option value="DELETE">DELETE</option>
         </select>
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">timeoutSeconds</label>
         <input
           className="config-input"
@@ -1133,11 +1137,11 @@ function HttpRequestFields({ step, setField }: FieldProps) {
           onChange={e => setField('timeoutSeconds', Number(e.target.value))}
         />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">expectedStatusCodes</label>
         <input className="config-input" value={statusCodesStr} onChange={e => setExpectedStatusCodes(e.target.value)} placeholder="200, 201" />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">headers</label>
         <KeyValueEditor
           rows={headersRows}
@@ -1146,7 +1150,7 @@ function HttpRequestFields({ step, setField }: FieldProps) {
           onChange={setHeaders}
         />
       </div>
-      <div className="wfe-config-row">
+      <div className="wfe-config-row wfe-advanced">
         <label className="wfe-config-label">body</label>
         <ExprInput value={bodyStr} onChange={v => setField('body', v || undefined)} rows={3} placeholder="JSON body or {{vars.payload}}" />
       </div>

@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { STEP_CATEGORIES, STEP_META, type StepType } from './editorTypes.ts'
+import { STEP_TYPES, STEP_META, type StepType } from './editorTypes.ts'
 import { StepIcon } from './StepIcons.tsx'
+
+const primary: StepType[] = ['delegate', 'wait_for_signal', 'branch', 'parallel', 'loop', 'child_workflow']
+const labels: Partial<Record<StepType, string>> = {
+  delegate: 'Run Agent', wait_for_signal: 'Wait for Signal / Approval', child_workflow: 'Sub-workflow',
+}
 
 interface AddStepPopoverProps {
   anchor: { x: number; y: number }
@@ -9,6 +14,7 @@ interface AddStepPopoverProps {
 }
 
 export default function AddStepPopover({ anchor, onPick, onClose }: AddStepPopoverProps) {
+  const [more, setMore] = useState(false)
   const [query, setQuery] = useState('')
   const [activeIdx, setActiveIdx] = useState(0)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -17,10 +23,8 @@ export default function AddStepPopover({ anchor, onPick, onClose }: AddStepPopov
   const filteredGroups = useMemo(() => {
     const q = query.trim().toLowerCase()
     if (!q) {
-      return STEP_CATEGORIES.map(cat => ({
-        label: cat.label,
-        items: cat.types.map(t => STEP_META[t]),
-      }))
+      const types = more ? STEP_TYPES.filter(t => !primary.includes(t)) : primary
+      return [{ label: more ? 'More steps' : 'Add step', items: types.map(t => STEP_META[t]) }]
     }
     const score = (m: (typeof STEP_META)[StepType]): number => {
       const label = m.label.toLowerCase()
@@ -30,9 +34,10 @@ export default function AddStepPopover({ anchor, onPick, onClose }: AddStepPopov
       if (label.includes(q) || type.includes(q)) return 2
       return 3
     }
-    const matched = STEP_CATEGORIES.flatMap(cat => cat.types.map(t => STEP_META[t]))
+    const matched = STEP_TYPES.map(t => STEP_META[t])
       .filter(
         m =>
+          labels[m.type]?.toLowerCase().includes(q) ||
           m.type.toLowerCase().includes(q) ||
           m.label.toLowerCase().includes(q) ||
           m.shortDesc.toLowerCase().includes(q) ||
@@ -40,7 +45,7 @@ export default function AddStepPopover({ anchor, onPick, onClose }: AddStepPopov
       )
       .sort((a, b) => score(a) - score(b))
     return matched.length > 0 ? [{ label: 'Matches', items: matched }] : []
-  }, [query])
+  }, [query, more])
 
   const flatItems = useMemo(
     () => filteredGroups.flatMap(g => g.items),
@@ -74,8 +79,8 @@ export default function AddStepPopover({ anchor, onPick, onClose }: AddStepPopov
   }, [onClose])
 
   // Clamp popover inside viewport bounds
-  const popW = 310
-  const popH = 380
+  const popW = Math.min(330, window.innerWidth - 24)
+  const popH = 420
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
   const left = Math.max(12, Math.min(anchor.x - popW / 2, vw - popW - 12))
@@ -141,7 +146,7 @@ export default function AddStepPopover({ anchor, onPick, onClose }: AddStepPopov
                     <StepIcon kind={meta.icon} size={15} />
                   </span>
                   <span className="wff-popover-item-text">
-                    <span className="wff-popover-item-label">{meta.label}</span>
+                    <span className="wff-popover-item-label">{labels[meta.type] ?? meta.label}</span>
                     <span className="wff-popover-item-desc">{meta.shortDesc}</span>
                   </span>
                 </button>
@@ -150,6 +155,11 @@ export default function AddStepPopover({ anchor, onPick, onClose }: AddStepPopov
           </div>
         ))}
       </div>
+      {!query.trim() && (
+        <button className="wff-popover-more" onClick={() => { setMore(!more); setActiveIdx(0) }}>
+          {more ? '← Main steps' : 'More (13) →'}
+        </button>
+      )}
     </div>
   )
 }

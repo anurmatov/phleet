@@ -2,13 +2,14 @@ import { useEffect, useMemo, useState } from 'react'
 import type { WorkflowActions } from '../hooks/useWorkflowActions.ts'
 import type { WorkflowDefinitionDetail, WorkflowSummary } from '../types.ts'
 import { apiGet, decodeUnicode } from '../utils'
+import InspectorClose from './WorkflowEditor/InspectorClose.tsx'
 import Modal from './Modal.tsx'
 import Icon from './Icon.tsx'
 import { STEP_META, type AnyStep } from './WorkflowEditor/editorTypes.ts'
 import { deserializeStep, getStepAtPath, getStepSummary } from './WorkflowEditor/treeUtils.ts'
 import { computeExecutionOverlay, definitionChangedSinceRun } from './WorkflowEditor/executionOverlay.ts'
 import WorkflowFlowCanvas from './WorkflowEditor/WorkflowFlowCanvas.tsx'
-import { formatStartDelay, inputText, previewRunStep, readWorkflowStart, runSelection, type RunSelection } from './WorkflowEditor/runInspection.ts'
+import { formatStartDelay, inputText, previewRunStep, readWorkflowStart, type RunSelection } from './WorkflowEditor/runInspection.ts'
 import { StepIcon } from './WorkflowEditor/StepIcons.tsx'
 import { useDefinitionExists } from '../hooks/useDefinitionExists.ts'
 
@@ -84,9 +85,9 @@ function WorkflowHistoryPanelOpen({
   const showGraph = Boolean(activeDef) && (preferredTab ?? (definitionChanged ? 'timeline' : 'graph')) === 'graph'
 
   const start = useMemo(() => readWorkflowStart(history, selectedWf.startTime), [history, selectedWf.startTime])
-  const inspected = runSelection(selection, overlay?.focusPath)
+  const inspected = selection
   const inspectStart = inspected === 'start'
-  const inspectedStep = activeDef && inspected !== 'start' ? getStepAtPath(activeDef, inspected) : null
+  const inspectedStep = activeDef && inspected && inspected !== 'start' ? getStepAtPath(activeDef, inspected) : null
   const inspectedExec = inspectedStep?._id ? overlay?.byNodeId.get(inspectedStep._id) : undefined
   // #812: steps that start another workflow show what they pass on and open that workflow's definition.
   // Their history holds none of it, so they keep the input preview after they ran.
@@ -142,7 +143,7 @@ function WorkflowHistoryPanelOpen({
                 role="tab"
                 aria-selected={!showGraph}
                 className={`seg-btn${!showGraph ? ' active' : ''}`}
-                onClick={() => setPreferredTab('timeline')}
+                onClick={() => { setSelection(null); setPreferredTab('timeline') }}
               >
                 Timeline
               </button>
@@ -184,7 +185,7 @@ function WorkflowHistoryPanelOpen({
           <div className="wf-detail-graph-canvas">
             <WorkflowFlowCanvas
               root={activeDef}
-              selectedPath={inspected === 'start' ? [] : inspected}
+              selectedPath={!inspected || inspectStart ? [] : inspected}
               onSelect={setSelection}
               onSelectStart={() => setSelection('start')}
               startSelected={inspectStart}
@@ -194,7 +195,7 @@ function WorkflowHistoryPanelOpen({
               workflowKey={`${selectedWf.namespace}/${selectedWf.workflowId}:${selectedWf.workflowType}`}
             />
           </div>
-          {inspectStart && <RunInfo run={selectedWf} start={start} loading={historyLoading} error={historyError} />}
+          {inspectStart && <RunInfo onClose={() => setSelection(null)} run={selectedWf} start={start} loading={historyLoading} error={historyError} />}
           {inspectedStep && preview && (
             <aside className="wf-detail-inspector" aria-label="Step inspection">
               <div className="wf-detail-insp-head">
@@ -212,15 +213,7 @@ function WorkflowHistoryPanelOpen({
                     <div className="wf-detail-insp-type">{inspectedStep.type}</div>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setSelection(null)}
-                  title="Close step inspector"
-                  aria-label="Close step inspector"
-                >
-                  <Icon name="close" size={15} />
-                </button>
+                <InspectorClose onClose={() => setSelection(null)} />
               </div>
 
               <div className="wf-detail-insp-body">
@@ -401,7 +394,8 @@ function WorkflowHistoryPanelOpen({
   )
 }
 
-export function RunInfo({ run, start, loading, error }: {
+export function RunInfo({ run, start, loading, error, onClose }: {
+  onClose?: () => void
   run: WorkflowSummary
   start: ReturnType<typeof readWorkflowStart>
   loading: boolean
@@ -421,6 +415,7 @@ export function RunInfo({ run, start, loading, error }: {
     <aside className="wf-detail-inspector" aria-label="Run info">
       <div className="wf-detail-insp-head">
         <div className="wf-detail-insp-name">Run info</div>
+        {onClose && <InspectorClose onClose={onClose} />}
       </div>
       <div className="wf-detail-insp-body">
         <dl className="wf-insp-section wf-run-info">

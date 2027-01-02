@@ -4,8 +4,13 @@ using Microsoft.EntityFrameworkCore.Design;
 
 namespace Fleet.Orchestrator.Data;
 
-public class OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> options) : DbContext(options)
+public class OrchestratorDbContext : DbContext
 {
+    public OrchestratorDbContext(DbContextOptions<OrchestratorDbContext> options) : base(options) { }
+
+    /// <summary>For <see cref="SqliteOrchestratorDbContext"/>, whose options are of its own type.</summary>
+    protected OrchestratorDbContext(DbContextOptions options) : base(options) { }
+
     public DbSet<Skill> Skills => Set<Skill>();
     public DbSet<SkillVersion> SkillVersions => Set<SkillVersion>();
     public DbSet<AgentSkill> AgentSkills => Set<AgentSkill>();

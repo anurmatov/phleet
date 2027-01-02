@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Orchestrator without MySQL (opt-in):** With `Database__Provider=sqlite` and `ConnectionStrings__OrchestratorDb=Data Source=/data/orchestrator.db`, the orchestrator keeps its data in one SQLite file, which the first start creates. It starts empty: nothing is copied from MySQL. Unset, nothing changes. See [Orchestrator database](docs/configuration.md#orchestrator-database). Upgrade the orchestrator; no migration.
+
 - **Conversation media without a bucket (opt-in):** With `Comms__Media__Backend=local` and `Comms__Media__RootPath`, fleet-comms keeps journal media as files in a local directory and needs no S3 store. The backup, restore and verify commands work on it too. Agents still start uploading only when `FLEET_COMMS_MEDIA_ENDPOINT` is set. Unset, nothing changes. See [Media in a local directory](docs/comms-journal.md#media-in-a-local-directory). Upgrade fleet-comms; no migration.
 
 - **Memory search without Qdrant (opt-in):** With `Index__Backend=sqlite`, fleet-memory keeps its search index in a SQLite file below the memory files and does not use Qdrant. Searches rank as before. The first start embeds every memory once. Unset, nothing changes. See [Where the index is kept](docs/memory-search.md#where-the-index-is-kept). Upgrade fleet-memory; no migration.

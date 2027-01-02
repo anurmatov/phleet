@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
-using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
 namespace Fleet.Shared;
@@ -54,8 +53,8 @@ public sealed class PeerConfigClient : IAsyncDisposable
     // ── State ─────────────────────────────────────────────────────────────────
 
     private volatile ConfigSnapshot _latest = new([], []);
-    private IConnection? _rabbitConn;
-    private IChannel? _rabbitChannel;
+    private readonly IFleetBus _bus;
+    private readonly TaskCompletionSource<bool> _dispatch = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     // Reused across all FetchAsync calls to avoid socket exhaustion under rapid config.changed bursts.
     private readonly HttpClient _httpClient;
@@ -67,8 +66,9 @@ public sealed class PeerConfigClient : IAsyncDisposable
         string rabbitExchange,
         IEnumerable<string> literalKeys,
         IEnumerable<string> templateKeys,
-        ILogger logger)
+        ILogger logger, string? backend = null, string? localPath = null)
     {
+        _bus = FleetBusRegistration.ForHost(backend, localPath, rabbitHost, "fleet-peer-config-sub", logger);
         _orchestratorUrl = orchestratorUrl.TrimEnd('/');
         _configToken = configToken;
         _rabbitHost = rabbitHost;
@@ -104,7 +104,9 @@ public sealed class PeerConfigClient : IAsyncDisposable
 
         return new PeerConfigClient(
             orchestratorUrl, configToken, rabbitHost, rabbitExchange,
-            literalKeys, templateKeys, logger);
+            literalKeys, templateKeys, logger,
+            Environment.GetEnvironmentVariable("Broker__Backend") ?? Environment.GetEnvironmentVariable("BROKER__BACKEND"),
+            Environment.GetEnvironmentVariable("Broker__LocalPath") ?? Environment.GetEnvironmentVariable("BROKER__LOCALPATH"));
     }
 
     private static string Env(string key, string @default) =>
@@ -187,69 +189,44 @@ public sealed class PeerConfigClient : IAsyncDisposable
     /// <summary>Binds the queue without dispatching changes, so it can buffer events during bootstrap.</summary>
     public async Task<string?> BindConfigQueueAsync(CancellationToken ct = default)
     {
-        if (string.IsNullOrEmpty(_rabbitHost))
+        if (_bus is RabbitMqFleetBus && string.IsNullOrEmpty(_rabbitHost))
         {
             _logger.LogWarning("RabbitMQ not configured — config.changed subscription disabled");
             return null;
         }
 
-        var factory = new ConnectionFactory
-        {
-            HostName = _rabbitHost,
-            ClientProvidedName = "fleet-peer-config-sub",
-            AutomaticRecoveryEnabled = true,
-            TopologyRecoveryEnabled = true,
-            RequestedHeartbeat = TimeSpan.FromSeconds(30),
-            NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
-        };
-
-        _rabbitConn = await RabbitMqConnectionHelper.ConnectWithRetryAsync(factory, _logger, ct);
-        _rabbitChannel = await _rabbitConn.CreateChannelAsync(cancellationToken: ct);
-
-        await _rabbitChannel.ExchangeDeclareAsync(
-            _rabbitExchange,
-            ExchangeType.Topic,
-            durable: true,
-            autoDelete: false,
-            cancellationToken: ct);
-
-        // Exclusive queue per container (auto-deleted when disconnected)
+        await _bus.DeclareExchangeAsync(_rabbitExchange, ExchangeKind.Topic, true, ct);
         var queueName = $"fleet.peer-config.{Guid.NewGuid():N}";
-        await _rabbitChannel.QueueDeclareAsync(
-            queue: queueName,
-            durable: false,
-            exclusive: true,
-            autoDelete: true,
-            cancellationToken: ct);
-
-        await _rabbitChannel.QueueBindAsync(
-            queueName, _rabbitExchange, routingKey: OrchestratorBroker.ConfigChanged, cancellationToken: ct);
-
+        await _bus.SubscribeAsync(new(_rabbitExchange, ExchangeKind.Topic, queueName,
+            OrchestratorBroker.ConfigChanged, Durable: false, ExclusiveAutoDelete: true, AutoAck: true),
+            async delivery =>
+            {
+                if (await _dispatch.Task) await HandleConfigChangedAsync(delivery.Body);
+                return DeliveryDisposition.Ack;
+            }, ct);
         return queueName;
     }
 
-    /// <summary>Starts consuming changes buffered by <see cref="BindConfigQueueAsync"/>.</summary>
-    public async Task ConsumeConfigChangesAsync(string? queueName, CancellationToken ct = default)
+    /// <summary>Release buffered changes only after the initial config fetch completes.</summary>
+    public Task ConsumeConfigChangesAsync(string? queueName, CancellationToken ct = default)
     {
-        if (queueName is null) return;
-        var channel = _rabbitChannel ?? throw new InvalidOperationException("Config queue is not bound");
-        var consumer = new AsyncEventingBasicConsumer(channel);
-        consumer.ReceivedAsync += OnConfigChangedReceived;
-        await channel.BasicConsumeAsync(
-            queueName, autoAck: true, consumer: consumer, cancellationToken: ct);
-
+        if (queueName is null) return Task.CompletedTask;
+        ct.ThrowIfCancellationRequested();
+        _dispatch.TrySetResult(true);
         _logger.LogInformation("PeerConfigClient subscribed to config.changed on {Exchange}", _rabbitExchange);
+        return Task.CompletedTask;
     }
 
-    // ── Event handling ────────────────────────────────────────────────────────
+    // Preserve the Rabbit wire entry point exercised by the golden payload suite.
+    private Task OnConfigChangedReceived(object _, BasicDeliverEventArgs ea) => HandleConfigChangedAsync(ea.Body);
 
-    private async Task OnConfigChangedReceived(object _, BasicDeliverEventArgs ea)
+    private async Task HandleConfigChangedAsync(ReadOnlyMemory<byte> body)
     {
         try
         {
             // A body without changedKeys throws here, like any other body this cannot read, and is
             // logged below: an event that names no key is not one this peer can act on.
-            var changed = JsonSerializer.Deserialize<ConfigChangedEvent>(ea.Body.Span)
+            var changed = JsonSerializer.Deserialize<ConfigChangedEvent>(body.Span)
                 ?? throw new JsonException("config.changed carried no document");
             var changedKeys = changed.ChangedKeys.Select(key => key ?? "").ToList();
             if (OnKeysChanged is not null)
@@ -334,10 +311,8 @@ public sealed class PeerConfigClient : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (_rabbitChannel is not null)
-            await _rabbitChannel.DisposeAsync();
-        if (_rabbitConn is not null)
-            await _rabbitConn.DisposeAsync();
+        _dispatch.TrySetResult(false);
+        await _bus.DisposeAsync();
         _httpClient.Dispose();
     }
 }

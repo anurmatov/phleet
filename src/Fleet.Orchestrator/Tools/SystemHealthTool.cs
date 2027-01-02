@@ -32,7 +32,7 @@ public sealed class SystemHealthTool(AgentRegistry registry, IRabbitMqStatus rab
         var sb = new StringBuilder();
         sb.AppendLine($"## Fleet System Health — {overallStatus}");
         sb.AppendLine();
-        sb.AppendLine($"**RabbitMQ**: {(rabbitMqStatus.IsConnected ? "connected" : "disconnected")}");
+        sb.AppendLine($"**{rabbitMqStatus.BrokerName}**: {(rabbitMqStatus.IsConnected ? "connected" : "disconnected")}");
         sb.AppendLine($"**Agents total**: {total}");
         sb.AppendLine($"**Healthy (active/idle/busy)**: {healthy}");
         if (stale > 0) sb.AppendLine($"**Stale (60–90s silent)**: {stale}");

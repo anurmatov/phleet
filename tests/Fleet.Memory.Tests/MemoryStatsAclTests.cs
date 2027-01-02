@@ -109,9 +109,9 @@ public sealed class MemoryStatsAclTests : IAsyncLifetime
 
     private MemoryStatsTool Tool(AclCacheService acl, string? agent = "agent1")
     {
-        var qdrant = Options.Create(new QdrantOptions { Url = "http://127.0.0.1:1", SimilarityThreshold = 0 });
+        var qdrant = Options.Create(new QdrantOptions { Url = "http://127.0.0.1:1" });
         var memory = new MemoryService(_store, new VectorStore(qdrant, Options.Create(new EmbeddingOptions()), NullLogger<VectorStore>.Instance),
-            _embedding, qdrant, new MemorySizeGuidance(0, NullLogger.Instance), NullLogger<MemoryService>.Instance);
+            _embedding, Options.Create(new DuplicateHintOptions { SimilarityThreshold = 0 }), new MemorySizeGuidance(0, NullLogger.Instance), NullLogger<MemoryService>.Instance);
         var http = new DefaultHttpContext();
         // The identity middleware does this in the service; a tool test stands in for it.
         if (agent is not null) AgentCallerHttp.Set(http, new AgentCaller(agent, AgentCallerKind.Agent));

@@ -244,7 +244,7 @@ public sealed class MemoryIndexingTests : IDisposable
             return _f.Embedder.Embed(call.Arg<string>());
         });
         var service = new MemoryService(_f.Store, _f.Index, embedder,
-            Options.Create(new QdrantOptions { Url = "http://localhost:1", SimilarityThreshold = 0 }),
+            Options.Create(new DuplicateHintOptions { SimilarityThreshold = 0 }),
             new MemorySizeGuidance(0, NullLogger.Instance), _f.Log, new MemoryCatalogue(), Small);
         var first = service.IndexFileAsync(doc.FilePath);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -276,7 +276,7 @@ public sealed class MemoryIndexingTests : IDisposable
             return _f.Embedder.Embed(call.Arg<string>());
         });
         var service = new MemoryService(_f.Store, _f.Index, embedder,
-            Options.Create(new QdrantOptions { Url = "http://localhost:1", SimilarityThreshold = 0 }),
+            Options.Create(new DuplicateHintOptions { SimilarityThreshold = 0 }),
             new MemorySizeGuidance(0, NullLogger.Instance), _f.Log, new MemoryCatalogue(), Small);
         var first = service.IndexFileAsync(doc.FilePath);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));

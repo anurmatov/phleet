@@ -13,24 +13,22 @@ var builder = WebApplication.CreateBuilder(args);
 // the index or anything else connects: the key is neither sent to an address the operator did not
 // choose nor dropped to connect without it. The explicit exit, as in Fleet.Orchestrator/Program.cs:
 // this must not depend on how a throw propagates.
-if (QdrantConnection.DescribeFault(
-        builder.Configuration[$"{QdrantOptions.Section}:Url"], builder.Configuration[$"{QdrantOptions.Section}:ApiKey"]) is { } qdrantFault)
+if (VectorIndexRegistration.DescribeFault(builder.Configuration) is { } indexFault)
 {
-    Console.Error.WriteLine($"Fleet.Memory startup aborted, exiting 1: {qdrantFault}");
+    Console.Error.WriteLine($"Fleet.Memory startup aborted, exiting 1: {indexFault}");
     Environment.Exit(1);
 }
 
 // Configuration
 builder.Services.Configure<StorageOptions>(builder.Configuration.GetSection(StorageOptions.Section));
-builder.Services.Configure<QdrantOptions>(builder.Configuration.GetSection(QdrantOptions.Section));
+builder.Services.Configure<DuplicateHintOptions>(builder.Configuration.GetSection(DuplicateHintOptions.Section));
 builder.Services.Configure<EmbeddingOptions>(builder.Configuration.GetSection(EmbeddingOptions.Section));
 builder.Services.Configure<AclOptions>(builder.Configuration.GetSection(AclOptions.Section));
 builder.Services.Configure<OrchestratorOptions>(builder.Configuration.GetSection(OrchestratorOptions.Section));
 
 // Data layer
 builder.Services.AddSingleton<MemoryFileStore>();
-builder.Services.AddSingleton<VectorStore>();
-builder.Services.AddSingleton<IVectorIndex>(sp => sp.GetRequiredService<VectorStore>());
+builder.Services.AddVectorIndex(builder.Configuration);
 
 // Embedding provider — config-driven
 var embeddingConfig = builder.Configuration.GetSection(EmbeddingOptions.Section).Get<EmbeddingOptions>()
@@ -92,19 +90,7 @@ app.Services.GetRequiredService<MemorySizeGuidance>().LogStartup(
         ? embeddingConfig.Ollama.Model
         : Path.GetFileNameWithoutExtension(embeddingConfig.Onnx.ModelPath));
 
-// Said only when a key is in use (nothing new is logged or read otherwise), and never the key. Over
-// http the key is not encrypted, so that is a warning.
-var qdrantOptions = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<QdrantOptions>>().Value;
-if (!string.IsNullOrWhiteSpace(qdrantOptions.ApiKey))
-{
-    var qdrantConnection = QdrantConnection.From(qdrantOptions);
-    if (qdrantConnection.Https)
-        app.Logger.LogInformation("Qdrant connection: {Connection}", qdrantConnection);
-    else
-        app.Logger.LogWarning(
-            "Qdrant connection: {Connection}. The API key is sent unencrypted over http: use this only on a trusted private network",
-            qdrantConnection);
-}
+app.Services.LogVectorIndex(app.Logger);
 
 // The MCP endpoint is at the root, so everything but the health check and the service routes is it.
 app.UseAgentIdentity(context => MemoryIdentity.IsMcp(context.Request.Path));

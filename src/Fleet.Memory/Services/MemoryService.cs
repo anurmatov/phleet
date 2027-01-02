@@ -9,13 +9,13 @@ public sealed partial class MemoryService(
     MemoryFileStore fileStore,
     IVectorIndex vectorStore,
     IEmbeddingService embeddingService,
-    IOptions<QdrantOptions> qdrantOptions,
+    IOptions<DuplicateHintOptions> duplicateHint,
     MemorySizeGuidance sizeGuidance,
     ILogger<MemoryService> logger,
     MemoryCatalogue? catalogue = null,
     MemoryIndexSettings? indexSettings = null)
 {
-    private readonly float _similarityThreshold = qdrantOptions.Value.SimilarityThreshold;
+    private readonly float _similarityThreshold = duplicateHint.Value.SimilarityThreshold;
     private readonly MemoryCatalogue _catalogue = catalogue ?? new MemoryCatalogue();
     private readonly MemoryIndexSettings _settings = indexSettings ?? new MemoryIndexSettings();
 

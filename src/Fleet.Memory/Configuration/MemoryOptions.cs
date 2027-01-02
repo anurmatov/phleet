@@ -70,6 +70,16 @@ public sealed class QdrantOptions
     public string ApiKey { get; set; } = "";
 
     public string Collection { get; set; } = "fleet_memories";
+}
+
+/// <summary>
+/// When storing a memory says that a similar one exists. The memory service's own setting, whatever
+/// index it runs on; its key is <c>Qdrant:SimilarityThreshold</c>, as it always was.
+/// </summary>
+public sealed class DuplicateHintOptions
+{
+    public const string Section = QdrantOptions.Section;
+
     /// <summary>
     /// Cosine similarity threshold (0-1) for flagging potential duplicates on store.
     /// Memories above this score trigger a hint in the response. Set to 0 to disable.

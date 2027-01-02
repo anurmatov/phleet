@@ -304,11 +304,8 @@ public class MemoryWriteAtomicityTests : IDisposable
             .EmbedAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<float[]>(new HttpRequestException("simulated embedding outage")));
 
-        var qdrantOptions = Options.Create(new QdrantOptions
-        {
-            Url = "http://localhost:1",   // fake — never reached; EmbedAsync throws first
-            SimilarityThreshold = 0       // skip pre-save similarity check
-        });
+        // fake — never reached; EmbedAsync throws first
+        var qdrantOptions = Options.Create(new QdrantOptions { Url = "http://localhost:1" });
         var embeddingOptions = Options.Create(new EmbeddingOptions());
         var vectorStore = new VectorStore(qdrantOptions, embeddingOptions, NullLogger<VectorStore>.Instance);
 
@@ -316,7 +313,7 @@ public class MemoryWriteAtomicityTests : IDisposable
             _store,
             vectorStore,
             embeddingService,
-            qdrantOptions,
+            Options.Create(new DuplicateHintOptions { SimilarityThreshold = 0 }),   // skip pre-save similarity check
             new MemorySizeGuidance(0, NullLogger.Instance),
             NullLogger<MemoryService>.Instance);
 
@@ -342,13 +339,11 @@ public class MemoryWriteAtomicityTests : IDisposable
 
     private MemoryService ServiceWithProbe(IEmbeddingService embeddingService)
     {
-        var qdrantOptions = Options.Create(new QdrantOptions
-        {
-            Url = "http://localhost:1",   // fake — never reached; EmbedAsync throws first
-            SimilarityThreshold = 0.85f   // the probe runs before the save
-        });
+        // fake — never reached; EmbedAsync throws first
+        var qdrantOptions = Options.Create(new QdrantOptions { Url = "http://localhost:1" });
         var vectorStore = new VectorStore(qdrantOptions, Options.Create(new EmbeddingOptions()), NullLogger<VectorStore>.Instance);
-        return new MemoryService(_store, vectorStore, embeddingService, qdrantOptions,
+        return new MemoryService(_store, vectorStore, embeddingService,
+            Options.Create(new DuplicateHintOptions { SimilarityThreshold = 0.85f }),   // the probe runs before the save
             new MemorySizeGuidance(0, NullLogger.Instance), NullLogger<MemoryService>.Instance);
     }
 

@@ -155,7 +155,7 @@ static async Task<int> RunServiceAsync(string[] args)
         {
             await Console.Error.WriteLineAsync(
                 "root_not_writable: this account cannot write to the directory Comms__Media__RootPath "
-                + "names. Fix its owner, its mode or its mount.");
+                + "names, or to one inside it. Fix the owner, the mode or the mount.");
             return 1;
         }
         catch (Fleet.Conversations.Journal.JournalProbeFailureException)

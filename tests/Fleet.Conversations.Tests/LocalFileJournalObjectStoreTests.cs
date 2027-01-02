@@ -132,6 +132,12 @@ public sealed class LocalFileJournalObjectStoreTests : JournalObjectStoreContrac
     [Theory]
     [InlineData("cancelled", false)]
     [InlineData("cancelled", true)]
+    [InlineData("cancelled at the end", false)]
+    [InlineData("cancelled at the end", true)]
+    [InlineData("too short", false)]
+    [InlineData("too short", true)]
+    [InlineData("shorter than its stated length", false)]
+    [InlineData("shorter than its stated length", true)]
     [InlineData("broken", false)]
     [InlineData("broken", true)]
     [InlineData("too long", false)]
@@ -146,9 +152,12 @@ public sealed class LocalFileJournalObjectStoreTests : JournalObjectStoreContrac
         {
             "broken" => () => throw new IOException("the client went away"),
             "too long" => () => new byte[10_000],
+            // The last read answers "no more bytes", and the sender is gone by then.
+            "cancelled at the end" => () => { cancel.Cancel(); return []; },
             _ => () => [],
         });
-        var put = Store.PutAsync(Key, body, 2_000, "image/jpeg", cancel.Token);
+        var put = Store.PutAsync(
+            Key, body, 2_000, "image/jpeg", cancel.Token, contentLength: end.Contains("stated") ? 2_000 : null);
         await body.Paused;
 
         Assert.Single(PendingFiles());
@@ -160,6 +169,32 @@ public sealed class LocalFileJournalObjectStoreTests : JournalObjectStoreContrac
         Assert.Equal(end == "too long" ? JournalObjectWriteResult.Overflowed() : JournalObjectWriteResult.Failed(), await put);
         await AssertIsAsync(replaces ? old : null);
         Assert.Empty(PendingFiles());
+    }
+
+    /// <summary>
+    /// A directory is moved out of the root while bytes arrive, and a link to it is left in its
+    /// place. Nothing is published through the link: not into the directory it leads to, and not
+    /// from it.
+    /// </summary>
+    [Theory]
+    [InlineData("j1")]
+    [InlineData(".tmp")]
+    public async Task A_link_that_appears_during_an_upload_is_not_followed(string directory)
+    {
+        byte[] old = [7, 7, 7];
+        await Store.PutAsync(Key, new MemoryStream(old), old.Length, "image/jpeg");
+        var outside = Path.Combine(_scratch.FullName, "outside");
+        var body = new PausedBody([1, 2, 3], () => []);
+        var put = Store.PutAsync(Key, body, 3, "image/jpeg");
+        await body.Paused;
+
+        Directory.Move(Path.Combine(Root, directory), outside);
+        Directory.CreateSymbolicLink(Path.Combine(Root, directory), outside);
+        body.Continue();
+
+        Assert.Equal(JournalObjectWriteResult.Failed(), await put);
+        Assert.Equal(old, await File.ReadAllBytesAsync(Path.Combine(Root, Key)));
+        Assert.Equal(directory == "j1" ? 1 : 0, Directory.GetFiles(outside).Length);
     }
 
     [Fact]
@@ -337,24 +372,37 @@ public sealed class LocalFileJournalObjectStoreTests : JournalObjectStoreContrac
     }
 
     /// <summary>
-    /// The same for a directory that could be written to before, whose <c>.tmp</c> is there. Root is
-    /// not bound by a mode, so for root the directory is still a good one.
+    /// The same for each directory an upload writes to, once it is there and the root is not asked
+    /// any more. Root is not bound by a mode, so for root the directory is still a good one.
     /// </summary>
-    [Fact]
-    public async Task A_directory_that_became_read_only_is_noticed()
+    [Theory]
+    [InlineData(".tmp")]
+    [InlineData("j1")]
+    public async Task A_directory_that_became_read_only_closes_media_until_it_is_writable_again(string directory)
     {
-        Assert.True(await Store.ProbeAsync());
-        var pending = Path.Combine(Root, ".tmp");
-        File.SetUnixFileMode(pending, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        using var gate = new JournalMediaHealth(Store, NullLogger.Instance);
+        Assert.True(await gate.ProbeOnceAsync(default));
+
+        var path = Path.Combine(Root, directory);
+        var writable = File.GetUnixFileMode(path);
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
         {
-            if (Environment.IsPrivilegedProcess) Assert.True(await Store.ProbeAsync());
-            else await Assert.ThrowsAsync<JournalProbeFailureException>(() => Store.ProbeAsync());
+            if (Environment.IsPrivilegedProcess) Assert.True(await gate.ProbeOnceAsync(default));
+            else
+            {
+                await Assert.ThrowsAsync<JournalProbeFailureException>(() => Store.ProbeAsync());
+                Assert.False(await gate.ProbeOnceAsync(default));
+                Assert.False((await Store.PutAsync(Key, new MemoryStream([1]), 1, "image/jpeg")).Succeeded);
+            }
         }
         finally
         {
-            File.SetUnixFileMode(pending, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(path, writable);
         }
+
+        Assert.True(await gate.ProbeOnceAsync(default));
+        Assert.Empty(Directory.GetFiles(Root, "*", SearchOption.AllDirectories));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────

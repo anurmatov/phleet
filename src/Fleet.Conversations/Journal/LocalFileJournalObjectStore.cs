@@ -52,11 +52,12 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
     {
         ArgumentOutOfRangeException.ThrowIfNegative(byteSize);
 
+        var pendingName = NewPendingName();
         string? pending = null;
         try
         {
             var path = PathFor(objectKey);
-            pending = NewPendingPath();
+            pending = Inside(pendingName);
             Directory.CreateDirectory(Path.GetDirectoryName(pending)!);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
 
@@ -76,11 +77,19 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
                     await file.WriteAsync(buffer.AsMemory(0, read), ct);
                 }
 
+                // Fewer bytes than declared is an upload that broke off, as it is for the S3 store, and
+                // what is under the key stays.
+                if (size != (contentLength ?? byteSize))
+                    throw new EndOfStreamException("the body is not as long as declared");
+
                 // Before the rename: after a power cut the key must not name a file without its bytes.
                 file.Flush(flushToDisk: true);
             }
 
-            File.Move(pending, path, overwrite: true);
+            // Both paths are looked at again: an upload takes as long as its sender does, and a link
+            // can have taken the place of a directory meanwhile.
+            ct.ThrowIfCancellationRequested();
+            File.Move(Inside(pendingName), PathFor(objectKey), overwrite: true);
             return JournalObjectWriteResult.Written(Convert.ToHexStringLower(hash.GetHashAndReset()), size);
         }
         catch (Exception e) when (IsStorageFailure(e))
@@ -174,8 +183,9 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
         }, ct);
 
     /// <summary>
-    /// Writes and deletes an empty file, which is what an upload needs to be possible, and clears
-    /// what a process that died left in <c>.tmp</c>. A directory this account may not write to will
+    /// Does with an empty file what an upload does: writes it in <c>.tmp</c> and renames it into the
+    /// journal's own directory, under a name that is no key. Also clears what a process that died
+    /// left in <c>.tmp</c>. A directory this account may not write to will
     /// not repair itself, so that is the operator's to fix; any other failure is a store that is not
     /// answering.
     /// </summary>
@@ -185,14 +195,24 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
         {
             await Task.Run(() =>
             {
-                var path = NewPendingPath();
-                var directory = Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                var pending = Inside(NewPendingName());
+                var directory = Directory.CreateDirectory(Path.GetDirectoryName(pending)!);
 
                 foreach (var left in directory.EnumerateFiles())
                     if (left.LastWriteTimeUtc < DateTime.UtcNow - PendingLifetime) left.Delete();
 
-                CreateFile(path).Dispose();
-                File.Delete(path);
+                var published = Inside($"{JournalObjectKeys.Prefix}.{Path.GetFileName(pending)}");
+                Directory.CreateDirectory(Path.GetDirectoryName(published)!);
+                try
+                {
+                    CreateFile(pending).Dispose();
+                    File.Move(pending, published);
+                    File.Delete(published);
+                }
+                finally
+                {
+                    Discard(pending);
+                }
             }, ct);
             return true;
         }
@@ -245,7 +265,7 @@ internal sealed class LocalFileJournalObjectStore : IJournalObjectStore
         return Inside(objectKey);
     }
 
-    private string NewPendingPath() => Inside($"{PendingDirectory}/{Guid.NewGuid():N}");
+    private static string NewPendingName() => $"{PendingDirectory}/{Guid.NewGuid():N}";
 
     /// <summary>
     /// The path of a name below the root. The store makes no links, so one that is there was put

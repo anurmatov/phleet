@@ -24,6 +24,7 @@ public sealed class VectorIndexRegistrationTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.Configure<EmbeddingOptions>(configuration.GetSection(EmbeddingOptions.Section));
+        services.Configure<StorageOptions>(configuration.GetSection(StorageOptions.Section));
         services.AddVectorIndex(configuration);
         return services.BuildServiceProvider();
     }
@@ -41,6 +42,42 @@ public sealed class VectorIndexRegistrationTests
         var options = provider.GetRequiredService<IOptions<QdrantOptions>>().Value;
         Assert.Equal(("http://qdrant.example.test:6334", "fleet_example"), (options.Url, options.Collection));
     }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("qdrant")]
+    public void TheIndex_IsQdrant_UnlessTheBackendSaysOtherwise(string backend)
+    {
+        var settings = Settings(("Index:Backend", backend), ("Qdrant:Url", "grpc://qdrant.example.test:6334"), ("Qdrant:ApiKey", Key));
+
+        // Qdrant's own fault is found, so it is Qdrant's settings that count.
+        Assert.StartsWith("Qdrant:ApiKey is set and", VectorIndexRegistration.DescribeFault(settings));
+        using var provider = Provider(Settings(("Index:Backend", backend), ("Qdrant:Url", "http://qdrant.example.test:6334")));
+        Assert.IsType<VectorStore>(provider.GetRequiredService<IVectorIndex>());
+    }
+
+    /// <summary>Qdrant settings left behind that would refuse the start, or be logged, if anything read them.</summary>
+    [Theory]
+    [InlineData("sqlite")]
+    [InlineData(" SQLite ")]
+    public void OnSqlite_NoQdrantSettingIsRead(string backend)
+    {
+        var settings = Settings(("Index:Backend", backend), ("Qdrant:Url", "grpc://qdrant.example.test:6334"), ("Qdrant:ApiKey", Key),
+            ("Storage:Path", "/never-opened"));
+
+        Assert.Null(VectorIndexRegistration.DescribeFault(settings));
+        using var provider = Provider(settings);
+        var log = new CapturingLogger<VectorIndexRegistrationTests>();
+        provider.LogVectorIndex(log);
+
+        Assert.IsType<SqliteVectorIndex>(provider.GetRequiredService<IVectorIndex>());
+        Assert.Equal(("", ""), (provider.GetRequiredService<IOptions<QdrantOptions>>().Value.Url, provider.GetRequiredService<IOptions<QdrantOptions>>().Value.ApiKey));
+        Assert.Empty(log.Entries);
+    }
+
+    [Fact]
+    public void AnUnknownBackend_IsRefused() =>
+        Assert.Equal("Index:Backend is neither qdrant nor sqlite.", VectorIndexRegistration.DescribeFault(Settings(("Index:Backend", "postgres"))));
 
     /// <summary>The setting moved to options of its own; what an operator writes did not.</summary>
     [Theory]

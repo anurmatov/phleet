@@ -8,8 +8,8 @@ namespace Fleet.Memory.Tests;
 /// What every <see cref="IVectorIndex"/> has to do, with vectors made by hand: what is written, what
 /// each side of a search returns under each filter, what a listing shows, and what is removed. An
 /// implementation is held to it by a class that derives from this one and gives it an empty index:
-/// <see cref="InMemoryVectorIndexTests"/> and <see cref="QdrantVectorStoreTests"/>. Invented memories
-/// only.
+/// <see cref="InMemoryVectorIndexTests"/>, <see cref="SqliteVectorIndexTests"/> and
+/// <see cref="QdrantVectorStoreTests"/>. Invented memories only.
 /// </summary>
 public abstract class VectorIndexContractTests : IAsyncLifetime
 {

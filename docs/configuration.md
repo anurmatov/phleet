@@ -43,13 +43,14 @@ After every fleet-memory start, a `Full index size check:` line reports `scanned
 
 ## Memory search
 
-Three fleet-memory settings, read once at start; none has a variable in the shipped compose file, so add a line such as `- Search__MinMeaningScore=0.35` to the `fleet-memory` service's `environment:` and recreate it. An empty value is the default; a value that cannot be used is the default with one startup warning.
+Four fleet-memory settings, read once at start; none has a variable in the shipped compose file, so add a line such as `- Search__MinMeaningScore=0.35` to the `fleet-memory` service's `environment:` and recreate it. An empty value is the default; a value that cannot be used is the default with one startup warning, except for `Index__Backend`, where it ends the start with exit code 1.
 
 | Key (env form) | Default | Meaning |
 |---|---|---|
 | `Search__SectionChars` | 1200 (200 to 8000) | A memory longer than this many characters is indexed in sections of at most this length |
 | `Search__MaxSections` | 200 (1 to 2000) | The most sections of one memory that are indexed; one warning names a memory that has more |
 | `Search__MinMeaningScore` | 0 (off; 0 to 1) | A search result found by meaning alone is dropped below this similarity. Off by default because the right value depends on the embedding model |
+| `Index__Backend` | `qdrant` (or `sqlite`) | Where the search index is kept: in Qdrant, or in a SQLite file below the memory files, with no Qdrant. See [Where the index is kept](memory-search.md#where-the-index-is-kept) |
 
 Changing either of the first two, or the embedding provider, model or dimensions, embeds every memory again at the next start. What a search returns, the filters and what the first start after an upgrade costs are in [docs/memory-search.md](memory-search.md).
 

@@ -5,7 +5,6 @@ using Fleet.Orchestrator.Models;
 using Fleet.Shared;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
-using RabbitMQ.Client;
 using RabbitMQ.Client.Events;
 
 namespace Fleet.Orchestrator.Services;
@@ -27,11 +26,9 @@ public sealed class HeartbeatConsumerService : IHostedService, IAsyncDisposable,
     private readonly UsageRelay? _usageRelay;
     private readonly ActivityFeedService? _activity;
 
-    private IConnection? _connection;
-    private IChannel? _channel;
-
-    /// <inheritdoc />
-    public bool IsConnected { get; private set; }
+    private readonly IFleetBus _bus;
+    public bool IsConnected => _bus.IsConnected;
+    public string BrokerName => _bus is RabbitMqFleetBus ? "RabbitMQ" : "Local bus";
 
     public HeartbeatConsumerService(
         IOptions<RabbitMqOptions> rabbitConfig,
@@ -49,65 +46,25 @@ public sealed class HeartbeatConsumerService : IHostedService, IAsyncDisposable,
         _publisher = publisher;
         _configuration = configuration;
         _logger = logger;
+        _bus = FleetBusRegistration.ForHost(configuration["Broker:Backend"], configuration["Broker:LocalPath"],
+            _rabbitConfig.Host, "fleet-orchestrator", logger);
     }
 
     public async Task StartAsync(CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(_rabbitConfig.Host))
+        if (_bus is RabbitMqFleetBus && string.IsNullOrEmpty(_rabbitConfig.Host))
         {
             _logger.LogWarning("RabbitMQ host not configured — heartbeat consumer disabled");
             return;
         }
 
-        var factory = new ConnectionFactory
+        await _bus.DeclareExchangeAsync(_rabbitConfig.Exchange, ExchangeKind.Topic, true, ct);
+        await _bus.SubscribeAsync(new(_rabbitConfig.Exchange, ExchangeKind.Topic,
+            OrchestratorBroker.HeartbeatQueue, "#", AutoAck: true), async delivery =>
         {
-            HostName = _rabbitConfig.Host,
-            ClientProvidedName = "fleet-orchestrator",
-            AutomaticRecoveryEnabled = true,
-            TopologyRecoveryEnabled = true,
-            RequestedHeartbeat = TimeSpan.FromSeconds(30),
-            NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
-        };
-
-        _connection = await RabbitMqConnectionHelper.ConnectWithRetryAsync(factory, _logger, ct);
-        IsConnected = true;
-        _connection.ConnectionShutdownAsync += (_, args) =>
-        {
-            IsConnected = false;
-            _logger.LogWarning("RabbitMQ connection lost (reason: {Reason}) — auto-recovery in progress", args.ReplyText);
-            return Task.CompletedTask;
-        };
-        _connection.RecoverySucceededAsync += (_, _) =>
-        {
-            IsConnected = true;
-            _logger.LogInformation("RabbitMQ connection recovered");
-            return Task.CompletedTask;
-        };
-
-        _channel = await _connection.CreateChannelAsync(cancellationToken: ct);
-
-        await _channel.ExchangeDeclareAsync(
-            _rabbitConfig.Exchange,
-            ExchangeType.Topic,
-            durable: true,
-            autoDelete: false,
-            cancellationToken: ct);
-
-        const string queueName = OrchestratorBroker.HeartbeatQueue;
-        await _channel.QueueDeclareAsync(
-            queue: queueName,
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            cancellationToken: ct);
-
-        // Bind to all routing keys on this exchange (heartbeat.*, registration.*)
-        await _channel.QueueBindAsync(queueName, _rabbitConfig.Exchange, routingKey: "#", cancellationToken: ct);
-
-        var consumer = new AsyncEventingBasicConsumer(_channel);
-        consumer.ReceivedAsync += OnMessageReceived;
-
-        await _channel.BasicConsumeAsync(queueName, autoAck: true, consumer: consumer, cancellationToken: ct);
+            await HandleMessageAsync(delivery);
+            return DeliveryDisposition.Ack;
+        }, ct);
 
         _logger.LogInformation("HeartbeatConsumerService started, listening on exchange {Exchange}", _rabbitConfig.Exchange);
     }
@@ -117,7 +74,11 @@ public sealed class HeartbeatConsumerService : IHostedService, IAsyncDisposable,
         await DisposeAsync();
     }
 
-    private Task OnMessageReceived(object sender, BasicDeliverEventArgs ea)
+    // Retain the Rabbit wire entry point for the golden payload suite.
+    private Task OnMessageReceived(object sender, BasicDeliverEventArgs ea) =>
+        HandleMessageAsync(RabbitMqFleetBus.Delivery(ea));
+
+    private Task HandleMessageAsync(BusDelivery ea)
     {
         // Route by routing key prefix before attempting deserialization.
         if (ea.RoutingKey.StartsWith(OrchestratorBroker.AccessRequest + ".", StringComparison.OrdinalIgnoreCase))
@@ -169,7 +130,7 @@ public sealed class HeartbeatConsumerService : IHostedService, IAsyncDisposable,
     internal static AgentHeartbeat? DeserializeHeartbeat(string json) =>
         JsonSerializer.Deserialize<AgentHeartbeat>(json, HeartbeatJsonOptions);
 
-    private async Task HandleAccessRequestAsync(BasicDeliverEventArgs ea)
+    private async Task HandleAccessRequestAsync(BusDelivery ea)
     {
         try
         {
@@ -217,17 +178,5 @@ public sealed class HeartbeatConsumerService : IHostedService, IAsyncDisposable,
         }
     }
 
-    public async ValueTask DisposeAsync()
-    {
-        // The connection is closed even when closing the channel throws, and the status then says so.
-        try
-        {
-            if (_channel is not null) await _channel.CloseAsync();
-        }
-        finally
-        {
-            if (_connection is not null) await _connection.CloseAsync();
-            IsConnected = false;
-        }
-    }
+    public ValueTask DisposeAsync() => _bus.DisposeAsync();
 }

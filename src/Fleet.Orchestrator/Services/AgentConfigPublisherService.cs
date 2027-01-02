@@ -18,8 +18,9 @@ public sealed class AgentConfigPublisherService : IAsyncDisposable
     private readonly RabbitMqOptions _rabbitConfig;
     private readonly ILogger<AgentConfigPublisherService> _logger;
 
-    private IConnection? _connection;
-    private IChannel? _channel;
+    private readonly IFleetBus _bus;
+    // Existing wire tests supply an initialized channel.
+    private IChannel? _channel = null;
     private volatile bool _initialized;
     private readonly SemaphoreSlim _initLock = new(1, 1);
 
@@ -35,13 +36,15 @@ public sealed class AgentConfigPublisherService : IAsyncDisposable
 
     public AgentConfigPublisherService(
         IOptions<RabbitMqOptions> rabbitConfig,
-        ILogger<AgentConfigPublisherService> logger)
+        ILogger<AgentConfigPublisherService> logger, IConfiguration? configuration = null)
     {
         _rabbitConfig = rabbitConfig.Value;
         _logger = logger;
+        _bus = FleetBusRegistration.ForHost(configuration?["Broker:Backend"], configuration?["Broker:LocalPath"],
+            _rabbitConfig.Host, "fleet-orchestrator-publisher", logger);
     }
 
-    public bool IsEnabled => Send is not null || !string.IsNullOrEmpty(_rabbitConfig.Host);
+    public bool IsEnabled => Send is not null || _bus is not RabbitMqFleetBus || !string.IsNullOrEmpty(_rabbitConfig.Host);
 
     /// <summary>
     /// Publish a config.update diff to the named agent's queue.
@@ -91,21 +94,7 @@ public sealed class AgentConfigPublisherService : IAsyncDisposable
             }
             else
             {
-                await EnsureInitializedAsync(ct);
-                if (_channel is null)
-                {
-                    _logger.LogError("Failed to publish config.update to agent '{Agent}': no RabbitMQ channel", agentShortName);
-                    return false;
-                }
-
-                var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };
-                await _channel.BasicPublishAsync(
-                    exchange: AgentDirectExchange,
-                    routingKey: routingKey,
-                    mandatory: false,
-                    basicProperties: props,
-                    body: body,
-                    cancellationToken: ct);
+                await PublishAsync(routingKey, body, ct);
             }
 
             _logger.LogInformation(
@@ -135,9 +124,6 @@ public sealed class AgentConfigPublisherService : IAsyncDisposable
 
         try
         {
-            await EnsureInitializedAsync(ct);
-            if (_channel is null) return;
-
             var envelope = new RelayMessage(
                 ChatId: 0,
                 Sender: RelaySender.Orchestrator,
@@ -146,16 +132,7 @@ public sealed class AgentConfigPublisherService : IAsyncDisposable
                 Type: type);
 
             var body = RelayWire.Serialize(envelope, RelayShape.Envelope);
-            var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };
-            var routingKey = agentShortName.ToLowerInvariant();
-
-            await _channel.BasicPublishAsync(
-                exchange: AgentDirectExchange,
-                routingKey: routingKey,
-                mandatory: false,
-                basicProperties: props,
-                body: body,
-                cancellationToken: ct);
+            await PublishAsync(agentShortName.ToLowerInvariant(), body, ct);
 
             _logger.LogInformation("Directive published to agent '{Agent}' ({Length} chars)", agentShortName, text.Length);
         }
@@ -165,45 +142,26 @@ public sealed class AgentConfigPublisherService : IAsyncDisposable
         }
     }
 
-    private async Task EnsureInitializedAsync(CancellationToken ct)
+    private async Task PublishAsync(string routingKey, byte[] body, CancellationToken ct)
     {
-        if (_initialized) return;
-        await _initLock.WaitAsync(ct);
-        try
+        if (!_initialized)
         {
-            if (_initialized) return;
-
-            var factory = new ConnectionFactory
+            await _initLock.WaitAsync(ct);
+            try
             {
-                HostName = _rabbitConfig.Host,
-                ClientProvidedName = "fleet-orchestrator-publisher",
-                AutomaticRecoveryEnabled = true,
-                TopologyRecoveryEnabled = true,
-                RequestedHeartbeat = TimeSpan.FromSeconds(30),
-                NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
-            };
-
-            _connection = await RabbitMqConnectionHelper.ConnectWithRetryAsync(factory, _logger, ct);
-            _channel = await _connection.CreateChannelAsync(cancellationToken: ct);
-
-            // Declare the agent-direct exchange so publish works even if agents haven't started yet.
-            await _channel.ExchangeDeclareAsync(
-                AgentDirectExchange, ExchangeType.Direct,
-                durable: true, autoDelete: false, cancellationToken: ct);
-
-            _initialized = true;
+                if (!_initialized)
+                {
+                    await _bus.DeclareExchangeAsync(AgentDirectExchange, ExchangeKind.Direct, true, ct);
+                    _initialized = true;
+                }
+            }
+            finally { _initLock.Release(); }
         }
-        finally
-        {
-            _initLock.Release();
-        }
-    }
-
-    public async ValueTask DisposeAsync()
-    {
         if (_channel is not null)
-            await _channel.CloseAsync();
-        if (_connection is not null)
-            await _connection.CloseAsync();
+            await RabbitMqFleetBus.PublishOnAsync(_channel, AgentDirectExchange, routingKey, body, ct: ct);
+        else
+            await _bus.PublishAsync(AgentDirectExchange, routingKey, body, ct: ct);
     }
+
+    public ValueTask DisposeAsync() => _bus.DisposeAsync();
 }

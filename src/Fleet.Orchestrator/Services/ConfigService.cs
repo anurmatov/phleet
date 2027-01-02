@@ -5,6 +5,7 @@ using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using Fleet.Shared;
 using RabbitMQ.Client;
 
 namespace Fleet.Orchestrator.Services;
@@ -15,7 +16,7 @@ namespace Fleet.Orchestrator.Services;
 ///
 /// Replaces the registry-driven CredentialsService propagation model (issue #69).
 /// </summary>
-public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
+public sealed class ConfigService : IConfigWriter, IAclChangeNotifier, IAsyncDisposable
 {
     // ── Denylist ──────────────────────────────────────────────────────────────
 
@@ -111,8 +112,12 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
 
     // Persistent RabbitMQ connection+channel for config.changed publishes (L1).
     // Recreated on failure; null means not yet initialized or last publish failed.
-    private IConnection? _publishConn;
-    private IChannel? _publishChannel;
+    private readonly bool _backendIsRabbit;
+    private readonly Func<IFleetBus> _createBus;
+    private IFleetBus? _bus;
+    // Existing wire tests supply an initialized channel.
+    private IChannel? _publishChannel = null;
+    private bool _declared;
     private readonly SemaphoreSlim _publishLock = new(1, 1);
 
     public ConfigService(
@@ -124,6 +129,17 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
         _envFilePath = ProvisioningOptions.From(config).EnvFilePath;
         _rabbitHost = rabbitOptions.Value.Host;
         _rabbitExchange = rabbitOptions.Value.Exchange;
+        _createBus = () => FleetBusRegistration.Create(config["Broker:Backend"], config["Broker:LocalPath"],
+            () => new RabbitMqFleetBus(new ConnectionFactory
+            {
+                HostName = _rabbitHost,
+                ClientProvidedName = "fleet-orchestrator-config",
+                AutomaticRecoveryEnabled = true,
+                RequestedHeartbeat = TimeSpan.FromSeconds(30),
+                NetworkRecoveryInterval = TimeSpan.FromSeconds(5)
+            }, logger, retry: false, contentType: "application/json", confirmPublishes: false));
+        _bus = _createBus();
+        _backendIsRabbit = _bus is RabbitMqFleetBus;
         _scopeFactory = scopeFactory;
         _logger = logger;
     }
@@ -414,7 +430,7 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
             }
         }
 
-        if (string.IsNullOrEmpty(_rabbitHost))
+        if (string.IsNullOrEmpty(_rabbitHost) && _backendIsRabbit)
         {
             _logger.LogDebug("RabbitMQ not configured — skipping config.changed publish");
             return true;
@@ -423,19 +439,20 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
         await _publishLock.WaitAsync(ct);
         try
         {
-            var channel = await EnsurePublishChannelAsync(ct);
-            if (channel is null) return false;
-
             var payload = JsonSerializer.SerializeToUtf8Bytes(new ConfigChangedEvent(changedKeys));
-            var props = new BasicProperties { ContentType = "application/json", DeliveryMode = DeliveryModes.Persistent };
-
-            await channel.BasicPublishAsync(
-                exchange: _rabbitExchange,
-                routingKey: OrchestratorBroker.ConfigChanged,
-                mandatory: false,
-                basicProperties: props,
-                body: payload,
-                cancellationToken: ct);
+            if (_publishChannel is { IsOpen: true })
+                await RabbitMqFleetBus.PublishOnAsync(_publishChannel, _rabbitExchange, OrchestratorBroker.ConfigChanged,
+                    payload, ct: ct, contentType: "application/json");
+            else
+            {
+                _bus ??= _createBus();
+                if (!_declared)
+                {
+                    await _bus.DeclareExchangeAsync(_rabbitExchange, ExchangeKind.Topic, true, ct);
+                    _declared = true;
+                }
+                await _bus.PublishAsync(_rabbitExchange, OrchestratorBroker.ConfigChanged, payload, ct: ct);
+            }
 
             _logger.LogInformation("config.changed published: {Keys}", string.Join(", ", changedKeys));
             return true;
@@ -453,50 +470,14 @@ public sealed class ConfigService : IConfigWriter, IAclChangeNotifier
         }
     }
 
-    private async Task<IChannel?> EnsurePublishChannelAsync(CancellationToken ct)
-    {
-        if (_publishChannel is { IsOpen: true })
-            return _publishChannel;
-
-        try
-        {
-            if (_publishConn is not { IsOpen: true })
-            {
-                _publishConn = await new ConnectionFactory
-                {
-                    HostName = _rabbitHost,
-                    ClientProvidedName = "fleet-orchestrator-config",
-                    AutomaticRecoveryEnabled = true,
-                    RequestedHeartbeat = TimeSpan.FromSeconds(30),
-                    NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
-                }.CreateConnectionAsync(ct);
-            }
-
-            _publishChannel = await _publishConn.CreateChannelAsync(cancellationToken: ct);
-            await _publishChannel.ExchangeDeclareAsync(
-                _rabbitExchange,
-                ExchangeType.Topic,
-                durable: true,
-                autoDelete: false,
-                cancellationToken: ct);
-
-            return _publishChannel;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Failed to (re-)initialize RabbitMQ publish channel for config.changed");
-            await TearDownPublishChannelAsync();
-            return null;
-        }
-    }
-
     private async Task TearDownPublishChannelAsync()
     {
-        try { if (_publishChannel is not null) await _publishChannel.DisposeAsync(); } catch { /* best effort */ }
-        try { if (_publishConn is not null) await _publishConn.DisposeAsync(); } catch { /* best effort */ }
-        _publishChannel = null;
-        _publishConn = null;
+        try { if (_bus is not null) await _bus.DisposeAsync(); } catch { /* best effort */ }
+        _bus = null;
+        _declared = false;
     }
+
+    public ValueTask DisposeAsync() => new(TearDownPublishChannelAsync());
 }
 
 // ── DTOs ──────────────────────────────────────────────────────────────────────

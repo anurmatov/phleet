@@ -7,7 +7,6 @@ using Fleet.Orchestrator.Endpoints;
 using Fleet.Orchestrator.Services;
 using Fleet.Orchestrator.Services.Push;
 using Fleet.Shared.Mcp;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -26,25 +25,14 @@ if (TemporalConnect.DescribeStartupFault(builder.Configuration) is { } temporalT
 builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection(RabbitMqOptions.Section));
 builder.Services.Configure<TemporalOptions>(builder.Configuration.GetSection(TemporalOptions.Section));
 
-// Database
-var connectionString = builder.Configuration.GetConnectionString("OrchestratorDb");
-if (!string.IsNullOrEmpty(connectionString))
-{
-    builder.Services.AddDbContext<OrchestratorDbContext>((sp, opts) =>
-        opts.UseMySql(connectionString, new MySqlServerVersion(new Version(8, 0, 0)),
-            mysql => mysql.EnableRetryOnFailure(
-                maxRetryCount: 5,
-                maxRetryDelay: TimeSpan.FromSeconds(10),
-                errorNumbersToAdd: null))
-            // A saved binding or Env Ref change reaches the fleet-secrets state file at once.
-            .AddInterceptors(sp.GetRequiredService<SecretStateSaveInterceptor>()));
-}
+// Database: optional. Without one, what is kept there is off (Data/OrchestratorDatabase.cs).
+var hasDatabase = OrchestratorDatabase.IsConfigured(builder.Configuration);
+builder.Services.AddOrchestratorDatabase(builder.Configuration);
 
 // Secret placeholders: bound .env keys reach agents only as placeholders that fleet-secrets resolves.
 // The core forwarder network settings are read once at startup.
 builder.Services.AddSingleton(sp => SecretProxySettings.FromConfiguration(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<SecretProxyStateWriter>();
-builder.Services.AddSingleton<SecretStateSaveInterceptor>();
 builder.Services.AddHostedService<SecretProxyStateService>();
 // Secret intake (#751): one-time links an agent mints and the signed-in owner redeems.
 builder.Services.AddSingleton<SecretIntakeStore>();
@@ -93,7 +81,7 @@ builder.Services.AddSingleton<AgentConfigPublisherService>();
 
 // Sign-in (docs/sign-in.md): users, their devices, and the credentials each device holds. Durable
 // when a database is configured; in memory otherwise, where a restart signs everyone out.
-builder.Services.AddFleetSignIn(durable: !string.IsNullOrEmpty(connectionString));
+builder.Services.AddFleetSignIn(durable: hasDatabase);
 
 // HeartbeatConsumerService registered as singleton so tools can inject IRabbitMqStatus
 builder.Services.AddSingleton<HeartbeatConsumerService>();
@@ -123,7 +111,7 @@ builder.Services.AddRateLimiter(rl =>
 });
 
 // DB-backed agent config preloader (disabled if DB is not configured)
-if (!string.IsNullOrEmpty(connectionString))
+if (hasDatabase)
 {
     builder.Services.AddHostedService<AgentConfigService>();
     // The owner's activity feed (#876) is kept in the database: without one there is none.
@@ -186,40 +174,22 @@ promptSizePolicy.LogStartup();
 // section it cannot provision from ends the process here with exit code 1, as the preflights
 // below do, and not at the first provision.
 var provisioningOptions = ProvisioningOptions.From(app.Configuration);
-if (!string.IsNullOrEmpty(connectionString) && provisioningOptions.DescribeFault() is { } provisioningFault)
+if (hasDatabase && provisioningOptions.DescribeFault() is { } provisioningFault)
 {
     Console.Error.WriteLine($"Fleet.Orchestrator startup aborted, exiting 1: {provisioningFault}");
     Environment.Exit(1);
 }
 
-// Auto-migrate and seed DB on startup
-if (!string.IsNullOrEmpty(connectionString))
+// Auto-migrate and seed DB on startup. Every SeedAsync failure — a blocked #346 context-removal preflight, a
+// migration or a seeding error — ends the process with exit code 1 before app.Run(), so no listener,
+// hosted service or reprovisioning ever exists. An unhandled exception after Build() does not exit
+// reliably (it has wedged on arm64 and dumped core on x86), hence the explicit exit, as in
+// Fleet.Agent/Program.cs. Console.Error, not the logger: this path must not resolve anything from DI.
+if (hasDatabase
+    && await OrchestratorDatabase.MigrateAndSeedAsync(app.Services, provisioningOptions, promptSizePolicy) is { } databaseFault)
 {
-    using var scope = app.Services.CreateScope();
-    var db = scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>();
-    var startupLogger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
-    var rolesDir      = provisioningOptions.RolesDir;
-    var projectsDir   = provisioningOptions.ProjectsDir;
-    var seedFilePath  = provisioningOptions.SeedFilePath;
-    var temporalAddr  = app.Configuration["Temporal:Address"] ?? "";
-    var temporalReg   = string.IsNullOrWhiteSpace(temporalAddr)
-        ? null
-        : app.Services.GetRequiredService<TemporalClientRegistry>();
-    // Every SeedAsync failure — a blocked #346 context-removal preflight, a migration or a seeding
-    // error — ends the process with exit code 1 before app.Run(), so no listener, hosted service or
-    // reprovisioning ever exists. An unhandled exception after Build() does not exit reliably (it has
-    // wedged on arm64 and dumped core on x86), hence the explicit exit, as in Fleet.Agent/Program.cs.
-    // Console.Error, not the logger: this path must not resolve anything from DI.
-    try
-    {
-        await DbSeeder.SeedAsync(db, rolesDir, seedFilePath, startupLogger, temporalReg, projectsDir,
-            projectContextLimitBytes: promptSizePolicy.ProjectContextLimitBytes);
-    }
-    catch (Exception ex)
-    {
-        Console.Error.WriteLine($"Fleet.Orchestrator startup aborted, exiting 1: {ex.Message}");
-        Environment.Exit(1);
-    }
+    Console.Error.WriteLine($"Fleet.Orchestrator startup aborted, exiting 1: {databaseFault}");
+    Environment.Exit(1);
 }
 
 // Sign-in needs its one user before the first request. The owner's Telegram id, when they have none,

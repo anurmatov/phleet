@@ -483,7 +483,9 @@ services:
     image: ghcr.io/anurmatov/phleet-orchestrator:${PHLEET_VERSION:-v0.1.0}
     container_name: fleet-orchestrator
     ports:
-      - "3600:3600"
+      # On every interface unless FLEET_ORCHESTRATOR_BIND_ADDRESS is set. Reads on this port need no
+      # sign-in, so a host on the internet sets 127.0.0.1.
+      - "${FLEET_ORCHESTRATOR_BIND_ADDRESS:-}:3600:3600"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./seed.json:/app/seed.json:ro
@@ -930,7 +932,8 @@ services:
     container_name: fleet-dashboard
     ports:
       # FLEET_DASHBOARD_PORT moves the dashboard; `phleet open` finds the port Compose published.
-      - "${FLEET_DASHBOARD_PORT:-3700}:80"
+      # FLEET_DASHBOARD_BIND_ADDRESS limits it to one address, such as 127.0.0.1 behind a proxy.
+      - "${FLEET_DASHBOARD_BIND_ADDRESS:-}:${FLEET_DASHBOARD_PORT:-3700}:80"
     mem_limit: 64m
     restart: unless-stopped
     depends_on:

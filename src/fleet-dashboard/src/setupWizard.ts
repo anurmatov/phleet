@@ -144,11 +144,11 @@ export function validateProviderSelection(
     const auth = providerAuthOf(status, selection.choice)
     if (!auth.connected) {
       const meta = CLOUD_PROVIDERS.find(p => p.id === selection.choice)!
-      return { ok: false, error: `Sign in with \`${meta.authCommand}\` and copy the credentials to connect ${meta.label}.` }
+      return { ok: false, error: `Use Browser sign-in or run \`${meta.authCommand}\` to connect ${meta.label}.` }
     }
     if (auth.expired) {
       const meta = CLOUD_PROVIDERS.find(p => p.id === selection.choice)!
-      return { ok: false, error: `Credentials expired. Sign in with \`${meta.authCommand}\` and copy the refreshed credentials.` }
+      return { ok: false, error: `Credentials expired. Use Browser sign-in or run \`${meta.authCommand}\` again.` }
     }
     return { ok: true }
   }

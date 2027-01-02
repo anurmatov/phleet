@@ -195,14 +195,21 @@ func (a *App) cmdInit(args []string) error {
 		return err
 	}
 
-	if err := os.MkdirAll(stateDir, 0o755); err != nil {
-		return err
-	}
 	env, err := envfile.Load(envPath)
 	if err != nil {
 		return err
 	}
+	if err := state.ApplyInitEnvironment(env, isFresh, os.LookupEnv); err != nil {
+		return err
+	}
+	if key := os.Getenv("PHLEET_SETUP_KEY"); key != "" && env.Unquoted("ORCHESTRATOR_AUTH_TOKEN") != key {
+		fmt.Fprintln(a.Stderr, "Note: PHLEET_SETUP_KEY is used only on a fresh install; the sign-in token in .env was not changed.")
+	}
 	if err := state.BootstrapEnv(env, stateDir, isFresh); err != nil {
+		return err
+	}
+	// Nothing is written until every value above was accepted.
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return err
 	}
 	if tag != "" {

@@ -33,7 +33,7 @@ go run ./cli/cmd/phleet init --build
 On desktop machines, `phleet init` waits for the dashboard and automatically opens **http://localhost:3700** signed in via a short-lived, single-use code (pass `--no-open` to skip, or run `phleet open` anytime to open a signed-in browser session). On headless or SSH hosts, open **http://localhost:3700** and sign in with `ORCHESTRATOR_AUTH_TOKEN` from `~/.phleet/.env` (see [`docs/sign-in.md`](sign-in.md)).
 
 When no agents exist yet, the **3-step First-Run Setup Wizard** guides you through:
-1. **AI Provider** — run `phleet auth claude`, `phleet auth codex`, or `phleet auth gemini` in your terminal (the page detects credentials automatically and registers the 30-minute OAuth refresh schedule), or choose a local Ollama / LM Studio server. A later `phleet auth <provider>` also sends the fresh credentials to running agents at once. **Credentials → AI Providers** shows each token's state and its latest refresh, with the sign-in command and **Check & sync**; the agents page warns while a configured provider's token is expired or its refresh failed. **Named logins** add a second subscription per provider (for example a `work` Codex login): see [Named provider logins](configuration.md#named-provider-logins).
+1. **AI Provider** — choose **Browser sign-in**, or run `phleet auth claude`, `phleet auth codex`, or `phleet auth gemini` in your terminal (the page detects credentials automatically and registers the 30-minute OAuth refresh schedule), or choose a local Ollama / LM Studio server. A later `phleet auth <provider>` also sends the fresh credentials to running agents at once. **Credentials → AI Providers** shows each token's state and its latest refresh, with the sign-in command and **Check & sync**; the agents page warns while a configured provider's token is expired or its refresh failed. **Named logins** add a second subscription per provider (for example a `work` Codex login): see [Named provider logins](configuration.md#named-provider-logins).
 2. **Optional Integrations** — connect Telegram and/or GitHub App now so your first agent wires them on initial provision, or click **Skip for now** to use built-in Web Chat.
 
    For a newly created, unused Telegram bot, paste its token, confirm it is unused, then open the bot in Telegram and tap **Start**. Check the matched account before saving. For an existing bot, or if you are unsure whether it is in use, open **Advanced / manual setup** and enter your user ID without pairing.
@@ -42,6 +42,18 @@ When no agents exist yet, the **3-step First-Run Setup Wizard** guides you throu
 For GitHub, install the app on the repositories you choose and import them into a project. The lead belongs to `fleet` by default. See [Projects and GitHub integrations](projects.md) for remote dashboard links and credential handling.
 
 To connect the [iOS app](https://github.com/anurmatov/phleet-ios), open **Credentials → Devices → Connect a phone** and scan the setup code; see [`docs/phone-setup-code.md`](phone-setup-code.md).
+
+### Servers on the internet
+
+By default ports `3600` (orchestrator) and `3700` (dashboard) are published on every interface of the host, and firewalls such as `ufw` do not filter ports Docker publishes. Reads on port `3600` need no sign-in. On a server others can reach, publish both on loopback from the first start and put an HTTPS proxy in front of `127.0.0.1:3700`:
+
+```bash
+export FLEET_ORCHESTRATOR_BIND_ADDRESS=127.0.0.1 FLEET_DASHBOARD_BIND_ADDRESS=127.0.0.1
+export PHLEET_SETUP_KEY=<at least 32 characters>
+phleet init --no-open
+```
+
+Sign in at the proxy's address with the setup key. The addresses are saved in `.env` and kept by `phleet upgrade`. To change them later, edit `.env` and run `phleet up`. If the proxy reaches the host over a Docker bridge, use that bridge's address for the dashboard. Keep the orchestrator on `127.0.0.1`, where `phleet auth` and `phleet open` look for it. For a proxy example, see [Public HTTPS](phone-setup-code.md).
 
 ### Send your first message
 

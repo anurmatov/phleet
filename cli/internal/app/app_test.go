@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/anurmatov/phleet/cli/internal/docker"
+	"github.com/anurmatov/phleet/cli/internal/envfile"
 )
 
 type mockRunner struct {
@@ -302,6 +303,128 @@ func TestUpgradePullsBeforeDownAndRollsBackOnPullFailure(t *testing.T) {
 	if pullIdx < 0 || downIdx < 0 || pullIdx > downIdx {
 		t.Fatalf("expected pull before down, calls:\n%s", joined)
 	}
+}
+
+func TestInitTakesTheSetupKeyOnAFreshInstallOnly(t *testing.T) {
+	a, out, errBuf := newTestApp(t, &mockRunner{})
+	stateDir := filepath.Join(a.HomeDir, ".phleet")
+	short := "only-31-characters-long-abcdefg"
+	// Set but empty is refused like a short key; only an unset variable means "generate one".
+	for _, bad := range []string{short, "", "   "} {
+		errBuf.Reset()
+		t.Setenv("PHLEET_SETUP_KEY", bad)
+		if code := a.Run([]string{"init"}); code == 0 {
+			t.Fatalf("expected a %d-character setup key to be refused", len(bad))
+		}
+		if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+			t.Fatalf("a refused setup key must leave no state directory behind: %v", err)
+		}
+		if !strings.Contains(errBuf.String(), "at least 32 characters") || strings.Contains(out.String()+errBuf.String(), short) {
+			t.Fatalf("expected the reason without the key: %s", errBuf.String())
+		}
+	}
+
+	// A corrected key then works on the same host.
+	key := "0123456789abcdefghijklmnopqrstuv"
+	t.Setenv("PHLEET_SETUP_KEY", key)
+	if code := a.Run([]string{"init"}); code != 0 {
+		t.Fatalf("init with a 32-character setup key failed: %s", errBuf.String())
+	}
+	if got := readEnv(t, stateDir).Get("ORCHESTRATOR_AUTH_TOKEN"); got != key {
+		t.Fatal("expected the setup key to be the sign-in token")
+	}
+
+	// A later init never changes who can sign in.
+	t.Setenv("PHLEET_SETUP_KEY", strings.Repeat("z", 40))
+	if code := a.Run([]string{"init"}); code != 0 {
+		t.Fatalf("second init failed: %s", errBuf.String())
+	}
+	if got := readEnv(t, stateDir).Get("ORCHESTRATOR_AUTH_TOKEN"); got != key {
+		t.Fatal("a second init must keep the sign-in token")
+	}
+	if !strings.Contains(errBuf.String(), "the sign-in token in .env was not changed") {
+		t.Fatalf("expected a note that the new key was not used: %s", errBuf.String())
+	}
+	if all := out.String() + errBuf.String(); strings.Contains(all, key) || strings.Contains(all, strings.Repeat("z", 40)) {
+		t.Fatal("a setup key must never be printed")
+	}
+}
+
+func TestInitWithoutASetupKeyGeneratesTheToken(t *testing.T) {
+	a, _, errBuf := newTestApp(t, &mockRunner{})
+	t.Setenv("PHLEET_SETUP_KEY", "") // restores the variable after the test
+	os.Unsetenv("PHLEET_SETUP_KEY")
+	if code := a.Run([]string{"init"}); code != 0 {
+		t.Fatalf("init without a setup key failed: %s", errBuf.String())
+	}
+	if got := readEnv(t, filepath.Join(a.HomeDir, ".phleet")).Get("ORCHESTRATOR_AUTH_TOKEN"); len(got) < 32 {
+		t.Fatalf("expected a generated sign-in token, got %d characters", len(got))
+	}
+}
+
+func TestBindAddressesSurviveInitAndUpgrade(t *testing.T) {
+	a, _, errBuf := newTestApp(t, &mockRunner{})
+	stateDir := filepath.Join(a.HomeDir, ".phleet")
+	t.Setenv("FLEET_ORCHESTRATOR_BIND_ADDRESS", "127.0.0.1")
+	t.Setenv("FLEET_DASHBOARD_BIND_ADDRESS", "172.17.0.1")
+	check := func(step string) {
+		t.Helper()
+		env := readEnv(t, stateDir)
+		if env.Get("FLEET_ORCHESTRATOR_BIND_ADDRESS") != "127.0.0.1" || env.Get("FLEET_DASHBOARD_BIND_ADDRESS") != "172.17.0.1" {
+			t.Fatalf("%s: bind addresses not kept in .env", step)
+		}
+		compose, err := os.ReadFile(filepath.Join(stateDir, "docker-compose.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, port := range []string{
+			`"${FLEET_ORCHESTRATOR_BIND_ADDRESS:-}:3600:3600"`,
+			`"${FLEET_DASHBOARD_BIND_ADDRESS:-}:${FLEET_DASHBOARD_PORT:-3700}:80"`,
+		} {
+			if !strings.Contains(string(compose), port) {
+				t.Fatalf("%s: docker-compose.yml does not publish %s", step, port)
+			}
+		}
+	}
+	if code := a.Run([]string{"init"}); code != 0 {
+		t.Fatalf("init failed: %s", errBuf.String())
+	}
+	check("init")
+
+	// Later runs without the variables read them from .env.
+	t.Setenv("FLEET_ORCHESTRATOR_BIND_ADDRESS", "")
+	t.Setenv("FLEET_DASHBOARD_BIND_ADDRESS", "")
+	if code := a.Run([]string{"init"}); code != 0 {
+		t.Fatalf("second init failed: %s", errBuf.String())
+	}
+	check("second init")
+	a.Version = "v0.1.1"
+	if code := a.Run([]string{"upgrade", "v0.1.1"}); code != 0 {
+		t.Fatalf("upgrade failed: %s", errBuf.String())
+	}
+	check("upgrade")
+}
+
+func TestInitWithoutBindAddressesKeepsTheDefault(t *testing.T) {
+	a, _, errBuf := newTestApp(t, &mockRunner{})
+	if code := a.Run([]string{"init", "--no-start"}); code != 0 {
+		t.Fatalf("init failed: %s", errBuf.String())
+	}
+	env := readEnv(t, filepath.Join(a.HomeDir, ".phleet"))
+	for _, key := range []string{"FLEET_ORCHESTRATOR_BIND_ADDRESS", "FLEET_DASHBOARD_BIND_ADDRESS"} {
+		if env.Has(key) {
+			t.Fatalf("%s must stay unset on a local install", key)
+		}
+	}
+}
+
+func readEnv(t *testing.T, stateDir string) *envfile.File {
+	t.Helper()
+	env, err := envfile.Load(filepath.Join(stateDir, ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env
 }
 
 func TestUpgradeRefusesUnsafeQdrantJumpBeforeStoppingStack(t *testing.T) {

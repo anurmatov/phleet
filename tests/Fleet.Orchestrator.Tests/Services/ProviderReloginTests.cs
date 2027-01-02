@@ -25,12 +25,12 @@ public sealed class ProviderReloginTests : IDisposable
     public void Dispose() => _dir.Delete(recursive: true);
 
     private ProviderRelogin Service(Engine engine, Func<string, string?, string, CancellationToken, Task>? publish = null,
-        TimeSpan? timeout = null)
+        TimeSpan? timeout = null, IConfiguration? settings = null)
     {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Provisioning:BaseDir"] = _dir.FullName, ["ProviderRelogin:Enabled"] = "true",
-        }).Build();
+        settings ??= new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["ProviderRelogin:Enabled"] = "true" }).Build();
+        var config = new ConfigurationBuilder().AddConfiguration(settings).AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Provisioning:BaseDir"] = _dir.FullName }).Build();
         var docker = new DockerService(NullLogger<DockerService>.Instance, new HttpClient(engine) { BaseAddress = new Uri("http://localhost") });
         var temporal = new TemporalClientRegistry(Options.Create(new TemporalOptions()), NullLogger<TemporalClientRegistry>.Instance);
         File.WriteAllText(Dest, Before);
@@ -229,6 +229,31 @@ public sealed class ProviderReloginTests : IDisposable
         Assert.Throws<InvalidOperationException>(() =>
             ProviderRelogin.SaveProfileCredential(_dir.FullName, "claude", "work", "{}"u8.ToArray(), () => 1));
         Assert.Equal("untouched", File.ReadAllText(target));
+    }
+
+    /// <summary>
+    /// `phleet init` writes PROVIDERRELOGIN__ENABLED=true into a fresh install's .env, which Compose
+    /// gives this service as its environment. An install without the line keeps browser sign-in off.
+    /// </summary>
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData(null, false)]
+    public async Task TheLineAFreshInstallWritesTurnsBrowserSignInOn(string? value, bool available)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        // A prefix of its own, so no other test sees the variable. The host reads the name without one.
+        const string prefix = "FRESH_INSTALL_TEST_";
+        Environment.SetEnvironmentVariable(prefix + "PROVIDERRELOGIN__ENABLED", value);
+        try
+        {
+            var login = Service(new Engine(_dir.FullName),
+                settings: new ConfigurationBuilder().AddEnvironmentVariables(prefix).Build());
+            await login.StartAsync(default);
+            Assert.Equal(available, login.Start("session", "claude") is not null);
+            await login.StopAsync(default);
+        }
+        finally { Environment.SetEnvironmentVariable(prefix + "PROVIDERRELOGIN__ENABLED", null); }
     }
 
     [Fact]

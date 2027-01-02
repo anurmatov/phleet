@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Set up a server without a shell:** `phleet init` takes the first sign-in token from `PHLEET_SETUP_KEY` (fresh installs only, at least 32 characters). `FLEET_ORCHESTRATOR_BIND_ADDRESS` and `FLEET_DASHBOARD_BIND_ADDRESS` choose the host address of ports 3600 and 3700, and stay in `.env` across upgrades. Unset, both ports are published as before. On a server others can reach, set both to `127.0.0.1`. Step 1 of the setup wizard has **Browser sign-in** for Claude, Codex and Gemini, which is on for fresh installs. Existing installs keep their setting. Upgrade the CLI; no migration.
+
 - **Shorter dashboard navigation:** **Knowledge**, **Automation** and **Settings** start folded. Click one to open it; the browser remembers which you opened. The group of the page you are on opens by itself, and a dot marks folded **Settings** while there are unread alerts. Upgrade the dashboard; no migration.
 
 - **Forward chat messages:** Web chat can send a message with its files to another agent or room, with an optional note. It shows who wrote it, not which chat it came from. In a room only the note can call an agent. For clients: `POST /v1/conversations/{id}/forwards` and the optional `forwarded` field of `submission.text`. Upgrade fleet-comms, then the dashboard; no migration.

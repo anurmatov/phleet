@@ -75,6 +75,9 @@ func TestBootstrapFreshEnablesCommsAndGeneratesSecrets(t *testing.T) {
 			t.Fatalf("expected %s to be generated and non-placeholder", key)
 		}
 	}
+	if env.Get("PROVIDERRELOGIN__ENABLED") != "true" {
+		t.Fatal("expected browser provider sign-in to be on for a fresh install")
+	}
 	if env.Has("FLEET_GROUP_CHAT_ID") {
 		t.Fatal("the retired FLEET_GROUP_CHAT_ID must not be seeded")
 	}
@@ -228,6 +231,9 @@ func TestUpgradePreservesPasswordsAndMigratesOnlyAbsentProfiles(t *testing.T) {
 		e.Get("FLEET_COMMS_MYSQL_ROOT_PASSWORD") != "changeme" || e.Get("FLEET_COMMS_JOURNAL_KEY") != strings.Repeat("B", 43) {
 		t.Fatal("upgrade changed existing secrets")
 	}
+	if e.Has("PROVIDERRELOGIN__ENABLED") {
+		t.Fatal("upgrade must leave browser provider sign-in to the operator")
+	}
 	if got := e.Get("FLEET_PROFILES"); got != "voice,browser,temporal-ui,telegram" {
 		t.Fatalf("unexpected profiles: %q", got)
 	}
@@ -239,6 +245,35 @@ func TestUpgradePreservesPasswordsAndMigratesOnlyAbsentProfiles(t *testing.T) {
 	}
 	if got := e.Get("FLEET_PROFILES"); got != "" {
 		t.Fatal("operator's empty profile list was overwritten")
+	}
+}
+
+func TestInitEnvironmentRefusesUnusableValuesWithoutEchoingThem(t *testing.T) {
+	long := strings.Repeat("k", 40)
+	for _, tc := range []struct{ name, value, want string }{
+		{"PHLEET_SETUP_KEY", strings.Repeat("k", 31), "at least 32 characters"},
+		{"PHLEET_SETUP_KEY", long + "$HOME", "must not contain"},
+		{"PHLEET_SETUP_KEY", "#" + long, "must not contain"},
+		{"PHLEET_SETUP_KEY", `"` + long + `"`, "must not contain"},
+		{"PHLEET_SETUP_KEY", long + " x", "must not contain"},
+		{"PHLEET_SETUP_KEY", long + "\nFLEET_BASE_DIR=/", "must not contain"},
+		{"PHLEET_SETUP_KEY", long + "é", "must not contain"},
+		{"FLEET_DASHBOARD_BIND_ADDRESS", "127.0.0.1:3700", "must be an IP address"},
+		{"FLEET_ORCHESTRATOR_BIND_ADDRESS", "localhost", "must be an IP address"},
+	} {
+		env, _ := envfile.Load(filepath.Join(t.TempDir(), ".env"))
+		err := ApplyInitEnvironment(env, true, func(name string) (string, bool) {
+			if name == tc.name {
+				return tc.value, true
+			}
+			return "", false
+		})
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.value) {
+			t.Errorf("%s=%q: got %v, want %q without the value", tc.name, tc.value, err, tc.want)
+		}
+		if env.Has(tc.name) || env.Has("ORCHESTRATOR_AUTH_TOKEN") {
+			t.Errorf("%s=%q: a refused value was kept", tc.name, tc.value)
+		}
 	}
 }
 

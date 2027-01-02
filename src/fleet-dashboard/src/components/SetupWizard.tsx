@@ -23,6 +23,7 @@ import type { AgentState, CodexLocalServer } from '../types'
 import { apiFetch, apiGet, errorMessage } from '../utils'
 import BrandMark from './BrandMark'
 import Icon from './Icon'
+import ProviderRelogin from './ProviderRelogin'
 import { ConnectTelegramModal } from './SetupBanner'
 import { ConnectGitHubModal } from './GitHubIntegration'
 
@@ -236,8 +237,8 @@ export default function SetupWizard({
           <div className="wizard-body">
             <h1 className="wizard-title">Connect an AI provider</h1>
             <p className="wizard-subtitle">
-              Run the sign-in command on the Fleet host. If you initialized a custom state
-              directory, pass the same <code>--dir</code> to <code>phleet auth</code>.
+              Sign in here in the browser, or run the sign-in command on the Fleet host. If you
+              initialized a custom state directory, pass the same <code>--dir</code> to <code>phleet auth</code>.
               You can also connect a local model server instead.
             </p>
 
@@ -250,13 +251,16 @@ export default function SetupWizard({
                   <div
                     key={provider.id}
                     className={`wizard-option${selected ? ' selected' : ''}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={selected}
                     onClick={() => selectProvider(provider.id)}
-                    onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectProvider(provider.id) } }}
                   >
-                    <div className="wizard-option-top">
+                    {/* The button is the heading alone: keys pressed in the controls below are theirs. */}
+                    <div
+                      className="wizard-option-top"
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={selected}
+                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectProvider(provider.id) } }}
+                    >
                       <div>
                         <div className="wizard-option-title">{provider.label}</div>
                         <div className="wizard-option-desc">{provider.subtitle}</div>
@@ -279,6 +283,11 @@ export default function SetupWizard({
                         </button>
                       </div>
                     )}
+                    {/* Kept once connected, so the dialog can still report how the sign-in ended. */}
+                    <div>
+                      <ProviderRelogin provider={provider.id} label={provider.label} buttonText="Browser sign-in"
+                        onChanged={onRefreshStatus} onRetry={onRefreshStatus} />
+                    </div>
                   </div>
                 )
               })}

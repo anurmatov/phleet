@@ -31,7 +31,8 @@ port forwarded to the internet.
    curl -m 5 -g "http://[<host-ipv6>]:3700/"
    ```
 
-   If either does, block port 3700 for IPv4 and IPv6 at your router or cloud firewall, or on a Linux
+   If either does, set `FLEET_DASHBOARD_BIND_ADDRESS=127.0.0.1` in `.env` and run `phleet up`, which
+   publishes the port on loopback only. Or block port 3700 for IPv4 and IPv6 at your router or cloud firewall, or on a Linux
    host in Docker's `DOCKER-USER` chain (host firewalls such as `ufw` do not filter ports Docker
    publishes). On a dual-stack host, add both rules:
 

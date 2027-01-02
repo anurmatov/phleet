@@ -231,7 +231,8 @@ public sealed class ContainerProvisioningService(
         try
         {
             files = _renderer.RenderGeneratedFiles(
-                agent, ctoAgentName ?? "", style, projectContexts, instructionVersionOverrides, mappedHeaders);
+                agent, ctoAgentName ?? "", style, projectContexts, instructionVersionOverrides, mappedHeaders,
+                runtime.GetJournalFilesPort(GetEffectiveHostPort(agent)));
         }
         catch (InvalidOperationException ex)
         {
@@ -796,22 +797,10 @@ public sealed class ContainerProvisioningService(
     public static int GetEffectiveHostPort(Agent agent) => agent.HostPort ?? (8080 + agent.Id);
 
     /// <summary>
-    /// Returns the base URL for proxying HTTP requests to an agent.
-    /// Prefers container-name routing on the Docker network when a container name is available.
-    /// Falls back to host-port routing for agents without a container name (e.g. not yet provisioned).
+    /// Returns the base URL for proxying HTTP requests to an agent: what the runtime says.
     /// </summary>
-    public string GetAgentBaseUrl(Agent agent)
-    {
-        if (!string.IsNullOrWhiteSpace(agent.ContainerName))
-            return $"http://{agent.ContainerName}:8080";
-
-        var hostPort = GetEffectiveHostPort(agent);
-        logger.LogWarning(
-            "Agent {Name} has no container name — falling back to host port {Port}. " +
-            "This path will fail in containerized context; agent must be provisioned with a container name.",
-            agent.Name, hostPort);
-        return $"http://127.0.0.1:{hostPort}";
-    }
+    public string GetAgentBaseUrl(Agent agent) =>
+        runtime.GetControlBaseUrl(agent.ContainerName, GetEffectiveHostPort(agent));
 
     // ── The same members under their earlier names ─────────────────────────────
     //

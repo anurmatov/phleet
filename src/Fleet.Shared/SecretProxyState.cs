@@ -27,6 +27,13 @@ public sealed record SecretProxyState
     public const string CaCertificateFile = "ca.crt";
     public const string CaKeyFile = "ca.key";
 
+    /// <summary>
+    /// The request header in which an agent without an address of its own proves which one it is
+    /// (<see cref="SecretProxyGrant.AuthTokenSha256"/>). It is for the forwarder alone: never relayed,
+    /// never logged, and no secret can be bound to it.
+    /// </summary>
+    public const string AgentTokenHeader = "X-Fleet-Agent-Token";
+
     /// <summary>How often the orchestrator rewrites the file, changed or not, so its timestamp stays fresh.</summary>
     public const int HeartbeatSeconds = 10;
 
@@ -122,9 +129,11 @@ public sealed record SecretProxyState
             if (grant is null
                 || string.IsNullOrWhiteSpace(grant.Agent)
                 || !keys.Contains(grant.Key ?? "")
-                || !IPAddress.TryParse(grant.SourceIp, out _)
-                || grant.PlaceholderSha256 is not { Length: 64 }
-                || !grant.PlaceholderSha256.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                // At least one of the two says who holds the grant, and neither may be malformed.
+                || (grant.SourceIp is null && grant.AuthTokenSha256 is null)
+                || (grant.SourceIp is not null && !IPAddress.TryParse(grant.SourceIp, out _))
+                || (grant.AuthTokenSha256 is not null && !SecretPlaceholders.IsHash(grant.AuthTokenSha256))
+                || !SecretPlaceholders.IsHash(grant.PlaceholderSha256))
             {
                 fault = "state_grant_invalid";
                 return null;
@@ -165,12 +174,28 @@ public sealed record SecretProxyBinding(
     string? AppId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? KnownHosts = null);
 
-/// <summary>One agent's hold on one bound secret.</summary>
+/// <summary>
+/// One agent's hold on one bound secret. It names its holder by address, by token, or by both, and a
+/// request has to match everything it names.
+/// </summary>
 /// <param name="Agent">The agent name. Logged; never used for the match.</param>
-/// <param name="SourceIp">The agent's fixed address on the secrets network. A request from elsewhere never matches.</param>
+/// <param name="SourceIp">
+/// The agent's fixed address on the secrets network. A request from elsewhere never matches. Null only
+/// for an agent that shares its address with others, which <paramref name="AuthTokenSha256"/> then tells apart.
+/// </param>
 /// <param name="Key">The bound secret.</param>
 /// <param name="PlaceholderSha256">Lowercase hex SHA-256 of the placeholder minted at the last provision.</param>
-public sealed record SecretProxyGrant(string Agent, string SourceIp, string Key, string PlaceholderSha256);
+/// <param name="AuthTokenSha256">
+/// Lowercase hex SHA-256 of the token the agent sends in <see cref="SecretProxyState.AgentTokenHeader"/>.
+/// Absent from the file for an agent with its own address, so such a state is the same bytes it was
+/// before this field existed.
+/// </param>
+public sealed record SecretProxyGrant(
+    string Agent,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? SourceIp,
+    string Key,
+    string PlaceholderSha256,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AuthTokenSha256 = null);
 
 /// <summary>
 /// The field rules of a secret binding, enforced when it is written (orchestrator) and again when it
@@ -190,12 +215,15 @@ public static partial class SecretBindingRules
     public const int MaxHosts = 8;
     public const int MaxKnownHosts = 32;
 
-    /// <summary>Request headers a secret may never be injected into: they route or frame the request.</summary>
+    /// <summary>
+    /// Request headers a secret may never be injected into: they route or frame the request, or name
+    /// the caller to the forwarder.
+    /// </summary>
     private static readonly HashSet<string> ForbiddenHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Host", "Content-Length", "Transfer-Encoding", "Connection", "Upgrade", "TE", "Trailer",
         "Keep-Alive", "Expect", "Cookie", "Proxy-Authorization", "Proxy-Connection", "Content-Type",
-        "Accept", "User-Agent", "Referer", "Origin", "Location",
+        "Accept", "User-Agent", "Referer", "Origin", "Location", SecretProxyState.AgentTokenHeader,
     };
 
     [GeneratedRegex(@"\A[A-Za-z_][A-Za-z0-9_]{0,127}\z", RegexOptions.CultureInvariant)]

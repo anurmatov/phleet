@@ -2,10 +2,14 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Threading.Channels;
 using Fleet.Orchestrator.Services;
+using Fleet.Shared;
 
 namespace Fleet.Orchestrator.Tests.Services.Runtime;
 
-/// <summary>Agents that are only records: no Docker, no process. For tests.</summary>
+/// <summary>
+/// Agents that are only records: no Docker, no process. For tests. They share one loopback, as agents
+/// that are plain processes do: each has its own ports, and a token for every run.
+/// </summary>
 internal sealed class InMemoryAgentRuntime : IAgentRuntime
 {
     private sealed class Entry(string id, AgentLaunch launch)
@@ -14,6 +18,7 @@ internal sealed class InMemoryAgentRuntime : IAgentRuntime
         public AgentLaunch Launch => launch;
         public string Status { get; set; } = "created";
         public DateTimeOffset? StartedAt { get; set; }
+        public string? Token { get; set; }
         public List<string> Log { get; } = [];
         public List<Channel<string>> Followers { get; } = [];
     }
@@ -30,6 +35,12 @@ internal sealed class InMemoryAgentRuntime : IAgentRuntime
     /// <summary>What an inspection answers in place of what is there, or does before it answers.</summary>
     public Func<AgentInstance, AgentInstance> Reports { get; set; } = instance => instance;
 
+    /// <summary>Publishes the tokens: before the instance that got one runs, and once one is taken back.</summary>
+    public Func<Task> TokensChanged { get; set; } = () => Task.CompletedTask;
+
+    /// <summary>What the named instance would send.</summary>
+    public string? TokenOf(string name) { lock (_gate) return Find(name)?.Token; }
+
     private Entry? Find(string nameOrId) =>
         Down ? null : _byName.GetValueOrDefault(nameOrId) ?? _byName.Values.FirstOrDefault(e => e.Id == nameOrId);
 
@@ -43,7 +54,13 @@ internal sealed class InMemoryAgentRuntime : IAgentRuntime
         }
     }
 
-    private static void Run(Entry entry) => (entry.Status, entry.StartedAt) = ("running", DateTimeOffset.UtcNow);
+    private async Task<bool> RunAsync(string nameOrId, bool again)
+    {
+        if (!await Act(nameOrId, e => { if (again || e.Status != "running") (e.Status, e.Token) = ("created", SecretPlaceholders.Create()); }))
+            return false;
+        await TokensChanged();
+        return await Act(nameOrId, e => { if (e.Status != "running") (e.Status, e.StartedAt) = ("running", DateTimeOffset.UtcNow); });
+    }
 
     public Task<AgentInstance?> InspectAsync(string nameOrId, CancellationToken ct = default)
     {
@@ -63,29 +80,36 @@ internal sealed class InMemoryAgentRuntime : IAgentRuntime
 
     public async Task<DateTimeOffset?> GetStartedAtAsync(string nameOrId) => (await InspectAsync(nameOrId))?.StartedAt;
 
-    public Task<AgentLaunchResult> ProvisionAsync(AgentLaunch launch, CancellationToken ct = default)
+    public async Task<AgentLaunchResult> ProvisionAsync(AgentLaunch launch, CancellationToken ct = default)
     {
+        Entry entry;
         lock (_gate)
         {
             if (Down || _byName.ContainsKey(launch.Name) || LaunchFault == AgentLaunchFault.NotCreated)
-                return Task.FromResult(new AgentLaunchResult(null, AgentLaunchFault.NotCreated));
+                return new AgentLaunchResult(null, AgentLaunchFault.NotCreated);
 
-            var entry = new Entry(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), launch);
+            entry = new Entry(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)), launch);
             if (LaunchFault != AgentLaunchFault.SecretNetworkUnavailable) _byName[launch.Name] = entry;
-            if (LaunchFault is null) Run(entry);
-            return Task.FromResult(new AgentLaunchResult(entry.Id, LaunchFault));
         }
+        if (LaunchFault is null) await RunAsync(entry.Id, again: false);
+        return new AgentLaunchResult(entry.Id, LaunchFault);
     }
 
-    public Task<bool> StartAsync(string nameOrId) => Act(nameOrId, e => { if (e.Status != "running") Run(e); });
+    public Task<bool> StartAsync(string nameOrId) => RunAsync(nameOrId, again: false);
 
-    public Task<bool> StopAsync(string nameOrId) => Act(nameOrId, e => e.Status = "exited");
+    public async Task<bool> StopAsync(string nameOrId)
+    {
+        var found = await Act(nameOrId, e => (e.Status, e.Token) = ("exited", null));
+        await TokensChanged();
+        return found;
+    }
 
-    public Task<bool> RestartAsync(string nameOrId) => Act(nameOrId, Run);
+    public Task<bool> RestartAsync(string nameOrId) => RunAsync(nameOrId, again: true);
 
     public async Task<bool> RemoveAsync(string nameOrId, CancellationToken ct = default)
     {
         await Act(nameOrId, e => _byName.Remove(e.Launch.Name));
+        await TokensChanged();
         return !Down;
     }
 
@@ -124,6 +148,20 @@ internal sealed class InMemoryAgentRuntime : IAgentRuntime
 
     /// <summary>It has no networks, so there is never one missing.</summary>
     public Task<bool> EnsureNetworkAsync(string name, CancellationToken ct = default) => Task.FromResult(!Down);
+
+    public string GetControlBaseUrl(string name, int hostPort) => $"http://127.0.0.1:{hostPort}";
+
+    public int GetJournalFilesPort(int hostPort) => hostPort + 1000;
+
+    public IReadOnlyDictionary<string, string>? AuthTokenHashes
+    {
+        get
+        {
+            lock (_gate)
+                return _byName.Values.Where(e => e.Token is not null)
+                    .ToDictionary(e => e.Launch.Name, e => SecretPlaceholders.Hash(e.Token!), StringComparer.Ordinal);
+        }
+    }
 }
 
 public sealed class InMemoryAgentRuntimeTests : AgentRuntimeContractTests
@@ -137,5 +175,12 @@ public sealed class InMemoryAgentRuntimeTests : AgentRuntimeContractTests
     {
         _runtime.Say(name, line);
         return Task.CompletedTask;
+    }
+
+    [Fact]
+    public void An_agent_is_reached_on_its_own_loopback_ports()
+    {
+        Assert.Equal("http://127.0.0.1:18081", _runtime.GetControlBaseUrl("fleet-agent1", 18081));
+        Assert.NotEqual(_runtime.GetJournalFilesPort(18081), _runtime.GetJournalFilesPort(18082));
     }
 }

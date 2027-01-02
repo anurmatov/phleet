@@ -240,6 +240,19 @@ a title. It appears on dashboard workflow rows and in global search. Do not incl
 
 `Agent:TurnStallTimeoutMinutes` (agent, default `180`, `0` = off, `1..10080`; out of range exits 1 at startup) limits how long a running turn may go without an executor event on any provider. It bounds silence, not total duration (`TurnRun` resets it on every event). Set `Agent__TurnStallTimeoutMinutes` via an Env Ref until the orchestrator exposes a field. Do not lower the default without rechecking silent cases listed in `TurnStallTimeout`.
 
+## Agent listen ports
+
+An agent in its own container needs none of these. Agents that share one host's loopback each need
+their own ports. All three are agent settings, and a value that cannot be used exits 1 at startup.
+
+| Setting | Default | What listens there |
+|---|---|---|
+| `Agent:ControlPort` | `8080` | `/health`, `/status` and `/cancel` |
+| `Agent:ControlListenAddress` | every address | The same. `127.0.0.1` keeps them on the host. |
+| `Journal:FilesPort` | `8091` | The agent's `fleet-journal-files` server, always on `127.0.0.1`. The orchestrator writes it, together with the matching MCP address. |
+
+With neither `Agent:Control*` setting, `ASPNETCORE_URLS` and `ASPNETCORE_HTTP_PORTS` work as before.
+
 ## Agent-managed schedules (#670)
 
 An agent's `temporal_create_schedule` is created as `agent:<agent>:<schedule_id>` (`AgentSchedules`

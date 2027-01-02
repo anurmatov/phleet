@@ -13,8 +13,7 @@ public static class AgentTaskCancelEndpoints
     public static IEndpointRouteBuilder MapAgentTaskCancelEndpoints(this IEndpointRouteBuilder app)
     {
         // REST: cancel all running tasks on an agent by proxying to the agent's HTTP /cancel endpoint.
-        // Resolves the agent URL via container name on the Docker network (fleet-orchestrator is containerized).
-        // Falls back to host-port routing when container name is unavailable (not yet provisioned agents).
+        // The agent runtime says where that is: the container name on the Docker network, or a loopback port.
         app.MapPost("/api/agents/{name}/cancel", async (string name, IServiceScopeFactory scopeFactory, IHttpClientFactory httpClientFactory, ContainerProvisioningService provisioning) =>
         {
             using var scope = scopeFactory.CreateScope();
@@ -44,7 +43,6 @@ public static class AgentTaskCancelEndpoints
         });
 
         // REST: cancel a specific background task on an agent by proxying to the agent's HTTP /cancel_bg/{taskId} endpoint.
-        // Uses container-name routing — see /cancel above for rationale.
         app.MapPost("/api/agents/{name}/cancel_bg/{taskId}", async (string name, string taskId, IServiceScopeFactory scopeFactory, IHttpClientFactory httpClientFactory, ContainerProvisioningService provisioning) =>
         {
             using var scope = scopeFactory.CreateScope();
@@ -77,7 +75,6 @@ public static class AgentTaskCancelEndpoints
 
         // REST: cancel a specific foreground task on an agent by proxying to the agent's HTTP /cancel/{taskId} endpoint.
         // Targets only the task with the given bridge taskId, leaving all other tasks unaffected.
-        // Uses container-name routing — see /cancel above for rationale.
         // `executionId` (optional, query) is set by the temporal bridge for a durable delegation and is
         // passed on to the agent: see Endpoints/AgentTaskCancel.cs.
         app.MapPost("/api/agents/{name}/cancel/{**taskId}", async (string name, string taskId, string? executionId, IServiceScopeFactory scopeFactory, IHttpClientFactory httpClientFactory, ContainerProvisioningService provisioning) =>

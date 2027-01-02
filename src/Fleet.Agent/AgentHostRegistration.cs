@@ -481,7 +481,8 @@ public static class AgentHostRegistration
                     chat => sp.GetRequiredService<TaskManager>().TryGetCurrentHumanTurn(chat, out var turn) ? turn : null,
                     () => sp.GetServices<IHostedService>().OfType<AgentTransport>().FirstOrDefault(),
                     sp.GetRequiredService<JournalCapture>(), sp.GetRequiredService<ILogger<JournalSendTools>>()));
-            services.AddSingleton(sp => new JournalFilesListener(sp.GetService<JournalFilesTools>(), sp.GetRequiredService<ILoggerFactory>(), sp.GetService<JournalSendTools>()));
+            services.AddSingleton(sp => new JournalFilesListener(sp.GetService<JournalFilesTools>(), sp.GetRequiredService<ILoggerFactory>(), sp.GetService<JournalSendTools>(),
+                fileOptions.FilesPort));
             services.AddHostedService(sp => sp.GetRequiredService<JournalFilesListener>());
         }
 

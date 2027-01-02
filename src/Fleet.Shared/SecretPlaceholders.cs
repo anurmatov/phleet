@@ -55,4 +55,8 @@ public static partial class SecretPlaceholders
     /// <summary>Lowercase hex SHA-256 of the placeholder's UTF-8 bytes: what is stored and compared.</summary>
     public static string Hash(string placeholder) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(placeholder)));
+
+    /// <summary>True for a value of the form <see cref="Hash"/> returns: 64 lowercase hex digits.</summary>
+    public static bool IsHash(string? value) =>
+        value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
 }

@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using Fleet.Shared;
 
 namespace Fleet.SecretProxy;
@@ -65,8 +67,23 @@ internal sealed class StateSnapshot
 
     public SecretProxyBinding? FindBinding(string key) => _bindings.GetValueOrDefault(key);
 
+    /// <summary>
+    /// Why this caller is not the grant's holder, as a fixed code for the log, or null when it is. Every
+    /// proof the grant names has to hold: its address, its token, or both.
+    /// </summary>
+    public static string? DescribeCallerFault(SecretProxyGrant grant, IPAddress? remote, string? token) =>
+        // Such a state is refused when it is read; here it would otherwise match everyone.
+        grant.SourceIp is null && grant.AuthTokenSha256 is null ? "holder_unknown"
+        : grant.SourceIp is not null && !SourceMatches(grant, remote) ? "source_mismatch"
+        : grant.AuthTokenSha256 is { } expected && !TokenMatches(expected, token) ? "token_mismatch"
+        : null;
+
+    private static bool TokenMatches(string expectedSha256, string? token) =>
+        token is not null && CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(SecretPlaceholders.Hash(token)), Encoding.ASCII.GetBytes(expectedSha256));
+
     /// <summary>True when the grant's fixed address is the address the request came from.</summary>
-    public static bool SourceMatches(SecretProxyGrant grant, IPAddress? remote)
+    private static bool SourceMatches(SecretProxyGrant grant, IPAddress? remote)
     {
         if (remote is null || !IPAddress.TryParse(grant.SourceIp, out var expected))
             return false;

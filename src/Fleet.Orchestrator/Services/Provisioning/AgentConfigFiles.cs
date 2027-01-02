@@ -14,6 +14,9 @@ internal static class AgentConfigFiles
 {
     internal const string JournalMcpServerName = "fleet-comms-journal";
     internal const string JournalFilesServerName = "fleet-journal-files";
+
+    /// <summary>The port the agent's <c>fleet-journal-files</c> server uses when its settings name none.</summary>
+    internal const int DefaultJournalFilesPort = 8091;
     internal const string JournalFilesGrant = "mcp__fleet-journal-files__fetch_attachment";
     internal static bool HasFilesGrant(Agent agent) => agent.Tools.Any(t => t.IsEnabled && string.Equals(t.ToolName, JournalFilesGrant, StringComparison.OrdinalIgnoreCase));
 
@@ -336,6 +339,7 @@ internal static class AgentConfigFiles
                 node["Journal"]!.AsObject()["ReadToken"] = journal.ReadToken;
                 if (journal.FilesEnabled) node["Journal"]!.AsObject()["FilesEnabled"] = true;
                 if (journal.SendEnabled) node["Journal"]!.AsObject()["SendEnabled"] = true;
+                if (journal.FilesPort != DefaultJournalFilesPort) node["Journal"]!.AsObject()["FilesPort"] = journal.FilesPort;
             }
             if (journal.CrossChatToken is not null)
             {
@@ -534,7 +538,8 @@ internal static class AgentConfigFiles
         Agent agent,
         string fleetMemoryMcpUrl,
         string? journalReadToken = null, bool filesEnabled = false,
-        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? mappedHeaders = null)
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>>? mappedHeaders = null,
+        int journalFilesPort = DefaultJournalFilesPort)
     {
         if (agent.McpEndpoints.Any(e => string.Equals(e.McpName, JournalFilesServerName, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("journal_files_endpoint_reserved");
@@ -583,7 +588,7 @@ internal static class AgentConfigFiles
 
         if (filesEnabled && (HasFilesGrant(agent) || JournalGrants.HasSendGrant(agent)) && agent.JournalEnabled && HasTelegramBot(agent)
             && !string.IsNullOrWhiteSpace(journalReadToken))
-            mcpServers[JournalFilesServerName] = new { type = "http", url = "http://127.0.0.1:8091/journal-files/v1/mcp" };
+            mcpServers[JournalFilesServerName] = new { type = "http", url = $"http://127.0.0.1:{journalFilesPort}/journal-files/v1/mcp" };
         return JsonSerializer.Serialize(new { mcpServers }, IndentedJson);
     }
 

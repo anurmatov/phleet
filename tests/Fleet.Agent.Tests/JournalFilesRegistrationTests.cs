@@ -56,4 +56,20 @@ public sealed class JournalFilesRegistrationTests
         var options = new JournalOptions { IngestToken = ingest, ReadToken = read, FilesEnabled = true };
         var fault = options.DescribeFault(); Assert.NotNull(fault); Assert.DoesNotContain("signature", fault);
     }
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(-1, false)]
+    [InlineData(65536, false)]
+    [InlineData(1, true)]
+    [InlineData(65535, true)]
+    public void AFilesPortThatIsNoPortIsRefusedByName(int port, bool valid)
+    {
+        var options = new JournalOptions
+        {
+            IngestToken = "cj1.ingest.agent1.signature", ReadToken = "cj1.read.agent1.signature", FilesEnabled = true, FilesPort = port,
+        };
+        Assert.Equal(valid ? null : "Journal:FilesPort is not a port (1 to 65535).", options.DescribeFault());
+        // Without the server the setting is not in use.
+        Assert.Null(new JournalOptions { FilesPort = port }.DescribeFault());
+    }
 }

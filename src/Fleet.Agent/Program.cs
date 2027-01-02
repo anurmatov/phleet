@@ -41,9 +41,12 @@ if (isCliMode)
 else
     builder.Services.AddAgentDaemonServices(builder.Configuration);
 
-// Keep the container-network control listener when the private loopback app is enabled.
-if (!isCliMode && (builder.Configuration.GetValue<bool>("Journal:FilesEnabled") || builder.Configuration.GetValue<bool>("Journal:SendEnabled")))
-    builder.WebHost.ConfigureKestrel(options => options.ListenAnyIP(8080));
+if (!isCliMode && ControlListener.Configure(builder.WebHost, builder.Configuration) is { } listenFault)
+{
+    // Exit, not a throw: see the startup gate below.
+    Console.Error.WriteLine($"Fleet.Agent startup aborted, exiting 1: {listenFault}");
+    Environment.Exit(1);
+}
 
 var app = builder.Build();
 app.Use(async (context, next) =>

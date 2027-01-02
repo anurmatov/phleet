@@ -98,13 +98,15 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
         // #817: the image inspector reads ImageLabels, so a test decides which images support profiles.
         services.AddSingleton<IAgentImageInspector>(new FakeImageInspector(ImageLabels));
         services.AddSingleton(sp => new CredentialProfileGuard(sp.GetRequiredService<IAgentImageInspector>(), config));
+        var docker = new DockerService(
+            NullLogger<DockerService>.Instance,
+            new HttpClient(_dockerApi) { BaseAddress = new Uri("http://localhost") });
+        runtime ??= new DockerAgentRuntime(docker, Logs.For<DockerAgentRuntime>());
+        services.AddSingleton(runtime);
         Services = services.BuildServiceProvider();
 
         using (var scope = Services.CreateScope())
             scope.ServiceProvider.GetRequiredService<OrchestratorDbContext>().Database.EnsureCreated();
-        var docker = new DockerService(
-            NullLogger<DockerService>.Instance,
-            new HttpClient(_dockerApi) { BaseAddress = new Uri("http://localhost") });
 
         // Tests without a CA fixture exercise the isolated container builder. Proxy fixtures
         // use the production settings, including the built-in GitHub placeholder.
@@ -115,7 +117,7 @@ internal sealed class ProvisioningHarness : IAsyncDisposable
 
         Service = new ContainerProvisioningService(
             Services.GetRequiredService<IServiceScopeFactory>(),
-            runtime ?? new DockerAgentRuntime(docker, Logs.For<DockerAgentRuntime>()), config,
+            runtime, config,
             new JournalTokenService(config), Logs.For<ContainerProvisioningService>(), SecretSettings, SecretState,
             Registry);
     }

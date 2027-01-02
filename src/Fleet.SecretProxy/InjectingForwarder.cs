@@ -20,8 +20,8 @@ namespace Fleet.SecretProxy;
 /// </para>
 /// <para>
 /// A placeholder is honoured only when all of these hold: it is a grant in the current state, the
-/// request comes from that grant's agent address, the host is one of the binding's hosts, and it sits
-/// in the binding's header. Anything else is refused before any upstream call. A request that carries
+/// request comes from that grant's agent (its address, its token, or both), the host is one of the
+/// binding's hosts, and it sits in the binding's header. Anything else is refused before any upstream call. A request that carries
 /// no placeholder is relayed unchanged.
 /// </para>
 /// <para>
@@ -30,17 +30,18 @@ namespace Fleet.SecretProxy;
 /// </para>
 /// </remarks>
 internal sealed class InjectingForwarder(
-    StateStore store, GitHubAppTokens github, HttpMessageInvoker upstream, ILogger<InjectingForwarder> logger)
+    StateStore store, GitHubAppTokens github, HttpMessageInvoker upstream, SecretProxyOptions options,
+    ILogger<InjectingForwarder> logger)
 {
     internal const string ErrorHeader = "X-Fleet-Secrets-Error";
 
     private const int CopyBufferSize = 16 * 1024;
 
     // Never copied from the inbound request: Host and Content-Length are set on the outbound
-    // message, and the rest are hop-by-hop.
+    // message, the agent's token is for this forwarder alone, and the rest are hop-by-hop.
     private static readonly HashSet<string> RequestHeadersNotForwarded = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Host", "Content-Length", "Expect",
+        "Host", "Content-Length", "Expect", SecretProxyState.AgentTokenHeader,
         "Connection", "Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
     };
 
@@ -103,9 +104,10 @@ internal sealed class InjectingForwarder(
             return await RefuseAsync(context, 503, "secret_state_unavailable",
                 "the forwarder has no readable state; ask the operator to check the orchestrator", ct);
 
-        // 2. The destination: a bound host, and the one the TLS handshake named.
+        // 2. The destination: a bound host, and the one the TLS handshake named. A client that was sent
+        // to this listener's own port names that port; the upstream port is 443 all the same.
         var sni = context.Features.Get<ITlsHandshakeFeature>()?.HostName;
-        if (inbound.Host.Port is not (null or 443)
+        if ((inbound.Host.Port is { } port && port != 443 && port != options.Port)
             || !snapshot.IsBoundHost(host)
             || !string.Equals(sni, host, StringComparison.OrdinalIgnoreCase))
             return await RefuseAsync(context, 421, "secret_host_mismatch",
@@ -124,6 +126,7 @@ internal sealed class InjectingForwarder(
 
         // 3. Every placeholder in the request, and where it sits.
         var remote = context.Connection.RemoteIpAddress;
+        var token = inbound.Headers[SecretProxyState.AgentTokenHeader] is { Count: 1 } sent ? sent[0] : null;
         var plan = new Dictionary<string, List<Substitution>>(StringComparer.OrdinalIgnoreCase);
         string? agent = null, key = null;
 
@@ -151,11 +154,11 @@ internal sealed class InjectingForwarder(
                         return await RefuseAsync(context, 403, "secret_grant_unknown",
                             "this placeholder is not a current grant; it was revoked or the agent was reprovisioned", ct,
                             detail: "grant_unknown");
-                    if (!StateSnapshot.SourceMatches(grant, remote))
+                    if (StateSnapshot.DescribeCallerFault(grant, remote, token) is { } callerFault)
                         // The same answer as an unknown grant: a caller learns nothing about another agent's placeholder.
                         return await RefuseAsync(context, 403, "secret_grant_unknown",
                             "this placeholder is not a current grant; it was revoked or the agent was reprovisioned", ct,
-                            detail: "source_mismatch", key: grant.Key);
+                            detail: callerFault, key: grant.Key);
 
                     agent ??= grant.Agent;
                     key ??= grant.Key;

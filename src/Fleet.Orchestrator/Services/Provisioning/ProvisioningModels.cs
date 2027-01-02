@@ -94,7 +94,8 @@ internal sealed record JournalProvisioning(
     bool MediaEnabled = false,
     bool FilesEnabled = false,
     bool SendEnabled = false,
-    string? CrossChatToken = null);
+    string? CrossChatToken = null,
+    int FilesPort = AgentConfigFiles.DefaultJournalFilesPort);
 
 /// <summary>One assignment's project context, resolved once per provision.</summary>
 /// <param name="ProjectName">The assignment's name — the <c>projects/</c> directory the agent reads.</param>

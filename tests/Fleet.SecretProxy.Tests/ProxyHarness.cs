@@ -95,7 +95,8 @@ internal sealed class ProxyHarness : IAsyncDisposable
     public string PlaceholderB { get; } = SecretPlaceholders.Create();
     public X509Certificate2 Ca { get; private set; } = null!;
 
-    public static async Task<ProxyHarness> StartAsync(SecretProxyState? state = null, bool writeState = true)
+    /// <param name="port">The configured listener port; 0 takes any free one.</param>
+    public static async Task<ProxyHarness> StartAsync(SecretProxyState? state = null, bool writeState = true, int port = 0)
     {
         var harness = new ProxyHarness();
         Directory.CreateDirectory(Path.GetDirectoryName(harness.StateFile)!);
@@ -109,7 +110,7 @@ internal sealed class ProxyHarness : IAsyncDisposable
                 ["SecretProxy:StateFile"] = harness.StateFile,
                 ["SecretProxy:CaDirectory"] = harness.CaDirectory,
                 ["SecretProxy:ListenAddress"] = Loopback,
-                ["SecretProxy:Port"] = "0",
+                ["SecretProxy:Port"] = port.ToString(),
                 ["SecretProxy:HealthPort"] = "0",
                 ["SecretProxy:SshDirectory"] = harness.SshDirectory,
                 ["SecretProxy:SshReconcileSeconds"] = "1",
@@ -191,16 +192,17 @@ internal sealed class ProxyHarness : IAsyncDisposable
 
     /// <summary>
     /// One raw HTTP/1.1 request over a TLS connection opened for <paramref name="serverName"/>, so the
-    /// Host header can differ from the name the handshake asked for. Returns the response head.
+    /// Host header can differ from the name the handshake asked for, and a header can be sent twice.
+    /// Returns the response head.
     /// </summary>
-    public async Task<string> RawAsync(string serverName, string hostHeader, string authorization)
+    public async Task<string> RawAsync(string serverName, string hostHeader, string authorization, params string[] moreHeaders)
     {
         using var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
         await socket.ConnectAsync(IPAddress.Loopback, Port);
         await using var tls = new SslStream(new NetworkStream(socket), false, (_, _, _, _) => true);
         await tls.AuthenticateAsClientAsync(serverName);
         await tls.WriteAsync(Encoding.ASCII.GetBytes(
-            $"GET /v1/items HTTP/1.1\r\nHost: {hostHeader}\r\nAuthorization: {authorization}\r\nConnection: close\r\n\r\n"));
+            $"GET /v1/items HTTP/1.1\r\nHost: {hostHeader}\r\nAuthorization: {authorization}\r\n{string.Concat(moreHeaders.Select(h => h + "\r\n"))}Connection: close\r\n\r\n"));
         using var reader = new StreamReader(tls, Encoding.ASCII);
         return await reader.ReadToEndAsync();
     }
@@ -211,6 +213,13 @@ internal sealed class ProxyHarness : IAsyncDisposable
         if (authorization is not null)
             request.Headers.TryAddWithoutValidation("Authorization", authorization);
         return request;
+    }
+
+    public static int FreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     public async ValueTask DisposeAsync()

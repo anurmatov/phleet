@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Fleet.Journal.Client;
 using Fleet.Orchestrator.Data;
 using Fleet.Orchestrator.Services;
 namespace Fleet.Orchestrator.Tests.Services;
@@ -50,8 +52,29 @@ public sealed class JournalFilesProvisioningTests
         using var mcp = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(dir, ".mcp.json")));
         var server = mcp.RootElement.GetProperty("mcpServers").GetProperty("fleet-journal-files");
         Assert.Equal("http://127.0.0.1:8091/journal-files/v1/mcp", server.GetProperty("url").GetString());
+        Assert.False(config.RootElement.GetProperty("Journal").TryGetProperty("FilesPort", out _));
         Assert.False(server.TryGetProperty("headers", out _));
     }
+    /// <summary>#1047: agents on one loopback. The agent and its CLI must be told the same port.</summary>
+    [Theory]
+    [InlineData(Grant)]
+    [InlineData(JournalGrants.SendGrant)]
+    public async Task ARuntimeThatNamesAPort_GivesItToTheListenerAndToTheMcpConfig(string grant)
+    {
+        await using var harness = ProvisioningHarness.Create(Config, new Runtime.InMemoryAgentRuntime());
+        await harness.SeedAsync(db => { var agent = Agent("claude"); agent.HostPort = 9001; agent.Tools[0].ToolName = grant; db.Agents.Add(agent); });
+        Assert.True((await harness.Service.ProvisionAsync("agent1")).Success);
+        var dir = harness.GeneratedDir("fleet-agent1");
+        var journal = new ConfigurationBuilder().AddJsonFile(Path.Combine(dir, "appsettings.json")).Build()
+            .GetSection(JournalOptions.Section).Get<JournalOptions>()!;
+        Assert.Equal(10001, journal.FilesPort);
+        using var mcp = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(dir, ".mcp.json")));
+        Assert.Equal("http://127.0.0.1:10001/journal-files/v1/mcp",
+            mcp.RootElement.GetProperty("mcpServers").GetProperty("fleet-journal-files").GetProperty("url").GetString());
+    }
+    [Fact]
+    public void ThePortLeftOutOfTheConfigIsTheOneTheAgentUsesWithoutIt() =>
+        Assert.Equal(new JournalOptions().FilesPort, AgentConfigFiles.DefaultJournalFilesPort);
     [Theory]
     [InlineData("claude")]
     [InlineData("codex")]

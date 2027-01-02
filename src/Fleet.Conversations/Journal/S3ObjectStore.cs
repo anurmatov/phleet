@@ -524,5 +524,9 @@ public sealed class JournalObjectStoreUnavailableException(Exception? inner = nu
 /// The bucket exists but this account cannot use it, or does not exist. Different from an outage:
 /// the operator has to change something, so the service refuses to start rather than degrading.
 /// </summary>
-public sealed class JournalProbeFailureException(Exception? inner = null)
-    : Exception("journal object store credentials_rejected", inner);
+/// <param name="code">What is wrong, as a fixed word for the log. Never a value of a setting.</param>
+public sealed class JournalProbeFailureException(Exception? inner = null, string code = "credentials_rejected")
+    : Exception($"journal object store {code}", inner)
+{
+    public string Code { get; } = code;
+}

@@ -151,6 +151,13 @@ static async Task<int> RunServiceAsync(string[] args)
             await Console.Error.WriteLineAsync("bucket_public: anonymous listing did not return 403.");
             return 1;
         }
+        catch (Fleet.Conversations.Journal.JournalProbeFailureException) when (options.Media.IsLocal)
+        {
+            await Console.Error.WriteLineAsync(
+                "root_not_writable: this account cannot write to the directory Comms__Media__RootPath "
+                + "names, or to one inside it. Fix the owner, the mode or the mount.");
+            return 1;
+        }
         catch (Fleet.Conversations.Journal.JournalProbeFailureException)
         {
             // The message is the fixed code; the SDK's own text is deliberately not repeated, and

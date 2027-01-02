@@ -177,12 +177,12 @@ public static class CommsApp
         var attachmentRoot = conversationSection[nameof(CommsOptions.AttachmentRootPath)];
 
         // Media, read straight from configuration like the four above (options are not resolvable
-        // until after Build()), and registered only when a bucket is configured. The S3 health
+        // until after Build()), and registered only when media is configured. The health
         // probe loop is started only on the journal host (Program.cs), never on the north host.
-        var mediaEndpoint = conversationSection[
-            $"{nameof(CommsOptions.Media)}:{nameof(Fleet.Comms.Configuration.MediaOptions.Endpoint)}"];
+        var mediaEnabled = conversationSection.GetSection(nameof(CommsOptions.Media))
+            .Get<Fleet.Comms.Configuration.MediaOptions>() is { Enabled: true };
 
-        if (!string.IsNullOrWhiteSpace(mediaEndpoint)) builder.Services.AddJournalMedia();
+        if (mediaEnabled) builder.Services.AddJournalMedia();
 
         // The journal's in-process status, shared by the retention sweep below and the journal
         // listener Program builds. Registered only when the journal is on, like everything else of it.
@@ -229,16 +229,16 @@ public static class CommsApp
                             provider.GetRequiredService<ILogger<JournalRetention>>(),
                             provider.GetRequiredService<JournalRuntimeStats>(),
                             time: null,
-                            objects: string.IsNullOrWhiteSpace(mediaEndpoint)
-                                ? null
-                                : provider.GetRequiredService<IJournalObjectStore>())
+                            objects: mediaEnabled
+                                ? provider.GetRequiredService<IJournalObjectStore>()
+                                : null)
                         : null,
 
                     // The object sweep, on the same tick and AFTER retention (#388): retention
                     // marks, the sweeper removes, and the other order would leave a retired object
                     // sitting for another hour. Null without media, which leaves journal_objects
                     // and the bucket untouched.
-                    string.IsNullOrWhiteSpace(mediaEndpoint)
+                    !mediaEnabled
                         ? null
                         : new JournalObjectSweeper(
                             conversationConnection,

@@ -17,6 +17,15 @@ namespace Fleet.Conversations.Journal;
 /// </remarks>
 public sealed record JournalMediaOptions
 {
+    /// <summary>
+    /// <c>s3</c>, the default, or <c>local</c>. Compose hands an unset variable over as an empty
+    /// string: that is the default too.
+    /// </summary>
+    public string Backend { get; init; } = "s3";
+
+    /// <summary>The directory of the <c>local</c> backend, which reads none of the fields below.</summary>
+    public string RootPath { get; init; } = "";
+
     public required string Endpoint { get; init; }
 
     public required string Bucket { get; init; }
@@ -41,6 +50,17 @@ public sealed record JournalMediaOptions
     /// <exception cref="ArgumentException">A field is missing or unusable.</exception>
     public void Validate(bool requireFields = true)
     {
+        if (IsLocal(Backend))
+        {
+            if (!IsUsableRoot(RootPath))
+                throw new ArgumentException(
+                    "media_root_invalid: the object store root is not the absolute path of an existing directory.");
+            return;
+        }
+
+        if (!IsS3(Backend))
+            throw new ArgumentException("media_backend_invalid: the object store backend is neither s3 nor local.");
+
         if (!Uri.TryCreate(Endpoint, UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
             throw new ArgumentException(
@@ -60,4 +80,18 @@ public sealed record JournalMediaOptions
         if (string.IsNullOrWhiteSpace(Region))
             throw new ArgumentException("media_region_invalid: the object store region is required.");
     }
+
+    public static bool IsLocal(string? backend) => Is(backend, "local");
+
+    public static bool IsS3(string? backend) => string.IsNullOrWhiteSpace(backend) || Is(backend, "s3");
+
+    /// <summary>
+    /// The directory has to be there already. One made here, where a volume was meant to be mounted,
+    /// would take every upload and lose them with the container.
+    /// </summary>
+    public static bool IsUsableRoot(string? path) =>
+        !string.IsNullOrWhiteSpace(path) && Path.IsPathFullyQualified(path) && Directory.Exists(path);
+
+    private static bool Is(string? backend, string name) =>
+        string.Equals(backend?.Trim(), name, StringComparison.OrdinalIgnoreCase);
 }

@@ -212,8 +212,8 @@ public sealed class CommsOptions
     // ── Journal media (opt-in, #388) ───────────────────────────────────────────────
 
     /// <summary>
-    /// Journal media: <c>Comms__Media__*</c>. Off unless <c>Endpoint</c> is set, and requires the
-    /// journal — there is nothing to attach an object to without a journal message.
+    /// Journal media: <c>Comms__Media__*</c>. Off unless <c>Endpoint</c> is set or <c>Backend</c> is
+    /// <c>local</c>, and requires the journal — there is nothing to attach an object to without a journal message.
     /// </summary>
     public MediaOptions Media { get; set; } = new();
 
@@ -226,7 +226,7 @@ public sealed class CommsOptions
 
         if (Media.Enabled && !Journal.Enabled)
             throw new InvalidOperationException(
-                "media_requires_journal: Comms__Media__Endpoint is set but the journal is off. "
+                $"media_requires_journal: Comms__Media__{(Media.IsLocal ? "Backend" : "Endpoint")} is set but the journal is off. "
                 + "Objects are attached to journal messages; enable the journal first.");
     }
 }
@@ -245,6 +245,10 @@ public sealed class CommsOptions
 /// When it IS set, the four fields below are required rather than defaulted. A bucket name, an
 /// access key and a secret have no sane default, and a shipped one is a credential every
 /// deployment that did not notice it has.
+/// </para>
+/// <para>
+/// <b><see cref="Backend"/> set to <c>local</c></b> enables media without an endpoint: the objects
+/// are files below <see cref="RootPath"/>, and the S3 fields are not read.
 /// </para>
 /// <para>
 /// ⚠️ The secret is a credential: never logged, never echoed, never a metric label. Every failure
@@ -268,6 +272,12 @@ public sealed class MediaOptions
     /// <summary>Per-request S3 budget. A hung bucket must not hold an upload slot open.</summary>
     public static readonly TimeSpan RequestTimeoutValue = TimeSpan.FromSeconds(30);
 
+    /// <summary><c>s3</c>, the default, or <c>local</c>.</summary>
+    public string Backend { get; set; } = "s3";
+
+    /// <summary>The directory the <c>local</c> backend keeps the objects in. Absolute, and it must exist.</summary>
+    public string RootPath { get; set; } = "";
+
     /// <summary>The object-store endpoint (e.g. <c>http://comms-minio:9000</c>). The enabling key.</summary>
     public string Endpoint { get; set; } = "";
 
@@ -280,7 +290,10 @@ public sealed class MediaOptions
     public string Region { get; set; } = "us-east-1";
 
     /// <summary>True when media is configured at all.</summary>
-    public bool Enabled => !string.IsNullOrWhiteSpace(Endpoint);
+    public bool Enabled => IsLocal || !string.IsNullOrWhiteSpace(Endpoint);
+
+    /// <summary>True when the objects are files in a local directory instead of a bucket.</summary>
+    public bool IsLocal => Fleet.Conversations.Journal.JournalMediaOptions.IsLocal(Backend);
 
     /// <summary>The per-request budget, as a value the store can hand to the SDK.</summary>
     public TimeSpan RequestTimeout => RequestTimeoutValue;
@@ -288,6 +301,8 @@ public sealed class MediaOptions
     /// <summary>These settings, as the object store takes them.</summary>
     public Fleet.Conversations.Journal.JournalMediaOptions ToObjectStoreOptions() => new()
     {
+        Backend = Backend,
+        RootPath = RootPath,
         Endpoint = Endpoint,
         Bucket = Bucket,
         AccessKey = AccessKey,
@@ -306,7 +321,22 @@ public sealed class MediaOptions
     /// <exception cref="InvalidOperationException">A fixed <c>media_…</c> code and the field name.</exception>
     public void Validate(bool requireFields = true)
     {
+        // Before the question whether media is on: a mistyped `local` without an endpoint would
+        // otherwise read as media being off.
+        if (!IsLocal && !Fleet.Conversations.Journal.JournalMediaOptions.IsS3(Backend))
+            throw new InvalidOperationException(
+                "media_backend_invalid: Comms__Media__Backend must be s3 or local.");
+
         if (!Enabled) return;
+
+        if (IsLocal)
+        {
+            if (!Fleet.Conversations.Journal.JournalMediaOptions.IsUsableRoot(RootPath))
+                throw new InvalidOperationException(
+                    "media_root_invalid: Comms__Media__RootPath must be the absolute path of an "
+                    + "existing directory.");
+            return;
+        }
 
         if (!CommsUrl.IsHttp(Endpoint))
             throw new InvalidOperationException(

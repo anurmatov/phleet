@@ -56,13 +56,14 @@ public static class LiveSocketEndpoints
                 context.Response.StatusCode = StatusCodes.Status400BadRequest;
                 return;
             }
-            var target = await inventory.FindAgentAsync(agentName, context.RequestAborted);
-            if (target is null)
+            var instance = await inventory.FindAgentAsync(agentName, context.RequestAborted);
+            if (instance is null)
             {
                 context.Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            await SendLogsAsync(context, target, ct => runtime.FollowLogsAsync(target.Row.Id, 200, ct));
+            await SendLogsAsync(context, instance.Name!, instance.Env!.OfType<string>(),
+                ct => runtime.FollowLogsAsync(instance.Id!, 200, ct));
         });
 
         // WebSocket: what changed on the owner's activity feed (#876). Server to client only.
@@ -123,9 +124,10 @@ public static class LiveSocketEndpoints
     }
 
     internal static async Task SendLogsAsync(
-        HttpContext context, ContainerInventory.Target target, Func<CancellationToken, IAsyncEnumerable<string>> follow)
+        HttpContext context, string container, IEnumerable<string> environment,
+        Func<CancellationToken, IAsyncEnumerable<string>> follow)
     {
-        var filter = await ContainerLogFilter.CreateAsync(target.Environment,
+        var filter = await ContainerLogFilter.CreateAsync(environment,
             context.RequestServices.GetService<OrchestratorDbContext>(), context.RequestAborted);
         using var socket = await context.WebSockets.AcceptWebSocketAsync();
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
@@ -161,7 +163,7 @@ public static class LiveSocketEndpoints
         catch (Exception ex)
         {
             var logger = context.RequestServices.GetRequiredService<ILogger<Program>>();
-            logger.LogDebug(ex, "Log stream for {Container} ended", target.Row.Name);
+            logger.LogDebug(ex, "Log stream for {Container} ended", container);
         }
 
         await cts.CancelAsync();

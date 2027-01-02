@@ -87,6 +87,8 @@ public sealed class DockerAgentRuntime(DockerService docker, ILogger<DockerAgent
             var state = Get(root, "State");
             return new AgentInstance(
                 Text(root, "Id"),
+                // Docker writes it with a slash in front.
+                Text(root, "Name") is ['/', .. var name] ? name : null,
                 Text(state, "Status"),
                 Get(state, "Running")?.ValueKind == JsonValueKind.True,
                 // Docker writes year 1 for a container that was never started.
@@ -95,12 +97,23 @@ public sealed class DockerAgentRuntime(DockerService docker, ILogger<DockerAgent
                 Items(root, "Mounts")?.Select(m => new AgentMount(
                     Text(m, "Type"), Text(m, "Source"), Text(m, "Destination"),
                     ReadOnly: Get(m, "RW")?.ValueKind == JsonValueKind.False)).ToArray(),
+                Labels(Get(root, "Config")),
                 ReadSpec(root));
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            return new AgentInstance(null, null, false, null, null, null, null);
+            return new AgentInstance(null, null, null, false, null, null, null, null, null);
         }
+    }
+
+    /// <summary>Docker writes null for a container that has none.</summary>
+    private static Dictionary<string, string?>? Labels(JsonElement? config)
+    {
+        if (config is not { ValueKind: JsonValueKind.Object }) return null;
+        var labels = new Dictionary<string, string?>(StringComparer.Ordinal);
+        if (Get(config, "Labels") is { ValueKind: not JsonValueKind.Null } given)
+            foreach (var label in given.EnumerateObject()) labels[label.Name] = label.Value.GetString();
+        return labels;
     }
 
     private static ContainerSpec? ReadSpec(JsonElement root)

@@ -27,6 +27,9 @@ internal sealed class InMemoryAgentRuntime : IAgentRuntime
     /// <summary>What every launch ends in from now on.</summary>
     public AgentLaunchFault? LaunchFault { get; set; }
 
+    /// <summary>What an inspection answers in place of what is there, or does before it answers.</summary>
+    public Func<AgentInstance, AgentInstance> Reports { get; set; } = instance => instance;
+
     private Entry? Find(string nameOrId) =>
         Down ? null : _byName.GetValueOrDefault(nameOrId) ?? _byName.Values.FirstOrDefault(e => e.Id == nameOrId);
 
@@ -48,10 +51,10 @@ internal sealed class InMemoryAgentRuntime : IAgentRuntime
         {
             if (Find(nameOrId) is not { } entry) return Task.FromResult<AgentInstance?>(null);
             var spec = entry.Launch.Spec;
-            return Task.FromResult<AgentInstance?>(new AgentInstance(
-                entry.Id, entry.Status, entry.Status == "running", entry.StartedAt, spec.Env,
+            return Task.FromResult<AgentInstance?>(Reports(new AgentInstance(
+                entry.Id, entry.Launch.Name, entry.Status, entry.Status == "running", entry.StartedAt, spec.Env,
                 spec.Binds.Select(b => b.Split(':')).Select(b => new AgentMount("bind", b[0], b[1], b.Length == 3)).ToArray(),
-                spec));
+                new Dictionary<string, string?>(), spec)));
         }
     }
 

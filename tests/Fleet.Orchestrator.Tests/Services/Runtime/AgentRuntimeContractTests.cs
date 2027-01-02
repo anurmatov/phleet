@@ -53,7 +53,8 @@ public abstract class AgentRuntimeContractTests
 
         // The chat and start checks refuse any other shape.
         Assert.Matches("^[0-9a-f]{64}$", instance.Id!);
-        Assert.Equal(("running", true), (instance.Status, instance.Running));
+        Assert.Equal((Name, "running", true), (instance.Name, instance.Status, instance.Running));
+        Assert.Empty(instance.Labels!);
         Assert.InRange(instance.StartedAt!.Value, before, DateTimeOffset.UtcNow.AddSeconds(5));
 
         var launch = Launch(Name);
@@ -70,7 +71,8 @@ public abstract class AgentRuntimeContractTests
     {
         var instance = await ProvisionAsync();
 
-        Assert.Equal(instance.Id, (await Runtime.InspectAsync(instance.Id!))!.Id);
+        var byId = (await Runtime.InspectAsync(instance.Id!))!;
+        Assert.Equal((instance.Id, Name), (byId.Id, byId.Name));
         Assert.Equal("running", await Runtime.GetStatusAsync(instance.Id!));
 
         const string other = "fleet-agent2";

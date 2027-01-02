@@ -98,10 +98,19 @@ public sealed class DockerAgentRuntimeTests : AgentRuntimeContractTests
     [InlineData("")]
     [InlineData("[]")]
     [InlineData("{}")]
-    [InlineData("""{"Id":7,"State":[],"Config":{"Env":"x"},"Mounts":{}}""")]
+    [InlineData("""{"Id":7,"Name":"no-slash","State":[],"Config":[],"Mounts":{}}""")]
+    [InlineData("""{"Id":"a","Config":{"Labels":{"example":1}}}""")]
     [InlineData("""{"Id":"a","Config":{"Env":[1]}}""")]
     public void An_unreadable_inspection_is_an_instance_that_proves_nothing(string inspect) =>
-        Assert.Equal(new AgentInstance(null, null, false, null, null, null, null), DockerAgentRuntime.Read(inspect));
+        Assert.Equal(new AgentInstance(null, null, null, false, null, null, null, null, null), DockerAgentRuntime.Read(inspect));
+
+    [Fact]
+    public void Labels_are_read_and_none_is_not_the_same_as_unknown()
+    {
+        Assert.Equal("x", DockerAgentRuntime.Read("""{"Config":{"Labels":{"example":"x"}}}""").Labels!["example"]);
+        Assert.Empty(DockerAgentRuntime.Read("""{"Config":{"Labels":null}}""").Labels!);
+        Assert.Null(DockerAgentRuntime.Read("{}").Labels);
+    }
 
     [Fact]
     public void A_mount_is_read_only_only_when_Docker_says_so()

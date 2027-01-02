@@ -95,14 +95,17 @@ public enum AgentLaunchFault
 /// is null: a caller that relies on it then refuses.
 /// </summary>
 /// <param name="Id">64 hex digits, chosen by the runtime when the instance was created.</param>
+/// <param name="Name">The name it was launched under.</param>
 /// <param name="Status">The state in the runtime's words: <c>running</c>, <c>exited</c>, <c>created</c>, …</param>
 /// <param name="StartedAt">When it was last started, or null when it never was.</param>
 /// <param name="Env">The applied environment, <c>NAME=value</c>. Holds secrets.</param>
 /// <param name="Mounts">What is mounted in it.</param>
+/// <param name="Labels">The labels on it: empty when it has none, or when the runtime has no labels.</param>
 /// <param name="Spec">The applied spec, to compare with the one provisioning would create. Holds secrets.</param>
 public sealed record AgentInstance(
-    string? Id, string? Status, bool Running, DateTimeOffset? StartedAt,
-    IReadOnlyList<string?>? Env, IReadOnlyList<AgentMount>? Mounts, ContainerSpec? Spec);
+    string? Id, string? Name, string? Status, bool Running, DateTimeOffset? StartedAt,
+    IReadOnlyList<string?>? Env, IReadOnlyList<AgentMount>? Mounts, IReadOnlyDictionary<string, string?>? Labels,
+    ContainerSpec? Spec);
 
 /// <param name="Type"><c>bind</c> for a path of the host.</param>
 /// <param name="Source">The path on the host.</param>

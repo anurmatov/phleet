@@ -21,6 +21,9 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
     private readonly RabbitMqOptions _rabbitConfig;
     private readonly ILogger<GroupRelayService> _logger;
 
+    private readonly IFleetBus? _bus;
+    private IAsyncDisposable? _localRelay;
+    private IAsyncDisposable? _localProfile;
     private IConnection? _connection;
     private IChannel? _publishChannel;
     private IChannel? _consumeChannel;
@@ -83,15 +86,16 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
     public GroupRelayService(
         IOptions<AgentOptions> agentConfig,
         IOptions<RabbitMqOptions> rabbitConfig,
-        ILogger<GroupRelayService> logger)
+        ILogger<GroupRelayService> logger, IFleetBus? bus = null)
     {
         _agentConfig = agentConfig.Value;
         _rabbitConfig = rabbitConfig.Value;
         _logger = logger;
+        _bus = bus;
         Connect = (factory, ct) => RabbitMqConnectionHelper.ConnectWithRetryAsync(factory, _logger, ct);
     }
 
-    public bool IsEnabled => _rabbitConfig.Host.Length > 0;
+    public bool IsEnabled => _bus is not null || _rabbitConfig.Host.Length > 0;
 
     /// <summary>
     /// The agent's broker connection, for anything that needs a channel on it (<see
@@ -181,7 +185,32 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
         }
     }
 
-    /// <summary>One attempt. Leaves nothing half-open behind when it fails.</summary>
+    private async Task StartLocalAsync(IFleetBus bus, CancellationToken ct)
+    {
+        var key = _agentConfig.ShortName.ToLowerInvariant();
+        var queue = RelayBroker.AgentQueue(key);
+        await bus.DeclareExchangeAsync(_rabbitConfig.Exchange, ExchangeKind.Direct, true, ct);
+        await bus.DeclareExchangeAsync(OrchestratorExchange, ExchangeKind.Topic, true, ct);
+        await bus.DeclareExchangeAsync(RelayBroker.TokenBroadcastExchange, ExchangeKind.Fanout, true, ct);
+        // Update any binding left by an earlier credential mode before consumption starts.
+        await bus.SetBindingAsync(new(RelayBroker.TokenBroadcastExchange, ExchangeKind.Fanout, queue, ""),
+            BindsTokenBroadcasts(_agentConfig), ct);
+        if (ProfileTokenRoutingKey(_agentConfig) is { } profileKey)
+        {
+            await bus.DeclareExchangeAsync(RelayBroker.ProfileTokenExchange, ExchangeKind.Direct, true, ct);
+            _localProfile ??= await bus.SubscribeAsync(new(RelayBroker.ProfileTokenExchange, ExchangeKind.Direct,
+                "", profileKey, Durable: false, ExclusiveAutoDelete: true, AutoAck: true), Receive, ct);
+        }
+        _localRelay = await bus.SubscribeAsync(new(_rabbitConfig.Exchange, ExchangeKind.Direct,
+            queue, key, AutoAck: true), Receive, ct);
+
+        async Task<DeliveryDisposition> Receive(BusDelivery delivery)
+        {
+            await HandleRelayAsync(delivery.Body);
+            return DeliveryDisposition.Ack;
+        }
+    }
+
     private async Task<bool> TryInitializeOnceAsync(int attempt, CancellationToken ct)
     {
         IChannel? publishChannel = null;
@@ -190,6 +219,12 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
         {
             // The connection is made once and kept: other consumers take channels on it
             // (IAgentBrokerConnection), and it recovers by itself after a drop.
+            if (_bus is not null)
+            {
+                await StartLocalAsync(_bus, ct);
+                _initialized = true;
+                return true;
+            }
             if (_connection is null)
             {
                 var factory = new ConnectionFactory
@@ -381,7 +416,7 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
         string type = RelayMessageType.Directive, string? correlationId = null, string? taskId = null,
         string? workflowId = null, string? signalName = null, string? executionId = null)
     {
-        if (_publishChannel is null || !_initialized)
+        if (!_initialized || (_bus is null && _publishChannel is null))
         {
             // Identifiers only. It used to return here without a word, so a reply published while
             // the relay was down was lost and nothing said so.
@@ -398,9 +433,7 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
                 ExecutionId: string.IsNullOrEmpty(executionId) ? null : executionId);
             var body = RelayWire.Serialize(message, RelayShape.Agent);
 
-            var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };
-            await _publishChannel.BasicPublishAsync(
-                _rabbitConfig.Exchange, routingKey: routingKey, mandatory: false, basicProperties: props, body: body);
+            await PublishAsync(_rabbitConfig.Exchange, routingKey, body);
 
             _lastPublishTime[targetAgent] = DateTimeOffset.UtcNow;
 
@@ -415,11 +448,18 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
         }
     }
 
-    private Task OnRelayMessageReceived(object sender, BasicDeliverEventArgs ea)
+    private Task PublishAsync(string exchange, string key, byte[] body) =>
+        _bus is null
+            ? RabbitMqFleetBus.PublishOnAsync(_publishChannel!, exchange, key, body)
+            : _bus.PublishAsync(exchange, key, body);
+
+    private Task OnRelayMessageReceived(object sender, BasicDeliverEventArgs ea) => HandleRelayAsync(ea.Body);
+
+    private Task HandleRelayAsync(ReadOnlyMemory<byte> body)
     {
         try
         {
-            var json = Encoding.UTF8.GetString(ea.Body.Span);
+            var json = Encoding.UTF8.GetString(body.Span);
             var message = RelayWire.Deserialize(json);
 
             if (message is null)
@@ -429,7 +469,9 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
             if (message.Sender.Equals(_agentConfig.ShortName, StringComparison.OrdinalIgnoreCase))
                 return Task.CompletedTask;
 
-            if (message.Type == RelayMessageType.BridgeRequest && message.ChatId == 0)
+            if (message.Type == RelayMessageType.TokenUpdate)
+                _logger.LogInformation("Relay received from {Sender} (type={Type})", message.Sender, message.Type);
+            else if (message.Type == RelayMessageType.BridgeRequest && message.ChatId == 0)
                 _logger.LogInformation("Consultation relay request received.");
             else
                 _logger.LogInformation("Relay received from {Sender} (type={Type}, chat={ChatId}): {Text}",
@@ -452,7 +494,7 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
     /// </summary>
     public async Task PublishAccessRequestAsync(AccessRequestPayload payload)
     {
-        if (_publishChannel is null || !_initialized)
+        if (!_initialized || (_bus is null && _publishChannel is null))
         {
             _logger.LogWarning("PublishAccessRequestAsync called before relay initialized — access request dropped");
             return;
@@ -463,10 +505,7 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
             var routingKey = OrchestratorBroker.AgentKey(
                 OrchestratorBroker.AccessRequest, _agentConfig.ShortName.ToLowerInvariant());
             var body = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload));
-            var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };
-            await _publishChannel.BasicPublishAsync(
-                OrchestratorExchange, routingKey: routingKey, mandatory: false,
-                basicProperties: props, body: body);
+            await PublishAsync(OrchestratorExchange, routingKey, body);
 
             _logger.LogInformation(
                 "Access request from user {UserId} published to orchestrator (routing_key={RoutingKey}, request_id={RequestId})",
@@ -495,6 +534,8 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
 
     public async ValueTask DisposeAsync()
     {
+        if (_localRelay is not null) await _localRelay.DisposeAsync();
+        if (_localProfile is not null) await _localProfile.DisposeAsync();
         if (_consumeChannel is not null)
             await _consumeChannel.CloseAsync();
         if (_publishChannel is not null)

@@ -22,7 +22,7 @@ namespace Fleet.Conversations;
 /// happened.
 /// </para>
 /// </remarks>
-public sealed class RabbitMqOutboxTransport : IOutboxTransport, IAsyncDisposable
+public sealed class RabbitMqOutboxTransport : IOutboxDrainTransport, IAsyncDisposable
 {
     private readonly string _connectionString;
     private readonly string _exchangeType;

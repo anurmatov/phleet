@@ -1,3 +1,4 @@
+using Fleet.Shared;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -46,6 +47,7 @@ public sealed class DelegateToAgentActivity
     private readonly ILogger<DelegateToAgentActivity> _logger;
 
     // RabbitMQ channel is created per-activity-invocation via the factory
+    private readonly IFleetBus? _bus;
     private readonly IConnectionFactory _connectionFactory;
     private readonly IHttpClientFactory _httpClientFactory;
 
@@ -65,12 +67,14 @@ public sealed class DelegateToAgentActivity
         IHttpClientFactory httpClientFactory,
         ILogger<DelegateToAgentActivity> logger,
         DurableDelegationService? durable = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IFleetBus? bus = null)
     {
         _time = time ?? TimeProvider.System;
         _rabbitConfig = rabbitConfig.Value;
         _bridgeConfig = bridgeConfig.Value;
         _registry = registry;
+        _bus = bus;
         _connectionFactory = connectionFactory;
         _httpClientFactory = httpClientFactory;
         _logger = logger;
@@ -542,13 +546,6 @@ public sealed class DelegateToAgentActivity
         }
         instruction = workflowTag + instruction + memoryHint;
 
-        await using var connection = await _connectionFactory.CreateConnectionAsync(ct);
-        await using var channel = await connection.CreateChannelAsync(cancellationToken: ct);
-
-        await channel.ExchangeDeclareAsync(
-            _rabbitConfig.Exchange, ExchangeType.Direct, durable: true, autoDelete: false,
-            cancellationToken: ct);
-
         var message = new RelayMessage(
             ChatId: 0, // headless: a workflow directive has no Telegram destination
             Sender: BridgeSender,
@@ -561,13 +558,8 @@ public sealed class DelegateToAgentActivity
             WorkflowNamespace: run?.WorkflowNamespace,
             WorkflowRunId: run?.WorkflowRunId);
 
-        var body = RelayWire.Serialize(message, RelayShape.Delegation);
-        var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };
-        var routingKey = agentName.ToLowerInvariant();
-
-        await channel.BasicPublishAsync(
-            _rabbitConfig.Exchange, routingKey: routingKey, mandatory: false,
-            basicProperties: props, body: body, cancellationToken: ct);
+        await RelayPublisher.PublishAsync(_bus, _connectionFactory, _rabbitConfig.Exchange,
+            agentName.ToLowerInvariant(), RelayWire.Serialize(message, RelayShape.Delegation), ct);
 
         _logger.LogInformation("Published directive to {Agent} (taskId={TaskId})", agentName, taskId);
     }

@@ -89,7 +89,13 @@ public sealed class PeerConfigClient : IAsyncDisposable
     /// Factory: reads PEER_CONFIG_KEYS, PEER_AGENT_DERIVED_KEYS, and connection settings from
     /// the process environment.
     /// </summary>
-    public static PeerConfigClient FromEnvironment(ILogger logger)
+    public static PeerConfigClient FromEnvironment(ILogger logger) =>
+        FromEnvironment(logger,
+            Environment.GetEnvironmentVariable("Broker__Backend") ?? Environment.GetEnvironmentVariable("BROKER__BACKEND"),
+            Environment.GetEnvironmentVariable("Broker__LocalPath") ?? Environment.GetEnvironmentVariable("BROKER__LOCALPATH"));
+
+    // Hosts with configuration providers must use the same resolved broker as their relay.
+    public static PeerConfigClient FromEnvironment(ILogger logger, string? backend, string? localPath)
     {
         var orchestratorUrl = Env("ORCHESTRATOR_URL", "http://fleet-orchestrator:3600");
         var configToken = Env("ORCHESTRATOR_CONFIG_TOKEN", "");
@@ -104,9 +110,7 @@ public sealed class PeerConfigClient : IAsyncDisposable
 
         return new PeerConfigClient(
             orchestratorUrl, configToken, rabbitHost, rabbitExchange,
-            literalKeys, templateKeys, logger,
-            Environment.GetEnvironmentVariable("Broker__Backend") ?? Environment.GetEnvironmentVariable("BROKER__BACKEND"),
-            Environment.GetEnvironmentVariable("Broker__LocalPath") ?? Environment.GetEnvironmentVariable("BROKER__LOCALPATH"));
+            literalKeys, templateKeys, logger, backend, localPath);
     }
 
     private static string Env(string key, string @default) =>

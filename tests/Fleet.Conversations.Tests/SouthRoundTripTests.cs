@@ -1115,7 +1115,7 @@ public sealed class SouthRoundTripTests(
     /// that never finishes. The progress events are what makes AC13 expressible — a terminal with
     /// earlier progress still queued behind it.
     /// </remarks>
-    private sealed class StubExecutor(
+    internal sealed class StubExecutor(
         string answer, TimeSpan duration, int progressEvents, TerminalHold? hold = null) : IAgentExecutor
     {
         private readonly ConcurrentQueue<string> _executed = new();
@@ -1192,7 +1192,7 @@ public sealed class SouthRoundTripTests(
     /// already is. Nothing on the production side is aware of it.
     /// </para>
     /// </remarks>
-    private sealed class TerminalHold(string taskMarker)
+    internal sealed class TerminalHold(string taskMarker)
     {
         private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);

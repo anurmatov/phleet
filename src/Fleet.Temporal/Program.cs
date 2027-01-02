@@ -1,3 +1,4 @@
+using Fleet.Shared;
 using Fleet.Temporal.Activities;
 using Fleet.Temporal.Configuration;
 using Fleet.Temporal.Engine;
@@ -24,6 +25,7 @@ if (TemporalConnect.DescribeStartupFault(builder.Configuration) is { } temporalT
 }
 
 // Configuration
+builder.Services.AddLocalBus(builder.Configuration["Broker:Backend"], builder.Configuration["Broker:LocalPath"]);
 builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection(RabbitMqOptions.Section));
 builder.Services.Configure<TemporalBridgeOptions>(builder.Configuration.GetSection(TemporalBridgeOptions.Section));
 builder.Services.Configure<FleetWorkflowOptions>(builder.Configuration.GetSection(FleetWorkflowOptions.Section));

@@ -64,11 +64,11 @@ public sealed class DependencyDirectionTests
         Assert.DoesNotContain("package Telegram.Bot", resolved);
 
         // RabbitMQ.Client is here on purpose: Fleet.Conversations publishes the outbox with it. The
-        // helper other services connect with is not, and neither is anything of the agent's.
+        // local outbox uses Shared.Messaging directly; neither brings in an agent project.
         Assert.Contains("package RabbitMQ.Client", resolved);
         Assert.Equal(
             ["project Fleet.Contracts", "project Fleet.Conversations", "project Fleet.Conversations.Contracts",
-             "project Fleet.Protocol", "project Fleet.Shared"],
+             "project Fleet.Protocol", "project Fleet.Shared", "project Fleet.Shared.Messaging"],
             resolved.Where(library => library.StartsWith("project ", StringComparison.Ordinal))
                 .Order(StringComparer.Ordinal));
     }

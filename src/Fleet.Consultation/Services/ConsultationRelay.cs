@@ -19,6 +19,8 @@ public sealed class ConsultationRelay : IAsyncDisposable
     private readonly RabbitMqOptions _rabbitConfig;
     private readonly ILogger<ConsultationRelay> _logger;
 
+    private readonly IFleetBus? _bus;
+    private IAsyncDisposable? _subscription;
     private IConnection? _connection;
     private IChannel? _publishChannel;
     private IChannel? _consumeChannel;
@@ -28,13 +30,14 @@ public sealed class ConsultationRelay : IAsyncDisposable
 
     public ConsultationRelay(
         IOptions<RabbitMqOptions> rabbitConfig,
-        ILogger<ConsultationRelay> logger)
+        ILogger<ConsultationRelay> logger, IFleetBus? bus = null)
     {
         _rabbitConfig = rabbitConfig.Value;
         _logger = logger;
+        _bus = bus;
     }
 
-    public bool IsEnabled => _rabbitConfig.Host.Length > 0;
+    public bool IsEnabled => _bus is not null || _rabbitConfig.Host.Length > 0;
 
     public async Task InitializeAsync(CancellationToken ct)
     {
@@ -43,6 +46,18 @@ public sealed class ConsultationRelay : IAsyncDisposable
 
         try
         {
+            if (_bus is not null)
+            {
+                await _bus.DeclareExchangeAsync(_rabbitConfig.Exchange, ExchangeKind.Direct, true, ct);
+                _subscription = await _bus.SubscribeAsync(new(_rabbitConfig.Exchange, ExchangeKind.Direct,
+                    RelayBroker.BridgeQueue, RelayBroker.BridgeKey, AutoAck: true), async delivery =>
+                {
+                    await HandleReplyAsync(delivery.Body);
+                    return DeliveryDisposition.Ack;
+                }, ct);
+                _initialized = true;
+                return;
+            }
             var factory = new ConnectionFactory
             {
                 HostName = _rabbitConfig.Host,
@@ -132,7 +147,7 @@ public sealed class ConsultationRelay : IAsyncDisposable
     private async Task PublishAsync(string target, string text, string caller, string? project, string? correlationId, CancellationToken ct)
     {
         var channel = _publishChannel;
-        if (!_initialized || channel is null)
+        if (!_initialized || (_bus is null && channel is null))
             throw new ModelContextProtocol.McpException("The consultation relay is unavailable.");
         var sender = string.IsNullOrEmpty(project) ? $"bridge:{caller}" : $"bridge:{caller}:{project}";
         // Zero is already excluded by the agent Telegram transport. Never send a real chat ID.
@@ -142,8 +157,11 @@ public sealed class ConsultationRelay : IAsyncDisposable
         await _publishing.WaitAsync(ct);
         try
         {
-            await channel.BasicPublishAsync(_rabbitConfig.Exchange, target, mandatory: true,
-                new BasicProperties { DeliveryMode = DeliveryModes.Persistent }, body, ct);
+            if (_bus is not null)
+                await _bus.PublishAsync(_rabbitConfig.Exchange, target, body, ct: ct, mandatory: true);
+            else
+                await channel!.BasicPublishAsync(_rabbitConfig.Exchange, target, mandatory: true,
+                    new BasicProperties { DeliveryMode = DeliveryModes.Persistent }, body, ct);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
@@ -159,11 +177,13 @@ public sealed class ConsultationRelay : IAsyncDisposable
         message.Type == RelayMessageType.BridgeResponse && message.CorrelationId == correlationId &&
         string.Equals(expectedTarget, message.Sender, StringComparison.OrdinalIgnoreCase);
 
-    private Task OnMessageReceived(object sender, BasicDeliverEventArgs ea)
+    private Task OnMessageReceived(object sender, BasicDeliverEventArgs ea) => HandleReplyAsync(ea.Body);
+
+    private Task HandleReplyAsync(ReadOnlyMemory<byte> body)
     {
         try
         {
-            var message = RelayWire.Deserialize(Encoding.UTF8.GetString(ea.Body.Span));
+            var message = RelayWire.Deserialize(Encoding.UTF8.GetString(body.Span));
             if (message?.CorrelationId is { } id && _pendingRequests.TryGetValue(id, out var pending) &&
                 MatchesReply(id, pending.Target, message))
                 pending.Completion.TrySetResult(message.Text);
@@ -183,6 +203,7 @@ public sealed class ConsultationRelay : IAsyncDisposable
             pending.Completion.TrySetCanceled();
         _pendingRequests.Clear();
 
+        if (_subscription is not null) await _subscription.DisposeAsync();
         if (_consumeChannel is not null)
             await _consumeChannel.CloseAsync();
         if (_publishChannel is not null)

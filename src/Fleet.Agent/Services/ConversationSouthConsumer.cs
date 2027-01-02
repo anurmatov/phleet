@@ -1,3 +1,4 @@
+using Fleet.Shared;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json.Serialization;
@@ -87,6 +88,12 @@ public sealed class ConversationSouthConsumer : BackgroundService
     private readonly ConcurrentDictionary<string, byte> _attempts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ConversationState> _conversations = new(StringComparer.Ordinal);
 
+    private readonly IFleetBus? _bus;
+    private IAsyncDisposable? _subscription;
+    private readonly SemaphoreSlim _intakeGate = new(1, 1);
+    private readonly ConcurrentDictionary<ulong, TaskCompletionSource<DeliveryDisposition>> _pending = new();
+    private ulong _nextTag;
+    private volatile bool _draining;
     private IChannel? _channel;
     private string? _consumerTag;
 
@@ -100,8 +107,9 @@ public sealed class ConversationSouthConsumer : BackgroundService
         ConversationIntake intake,
         ConversationSouthCounters counters,
         ILogger<ConversationSouthConsumer> logger,
-        ConversationAttachmentFetcher? attachments = null)
+        ConversationAttachmentFetcher? attachments = null, IFleetBus? bus = null)
     {
+        _bus = bus;
         _options = options.Value;
 
         // The agent's unique NAME, verbatim (#530 D9): the routing key the chat service publishes
@@ -178,6 +186,15 @@ public sealed class ConversationSouthConsumer : BackgroundService
 
     private async Task AttachAsync(CancellationToken ct)
     {
+        if (_bus is not null)
+        {
+            await _bus.DeclareExchangeAsync(CommandExchange, ExchangeKind.Direct, true, ct);
+            _subscription = await _bus.SubscribeAsync(new(CommandExchange, ExchangeKind.Direct, QueueName, _agentName,
+                Arguments: ConversationBroker.CommandQueueArguments(), Prefetch: _options.Prefetch),
+                delivery => HandleLocalAsync(delivery, ct), ct);
+            return;
+        }
+
         // The agent's own connection, with a channel of our own on it. Null means its owner has
         // not connected yet — this throws into the caller's bounded-backoff retry rather than
         // waiting here, because nothing in this loop may block host startup.
@@ -236,11 +253,31 @@ public sealed class ConversationSouthConsumer : BackgroundService
 
     // ── one delivery ─────────────────────────────────────────────────────────
 
-    internal async Task HandleDeliveryAsync(BasicDeliverEventArgs ea, CancellationToken ct)
-    {
-        var deliveryTag = ea.DeliveryTag;
-        var messageId = ea.BasicProperties.MessageId;
+    internal Task HandleDeliveryAsync(BasicDeliverEventArgs ea, CancellationToken ct) =>
+        HandleCommandAsync(ea.DeliveryTag, ea.BasicProperties.MessageId, ea.Body, ct);
 
+    private async Task<DeliveryDisposition> HandleLocalAsync(BusDelivery delivery, CancellationToken ct)
+    {
+        // Match Rabbit's serial intake, but keep the prefetch window open until commit signals Ack.
+        var pending = new TaskCompletionSource<DeliveryDisposition>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tag = Interlocked.Increment(ref _nextTag);
+        _pending[tag] = pending;
+        try
+        {
+            await _intakeGate.WaitAsync(ct);
+            try
+            {
+                if (!_draining)
+                    await HandleCommandAsync(tag, delivery.Headers?.GetValueOrDefault("MessageId"), delivery.Body, ct);
+            }
+            finally { _intakeGate.Release(); }
+            return await pending.Task.WaitAsync(ct);
+        }
+        finally { _pending.TryRemove(tag, out _); }
+    }
+
+    private async Task HandleCommandAsync(ulong deliveryTag, string? messageId, ReadOnlyMemory<byte> body, CancellationToken ct)
+    {
         if (string.IsNullOrWhiteSpace(messageId))
         {
             // The claim key IS the message id. Without one there is nothing to claim and nothing
@@ -304,7 +341,7 @@ public sealed class ConversationSouthConsumer : BackgroundService
             return;
         }
 
-        var envelope = ParseEnvelope(ea.Body.Span);
+        var envelope = ParseEnvelope(body.Span);
         var state = Conversation(conversationId);
 
         // Claimed: this process now owns the attempt, so the heartbeat must cover it from here —
@@ -974,6 +1011,11 @@ public sealed class ConversationSouthConsumer : BackgroundService
 
     private async Task AckAsync(ulong deliveryTag)
     {
+        if (_pending.TryGetValue(deliveryTag, out var pending))
+        {
+            pending.TrySetResult(DeliveryDisposition.Ack);
+            return;
+        }
         if (AckHook is { } hook)
         {
             await hook(deliveryTag);
@@ -999,6 +1041,12 @@ public sealed class ConversationSouthConsumer : BackgroundService
         try { await Task.Delay(_client.InitialBackoff, ct); }
         catch (OperationCanceledException) { return; }
 
+        if (_pending.TryGetValue(deliveryTag, out var pending))
+        {
+            pending.TrySetResult(DeliveryDisposition.NackRequeue);
+            _counters.Nack();
+            return;
+        }
         var channel = _channel;
         if (channel is null || !channel.IsOpen) return;
 
@@ -1125,6 +1173,7 @@ public sealed class ConversationSouthConsumer : BackgroundService
             catch (Exception e) { _logger.LogDebug("south consumer cancel failed: {Error}", e.GetType().Name); }
         }
 
+        _draining = true;
         var deadline = DateTimeOffset.UtcNow + ShutdownDrainBudget;
         while (!_owned.IsEmpty && DateTimeOffset.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
             await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
@@ -1142,6 +1191,7 @@ public sealed class ConversationSouthConsumer : BackgroundService
 
         // The CHANNEL only. The connection is the agent's, shared with relay traffic, and disposing
         // it here would take that down on a south shutdown.
+        if (_subscription is not null) await _subscription.DisposeAsync();
         if (channel is not null) await channel.DisposeAsync();
     }
 

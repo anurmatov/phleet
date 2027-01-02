@@ -55,6 +55,7 @@ TelegramIntakeCodeSender.AddTo(builder.Services);
 
 // Core services
 builder.Services.AddHttpClient();
+builder.Services.AddMacDisplay();
 builder.Services.AddSingleton<TaskHistoryStore>();
 builder.Services.AddSingleton<AgentRegistry>();
 builder.Services.AddSingleton<WidgetCards>();
@@ -355,6 +356,7 @@ app.MapWorkflowSignalEndpoints();
 // WebSockets: agent state updates and per-agent container logs.
 app.MapLiveSocketEndpoints();
 app.MapContainerEndpoints();
+app.MapMacDisplayEndpoints();
 
 // Workflow definitions: list, detail, create, update, toggle-active — Endpoints/WorkflowDefinitionEndpoints.cs
 app.MapWorkflowDefinitionEndpoints();

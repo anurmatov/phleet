@@ -2,6 +2,7 @@ import { useState, useMemo, useRef, useEffect } from 'react'
 import type { WsStatus, AgentState, WorkflowSummary } from '../types'
 import { statusDot } from '../utils'
 import { applyTheme, nextTheme, readTheme, themeLabel, type ThemeChoice } from '../theme'
+import MacDisplay from './MacDisplay'
 import BrandMark from './BrandMark'
 import Icon from './Icon'
 
@@ -187,6 +188,7 @@ export default function AppHeader({
       </div>
 
       <div className="app-header-right">
+        <MacDisplay />
         {wsStatus !== 'connected' && (
           <span className={`conn-chip conn-${wsStatus}`} role="status">
             <span className="conn-dot" aria-hidden="true" />

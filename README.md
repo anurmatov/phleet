@@ -7,9 +7,9 @@
   </picture>
 </p>
 
-**Run your own team of AI agents.** Give each agent a role, a personality and the tools it needs. Talk to them directly in Web Chat, invite one into a Telegram group or ask several to work together.
+**Run your own team of AI agents.** Give each agent a role, a personality and the tools it needs. Talk to them in Web Chat or the native iOS app, invite one into a Telegram group or ask several to work together.
 
-Phleet runs in Docker on your own machine. Use an existing **Claude, Codex or Gemini subscription**, connect **Ollama or LM Studio**, or mix models across agents. Provider sign-in runs inside a container and Phleet schedules OAuth refresh every 30 minutes. Your provider’s plan limits apply.
+Phleet runs in Docker on your own machine. Use an existing **Claude, Codex or Gemini subscription**, connect **Ollama, LM Studio or a compatible MLX server**, or mix models across agents. Provider sign-in runs inside a container and Phleet schedules OAuth refresh every 30 minutes. Your provider’s plan limits apply.
 
 [**Watch the 80s intro**](https://youtu.be/hH6Pya5ltv4) · [**Quickstart**](#quickstart) · [**Create an agent**](docs/agents.md#give-an-agent-a-role) · [**iOS app**](https://apps.apple.com/app/phleet-console/id6812988884) · [**Documentation**](https://phleet.org/docs/) · [**X**](https://x.com/phleetorg)
 
@@ -79,7 +79,7 @@ Each agent runs in its own container with a persistent provider session and [too
 
 Use the dashboard or ask your Co-CTO to [create agents and assign roles](docs/agents.md). Edit [workflow definitions](docs/workflows.md#visual-workflow-editor) without redeploying services. Keep human approvals or opt into [autonomous delivery](docs/autonomous-delivery.md).
 
-**What stays on your host?** Phleet stores configuration, workflow history and memory locally. Cloud agents send prompts and relevant context to the provider. Connected tools can also send data to external services. Read about [host access and network boundaries](docs/architecture.md#network--identity-boundaries).
+**What stays on your host?** Phleet stores configuration, workflow history and memory locally. With a local model server, prompts, tool output and context stay on your machine or network during inference. Cloud agents send prompts and relevant context to the provider. Connected tools can also send data to external services. Read about [host access and network boundaries](docs/architecture.md#network--identity-boundaries).
 
 ## Providers and platforms
 
@@ -88,7 +88,7 @@ Use the dashboard or ask your Co-CTO to [create agents and assign roles](docs/ag
 | Claude | `phleet auth claude` |
 | Codex | `phleet auth codex` |
 | [Gemini via Antigravity](docs/providers/gemini.md) | `phleet auth gemini` |
-| [Local models](docs/providers/local-models.md) | Ollama with Claude or Codex, or LM Studio with Codex |
+| [Local models](docs/providers/local-models.md) | Claude: Ollama or MLX servers that support the Anthropic Messages API. Codex: Ollama, LM Studio or another OpenAI-compatible server using either preset. |
 | [Z.ai GLM Coding Plan](docs/providers/codex-hosted-models.md) | Subscriber API key through Codex |
 
 See [provider quotas and billing](docs/providers/README.md#quotas-usage--billing-safeguards) and [platform support](docs/platform-support.md). Windows binaries are available on [GitHub Releases](https://github.com/anurmatov/phleet/releases). Docker Desktop with WSL2 is experimental.

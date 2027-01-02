@@ -10,6 +10,8 @@ export default function InspectorClose({ onClose }: { onClose: () => void }) {
     function escape(event: KeyboardEvent) {
       if (event.key !== 'Escape' || document.querySelector('.wff-popover')) return
       event.stopPropagation() // Keep the surrounding history modal open.
+      // Programmatic clicks do not blur inputs. Commit pending edits before unmount.
+      button.current?.focus({ preventScroll: true })
       button.current?.click()
     }
     document.addEventListener('keydown', escape, true)
@@ -21,7 +23,7 @@ export default function InspectorClose({ onClose }: { onClose: () => void }) {
   }, [])
 
   return (
-    <button type="button" className="icon-btn" onClick={onClose} aria-label="Close step inspector">
+    <button ref={button} type="button" className="icon-btn" onClick={onClose} aria-label="Close step inspector">
       <Icon name="close" size={15} />
     </button>
   )

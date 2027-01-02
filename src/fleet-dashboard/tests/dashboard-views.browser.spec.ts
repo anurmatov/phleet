@@ -1813,6 +1813,51 @@ test('workflow canvas: edit a specific no-op case without changing its sibling',
     .toEqual({ Yes: cases.Yes, yes: { type: 'sequence', steps: [{ type: 'sleep', seconds: 45 }, cases.yes] } })
 })
 
+test('workflow canvas: Escape commits a pending branch rename and returns focus to the card', async ({ page }) => {
+  await open(page, 'wf-definitions', f => { f.definitions[0].definition = JSON.stringify(canvasFixture) })
+  await rowByName(page, 'ReviewWorkflow').locator('.wfe-row-edit-btn').click()
+  const card = page.locator('.wff-card.is-branch')
+  await card.click()
+  const key = page.locator('.wfe-branch-key').first()
+  await key.fill('Accepted')
+  await key.press('Escape')
+  await expect(page.locator('.wfe-config-panel-wrap')).toHaveCount(0)
+  await expect(card).toBeFocused()
+  await expect(card.locator('.wff-port')).toHaveText(['Accepted', 'Revise', 'Rejected', 'default'])
+  await card.click()
+  await expect(key).toHaveValue('Accepted')
+})
+
+test('workflow canvas: Split closes the inspector and protects JSON until reset or apply', async ({ page }) => {
+  const fleet = await open(page, 'wf-definitions')
+  await rowByName(page, 'ReviewWorkflow').locator('.wfe-row-edit-btn').click()
+  const editor = page.locator('.wfe-editor')
+  await editor.getByRole('button', { name: 'More', exact: true }).click()
+  await editor.locator('.wfe-view-btn', { hasText: 'split' }).click()
+  const json = editor.locator('.wfe-json-editor')
+  const original = await json.inputValue()
+  const draft = JSON.stringify({ type: 'sequence', steps: [{ type: 'sleep', seconds: 193 }] })
+  const endpoint = '/api/workflow-definitions/ReviewWorkflow'
+  for (const action of ['Reset', 'Apply to canvas']) {
+    await editor.locator('.wff-card[data-step-type="sleep"]').first().click()
+    await expect(editor.locator('.wfe-config-panel input[type=number]')).toBeVisible()
+    await json.fill(draft)
+    await expect(editor.locator('.wfe-config-panel-wrap')).toHaveCount(0)
+    await expect(json).toBeFocused()
+    await expect(editor.locator('.wfe-canvas-flow')).toHaveAttribute('inert', '')
+    await json.press('Control+s')
+    await editor.locator('.wfe-save-btn').click()
+    await expect(editor.locator('.wfe-save-btn')).toHaveText('Apply or reset the JSON edits first')
+    await expect(json).toHaveValue(draft)
+    expect(fleet.writes('PUT', endpoint)).toHaveLength(0)
+    await editor.getByRole('button', { name: action, exact: true }).click()
+    if (action === 'Reset') await expect(json).toHaveValue(original)
+  }
+  await editor.locator('.wfe-save-btn').click()
+  await expect.poll(() => fleet.writes('PUT', endpoint).length).toBe(1)
+  expect(JSON.parse((fleet.writes('PUT', endpoint)[0].body as { definition: string }).definition)).toEqual(JSON.parse(draft))
+})
+
 test('workflow canvas: live history is read-only and restores focus without moving the viewport', async ({ page }) => {
   await open(page, 'workflows')
   await page.route('**/api/workflow-definitions/BuildWorkflow', route => route.fulfill({
@@ -1832,6 +1877,7 @@ test('workflow canvas: live history is read-only and restores focus without movi
   const view = dialog.locator('.react-flow__viewport')
   const transform = await view.getAttribute('style')
   await page.keyboard.press('Escape')
+  await expect(dialog.getByLabel('Step inspection')).toHaveCount(0)
   await expect(card).toBeFocused()
   await expect(view).toHaveAttribute('style', transform!)
 })

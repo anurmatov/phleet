@@ -166,6 +166,14 @@ export default function WorkflowDefinitionEditor({
     })
   }, [scheduleValidation])
 
+  const handleDraftDirtyChange = useCallback((dirty: boolean) => {
+    setJsonDraftDirty(dirty)
+    if (dirty) {
+      setInspectorOpen(false)
+      setSelectedPath([])
+    }
+  }, [])
+
   const handleSelectPath = useCallback((path: StepPath) => {
     setSelectedPath(path)
     setMenu(null)
@@ -486,7 +494,7 @@ export default function WorkflowDefinitionEditor({
           )}
           {(viewMode === 'json' || viewMode === 'split') && (
             <div className="wfe-json-area">
-              <JsonPreview root={root} onApply={commitTree} onDraftDirtyChange={setJsonDraftDirty} />
+              <JsonPreview root={root} onApply={commitTree} onDraftDirtyChange={handleDraftDirtyChange} />
             </div>
           )}
         </div>

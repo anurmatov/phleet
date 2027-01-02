@@ -31,13 +31,24 @@ Phleet runs in Docker on your own machine. Use an existing **Claude, Codex or Ge
 | Trip planner | “Our friends have two ideas for the weekend. Compare them and draft a poll for the group.” |
 | Developer and reviewer | “Add CSV export. Have a second agent review the change and wait for my approval before merging.” |
 
-You define these roles. Start with one conversation, then [add agents](docs/agents.md), [schedule recurring tasks](docs/agents.md#agent-managed-schedules) or [build a workflow](docs/workflows.md). For a multi-agent coding example, [follow a pull request step by step](docs/first-workflow.md).
+You define these roles. Start with one conversation, then [add agents](docs/agents.md), [schedule recurring tasks](docs/agents.md#agent-managed-schedules) or [build a workflow](docs/workflows.md).
 
 <p align="center">
   <img src=".github/assets/phleet-dashboard.png" alt="Phleet dashboard showing agent activity and workflows awaiting approval" width="900">
   <br>
   <em>See which agents are working and which workflows need your decision.</em>
 </p>
+
+## One request, start to finish
+
+Suppose an orders table shows 25 rows at a time and you want a CSV export. This example uses the design-to-PR workflow included with a fresh install.
+
+1. **You ask in chat.** In Web Chat, the iOS app or Telegram, ask your lead agent to start a design-to-PR run: *“Let users export all filtered orders to CSV.”*
+2. **One agent plans it, then builds it.** It drafts the design as a GitHub issue. After a reviewer checks the design and you approve it, the agent writes the code on a branch and opens a pull request.
+3. **A separate agent reviews the code.** It tries a filter that matches 83 orders and finds only 25 in the file. The developer fixes pagination and adds a test, then the new commit goes through review and CI again.
+4. **You decide what merges.** Temporal holds the run, even across restarts, until you approve, reject or request changes in the dashboard. Your approval covers only the commit you reviewed. To skip the approval stops, opt into [autonomous delivery](docs/autonomous-delivery.md); independent review and CI still apply.
+
+**Try it yourself:** [follow this example step by step](docs/first-workflow.md) with a test repository.
 
 ## Quickstart
 

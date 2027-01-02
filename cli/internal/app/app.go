@@ -199,7 +199,7 @@ func (a *App) cmdInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := state.ApplyInitEnvironment(env, isFresh, os.Getenv); err != nil {
+	if err := state.ApplyInitEnvironment(env, isFresh, os.LookupEnv); err != nil {
 		return err
 	}
 	if key := os.Getenv("PHLEET_SETUP_KEY"); key != "" && env.Unquoted("ORCHESTRATOR_AUTH_TOKEN") != key {

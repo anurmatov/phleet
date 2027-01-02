@@ -56,7 +56,7 @@ phleet init [--dir PATH] [--version vX.Y.Z] [--build] [--source DIR] [--no-start
   - `--build [--source DIR]` — build images from a local checkout instead of pulling GHCR release images.
   - `--version vX.Y.Z` — verify the target tag matches the installed `phleet` binary's embedded assets.
 - Environment variables, for a host you set up without opening a shell on it. A value that cannot be used is refused before anything is written:
-  - `PHLEET_SETUP_KEY` — the sign-in token to use instead of a generated one, saved as `ORCHESTRATOR_AUTH_TOKEN`. Fresh installs only; a later `init` never changes the token. At least 32 characters, without spaces, quotes, `$` or `#`, for example from `openssl rand -hex 32`. It gives full owner access, so treat it like a root password.
+  - `PHLEET_SETUP_KEY` — the sign-in token to use instead of a generated one, saved as `ORCHESTRATOR_AUTH_TOKEN`. Fresh installs only; a later `init` never changes the token. At least 32 characters, without spaces, quotes, `$` or `#`, for example from `openssl rand -hex 32`. Set but empty is refused too; leave it unset to generate a token. It gives full owner access, so treat it like a root password.
   - `FLEET_ORCHESTRATOR_BIND_ADDRESS`, `FLEET_DASHBOARD_BIND_ADDRESS` — the host address ports `3600` and `3700` are published on, saved in `.env`. See [Servers on the internet](setup.md#servers-on-the-internet).
 
 ### `phleet open`

@@ -262,11 +262,11 @@ func TestInitEnvironmentRefusesUnusableValuesWithoutEchoingThem(t *testing.T) {
 		{"FLEET_ORCHESTRATOR_BIND_ADDRESS", "localhost", "must be an IP address"},
 	} {
 		env, _ := envfile.Load(filepath.Join(t.TempDir(), ".env"))
-		err := ApplyInitEnvironment(env, true, func(name string) string {
+		err := ApplyInitEnvironment(env, true, func(name string) (string, bool) {
 			if name == tc.name {
-				return tc.value
+				return tc.value, true
 			}
-			return ""
+			return "", false
 		})
 		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), tc.value) {
 			t.Errorf("%s=%q: got %v, want %q without the value", tc.name, tc.value, err, tc.want)

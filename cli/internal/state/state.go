@@ -193,9 +193,10 @@ const minSetupKeyLength = 32
 
 // ApplyInitEnvironment takes what `phleet init` accepts from its own environment into .env, for hosts
 // set up without a shell: on a fresh install the sign-in token (PHLEET_SETUP_KEY), and on any run the
-// host addresses of the two ports published on every interface by default.
-func ApplyInitEnvironment(env *envfile.File, isFresh bool, getenv func(string) string) error {
-	if key := getenv("PHLEET_SETUP_KEY"); isFresh && key != "" {
+// host addresses of the two ports published on every interface by default. A setup key that is set but
+// empty is refused: a generated token would leave the owner of such a host unable to sign in.
+func ApplyInitEnvironment(env *envfile.File, isFresh bool, lookupEnv func(string) (string, bool)) error {
+	if key, set := lookupEnv("PHLEET_SETUP_KEY"); isFresh && set {
 		if err := validateSetupKey(key); err != nil {
 			return err
 		}
@@ -204,7 +205,8 @@ func ApplyInitEnvironment(env *envfile.File, isFresh bool, getenv func(string) s
 		}
 	}
 	for _, name := range []string{"FLEET_ORCHESTRATOR_BIND_ADDRESS", "FLEET_DASHBOARD_BIND_ADDRESS"} {
-		address := strings.TrimSpace(getenv(name))
+		value, _ := lookupEnv(name)
+		address := strings.TrimSpace(value)
 		if address == "" {
 			continue
 		}

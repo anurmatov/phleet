@@ -309,17 +309,22 @@ func TestInitTakesTheSetupKeyOnAFreshInstallOnly(t *testing.T) {
 	a, out, errBuf := newTestApp(t, &mockRunner{})
 	stateDir := filepath.Join(a.HomeDir, ".phleet")
 	short := "only-31-characters-long-abcdefg"
-	t.Setenv("PHLEET_SETUP_KEY", short)
-	if code := a.Run([]string{"init"}); code == 0 {
-		t.Fatal("expected a 31-character setup key to be refused")
-	}
-	if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
-		t.Fatalf("a refused setup key must leave no state directory behind: %v", err)
-	}
-	if !strings.Contains(errBuf.String(), "at least 32 characters") || strings.Contains(out.String()+errBuf.String(), short) {
-		t.Fatalf("expected the reason without the key: %s", errBuf.String())
+	// Set but empty is refused like a short key; only an unset variable means "generate one".
+	for _, bad := range []string{short, "", "   "} {
+		errBuf.Reset()
+		t.Setenv("PHLEET_SETUP_KEY", bad)
+		if code := a.Run([]string{"init"}); code == 0 {
+			t.Fatalf("expected a %d-character setup key to be refused", len(bad))
+		}
+		if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+			t.Fatalf("a refused setup key must leave no state directory behind: %v", err)
+		}
+		if !strings.Contains(errBuf.String(), "at least 32 characters") || strings.Contains(out.String()+errBuf.String(), short) {
+			t.Fatalf("expected the reason without the key: %s", errBuf.String())
+		}
 	}
 
+	// A corrected key then works on the same host.
 	key := "0123456789abcdefghijklmnopqrstuv"
 	t.Setenv("PHLEET_SETUP_KEY", key)
 	if code := a.Run([]string{"init"}); code != 0 {
@@ -342,6 +347,18 @@ func TestInitTakesTheSetupKeyOnAFreshInstallOnly(t *testing.T) {
 	}
 	if all := out.String() + errBuf.String(); strings.Contains(all, key) || strings.Contains(all, strings.Repeat("z", 40)) {
 		t.Fatal("a setup key must never be printed")
+	}
+}
+
+func TestInitWithoutASetupKeyGeneratesTheToken(t *testing.T) {
+	a, _, errBuf := newTestApp(t, &mockRunner{})
+	t.Setenv("PHLEET_SETUP_KEY", "") // restores the variable after the test
+	os.Unsetenv("PHLEET_SETUP_KEY")
+	if code := a.Run([]string{"init"}); code != 0 {
+		t.Fatalf("init without a setup key failed: %s", errBuf.String())
+	}
+	if got := readEnv(t, filepath.Join(a.HomeDir, ".phleet")).Get("ORCHESTRATOR_AUTH_TOKEN"); len(got) < 32 {
+		t.Fatalf("expected a generated sign-in token, got %d characters", len(got))
 	}
 }
 

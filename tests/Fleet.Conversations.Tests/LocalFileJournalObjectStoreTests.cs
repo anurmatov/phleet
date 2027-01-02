@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using Fleet.Comms.Configuration;
 using Fleet.Conversations.Contracts;
@@ -11,6 +12,7 @@ namespace Fleet.Conversations.Tests;
 /// The store on a local disk: the whole shared contract, and below it what is particular to files.
 /// It needs no bucket.
 /// </summary>
+[UnsupportedOSPlatform("windows")] // It reads and sets file modes.
 public sealed class LocalFileJournalObjectStoreTests : JournalObjectStoreContractTests
 {
     private const string Key = "j1/01JABCDEFGHJKMNPQRSTVWXYZ0";
@@ -196,10 +198,13 @@ public sealed class LocalFileJournalObjectStoreTests : JournalObjectStoreContrac
         var digests = versions.Select(v => Convert.ToHexStringLower(SHA256.HashData(v))).ToHashSet();
         var reads = 0;
 
+        // Until enough was read meanwhile, which on a busy machine can take longer than the writes.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var writers = versions.Select(version => Task.Run(async () =>
         {
-            for (var i = 0; i < 25; i++)
-                Assert.True((await Store.PutAsync(Key, new MemoryStream(version), version.Length, "image/jpeg")).Succeeded);
+            for (var i = 0; i < 25 || Volatile.Read(ref reads) < 20; i++)
+                Assert.True((await Store.PutAsync(
+                    Key, new MemoryStream(version), version.Length, "image/jpeg", deadline.Token)).Succeeded);
         })).ToArray();
         var written = Task.WhenAll(writers);
 
@@ -220,7 +225,6 @@ public sealed class LocalFileJournalObjectStoreTests : JournalObjectStoreContrac
         })).ToArray();
 
         await Task.WhenAll([written, .. others]);
-        Assert.True(reads > 0);
         Assert.Empty(PendingFiles());
     }
 

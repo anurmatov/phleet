@@ -419,22 +419,36 @@ public sealed class NorthSurfaceTests(MySqlFixture fixture)
         var token = await host.EnrolledTokenAsync();
 
         using var stop = new CancellationTokenSource();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var enoughChanges = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var changes = 0;
         var changing = Task.Run(async () =>
         {
-            for (; !stop.IsCancellationRequested; changes++)
+            while (!stop.IsCancellationRequested)
+            {
                 await store.UpdateRoomAsync(changes % 2 == 0
                     ? new UpdateRoomRequest { RoomId = room, Members = ["p_ann", "p_bob"], Agents = ["agent2"] }
-                    : new UpdateRoomRequest { RoomId = room, Members = [OwnerPrincipal, "p_ann"], Agents = ["agent1"] });
+                    : new UpdateRoomRequest { RoomId = room, Members = [OwnerPrincipal, "p_ann"], Agents = ["agent1"] }, deadline.Token);
+                if (++changes == 11) enoughChanges.SetResult();
+            }
         });
 
         var answers = new List<HttpStatusCode>();
-        // As many as fit under the route's limit for a minute.
-        for (var i = 0; i < 140; i++)
-            foreach (var actor in new[] { "user/p_bob", "agent/agent2" })
-                answers.Add((await host.GetAsync($"/v1/conversations/{room}/avatars/{actor}", token)).StatusCode);
-        await stop.CancelAsync();
-        await changing;
+        try
+        {
+            // Keep requests on both sides of the change threshold without exceeding the route limit.
+            for (var i = 0; i < 140; i++)
+            {
+                if (i == 70) await enoughChanges.Task.WaitAsync(deadline.Token);
+                foreach (var actor in new[] { "user/p_bob", "agent/agent2" })
+                    answers.Add((await host.GetAsync($"/v1/conversations/{room}/avatars/{actor}", token)).StatusCode);
+            }
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await changing;
+        }
 
         Assert.True(changes > 10, $"the room changed only {changes} times");
         Assert.All(answers, status => Assert.Equal(HttpStatusCode.NotFound, status));

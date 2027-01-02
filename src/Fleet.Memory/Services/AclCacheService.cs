@@ -43,6 +43,7 @@ public sealed class AclCacheService : IHostedService, IAsyncDisposable
 
     private CancellationTokenSource? _cts;
     private Task? _backgroundTask;
+    private int _disposed;
 
     public AclCacheService(
         IOptions<AclOptions> aclOptions,
@@ -293,6 +294,9 @@ public sealed class AclCacheService : IHostedService, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // DI tracks this instance as both a singleton and a hosted service.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
         if (_cts is not null)
         {
             await _cts.CancelAsync();

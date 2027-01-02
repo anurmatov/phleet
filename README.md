@@ -54,6 +54,8 @@ Suppose an orders table shows 25 rows at a time and you want a CSV export. This 
 
 For a fresh install, use [macOS or Linux](docs/platform-support.md) with Docker (24+ recommended), Compose v2, about 4–8 GB RAM and 20 GB free disk. You need one supported subscription or a local model server. You can try Web Chat without Telegram or GitHub.
 
+**Hosting on a VPS?** [Deploy over HTTPS without SSH](docs/deploy-vps.md) with cloud-init, or try the Elestio preview.
+
 **Already running Phleet?** Check the [required identity migration](docs/agent-identity.md#existing-install-migration) and [upgrade notes](docs/upgrading/README.md) first. Preserve the shared signing key and verify signed callers before upgrading.
 
 ```bash

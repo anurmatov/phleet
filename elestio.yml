@@ -1,0 +1,24 @@
+# Preview: verify on a dedicated Elestio VM before catalog submission.
+config:
+  runTime: "dockerCompose"
+  version: ""
+  framework: ""
+  installCommand: "bash deploy/elestio/install.sh"
+  buildCommand: ""
+  buildDir: "/"
+  runCommand: "bash deploy/elestio/run.sh"
+environments:
+  - key: "PHLEET_SETUP_KEY"
+    value: "random_password"
+ports:
+  - protocol: "HTTPS"
+    targetProtocol: "HTTP"
+    listeningPort: "443"
+    targetPort: "3700"
+    targetIP: "172.17.0.1"
+    public: true
+    path: "/"
+    isAuth: false
+webUI:
+  - url: "https://[CI_CD_DOMAIN]"
+    label: "Phleet dashboard"

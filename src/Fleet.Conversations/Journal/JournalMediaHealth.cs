@@ -27,6 +27,10 @@ namespace Fleet.Conversations.Journal;
 /// <see cref="IJournalObjectStore.ProbeAsync"/>, because it will not repair itself and a service that
 /// starts degraded forever is how a bad deployment hides.
 /// </para>
+/// <para>
+/// The same two questions are asked of every store, and each answers for what it is: a local
+/// directory says whether it can be written to, and sends nothing over the network.
+/// </para>
 /// </remarks>
 public sealed class JournalMediaHealth(
     IJournalObjectStore store,
@@ -76,11 +80,11 @@ public sealed class JournalMediaHealth(
             logger.LogWarning("journal media bucket_public");
             reachable = false;
         }
-        catch (JournalProbeFailureException)
+        catch (JournalProbeFailureException e)
         {
             // The operator has to change something. Logged once per probe with a fixed code; the
             // exception's own text is deliberately not repeated here.
-            logger.LogWarning("journal media credentials_rejected");
+            logger.LogWarning("journal media {Code}", e.Code);
             reachable = false;
         }
         catch (Exception e) when (e is not OperationCanceledException)

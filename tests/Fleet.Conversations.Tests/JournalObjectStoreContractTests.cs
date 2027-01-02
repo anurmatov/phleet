@@ -9,8 +9,8 @@ namespace Fleet.Conversations.Tests;
 /// <summary>
 /// What every <see cref="IJournalObjectStore"/> must do, whatever is behind it. A store joins by
 /// deriving from this class: <see cref="InMemoryJournalObjectStoreTests"/> holds the fake the rest of
-/// the suite relies on to the same rules, and <see cref="JournalS3RoundTripTests"/> runs them against
-/// a real bucket.
+/// the suite relies on to the same rules, <see cref="LocalFileJournalObjectStoreTests"/> runs them
+/// against a directory, and <see cref="JournalS3RoundTripTests"/> against a real bucket.
 /// </summary>
 /// <remarks>
 /// ⚠️ CI picks the real-bucket tests by the words <c>JournalS3</c> in the full name, and runs

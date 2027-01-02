@@ -393,12 +393,38 @@ Startup refuses, exiting 1 with a message that never contains a key: `journal_re
 
 `Comms__Media__Endpoint` is the enabling key. Blank means media does not exist: no upload route, no
 object store, no credentials held, and every attachment is `not_archived` exactly as in slice 1.
+The one exception is a [local directory](#media-in-a-local-directory), which has no endpoint.
 
 The store is S3-compatible: pinned SeaweedFS by default for fresh installs, unchanged MinIO
 for existing ones. Setup records `FLEET_COMMS_MEDIA_STORE` and never overwrites a recorded store,
 bucket or credential. Disabling preserves the keys and volumes so re-enabling reaches the same
 objects; no automatic migration exists. Listener/signing-key boundaries and rollback:
 [Comms deployment](comms-deployment.md#seaweedfs-fresh-media).
+
+### Media in a local directory
+
+For a deployment on one machine, without a bucket:
+
+| Setting | Value |
+|---|---|
+| `Comms__Media__Backend` | `s3`, the default, or `local` |
+| `Comms__Media__RootPath` | with `local`, the absolute path of an existing directory. Comms never creates it, so a mount that is missing is an error and not an empty store |
+
+With `local`, media are on without an endpoint, no other `Comms__Media__*` setting is read, and
+nothing is asked over the network. Neither variable is in the shipped compose file: add both, and
+the same mount, to `fleet-comms` **and** to `fleet-comms-ops`, which runs the backup commands.
+
+- **One file per object**, at its key: `<root>/j1/<id>`, readable by its owner only. Uploads are
+  written in `<root>/.tmp` and renamed when complete. The directory is for Comms alone, and a
+  symbolic link inside it is never followed.
+- **Startup** exits 1 with `media_backend_invalid`, `media_root_invalid` (not absolute, or not
+  there) or `root_not_writable`. A directory that goes away later is the degraded mode below, and
+  Comms picks it up again when it is back.
+- **Agents are not told.** `Journal:MediaEnabled` still comes from `FLEET_COMMS_MEDIA_ENDPOINT`
+  alone ([above](#journalmediaenabled--the-agents-half-of-the-media-switch)). Without it, agents
+  record attachments as `not_archived(media_disabled)`.
+- **Changing the backend moves nothing.** Run `media backup` with the old one, change the setting,
+  then run `media restore` with the new one.
 
 ### Bytes are always proven
 

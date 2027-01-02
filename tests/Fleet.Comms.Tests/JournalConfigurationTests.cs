@@ -2,6 +2,10 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Fleet.Comms.Configuration;
+using Fleet.Conversations.Contracts;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Fleet.Comms.Tests;
 
@@ -235,6 +239,79 @@ public sealed class JournalConfigurationTests : IDisposable
 
         var message = Assert.Throws<InvalidOperationException>(options.ValidateMedia).Message;
         Assert.DoesNotContain(secret, message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The backend is chosen by name, needs a directory instead of a bucket, and still needs the journal.</summary>
+    [Fact]
+    public void A_local_directory_turns_media_on_without_an_endpoint()
+    {
+        var options = EnabledOptions(Key);
+        options.Media.Backend = "local";
+        options.Media.RootPath = _directory;
+
+        Assert.True(options.Media.Enabled);
+        options.ValidateMedia();
+
+        options.Journal.Enabled = false;
+        Assert.StartsWith("media_requires_journal: Comms__Media__Backend",
+            Assert.Throws<InvalidOperationException>(options.ValidateMedia).Message);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".")]
+    [InlineData("/no/such/synthetic")]
+    public void A_local_directory_must_be_absolute_and_exist(string root)
+    {
+        var options = EnabledOptions(Key);
+        options.Media.Backend = "local";
+        options.Media.RootPath = root;
+
+        var message = Assert.Throws<InvalidOperationException>(options.ValidateMedia).Message;
+        Assert.StartsWith("media_root_invalid: Comms__Media__RootPath", message);
+        Assert.DoesNotContain("synthetic", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// With and without an endpoint: a mistyped <c>local</c> has none, and would otherwise read as an
+    /// install that did not ask for media.
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("http://comms-minio:9000")]
+    public void An_unknown_media_backend_is_refused(string endpoint)
+    {
+        var options = EnabledOptions(Key);
+        options.Media.Backend = "synthetic-typo";
+        options.Media.Endpoint = endpoint;
+
+        var message = Assert.Throws<InvalidOperationException>(options.ValidateMedia).Message;
+        Assert.StartsWith("media_backend_invalid: Comms__Media__Backend", message);
+        Assert.DoesNotContain("synthetic", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The north host runs the sweeps, and decides before its options exist whether there is a store
+    /// to sweep. One that missed a backend would leave its deleted media on the disk for good.
+    /// </summary>
+    [Theory]
+    [InlineData("", "", false)]
+    [InlineData("", "http://comms-minio:9000", true)]
+    [InlineData("local", "", true)]
+    public async Task The_host_that_sweeps_has_the_store_whenever_media_is_on(string backend, string endpoint, bool on)
+    {
+        var builder = WebApplication.CreateBuilder();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Comms:Media:Backend"] = backend,
+            ["Comms:Media:RootPath"] = _directory,
+            ["Comms:Media:Endpoint"] = endpoint,
+            ["Comms:Media:AccessKey"] = "runtime",
+            ["Comms:Media:SecretKey"] = "runtime-secret",
+        });
+        await using var north = CommsApp.BuildNorthApp(builder);
+
+        Assert.Equal(on, north.Services.GetService<IJournalObjectStore>() is not null);
     }
 
     // ── the real entry point (AC14) ──────────────────────────────────────────
@@ -515,6 +592,64 @@ public sealed class JournalConfigurationTests : IDisposable
         await serving.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(1, exit);
         Assert.Contains("bucket_public", stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The endpoint is set and something listens there: a start that still asked a bucket anything,
+    /// signed or not, would leave a connection waiting.
+    /// </summary>
+    [Fact]
+    public async Task Local_media_start_ready_and_ask_no_bucket()
+    {
+        using var bucket = new TcpListener(IPAddress.Loopback, 0);
+        bucket.Start();
+        var journal = FreePort();
+        var env = MediaEnvironment($"http://127.0.0.1:{((IPEndPoint)bucket.LocalEndpoint).Port}");
+        env["Comms__Journal__Url"] = $"http://127.0.0.1:{journal}";
+        env["Comms__Media__Backend"] = "local";
+        env["Comms__Media__RootPath"] = _directory;
+        using var process = Start(env);
+        var stderr = process.StandardError.ReadToEndAsync();
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        try
+        {
+            var deadline = Stopwatch.StartNew();
+            while (!CanConnect(journal))
+            {
+                if (process.HasExited) Assert.Fail(await stderr);
+                Assert.True(deadline.Elapsed < TimeSpan.FromSeconds(25), "journal listener never started");
+                await Task.Delay(50);
+            }
+        }
+        finally
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+        }
+
+        Assert.DoesNotContain("media_state=degraded", await stderr, StringComparison.Ordinal);
+        Assert.False(bucket.Pending(), "the start asked the bucket");
+        // What the readiness check made: it wrote there, and left no file.
+        Assert.Empty(Directory.GetFiles(Path.Combine(_directory, ".tmp")));
+        await stdout;
+    }
+
+    /// <summary><c>/sys</c> exists and takes no file from anyone, root included.</summary>
+    [Theory]
+    [InlineData("local", "/sys", "root_not_writable: ")]
+    [InlineData("local", "/no/such/synthetic", "media_root_invalid: ")]
+    [InlineData("synthetic-typo", "", "media_backend_invalid: ")]
+    public async Task Local_media_that_cannot_work_end_the_start(string backend, string root, string code)
+    {
+        var env = MediaEnvironment("");
+        env["Comms__Media__Backend"] = backend;
+        env["Comms__Media__RootPath"] = root;
+
+        var (exit, stdout, stderr, _) = await RunAsync(env, TimeSpan.FromSeconds(15));
+
+        Assert.Equal(1, exit);
+        Assert.Contains(code, stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("synthetic", stdout + stderr, StringComparison.Ordinal);
     }
 
     private Dictionary<string, string> MediaEnvironment(string endpoint)

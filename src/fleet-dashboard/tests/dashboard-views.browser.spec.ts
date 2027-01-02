@@ -24,6 +24,8 @@ const rowByName = (page: Page, name: string): Locator =>
 const wfRow = (page: Page, type: string): Locator =>
   page.locator('.wf-row', { has: page.locator('.wf-type', { hasText: type }) })
 const overflow = (row: Locator): Locator => row.locator('.agent-row-actions').getByTitle('More actions')
+const navGroup = (page: Page, label: string): Locator =>
+  page.getByRole('navigation', { name: 'Pages' }).getByRole('button', { name: new RegExp(`^${label}( needs attention)?$`) })
 const navBadge = (page: Page, label: string): Locator =>
   page.locator('.sidenav-item', { has: page.locator('.sidenav-item-label', { hasText: new RegExp(`^${label}$`) }) }).locator('.sidenav-badge')
 
@@ -217,11 +219,40 @@ test('the sidenav switches views, keeps the hash in step and counts what was loa
   await expect(navBadge(page, 'Namespaces')).toHaveText('2')
   // One workflow waits on a signal, so the badge counts attention, not the two that run.
   await expect(navBadge(page, 'Workflows')).toHaveText('1')
+  await navGroup(page, 'Knowledge').click()
   await page.locator('.sidenav-item-label', { hasText: 'Instructions' }).click()
   await expect(rowByName(page, 'base')).toBeVisible()
   expect(new URL(page.url()).hash).toBe('#instructions')
   await page.evaluate(() => { window.location.hash = '#project-contexts' })
   await expect(rowByName(page, 'fleet')).toBeVisible()
+})
+
+test('the sidenav folds its secondary groups, opens the one in use and remembers those opened by hand', async ({ page }) => {
+  const item = (label: string) => page.locator('.sidenav-item', { hasText: label })
+  await open(page, 'agents')
+  for (const label of ['Knowledge', 'Automation', 'Settings']) await expect(navGroup(page, label)).toHaveAttribute('aria-expanded', 'false')
+  await expect(item('Memory')).toBeHidden()
+
+  await navGroup(page, 'Knowledge').press('Enter')
+  await expect(item('Memory')).toBeVisible()
+  await page.reload()
+  await expect(item('Memory')).toBeVisible()
+  await navGroup(page, 'Knowledge').click()
+  await expect(item('Memory')).toBeHidden()
+  await page.reload()
+  await expect(item('Agents')).toBeVisible()
+  await expect(item('Memory')).toBeHidden()
+
+  // A link opens the group of its page; folding it by hand lasts until another page is shown.
+  await page.evaluate(() => { window.location.hash = '#wf-definitions' })
+  await expect(item('Definitions')).toHaveAttribute('aria-current', 'page')
+  await expect(item('Definitions')).toBeVisible()
+  await navGroup(page, 'Automation').click()
+  await expect(item('Definitions')).toBeHidden()
+  await page.evaluate(() => { window.location.hash = '#schedules' })
+  await expect(item('Schedules')).toBeVisible()
+  await item('Agents').click()
+  await expect(item('Schedules')).toBeHidden()
 })
 
 for (const keepWired of [true, false]) {
@@ -1159,6 +1190,10 @@ test('live: a heartbeat on the socket changes the agent\'s card, and a dead agen
 
   fleet.pushAgent('alpha', { currentTask: null, effectiveStatus: 'dead' })
   await expect(page.locator('.toast')).toContainText('alpha is down')
+  const settings = navGroup(page, 'Settings')
+  await expect(settings).toHaveAccessibleName('Settings needs attention')
+  await settings.click()
+  await expect(settings).toHaveAccessibleName('Settings')
   await page.locator('.sidenav-item-label', { hasText: 'Alerts' }).click()
   await expect(page.locator('.alert-item')).toContainText('alpha is down')
   await page.getByRole('button', { name: 'Dismiss all' }).click()

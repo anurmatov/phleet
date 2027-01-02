@@ -62,6 +62,23 @@
   letter-spacing: 0.06em;
   text-transform: uppercase;
 }
+.sidenav-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--r-m);
+  background: transparent;
+  text-align: left;
+  transition: background 0.1s, color 0.1s;
+}
+.sidenav-group-toggle:hover { background: var(--hover); color: var(--text); }
+.sidenav-group-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+.sidenav-group-chevron { display: inline-flex; margin-left: auto; transition: transform 0.15s; }
+.sidenav-group-chevron.open { transform: rotate(90deg); }
 
 .sidenav-item {
   display: flex;
@@ -342,6 +359,7 @@ input.header-search-input {
     background: var(--scrim);
   }
   .sidenav-item { min-height: 44px; font-size: var(--fs-l); }
+  .sidenav-group-toggle { min-height: 44px; }
   .sidenav-scroll { padding-bottom: 8px; }
 
   .app-header-brand { display: flex; flex: 1; }

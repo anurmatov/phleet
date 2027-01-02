@@ -7,6 +7,8 @@ Conventional Commits in the tagged history.
 
 ## Unreleased
 
+- **Shorter dashboard navigation:** **Knowledge**, **Automation** and **Settings** start folded. Click one to open it; the browser remembers which you opened. The group of the page you are on opens by itself, and a dot marks folded **Settings** while there are unread alerts. Upgrade the dashboard; no migration.
+
 - **Forward chat messages:** Web chat can send a message with its files to another agent or room, with an optional note. It shows who wrote it, not which chat it came from. In a room only the note can call an agent. For clients: `POST /v1/conversations/{id}/forwards` and the optional `forwarded` field of `submission.text`. Upgrade fleet-comms, then the dashboard; no migration.
 
 - **Quieter messages in web chat:** A message shows **Reply**, **React** and `···`. Listen, Forward, Copy text, Copy link and Delete are in the `···` menu. **Stop** appears on the line while a reply is read aloud. Upgrade the dashboard; no migration.

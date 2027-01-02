@@ -60,24 +60,30 @@ public sealed class FleetBusContractTests : IDisposable
     [InlineData(false)]
     public async Task Fanout_isolated_exclusive_queues_disappear_on_unsubscribe_and_disconnect(bool local)
     {
+        // The first teardown on a quiet broker can miss the RabbitMQ 4 auto-delete race.
+        for (int i = 0; i < 3; i++) await CheckFanoutTeardown(local, $"{_exchange}.{i}");
+    }
+
+    private async Task CheckFanoutTeardown(bool local, string exchange)
+    {
         await using var bus = Open(local);
         await using var other = Open(local);
-        await bus.DeclareExchangeAsync(_exchange, ExchangeKind.Fanout, true);
-        var options = new SubscriptionOptions(_exchange, ExchangeKind.Fanout, _exchange, "", false, true);
+        await bus.DeclareExchangeAsync(exchange, ExchangeKind.Fanout, true);
+        var options = new SubscriptionOptions(exchange, ExchangeKind.Fanout, exchange, "", false, true);
         var first = Channel.CreateUnbounded<BusDelivery>();
         var second = Channel.CreateUnbounded<BusDelivery>();
         var subscription = await bus.SubscribeAsync(options, Collect(first));
-        await other.SubscribeAsync(options with { Queue = _exchange + ".b" }, Collect(second));
+        await other.SubscribeAsync(options with { Queue = exchange + ".b" }, Collect(second));
         await Assert.ThrowsAnyAsync<Exception>(() => other.SubscribeAsync(options, Collect(second)));
-        await bus.PublishAsync(_exchange, "one", default);
+        await bus.PublishAsync(exchange, "one", default);
         Assert.Equal("one", (await Next(first)).RoutingKey);
         Assert.Equal("one", (await Next(second)).RoutingKey);
         await subscription.DisposeAsync();
         await other.DisposeAsync();
-        await bus.PublishAsync(_exchange, "absent", default);
+        await bus.PublishAsync(exchange, "absent", default);
         await using var a = await bus.SubscribeAsync(options, Collect(first));
-        await using var b = await bus.SubscribeAsync(options with { Queue = _exchange + ".b" }, Collect(second));
-        await bus.PublishAsync(_exchange, "two", default);
+        await using var b = await bus.SubscribeAsync(options with { Queue = exchange + ".b" }, Collect(second));
+        await bus.PublishAsync(exchange, "two", default);
         Assert.Equal("two", (await Next(first)).RoutingKey);
         Assert.Equal("two", (await Next(second)).RoutingKey);
     }

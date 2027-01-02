@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -10,6 +11,7 @@ public sealed class RabbitMqFleetBus(ConnectionFactory factory, ILogger logger, 
     string? contentType = null, bool confirmPublishes = true) : IFleetBus
 {
     private readonly SemaphoreSlim _gate = new(1);
+    private readonly ConcurrentDictionary<IChannel, Func<Task>> _exclusive = new();
     private IConnection? _connection;
     private IChannel? _publisher;
     private bool _disposed;
@@ -107,7 +109,9 @@ public sealed class RabbitMqFleetBus(ConnectionFactory factory, ILogger logger, 
                     await channel.BasicNackAsync(args.DeliveryTag, false, result == DeliveryDisposition.NackRequeue);
             };
             var tag = await channel.BasicConsumeAsync(queue.QueueName, options.AutoAck, consumer, ct);
-            return new Subscription(channel, tag, drained.Task);
+            if (options.ExclusiveAutoDelete)
+                _exclusive[channel] = () => channel.QueueUnbindAsync(queue.QueueName, options.Exchange, options.RoutingKey);
+            return new Subscription(this, channel, tag, drained.Task);
         }
         catch
         {
@@ -116,13 +120,22 @@ public sealed class RabbitMqFleetBus(ConnectionFactory factory, ILogger logger, 
         }
     }
 
-    private sealed class Subscription(IChannel channel, string tag, Task drained) : IAsyncDisposable
+    // RabbitMQ can still route to a disappearing auto-delete queue after cancel/close.
+    // Wait for unbind-ok first so a concurrent fanout does not get a publisher nack.
+    private async Task UnbindAsync(IChannel channel)
+    {
+        if (_exclusive.TryRemove(channel, out var unbind) && channel.IsOpen)
+            await unbind();
+    }
+
+    private sealed class Subscription(RabbitMqFleetBus bus, IChannel channel, string tag, Task drained) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync()
         {
             try
             {
                 // Cancel before closing: the dispatcher must finish the last handler's ack/nack.
+                await bus.UnbindAsync(channel);
                 if (channel.IsOpen)
                 {
                     await channel.BasicCancelAsync(tag);
@@ -144,7 +157,14 @@ public sealed class RabbitMqFleetBus(ConnectionFactory factory, ILogger logger, 
         {
             if (_disposed) return;
             _disposed = true;
-            if (_connection is not null) await _connection.DisposeAsync();
+            try
+            {
+                foreach (var channel in _exclusive.Keys) await UnbindAsync(channel);
+            }
+            finally
+            {
+                if (_connection is not null) await _connection.DisposeAsync();
+            }
         }
         finally { _gate.Release(); }
     }

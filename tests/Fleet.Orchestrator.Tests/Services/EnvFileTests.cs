@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Fleet.Orchestrator.Configuration;
 using Fleet.Orchestrator.Data;
@@ -52,6 +53,16 @@ public class EnvFileTests : IDisposable
     [InlineData("KEY='starts-with", "'starts-with")]
     [InlineData("KEY=\"'inner'\"", "'inner'")]
     [InlineData("KEY=''doubled''", "'doubled'")]
+    // Inside one pair of double quotes, the escapes a shell and Docker Compose both undo.
+    [InlineData("""KEY="a\\b" """, """a\b""")]
+    [InlineData("""KEY="a\$b" """, "a$b")]
+    [InlineData("""KEY="\"hi\"" """, "\"hi\"")]
+    // Everything else with a backslash or more quotes reads as it did.
+    [InlineData("""KEY="C:\temp" """, """C:\temp""")]
+    [InlineData("""KEY="C:\dir\" """, """C:\dir\""")]
+    [InlineData("""KEY=""doubled"" """, "doubled")]
+    [InlineData("""KEY=a\$b""", """a\$b""")]
+    [InlineData("""KEY='a\$b'""", """a\$b""")]
     public void AValue_IsReadTheSameWay_ByEveryReader(string line, string expected)
     {
         var path = Write(line + "\n");
@@ -148,6 +159,89 @@ public class EnvFileTests : IDisposable
         var env = JsonDocument.Parse(harness.CreateBodies.Single()).RootElement.GetProperty("Env")
             .EnumerateArray().Select(e => e.GetString()).ToList();
         Assert.Contains("SOME_TOKEN=token-value", env);
+    }
+
+    // ── Quoting on write ─────────────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// A written value reads back unchanged here and in a shell that sources the file, where an
+    /// unquoted one is run as a command, expanded or cut short.
+    /// </summary>
+    [Theory]
+    // Simple values stay as they were written before.
+    [InlineData("", "")]
+    [InlineData("123456:AAbb-cc_dd", "123456:AAbb-cc_dd")]
+    [InlineData("c3ludGhldGlj+/==", "c3ludGhldGlj+/==")]
+    [InlineData("http://agent1:8080/mcp,user@example.com", "http://agent1:8080/mcp,user@example.com")]
+    [InlineData("Bearer example-token", "\"Bearer example-token\"")]
+    [InlineData(" a\tb ", "\" a\tb \"")]
+    [InlineData("a #b", "\"a #b\"")]
+    [InlineData("a&b;c|d<e>(f)*?", "\"a&b;c|d<e>(f)*?\"")]
+    [InlineData("~/synthetic", "\"~/synthetic\"")]
+    [InlineData("it's", "\"it's\"")]
+    // Special inside double quotes: single quotes, so that nothing has to be escaped.
+    [InlineData("a$b${c}", "'a$b${c}'")]
+    [InlineData("a`echo b`c", "'a`echo b`c'")]
+    [InlineData("a$(echo b)", "'a$(echo b)'")]
+    [InlineData("""{"a": "b\n"}""", """'{"a": "b\n"}'""")]
+    // Not possible in single quotes either: escaped.
+    [InlineData("""it's "$5" \n""", """
+        "it's \"\$5\" \\n"
+        """)]
+    [InlineData("""C:\dir\""", """
+        "C:\\dir\\"
+        """)]
+    public async Task AWrittenValue_ReadsBackUnchanged_HereAndInAShell(string value, string written)
+    {
+        Write("KEY=old\n");
+
+        await EnvFile.EditAsync(EnvPath, lines => EnvFile.Upsert(lines, new() { ["KEY"] = value, ["ADDED"] = value }));
+
+        Assert.Equal([$"KEY={written}", $"ADDED={written}"], File.ReadAllLines(EnvPath));
+        var env = EnvFile.ReadOrThrow(EnvPath);
+        Assert.Equal(value, env["KEY"]);
+        Assert.Equal(value, env["ADDED"]);
+
+        await AssertAShellReadsAsync(new() { ["KEY"] = value, ["ADDED"] = value });
+    }
+
+    /// <summary>Each character by itself, so that no other one in the value is the reason for the quotes.</summary>
+    [Fact]
+    public async Task EveryPrintableCharacter_ReadsBackUnchanged_HereAndInAShell()
+    {
+        var values = Enumerable.Range(' ', '~' - ' ' + 1).ToDictionary(c => $"KEY_{c}", c => $"a{(char)c}b");
+
+        await EnvFile.EditAsync(EnvPath, lines => EnvFile.Upsert(lines, values));
+
+        Assert.Equal(values, EnvFile.ReadOrThrow(EnvPath));
+        await AssertAShellReadsAsync(values);
+    }
+
+    private async Task AssertAShellReadsAsync(Dictionary<string, string> expected)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var print = string.Concat(expected.Keys.Select(key => $"printf '%s\\n' \"${key}\"\n"));
+        using var shell = Process.Start(new ProcessStartInfo("/bin/sh", ["-c", $". \"$1\"\n{print}", "sh", EnvPath])
+        {
+            RedirectStandardOutput = true, RedirectStandardError = true,
+        })!;
+        var output = await shell.StandardOutput.ReadToEndAsync();
+        Assert.Equal("", await shell.StandardError.ReadToEndAsync());
+        await shell.WaitForExitAsync();
+        Assert.Equal(0, shell.ExitCode);
+        Assert.Equal(string.Concat(expected.Values.Select(value => value + "\n")), output);
+    }
+
+    [Theory]
+    [InlineData("synthetic\0value")]
+    [InlineData("synthetic'`value")]
+    [InlineData("synthetic`value\\")]
+    public void AValueThatCannotBeWritten_IsRefused_WithoutRepeatingIt(string value)
+    {
+        var ex = Assert.Throws<ArgumentException>(() => EnvFile.Upsert(["A=1"], new() { ["KEY"] = value }));
+
+        Assert.Contains("KEY", ex.Message);
+        Assert.DoesNotContain("synthetic", ex.Message);
     }
 
     // ── One write lock ───────────────────────────────────────────────────────────────────────────

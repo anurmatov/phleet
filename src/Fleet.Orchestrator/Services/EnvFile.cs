@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using Fleet.Orchestrator.Configuration;
 namespace Fleet.Orchestrator.Services;
 
@@ -17,7 +18,7 @@ namespace Fleet.Orchestrator.Services;
 /// <see cref="LockAsync"/> itself, so two writers in this process never interleave: each reads the
 /// file, changes its lines and replaces it (temp file, then rename) before the next one starts.
 /// The lock is process-wide because the file is. It does not guard against another process
-/// (the <c>phleet</c> CLI or an editor).
+/// (the <c>phleet</c> CLI or an editor). <see cref="FormatValue"/> quotes a value that needs it.
 /// </para>
 /// </remarks>
 public static class EnvFile
@@ -34,13 +35,17 @@ public static class EnvFile
     /// The value of one line, as written after the <c>=</c>: trimmed, and without its quotes.
     /// </summary>
     /// <remarks>
-    /// Double quotes at either end are removed. Otherwise, a value wholly inside one pair of single
+    /// A value wholly inside one pair of double quotes loses that pair, and <c>\\</c>, <c>\"</c> and
+    /// <c>\$</c> in it lose their backslash, as Docker Compose and a shell read them. Any other double
+    /// quotes at either end are removed. Otherwise, a value wholly inside one pair of single
     /// quotes loses that pair, as Docker Compose reads the same file. A single quote that is not
     /// part of such a pair belongs to the value and stays.
     /// </remarks>
     public static string ParseValue(string raw)
     {
         var trimmed = raw.Trim();
+        if (DoubleQuoted.Match(trimmed) is { Success: true } quoted)
+            return Escaped.Replace(quoted.Groups[1].Value, "$1");
         var value = trimmed.Trim('"');
         if (value.Length != trimmed.Length)
             return value;
@@ -48,6 +53,9 @@ public static class EnvFile
             ? value[1..^1]
             : value;
     }
+
+    private static readonly Regex DoubleQuoted = new("""^"([^"\\]*(?:\\.[^"\\]*)*)"$""");
+    private static readonly Regex Escaped = new("""\\([\\"$])""");
 
     public static Dictionary<string, string> Parse(IEnumerable<string> lines)
     {
@@ -177,18 +185,44 @@ public static class EnvFile
     }
 
     /// <summary>
+    /// <paramref name="value"/> as written after the <c>=</c>: <see cref="ParseValue"/>, a shell that
+    /// sources the file and Docker Compose all read it back unchanged.
+    /// </summary>
+    /// <remarks>
+    /// A simple value stays bare and any other goes in double quotes. One with a character that is
+    /// special inside those goes in single quotes, where nothing is escaped. Single quotes cannot hold
+    /// a single quote or a final backslash (Compose reads that as escaping the closing quote), so such
+    /// a value is escaped in double quotes. Compose has no escape for a backtick there, so a value that
+    /// has one as well is refused.
+    /// </remarks>
+    private static string FormatValue(string key, string value)
+    {
+        if (value.All(c => char.IsAsciiLetterOrDigit(c) || "_-.,:/@%+=".Contains(c)))
+            return value;
+        if (value.IndexOfAny(['\\', '"', '$', '`']) < 0)
+            return $"\"{value}\"";
+        if (!value.Contains('\'') && !value.EndsWith('\\'))
+            return $"'{value}'";
+        if (value.Contains('`'))
+            throw new ArgumentException($"Value for {key} contains a backtick together with a single quote or a final backslash — not supported in .env files");
+        return $"\"{Special.Replace(value, @"\$0")}\"";
+    }
+
+    private static readonly Regex Special = new("""[\\"$]""");
+
+    /// <summary>
     /// <paramref name="lines"/> with each key in <paramref name="updates"/> set: replaced where it
     /// is (the last occurrence, earlier duplicates dropped), appended otherwise. Comments, blank
     /// lines and other keys are kept as they are.
     /// </summary>
-    /// <exception cref="ArgumentException">A value contains a line break.</exception>
+    /// <exception cref="ArgumentException">A value contains a line break or NUL, or has no form that reads back unchanged.</exception>
     public static string[] Upsert(string[] lines, Dictionary<string, string> updates)
     {
-        // Validate: no newlines in values
+        // Validate: no newlines or NUL in values
         foreach (var (k, v) in updates)
         {
-            if (v.Contains('\n') || v.Contains('\r'))
-                throw new ArgumentException($"Value for {k} contains a newline character — not allowed in .env files");
+            if (v.Contains('\n') || v.Contains('\r') || v.Contains('\0'))
+                throw new ArgumentException($"Value for {k} contains a newline or NUL character — not allowed in .env files");
         }
 
         var result = new List<string>(lines.Length + updates.Count);
@@ -222,7 +256,7 @@ public static class EnvFile
 
             if (updates.TryGetValue(key, out var newVal))
             {
-                result.Add($"{key}={newVal}");
+                result.Add($"{key}={FormatValue(key, newVal)}");
                 written.Add(key);
             }
             else
@@ -235,7 +269,7 @@ public static class EnvFile
         foreach (var (k, v) in updates)
         {
             if (!written.Contains(k))
-                result.Add($"{k}={v}");
+                result.Add($"{k}={FormatValue(k, v)}");
         }
 
         return [.. result];

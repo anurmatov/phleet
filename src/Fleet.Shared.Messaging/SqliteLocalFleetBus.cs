@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -15,6 +16,9 @@ public sealed class SqliteLocalFleetBus : IFleetBus
     private long _nextReap;
     // A reused PID must not inherit an earlier process's exclusive queues or claims.
     private static readonly string Owner = $"{Environment.ProcessId}:{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+
+    // A process can outlive a subscription that stopped while the database was locked.
+    private static readonly ConcurrentDictionary<string, byte> LiveConsumers = new();
 
     public bool IsConnected => !_disposed && !_faulted && _db.State == System.Data.ConnectionState.Open;
 
@@ -111,6 +115,11 @@ public sealed class SqliteLocalFleetBus : IFleetBus
             {
                 var token = rows.GetString(0);
                 if (token == Owner) continue;
+                if (token.StartsWith(Owner + ":", StringComparison.Ordinal))
+                {
+                    if (!LiveConsumers.ContainsKey(token)) dead.Add(token);
+                    continue;
+                }
                 var parts = token.Split(':');
                 try
                 {
@@ -227,7 +236,7 @@ public sealed class SqliteLocalFleetBus : IFleetBus
         }
     }
 
-    private (long Id, BusDelivery Delivery)? Claim(string queue, bool autoAck)
+    private (long Id, BusDelivery Delivery)? Claim(string queue, bool autoAck, string consumer)
     {
         lock (_db)
         {
@@ -248,7 +257,7 @@ public sealed class SqliteLocalFleetBus : IFleetBus
                     row.IsDBNull(3) ? null : JsonSerializer.Deserialize<Dictionary<string, string>>(row.GetString(3))));
                 row.Close();
                 if (autoAck) Execute("DELETE FROM messages WHERE id=@p0", id);
-                else Execute("UPDATE messages SET claimed=@p1 WHERE id=@p0", id, Owner);
+                else Execute("UPDATE messages SET claimed=@p1 WHERE id=@p0", id, consumer);
             });
             return result;
         }
@@ -265,6 +274,8 @@ public sealed class SqliteLocalFleetBus : IFleetBus
             Func<BusDelivery, Task<DeliveryDisposition>> handler)
         {
             _file = bus._db.DataSource;
+            var consumer = $"{Owner}:{Guid.NewGuid():N}";
+            LiveConsumers.TryAdd(consumer, 0);
             Published += Wake;
             _pump = Task.Run(async () =>
             {
@@ -273,7 +284,7 @@ public sealed class SqliteLocalFleetBus : IFleetBus
                 {
                     while (!_stop.IsCancellationRequested)
                     {
-                        if (bus.Claim(queue, options.AutoAck) is not { } item)
+                        if (await RetryBusyAsync(() => bus.Claim(queue, options.AutoAck, consumer)) is not { } item)
                         {
                             await _wake.WaitAsync(delay, _stop.Token);
                             delay = Math.Min(250, delay * 2);
@@ -285,10 +296,15 @@ public sealed class SqliteLocalFleetBus : IFleetBus
                         catch { result = DeliveryDisposition.NackRequeue; }
                         if (!options.AutoAck)
                         {
-                            lock (bus._db)
-                                bus.Execute(result == DeliveryDisposition.NackRequeue
-                                    ? "UPDATE messages SET claimed=NULL WHERE id=@p0"
-                                    : "DELETE FROM messages WHERE id=@p0", item.Id);
+                            // A busy disposition must not replay the handler's side effects.
+                            await RetryBusyAsync(() =>
+                            {
+                                lock (bus._db)
+                                    bus.Execute(result == DeliveryDisposition.NackRequeue
+                                        ? "UPDATE messages SET claimed=NULL WHERE id=@p0"
+                                        : "DELETE FROM messages WHERE id=@p0", item.Id);
+                                return true;
+                            });
                         }
                     }
                 }
@@ -300,6 +316,7 @@ public sealed class SqliteLocalFleetBus : IFleetBus
                 }
                 finally
                 {
+                    LiveConsumers.TryRemove(consumer, out _);
                     Published -= Wake;
                     lock (bus._db)
                     {
@@ -308,6 +325,18 @@ public sealed class SqliteLocalFleetBus : IFleetBus
                     }
                 }
             });
+        }
+
+        private async Task<T> RetryBusyAsync<T>(Func<T> operation)
+        {
+            while (true)
+            {
+                try { return operation(); }
+                catch (SqliteException ex) when (ex.SqliteErrorCode is 5 or 6) // SQLITE_BUSY / SQLITE_LOCKED
+                {
+                    await Task.Delay(50, _stop.Token);
+                }
+            }
         }
 
         private void Wake(string file)

@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using Fleet.Shared;
+using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
 using RabbitMQ.Client;
 
@@ -135,6 +136,56 @@ public sealed class FleetBusContractTests : IDisposable
         await using var next = await reader.SubscribeAsync(options, Collect(seen));
         await reader.PublishAsync(_exchange, "key", new byte[] { 99 });
         Assert.Equal(99, (await Next(seen)).Body.Span[0]);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Local_consumer_recovers_after_writer_outlasts_busy_timeout(bool autoAck, bool stopWhileLocked)
+    {
+        var options = new SubscriptionOptions(_exchange, ExchangeKind.Direct, _exchange, "key", AutoAck: autoAck);
+        var seen = Channel.CreateUnbounded<BusDelivery>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using (var bus = Open(true))
+        {
+            await bus.DeclareExchangeAsync(_exchange, ExchangeKind.Direct, true);
+            await using var writer = new SqliteConnection($"Data Source={FileName};Pooling=False");
+            await writer.OpenAsync();
+            var calls = 0;
+            var sub = await bus.SubscribeAsync(options, async item =>
+            {
+                seen.Writer.TryWrite(item);
+                if (++calls != 1) return DeliveryDisposition.Ack;
+                await release.Task.WaitAsync(Timeout);
+                return DeliveryDisposition.NackRequeue;
+            });
+            await bus.PublishAsync(_exchange, "key", new byte[] { 1 });
+            Assert.Equal(1, (await Next(seen)).Body.Span[0]);
+            // AutoAck will need a write lock for the next claim. Manual ack needs it for requeue.
+            if (autoAck) await bus.PublishAsync(_exchange, "key", new byte[] { 2 });
+            using (writer.BeginTransaction())
+            {
+                release.SetResult();
+                await Task.Delay(TimeSpan.FromSeconds(5.5));
+                Assert.True(bus.IsConnected);
+                Assert.Equal(1, Volatile.Read(ref calls));
+                if (stopWhileLocked) await sub.DisposeAsync().AsTask().WaitAsync(Timeout);
+            }
+            if (!stopWhileLocked)
+            {
+                Assert.Equal(autoAck ? 2 : 1, (await Next(seen)).Body.Span[0]);
+                await bus.PublishAsync(_exchange, "key", new byte[] { 3 });
+                Assert.Equal(3, (await Next(seen)).Body.Span[0]);
+                await sub.DisposeAsync();
+            }
+        }
+
+        await using var reopened = Open(true);
+        await reopened.PublishAsync(_exchange, "key", new byte[] { 4 });
+        await using var resumed = await reopened.SubscribeAsync(options, Collect(seen));
+        if (stopWhileLocked) Assert.Equal(1, (await Next(seen)).Body.Span[0]);
+        Assert.Equal(4, (await Next(seen)).Body.Span[0]);
     }
 
     [Fact]

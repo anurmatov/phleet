@@ -38,7 +38,7 @@ export interface PlacedRun<T> {
 /** Deeper than this, rows stop moving right: a phone has no room, and the order still says it. */
 export const MAX_DEPTH = 4
 
-function sameRun(candidate: LinkedRun, run: LinkedRun): boolean {
+export function sameRun(candidate: LinkedRun, run: LinkedRun): boolean {
   return candidate.namespace === run.namespace && candidate.workflowId === run.workflowId
     && (candidate.runId ?? '') === (run.runId ?? '')
 }

@@ -1415,6 +1415,48 @@ test('workflows: clicking a type opens its history, and completed runs list on d
   await expect(page.locator('.wf-row-muted')).toContainText('BuildWorkflow')
 })
 
+test('workflows: history steps through visible runs without losing filters or the chosen tab', async ({ page }) => {
+  const fleet = await open(page, 'workflows', f => {
+    const run = { ...f.workflows[1], workflowType: 'ReviewWorkflow' }
+    f.workflows = [run, { ...run, namespace: 'other', workflowId: 'hidden' },
+      { ...run, workflowId: 'second', runId: 'run-second' }]
+    f.completed.push({ ...f.completed[0], workflowType: 'ReviewWorkflow', workflowId: 'failed', runId: 'run-failed', status: 'Failed' })
+  })
+  await page.locator('.ns-filters').getByText('fleet', { exact: true }).click()
+  await page.locator('.completed-header').click()
+  await page.locator('.completed-filters').getByText('Failed').click()
+  await expect(page.locator('.wf-row-muted')).toContainText('failed')
+  await page.locator('.wf-type-clickable').first().click()
+  const dialog = page.getByRole('dialog', { name: 'Workflow history' })
+  const previous = dialog.getByRole('button', { name: 'Previous run' })
+  const next = dialog.getByRole('button', { name: 'Next run' })
+  const position = dialog.getByRole('group', { name: 'Run navigation' })
+  await expect(position).toHaveText('1 / 3')
+  await expect(previous).toBeDisabled()
+  await dialog.locator('.wff-card[data-step-type="sleep"]').click()
+  await expect(dialog.getByLabel('Step inspection')).toBeVisible()
+  await next.click()
+  await expect(dialog.locator('.wf-detail-id')).toHaveText('second')
+  await expect(dialog.getByLabel('Step inspection')).toHaveCount(0)
+  await expect(dialog.getByRole('tab', { name: 'Graph' })).toHaveAttribute('aria-selected', 'true')
+  await dialog.getByRole('tab', { name: 'Timeline' }).click()
+  await next.click()
+  await expect(dialog.locator('.wf-detail-id')).toHaveText('failed')
+  await expect(position).toHaveText('3 / 3')
+  await expect(next).toBeDisabled()
+  await previous.click()
+  await expect(position).toHaveText('2 / 3')
+  await expect(dialog.getByRole('tab', { name: 'Timeline' })).toHaveAttribute('aria-selected', 'true')
+  fleet.pushWorkflows(fleet.workflows.map(run => ({ ...run, runId: 'replacement' })))
+  await expect(position).toHaveText('— / 3')
+  await expect(previous).toBeDisabled()
+  await expect(next).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(page.locator('.ns-filters .active')).toHaveText('fleet')
+  await expect(page.locator('.completed-filters .active')).toHaveText('Failed')
+})
+
 test('workflow canvas: clicking Start after a step reopens Run info', async ({ page }) => {
   await open(page, 'workflows')
   await page.route('**/api/workflow-definitions/BuildWorkflow', route => route.fulfill({

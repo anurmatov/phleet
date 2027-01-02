@@ -211,6 +211,11 @@ export default function WorkflowsView({
   // whose decision was sent from here is back in the table until the workflow takes it up.
   const mainTableWorkflows = activeFilteredWorkflows.filter(wf => !awaitsDecision(wf))
 
+  const runningRows = arrangeRuns(mainTableWorkflows, workflows)
+  // Match the page order, including the cross-namespace attention cards and only expanded results.
+  const visibleRuns = [...attentionWorkflows, ...runningRows.map(row => row.run),
+    ...(completedCollapsed ? [] : displayedCompletedWorkflows)]
+
   return (
     <div className="view-page">
       {/* ── Header ── */}
@@ -296,7 +301,7 @@ export default function WorkflowsView({
         </div>
       ) : (
         <div className="wf-table">
-          {arrangeRuns(mainTableWorkflows, workflows).map(({ run: wf, depth, link, elsewhere }) => {
+          {runningRows.map(({ run: wf, depth, link, elsewhere }) => {
             const url = temporalUiUrl(wf)
             const shortId = shortWorkflowId(wf.workflowId)
             const ws = wfActionState(wf)
@@ -469,7 +474,7 @@ export default function WorkflowsView({
         </div>
       )}
 
-      <WorkflowHistoryPanel actions={actions} onEditDefinition={onEditDefinition} />
+      <WorkflowHistoryPanel actions={actions} visibleRuns={visibleRuns} onEditDefinition={onEditDefinition} />
 
       {/* ── Confirm bar ── */}
       {pendingConfirm && (

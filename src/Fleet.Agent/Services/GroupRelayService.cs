@@ -469,7 +469,9 @@ public sealed class GroupRelayService : IAsyncDisposable, IAgentBrokerConnection
             if (message.Sender.Equals(_agentConfig.ShortName, StringComparison.OrdinalIgnoreCase))
                 return Task.CompletedTask;
 
-            if (message.Type == RelayMessageType.BridgeRequest && message.ChatId == 0)
+            if (message.Type == RelayMessageType.TokenUpdate)
+                _logger.LogInformation("Relay received from {Sender} (type={Type})", message.Sender, message.Type);
+            else if (message.Type == RelayMessageType.BridgeRequest && message.ChatId == 0)
                 _logger.LogInformation("Consultation relay request received.");
             else
                 _logger.LogInformation("Relay received from {Sender} (type={Type}, chat={ChatId}): {Text}",

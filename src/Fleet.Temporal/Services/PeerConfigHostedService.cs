@@ -19,8 +19,9 @@ public sealed class PeerConfigHostedService : IHostedService, IAsyncDisposable
     private readonly PeerConfigClient _client;
     private readonly ILogger<PeerConfigHostedService> _logger;
 
-    public PeerConfigHostedService(ILogger<PeerConfigHostedService> logger)
-        : this(logger, PeerConfigClient.FromEnvironment(logger))
+    public PeerConfigHostedService(ILogger<PeerConfigHostedService> logger,
+        IConfiguration configuration)
+        : this(logger, PeerConfigClient.FromEnvironment(logger, configuration["Broker:Backend"], configuration["Broker:LocalPath"]))
     {
     }
 

@@ -8,11 +8,12 @@ public sealed class PeerConfigHostedService : BackgroundService, IAsyncDisposabl
     private readonly TelegramNotifier _notifier;
     private readonly ILogger<PeerConfigHostedService> _logger;
 
-    public PeerConfigHostedService(TelegramNotifier notifier, ConsultationAccess access, ILogger<PeerConfigHostedService> logger)
+    public PeerConfigHostedService(TelegramNotifier notifier, ConsultationAccess access, ILogger<PeerConfigHostedService> logger,
+        IConfiguration configuration)
     {
         _notifier = notifier;
         _logger = logger;
-        _client = PeerConfigClient.FromEnvironment(logger);
+        _client = PeerConfigClient.FromEnvironment(logger, configuration["Broker:Backend"], configuration["Broker:LocalPath"]);
         _client.OnChanged = OnConfigSnapshotReceived;
         _client.OnKeysChanged = keys => keys.Contains(ConsultationToken.ChangeKey)
             ? access.RefreshAsync(CancellationToken.None) : Task.CompletedTask;

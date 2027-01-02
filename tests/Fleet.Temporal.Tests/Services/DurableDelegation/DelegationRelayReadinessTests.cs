@@ -2,6 +2,7 @@ using System.Reflection;
 using Fleet.Shared;
 using Fleet.Temporal.Configuration;
 using Fleet.Temporal.Services;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -33,6 +34,32 @@ public sealed class DelegationRelayReadinessTests : IDisposable
         Options.Create(new RabbitMqOptions()), Options.Create(new TemporalBridgeOptions()),
         Substitute.For<IConnectionFactory>(), Substitute.For<IHttpClientFactory>(),
         NullLogger<DelegationRelay>.Instance);
+
+    [Fact]
+    public async Task CommandLineOnlyLocalBroker_StartsAndReceivesPeerChanges()
+    {
+        Reset("", loaded: false);
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(directory.FullName, "broker.db");
+            var config = new ConfigurationBuilder().AddCommandLine(
+                ["--Broker:Backend=local", $"--Broker:LocalPath={path}"]).Build();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await using var service = new PeerConfigHostedService(NullLogger<PeerConfigHostedService>.Instance, config);
+            var client = (PeerConfigClient)typeof(PeerConfigHostedService)
+                .GetField("_client", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(service)!;
+            var received = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.OnKeysChanged = keys => { received.TrySetResult(keys); return Task.CompletedTask; };
+
+            await service.StartAsync(timeout.Token);
+            await using var publisher = new SqliteLocalFleetBus(path);
+            await publisher.PublishAsync(OrchestratorBroker.Exchange, OrchestratorBroker.ConfigChanged,
+                """{"changedKeys":["sample"]}"""u8.ToArray(), mandatory: true);
+            Assert.Equal("sample", Assert.Single(await received.Task.WaitAsync(timeout.Token)));
+        }
+        finally { directory.Delete(true); }
+    }
 
     [Fact]
     public void TheRelayIsNotReady_UntilThePeerConfigurationIsLoaded()

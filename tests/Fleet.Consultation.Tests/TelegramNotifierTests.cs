@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using Fleet.Consultation.Configuration;
 using Fleet.Consultation.Services;
 using Fleet.Shared;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -41,7 +42,7 @@ public sealed class TelegramNotifierTests
         factory.CreateClient(TelegramNotifier.ClientName).Returns(http);
         var notifier = new TelegramNotifier(Options.Create(new TelegramOptions()), factory, NullLogger<TelegramNotifier>.Instance);
         await using var service = new PeerConfigHostedService(
-            notifier, new ConsultationAccess(http), NullLogger<PeerConfigHostedService>.Instance);
+            notifier, new ConsultationAccess(http), NullLogger<PeerConfigHostedService>.Instance, new ConfigurationBuilder().Build());
         var client = (PeerConfigClient)typeof(PeerConfigHostedService)
             .GetField("_client", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(service)!;
 

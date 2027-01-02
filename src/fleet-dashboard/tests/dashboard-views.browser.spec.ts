@@ -2659,6 +2659,46 @@ test('chat: sidebar sorts by most recent activity with alphabetical fallback and
   await expect(chatAgent(page, 'Alpha')).toHaveAttribute('aria-current', 'true')
 })
 
+test('chat: prompt starters fill an editable DM draft without sending and disappear after sending', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/alpha')
+  const chips = page.getByRole('group', { name: 'Prompt starters' }).getByRole('button')
+  await expect(chips).toHaveCount(3)
+  await chips.getByText('Help me plan my next task.').click()
+  const input = page.getByLabel('Message Alpha')
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('Help me plan my next task.')
+  expect(chat.writes('POST', /\/submissions$/)).toHaveLength(0)
+  await input.fill('Help me plan my next task: testing.')
+  await input.press('Enter')
+  await expect(page.locator('.chat-bubble--you')).toContainText('testing.')
+  await expect(input).toHaveValue('')
+  await expect(chips).toHaveCount(0)
+})
+
+test('chat: prompt starters mention room participants without submitting', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/room%3AR1', c => { c.rooms.R1 = release() })
+  const chips = page.locator('.chat-starters button')
+  await expect(chips).toHaveText([/^@alpha /, /^@beta /, /^@all /])
+  await chips.nth(1).click()
+  const input = page.getByLabel('Message Release')
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('@beta flag any blockers.')
+  expect(chat.writes('POST', /\/submissions$/)).toHaveLength(0)
+})
+
+test('chat: prompt starters stay hidden for offline agents and disconnected threads', async ({ page }) => {
+  const { chat } = await openChat(page, 'chat/gamma', c => {
+    c.agents.push({ agentName: 'gamma', displayName: 'Gamma' })
+  })
+  await expect(page.locator('.chat-empty-hint')).toContainText('Gamma is offline')
+  await expect(page.locator('.chat-starters')).toHaveCount(0)
+  await chatAgent(page, 'Alpha').click()
+  await expect(page.locator('.chat-starters')).toBeVisible()
+  await chat.disconnect('c-alpha')
+  await expect(page.locator('.chat-status--warn')).toBeVisible()
+  await expect(page.locator('.chat-starters')).toHaveCount(0)
+})
+
 test('chat: Enter sends; a running turn shows its tools and can be stopped; the answer replaces it', async ({ page }) => {
   const { chat } = await openChat(page, 'chat/alpha')
   const input = page.getByLabel('Message Alpha')

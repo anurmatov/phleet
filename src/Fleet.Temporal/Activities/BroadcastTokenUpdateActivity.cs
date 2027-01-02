@@ -1,4 +1,5 @@
-using System.Text;
+using Fleet.Shared;
+using Fleet.Temporal.Services;
 using System.Text.Json;
 using Fleet.Temporal.Models;
 using Microsoft.Extensions.Logging;
@@ -16,13 +17,16 @@ public sealed class BroadcastTokenUpdateActivity
 {
     private const string RelayFanoutExchange = RelayBroker.TokenBroadcastExchange;
 
+    private readonly IFleetBus? _bus;
     private readonly IConnectionFactory _connectionFactory;
     private readonly ILogger<BroadcastTokenUpdateActivity> _logger;
 
     public BroadcastTokenUpdateActivity(
         IConnectionFactory connectionFactory,
-        ILogger<BroadcastTokenUpdateActivity> logger)
+        ILogger<BroadcastTokenUpdateActivity> logger,
+        IFleetBus? bus = null)
     {
+        _bus = bus;
         _connectionFactory = connectionFactory;
         _logger = logger;
     }
@@ -61,26 +65,9 @@ public sealed class BroadcastTokenUpdateActivity
     {
         var provider = payload.Provider;
         var (exchange, exchangeType, routingKey) = payload.Profile is { } profile
-            ? (RelayBroker.ProfileTokenExchange, ExchangeType.Direct, RelayBroker.ProfileTokenRoutingKey(provider, profile))
-            : (RelayFanoutExchange, ExchangeType.Fanout, "");
+            ? (RelayBroker.ProfileTokenExchange, ExchangeKind.Direct, RelayBroker.ProfileTokenRoutingKey(provider, profile))
+            : (RelayFanoutExchange, ExchangeKind.Fanout, "");
         _logger.LogInformation("Broadcasting {Provider} token update via {Exchange}", provider, exchange);
-
-        await using var connection = await _connectionFactory.CreateConnectionAsync(
-            ActivityExecutionContext.Current.CancellationToken);
-        // Broker confirmation is publication evidence, not an agent acknowledgement.
-        await using var channel = await connection.CreateChannelAsync(
-            new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true),
-            cancellationToken: ActivityExecutionContext.Current.CancellationToken);
-
-        var ct = ActivityExecutionContext.Current.CancellationToken;
-
-        // Declare exchange (idempotent — already exists in prod)
-        await channel.ExchangeDeclareAsync(
-            exchange, exchangeType,
-            durable: true, autoDelete: false,
-            cancellationToken: ct);
-
-        var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };
 
         var tokenJson = JsonSerializer.Serialize(payload);
 
@@ -93,10 +80,9 @@ public sealed class BroadcastTokenUpdateActivity
             Timestamp: DateTimeOffset.UtcNow,
             Type: RelayMessageType.TokenUpdate);
 
-        await channel.BasicPublishAsync(
-            exchange, routingKey: routingKey, mandatory: false,
-            basicProperties: props, body: RelayWire.Serialize(agentMessage, RelayShape.Envelope),
-            cancellationToken: ct);
+        await RelayPublisher.PublishAsync(_bus, _connectionFactory, exchange, routingKey,
+            RelayWire.Serialize(agentMessage, RelayShape.Envelope), ActivityExecutionContext.Current.CancellationToken,
+            exchangeType, confirm: true);
 
         _logger.LogInformation("Published {Provider} token update via {Exchange}", provider, exchange);
     }

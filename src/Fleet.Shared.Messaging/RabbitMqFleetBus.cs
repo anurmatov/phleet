@@ -48,13 +48,13 @@ public sealed class RabbitMqFleetBus(ConnectionFactory factory, ILogger logger, 
     }
 
     public async Task PublishAsync(string exchange, string routingKey, ReadOnlyMemory<byte> body,
-        IReadOnlyDictionary<string, string>? headers = null, long? expirationMs = null, CancellationToken ct = default)
+        IReadOnlyDictionary<string, string>? headers = null, long? expirationMs = null, CancellationToken ct = default, bool mandatory = false)
     {
         await _gate.WaitAsync(ct);
         try
         {
             var publisher = await PublisherAsync(ct);
-            await PublishOnAsync(publisher, exchange, routingKey, body, headers, expirationMs, ct, contentType);
+            await PublishOnAsync(publisher, exchange, routingKey, body, headers, expirationMs, ct, contentType, mandatory);
         }
         finally { _gate.Release(); }
     }
@@ -62,7 +62,7 @@ public sealed class RabbitMqFleetBus(ConnectionFactory factory, ILogger logger, 
     // Existing publishers can retain their own connection lifetime and recovery policy.
     public static async Task PublishOnAsync(IChannel channel, string exchange, string routingKey,
         ReadOnlyMemory<byte> body, IReadOnlyDictionary<string, string>? headers = null,
-        long? expirationMs = null, CancellationToken ct = default, string? contentType = null)
+        long? expirationMs = null, CancellationToken ct = default, string? contentType = null, bool mandatory = false)
     {
         var properties = new BasicProperties
         {
@@ -71,7 +71,23 @@ public sealed class RabbitMqFleetBus(ConnectionFactory factory, ILogger logger, 
             Headers = headers?.ToDictionary(p => p.Key, p => (object?)p.Value),
             Expiration = expirationMs?.ToString(CultureInfo.InvariantCulture)
         };
-        await channel.BasicPublishAsync(exchange, routingKey, false, properties, body, ct);
+        await channel.BasicPublishAsync(exchange, routingKey, mandatory, properties, body, ct);
+    }
+
+    public async Task SetBindingAsync(SubscriptionOptions options, bool bound, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            var channel = await PublisherAsync(ct);
+            if (bound)
+            {
+                await channel.QueueDeclareAsync(options.Queue, options.Durable, false, false, options.Arguments, cancellationToken: ct);
+                await channel.QueueBindAsync(options.Queue, options.Exchange, options.RoutingKey, cancellationToken: ct);
+            }
+            else await channel.QueueUnbindAsync(options.Queue, options.Exchange, options.RoutingKey, cancellationToken: ct);
+        }
+        finally { _gate.Release(); }
     }
 
     public async Task<IAsyncDisposable> SubscribeAsync(SubscriptionOptions options,
@@ -88,7 +104,7 @@ public sealed class RabbitMqFleetBus(ConnectionFactory factory, ILogger logger, 
                 options.ExclusiveAutoDelete, options.ExclusiveAutoDelete, options.Arguments, cancellationToken: ct);
             await channel.QueueBindAsync(queue.QueueName, options.Exchange, options.RoutingKey, cancellationToken: ct);
             if (!options.AutoAck)
-                await channel.BasicQosAsync(0, 1, false, ct);
+                await channel.BasicQosAsync(0, options.Prefetch, false, ct);
             var consumer = new AsyncEventingBasicConsumer(channel);
             var drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             consumer.UnregisteredAsync += (_, _) => { drained.TrySetResult(); return Task.CompletedTask; };

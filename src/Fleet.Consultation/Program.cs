@@ -1,9 +1,11 @@
+using Fleet.Shared;
 using Fleet.Consultation.Configuration;
 using Fleet.Consultation.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Logging.AddFilter("ModelContextProtocol", LogLevel.Warning);
+builder.Services.AddLocalBus(builder.Configuration["Broker:Backend"], builder.Configuration["Broker:LocalPath"]);
 builder.Services.Configure<RabbitMqOptions>(builder.Configuration.GetSection(RabbitMqOptions.Section));
 builder.Services.Configure<TelegramOptions>(builder.Configuration.GetSection(TelegramOptions.Section));
 builder.Services.AddSingleton<ConsultationRelay>();

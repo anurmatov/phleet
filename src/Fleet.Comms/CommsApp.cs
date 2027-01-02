@@ -1,3 +1,4 @@
+using Fleet.Shared;
 using System.Globalization;
 using System.Net;
 using System.Threading.RateLimiting;
@@ -173,6 +174,7 @@ public static class CommsApp
         var conversationSection = builder.Configuration.GetSection(CommsOptions.SectionName);
         var conversationConnection =
             conversationSection[nameof(CommsOptions.ConversationConnectionString)];
+        var local = builder.Services.AddLocalBus(builder.Configuration["Broker:Backend"], builder.Configuration["Broker:LocalPath"]);
         var brokerConnection = conversationSection[nameof(CommsOptions.BrokerConnectionString)];
         var attachmentRoot = conversationSection[nameof(CommsOptions.AttachmentRootPath)];
 
@@ -262,18 +264,18 @@ public static class CommsApp
             //
             // One drain for every agent (#530 D9): a command's routing key is its conversation's agent,
             // read from the row, and that agent's queue is declared before the first publish to it.
-            if (!string.IsNullOrWhiteSpace(brokerConnection))
+            if (local || !string.IsNullOrWhiteSpace(brokerConnection))
             {
-                builder.Services.AddHostedService(provider => new OutboxDrainService(
-                    new RabbitMqOutboxTransport(
-                        brokerConnection, ConversationBroker.CommandExchange,
-                        provider.GetRequiredService<ILogger<OutboxDrainService>>()),
-                    new RabbitMqOutboxTransport(
-                        brokerConnection, ConversationBroker.EventExchange,
-                        provider.GetRequiredService<ILogger<OutboxDrainService>>()),
-                    conversationConnection,
-                    provider.GetRequiredService<IOptions<ConversationStoreOptions>>().Value,
-                    provider.GetRequiredService<ILogger<OutboxDrainService>>()));
+                builder.Services.AddHostedService(provider =>
+                {
+                    var logger = provider.GetRequiredService<ILogger<OutboxDrainService>>();
+                    IOutboxDrainTransport Transport(string exchange) => local
+                        ? new LocalOutboxTransport(provider.GetRequiredService<IFleetBus>(), exchange, logger)
+                        : new RabbitMqOutboxTransport(brokerConnection!, exchange, logger);
+                    return new OutboxDrainService(
+                        Transport(ConversationBroker.CommandExchange), Transport(ConversationBroker.EventExchange),
+                        conversationConnection, provider.GetRequiredService<IOptions<ConversationStoreOptions>>().Value, logger);
+                });
             }
         }
 

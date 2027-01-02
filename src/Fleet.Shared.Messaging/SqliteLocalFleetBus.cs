@@ -153,7 +153,7 @@ public sealed class SqliteLocalFleetBus : IFleetBus
     }
 
     public Task PublishAsync(string exchange, string routingKey, ReadOnlyMemory<byte> body,
-        IReadOnlyDictionary<string, string>? headers = null, long? expirationMs = null, CancellationToken ct = default)
+        IReadOnlyDictionary<string, string>? headers = null, long? expirationMs = null, CancellationToken ct = default, bool mandatory = false)
     {
         ct.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -179,6 +179,7 @@ public sealed class SqliteLocalFleetBus : IFleetBus
                         targets.Add(rows.GetString(0));
                 }
             }
+            if (mandatory && targets.Count == 0) throw new InvalidOperationException("No matching queue.");
             var expiry = checked(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + expirationMs);
             foreach (var queue in targets)
                 Execute("INSERT INTO messages(queue,routing,body,headers,expires) VALUES(@p0,@p1,@p2,@p3,@p4)",
@@ -209,6 +210,38 @@ public sealed class SqliteLocalFleetBus : IFleetBus
         return matched[^1];
     }
 
+    public Task SetBindingAsync(SubscriptionOptions options, bool bound, CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_db) SetBinding(options, bound);
+        return Task.CompletedTask;
+    }
+
+    private void SetBinding(SubscriptionOptions options, bool bound)
+    {
+        var queue = options.Queue;
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        Reap();
+        if (!bound)
+        {
+            Execute("DELETE FROM bindings WHERE queue=@p0 AND exchange=@p1 AND pattern=@p2",
+                queue, options.Exchange, options.RoutingKey);
+            return;
+        }
+        Write(() =>
+        {
+            using var exchange = Command("SELECT 1 FROM exchanges WHERE name=@p0 AND kind=@p1",
+                options.Exchange, (int)options.ExchangeKind);
+            if (exchange.ExecuteScalar() is null) throw new InvalidOperationException("Missing or mismatched exchange.");
+            using var existing = Command("SELECT owner IS NULL AND durable=@p1 FROM queues WHERE name=@p0", queue, options.Durable);
+            if (existing.ExecuteScalar() is long ok && (ok == 0 || options.ExclusiveAutoDelete))
+                throw new InvalidOperationException("Exclusive or mismatched queue.");
+            Execute("INSERT OR IGNORE INTO queues VALUES(@p0,@p1,@p2)", queue, options.Durable,
+                options.ExclusiveAutoDelete ? Owner : null);
+            Execute("INSERT OR IGNORE INTO bindings VALUES(@p0,@p1,@p2)", queue, options.Exchange, options.RoutingKey);
+        });
+    }
+
     public Task<IAsyncDisposable> SubscribeAsync(SubscriptionOptions options,
         Func<BusDelivery, Task<DeliveryDisposition>> handler, CancellationToken ct = default)
     {
@@ -216,20 +249,7 @@ public sealed class SqliteLocalFleetBus : IFleetBus
         var queue = options.Queue.Length == 0 ? Guid.NewGuid().ToString("N") : options.Queue;
         lock (_db)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            Reap();
-            Write(() =>
-            {
-                using var exchange = Command("SELECT 1 FROM exchanges WHERE name=@p0 AND kind=@p1",
-                    options.Exchange, (int)options.ExchangeKind);
-                if (exchange.ExecuteScalar() is null) throw new InvalidOperationException("Missing or mismatched exchange.");
-                using var existing = Command("SELECT owner IS NULL AND durable=@p1 FROM queues WHERE name=@p0", queue, options.Durable);
-                if (existing.ExecuteScalar() is long ok && (ok == 0 || options.ExclusiveAutoDelete))
-                    throw new InvalidOperationException("Exclusive or mismatched queue.");
-                Execute("INSERT OR IGNORE INTO queues VALUES(@p0,@p1,@p2)", queue, options.Durable,
-                    options.ExclusiveAutoDelete ? Owner : null);
-                Execute("INSERT OR IGNORE INTO bindings VALUES(@p0,@p1,@p2)", queue, options.Exchange, options.RoutingKey);
-            });
+            SetBinding(options with { Queue = queue }, true);
             var sub = new Subscription(this, queue, options, handler);
             _subscriptions.Add(sub);
             return Task.FromResult<IAsyncDisposable>(sub);
@@ -277,13 +297,43 @@ public sealed class SqliteLocalFleetBus : IFleetBus
             var consumer = $"{Owner}:{Guid.NewGuid():N}";
             LiveConsumers.TryAdd(consumer, 0);
             Published += Wake;
+            async Task DeliverAsync((long Id, BusDelivery Delivery) item)
+            {
+                DeliveryDisposition result;
+                try { result = await handler(item.Delivery); }
+                catch { result = DeliveryDisposition.NackRequeue; }
+                if (!options.AutoAck)
+                {
+                    // A busy disposition must not replay the handler's side effects.
+                    await RetryBusyAsync(() =>
+                    {
+                        lock (bus._db)
+                            bus.Execute(result == DeliveryDisposition.NackRequeue
+                                ? "UPDATE messages SET claimed=NULL WHERE id=@p0"
+                                : "DELETE FROM messages WHERE id=@p0", item.Id);
+                        return true;
+                    });
+                }
+            }
+
             _pump = Task.Run(async () =>
             {
+                var inFlight = new List<Task>();
                 int delay = 10;
                 try
                 {
                     while (!_stop.IsCancellationRequested)
                     {
+                        // South keeps a delivery pending until terminal commit. Continue intake
+                        // in claim order while earlier handlers await those acknowledgements.
+                        if (inFlight.Count >= options.Prefetch && inFlight.Count > 0)
+                            await Task.WhenAny(inFlight);
+                        for (int i = inFlight.Count - 1; i >= 0; i--)
+                            if (inFlight[i].IsCompleted)
+                            {
+                                await inFlight[i];
+                                inFlight.RemoveAt(i);
+                            }
                         if (await RetryBusyAsync(() => bus.Claim(queue, options.AutoAck, consumer)) is not { } item)
                         {
                             await _wake.WaitAsync(delay, _stop.Token);
@@ -291,21 +341,9 @@ public sealed class SqliteLocalFleetBus : IFleetBus
                             continue;
                         }
                         delay = 10;
-                        DeliveryDisposition result;
-                        try { result = await handler(item.Delivery); }
-                        catch { result = DeliveryDisposition.NackRequeue; }
-                        if (!options.AutoAck)
-                        {
-                            // A busy disposition must not replay the handler's side effects.
-                            await RetryBusyAsync(() =>
-                            {
-                                lock (bus._db)
-                                    bus.Execute(result == DeliveryDisposition.NackRequeue
-                                        ? "UPDATE messages SET claimed=NULL WHERE id=@p0"
-                                        : "DELETE FROM messages WHERE id=@p0", item.Id);
-                                return true;
-                            });
-                        }
+                        var delivery = DeliverAsync(item);
+                        if (options.Prefetch <= 1) await delivery;
+                        else inFlight.Add(delivery);
                     }
                 }
                 catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
@@ -316,6 +354,7 @@ public sealed class SqliteLocalFleetBus : IFleetBus
                 }
                 finally
                 {
+                    await Task.WhenAll(inFlight).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                     LiveConsumers.TryRemove(consumer, out _);
                     Published -= Wake;
                     lock (bus._db)

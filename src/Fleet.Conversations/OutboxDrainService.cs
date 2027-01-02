@@ -3,6 +3,11 @@ using Microsoft.Extensions.Logging;
 
 namespace Fleet.Conversations;
 
+public interface IOutboxDrainTransport : IOutboxTransport
+{
+    Task DeclareExchangesAsync(CancellationToken ct);
+}
+
 /// <summary>
 /// The hosted loop that drains both outboxes after commit.
 /// </summary>
@@ -21,8 +26,8 @@ namespace Fleet.Conversations;
 /// </para>
 /// </remarks>
 public sealed class OutboxDrainService(
-    RabbitMqOutboxTransport commandTransport,
-    RabbitMqOutboxTransport eventTransport,
+    IOutboxDrainTransport commandTransport,
+    IOutboxDrainTransport eventTransport,
     string connectionString,
     ConversationStoreOptions options,
     ILogger<OutboxDrainService> logger) : BackgroundService

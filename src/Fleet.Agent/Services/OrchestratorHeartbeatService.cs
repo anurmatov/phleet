@@ -38,6 +38,7 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
     private readonly UsageReporter? _usage;
     private readonly ActivityReporter? _activity;
 
+    private readonly IFleetBus? _bus;
     private IConnection? _connection;
     private IChannel? _channel;
 
@@ -66,8 +67,9 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
         IFleetConnectionState connectionState,
         ILogger<OrchestratorHeartbeatService> logger,
         JournalDrainer? journal = null, TurnBindingPublisher? turnBindings = null,
-        AgentHarness? harness = null, UsageReporter? usage = null, ActivityReporter? activity = null)
+        AgentHarness? harness = null, UsageReporter? usage = null, ActivityReporter? activity = null, IFleetBus? bus = null)
     {
+        _bus = bus;
         _harness = harness;
         _usage = usage;
         _activity = activity;
@@ -82,7 +84,7 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
 
     public async Task StartAsync(CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(_rabbitConfig.Host))
+        if (_bus is null && string.IsNullOrEmpty(_rabbitConfig.Host))
         {
             _logger.LogDebug("RabbitMQ not configured — orchestrator heartbeat disabled");
             return;
@@ -90,31 +92,10 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
 
         try
         {
-            var factory = new ConnectionFactory
-            {
-                HostName = _rabbitConfig.Host,
-                ClientProvidedName = $"{_agentConfig.Name}-heartbeat",
-                AutomaticRecoveryEnabled = true,
-                TopologyRecoveryEnabled = true,
-                RequestedHeartbeat = TimeSpan.FromSeconds(30),
-                NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
-            };
-
-            _connection = await RabbitMqConnectionHelper.ConnectWithRetryAsync(factory, _logger, ct);
-            _connection.ConnectionShutdownAsync += (_, args) =>
-            {
-                _logger.LogWarning("Orchestrator heartbeat RabbitMQ connection lost (reason: {Reason})", args.ReplyText);
-                return Task.CompletedTask;
-            };
-
-            _channel = await _connection.CreateChannelAsync(cancellationToken: ct);
-
-            await _channel.ExchangeDeclareAsync(
-                OrchestratorExchange,
-                ExchangeType.Topic,
-                durable: true,
-                autoDelete: false,
-                cancellationToken: ct);
+            if (_bus is not null)
+                await _bus.DeclareExchangeAsync(OrchestratorExchange, ExchangeKind.Topic, true, ct);
+            else
+                await ConnectRabbitAsync(ct);
 
             _logger.LogInformation("OrchestratorHeartbeatService connected to {Exchange}", OrchestratorExchange);
 
@@ -133,13 +114,13 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
 
             if (_usage is { Enabled: true })
             {
-                _usageChannel = await _connection.CreateChannelAsync(cancellationToken: ct);
+                _usageChannel = _connection is null ? null : await _connection.CreateChannelAsync(cancellationToken: ct);
                 _usageLoop = Task.Run(() => PublishUsageLoopAsync(_usage, _usageChannel, _stopping.Token));
             }
 
             if (_activity is { Enabled: true })
             {
-                _activityChannel = await _connection.CreateChannelAsync(cancellationToken: ct);
+                _activityChannel = _connection is null ? null : await _connection.CreateChannelAsync(cancellationToken: ct);
                 _activityLoop = Task.Run(() => PublishActivityLoopAsync(_activity, _activityChannel, _stopping.Token));
             }
         }
@@ -147,6 +128,35 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
         {
             _logger.LogWarning(ex, "OrchestratorHeartbeatService failed to start — heartbeats disabled");
         }
+    }
+
+    private async Task ConnectRabbitAsync(CancellationToken ct)
+    {
+        var factory = new ConnectionFactory
+        {
+            HostName = _rabbitConfig.Host,
+            ClientProvidedName = $"{_agentConfig.Name}-heartbeat",
+            AutomaticRecoveryEnabled = true,
+            TopologyRecoveryEnabled = true,
+            RequestedHeartbeat = TimeSpan.FromSeconds(30),
+            NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
+        };
+
+        _connection = await RabbitMqConnectionHelper.ConnectWithRetryAsync(factory, _logger, ct);
+        _connection.ConnectionShutdownAsync += (_, args) =>
+        {
+            _logger.LogWarning("Orchestrator heartbeat RabbitMQ connection lost (reason: {Reason})", args.ReplyText);
+            return Task.CompletedTask;
+        };
+
+        _channel = await _connection.CreateChannelAsync(cancellationToken: ct);
+
+        await _channel.ExchangeDeclareAsync(
+            OrchestratorExchange,
+            ExchangeType.Topic,
+            durable: true,
+            autoDelete: false,
+            cancellationToken: ct);
     }
 
     public async Task StopAsync(CancellationToken ct)
@@ -168,7 +178,7 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
     /// <see cref="UsageMaxAge"/>, or one whose publish fails or takes longer than
     /// <see cref="UsagePublishDeadline"/>, is dropped and counted by reason, never retried.
     /// </summary>
-    internal async Task PublishUsageLoopAsync(UsageReporter usage, IChannel channel, CancellationToken stopping)
+    internal async Task PublishUsageLoopAsync(UsageReporter usage, IChannel? channel, CancellationToken stopping)
     {
         var routingKey = OrchestratorBroker.AgentKey(OrchestratorBroker.Usage, _agentConfig.ShortName.ToLowerInvariant());
         var props = new BasicProperties { Expiration = OrchestratorBroker.UsageExpirationMilliseconds };
@@ -186,9 +196,7 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
                 deadline.CancelAfter(UsagePublishDeadline);
                 try
                 {
-                    await channel.BasicPublishAsync(
-                        OrchestratorExchange, routingKey, mandatory: false, basicProperties: props,
-                        body: row.Body, cancellationToken: deadline.Token);
+                    await PublishRowAsync(channel, routingKey, props, row.Body, deadline.Token);
                 }
                 catch (OperationCanceledException) when (!stopping.IsCancellationRequested)
                 {
@@ -209,7 +217,7 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
     /// Publishes queued activity events in order until stopped. Best effort: one whose publish fails or
     /// takes longer than <see cref="UsagePublishDeadline"/> is dropped and counted, never retried.
     /// </summary>
-    internal async Task PublishActivityLoopAsync(ActivityReporter activity, IChannel channel, CancellationToken stopping)
+    internal async Task PublishActivityLoopAsync(ActivityReporter activity, IChannel? channel, CancellationToken stopping)
     {
         var routingKey = OrchestratorBroker.AgentKey(OrchestratorBroker.Activity, _agentConfig.ShortName.ToLowerInvariant());
         var props = new BasicProperties { Expiration = OrchestratorBroker.ActivityExpirationMilliseconds };
@@ -221,9 +229,7 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
                 deadline.CancelAfter(UsagePublishDeadline);
                 try
                 {
-                    await channel.BasicPublishAsync(
-                        OrchestratorExchange, routingKey, mandatory: false, basicProperties: props,
-                        body: body, cancellationToken: deadline.Token);
+                    await PublishRowAsync(channel, routingKey, props, body, deadline.Token);
                 }
                 catch (Exception ex) when (!stopping.IsCancellationRequested)
                 {
@@ -250,7 +256,7 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
 
     private async Task PublishAsync(string messageType, CancellationToken ct)
     {
-        if (_channel is null)
+        if (_bus is null && _channel is null)
             return;
 
         var (status, currentTask, currentTaskId) = GetAgentStatus();
@@ -311,16 +317,19 @@ public sealed class OrchestratorHeartbeatService : IHostedService, IAsyncDisposa
         };
 
         var routingKey = OrchestratorBroker.AgentKey(messageType, shortName);
-        await _channel.BasicPublishAsync(
-            OrchestratorExchange,
-            routingKey: routingKey,
-            mandatory: false,
-            basicProperties: props,
-            body: body,
-            cancellationToken: ct);
+        await PublishRowAsync(_channel, routingKey, props, body, ct);
 
         _logger.LogDebug("Published {Type} to {Exchange}/{RoutingKey} (status={Status})",
             messageType, OrchestratorExchange, routingKey, status);
+    }
+
+    private async Task PublishRowAsync(IChannel? channel, string key, BasicProperties properties,
+        ReadOnlyMemory<byte> body, CancellationToken ct)
+    {
+        if (_bus is not null)
+            await _bus.PublishAsync(OrchestratorExchange, key, body, expirationMs: long.Parse(properties.Expiration!), ct: ct);
+        else
+            await channel!.BasicPublishAsync(OrchestratorExchange, key, false, properties, body, ct);
     }
 
     /// <summary>

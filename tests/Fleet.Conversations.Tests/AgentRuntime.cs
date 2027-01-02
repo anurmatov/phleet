@@ -21,7 +21,7 @@ namespace Fleet.Conversations.Tests;
 /// supplies its own consumer and hand-off queue.
 /// </para>
 /// <para>
-/// ⚠️ <c>Conversations:SouthBaseUrl</c> is deliberately LEFT UNSET here. The seam's own registration
+/// ⚠️ <c>Conversations:SouthBaseUrl</c> is left unset unless testing the local bus. The seam's own registration
 /// would construct a second consumer with its own broker connection, and the suite needs the one it
 /// built against the in-process south listener. That the seam stays absent when the key is absent is
 /// itself the feature gate, asserted separately in
@@ -43,7 +43,8 @@ internal sealed class AgentRuntime : IAsyncDisposable
     /// <summary>The runtime's inbound seam — what the south consumer dispatches through.</summary>
     public ConversationIntake Intake => _host.Services.GetRequiredService<ConversationIntake>();
 
-    public static AgentRuntime Start(IAgentExecutor executor, IChannelAdapter adapter)
+    public static AgentRuntime Start(IAgentExecutor executor, IChannelAdapter? adapter,
+        string? localPath = null, SouthTestHost? south = null)
     {
         var workDir = Path.Combine(Path.GetTempPath(), $"fleet-roundtrip-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workDir);
@@ -67,6 +68,14 @@ internal sealed class AgentRuntime : IAsyncDisposable
             ["Telegram:BotToken"] = "",
         });
 
+        if (localPath is not null)
+        {
+            builder.Configuration["Broker:Backend"] = "local";
+            builder.Configuration["Broker:LocalPath"] = localPath;
+            builder.Configuration["Agent:ShortName"] = "worker";
+            builder.Configuration["Conversations:SouthBaseUrl"] = "http://south.test";
+            builder.Configuration["Conversations:SouthBearerToken"] = SouthTestHost.TokenFor("example-agent");
+        }
         builder.Services.AddLogging();
 
         builder.Services.AddAgentCoreServices(builder.Configuration);
@@ -82,7 +91,9 @@ internal sealed class AgentRuntime : IAsyncDisposable
             builder.Services.Remove(descriptor);
         }
 
-        builder.Services.AddSingleton(adapter);
+        if (adapter is not null) builder.Services.AddSingleton(adapter);
+        if (south is not null)
+            builder.Services.AddHttpClient<ConversationSouthClient>().ConfigurePrimaryHttpMessageHandler(south.CreateHandler);
 
         var host = builder.Build();
         host.Start();

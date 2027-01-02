@@ -1,3 +1,4 @@
+using Fleet.Shared;
 using System.Text;
 using System.Text.Json;
 using Fleet.Temporal.Configuration;
@@ -70,6 +71,7 @@ public sealed class DelegationRelay : IDelegationRelay
 
     private readonly RabbitMqOptions _rabbitConfig;
     private readonly TemporalBridgeOptions _bridgeConfig;
+    private readonly IFleetBus? _bus;
     private readonly IConnectionFactory _connectionFactory;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<DelegationRelay> _logger;
@@ -79,10 +81,12 @@ public sealed class DelegationRelay : IDelegationRelay
         IOptions<TemporalBridgeOptions> bridgeConfig,
         IConnectionFactory connectionFactory,
         IHttpClientFactory httpClientFactory,
-        ILogger<DelegationRelay> logger)
+        ILogger<DelegationRelay> logger,
+        IFleetBus? bus = null)
     {
         _rabbitConfig = rabbitConfig.Value;
         _bridgeConfig = bridgeConfig.Value;
+        _bus = bus;
         _connectionFactory = connectionFactory;
         _httpClientFactory = httpClientFactory;
         _logger = logger;
@@ -267,13 +271,6 @@ public sealed class DelegationRelay : IDelegationRelay
             instruction +
             $"\n\nSearch fleet-memory for '{delegation.WorkflowType}' to find any operational context before proceeding.";
 
-        await using var connection = await _connectionFactory.CreateConnectionAsync(ct);
-        await using var channel = await connection.CreateChannelAsync(cancellationToken: ct);
-
-        await channel.ExchangeDeclareAsync(
-            _rabbitConfig.Exchange, ExchangeType.Direct, durable: true, autoDelete: false,
-            cancellationToken: ct);
-
         var message = new RelayMessage(
             ChatId: 0, // headless: a workflow directive has no Telegram destination
             Sender: BridgeSender,
@@ -287,13 +284,8 @@ public sealed class DelegationRelay : IDelegationRelay
             WorkflowNamespace: string.IsNullOrEmpty(delegation.Namespace) ? null : delegation.Namespace,
             WorkflowRunId: string.IsNullOrEmpty(delegation.RunId) ? null : delegation.RunId);
 
-        var body = RelayWire.Serialize(message, RelayShape.Delegation);
-        var props = new BasicProperties { DeliveryMode = DeliveryModes.Persistent };
-        var routingKey = agentName.ToLowerInvariant();
-
-        await channel.BasicPublishAsync(
-            _rabbitConfig.Exchange, routingKey: routingKey, mandatory: false,
-            basicProperties: props, body: body, cancellationToken: ct);
+        await RelayPublisher.PublishAsync(_bus, _connectionFactory, _rabbitConfig.Exchange,
+            agentName.ToLowerInvariant(), RelayWire.Serialize(message, RelayShape.Delegation), ct);
 
         _logger.LogInformation("Published directive to {Agent} (taskId={TaskId})", agentName, taskId);
     }

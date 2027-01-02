@@ -22,6 +22,7 @@ COPY src/Fleet.Contracts/Fleet.Contracts.csproj src/Fleet.Contracts/
 COPY src/Fleet.Conversations/Fleet.Conversations.csproj src/Fleet.Conversations/
 COPY src/Fleet.Conversations.Contracts/Fleet.Conversations.Contracts.csproj src/Fleet.Conversations.Contracts/
 COPY src/Fleet.Shared/Fleet.Shared.csproj src/Fleet.Shared/
+COPY src/Fleet.Shared.Messaging/Fleet.Shared.Messaging.csproj src/Fleet.Shared.Messaging/
 RUN dotnet restore src/Fleet.Comms/Fleet.Comms.csproj
 
 COPY src/ src/

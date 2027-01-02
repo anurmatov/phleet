@@ -86,6 +86,8 @@ public sealed class TemporalRelayListener : IHostedService, IAsyncDisposable
 
     private IConnection? _connection;
     private IChannel? _channel;
+    private readonly IFleetBus? _bus;
+    private IAsyncDisposable? _subscription;
     private Task? _startRetry;
     private volatile Phase _phase = Phase.NotStarted;
 
@@ -94,13 +96,14 @@ public sealed class TemporalRelayListener : IHostedService, IAsyncDisposable
         TaskCompletionRegistry registry,
         ITemporalClientFactory clientFactory,
         ILogger<TemporalRelayListener> logger,
-        DurableDelegationService? durable = null)
+        DurableDelegationService? durable = null, IFleetBus? bus = null)
     {
         _rabbitConfig = rabbitConfig.Value;
         _registry = registry;
         _clientFactory = clientFactory;
         _logger = logger;
         _durable = durable;
+        _bus = bus;
         ConnectAsync = ConnectToBrokerAsync;
     }
 
@@ -123,7 +126,7 @@ public sealed class TemporalRelayListener : IHostedService, IAsyncDisposable
     public string State => _phase switch
     {
         Phase.Disabled => "disabled",
-        Phase.Consuming => _channel is { IsOpen: true } ? "consuming" : "recovering",
+        Phase.Consuming => (_bus?.IsConnected ?? _channel is { IsOpen: true }) ? "consuming" : "recovering",
         Phase.Retrying => "retrying",
         Phase.Stopped => "stopped",
         _ => "starting",
@@ -131,7 +134,7 @@ public sealed class TemporalRelayListener : IHostedService, IAsyncDisposable
 
     public async Task StartAsync(CancellationToken ct)
     {
-        if (string.IsNullOrEmpty(_rabbitConfig.Host))
+        if (_bus is null && string.IsNullOrEmpty(_rabbitConfig.Host))
         {
             _logger.LogWarning("RabbitMq:Host not configured — relay listener disabled");
             _phase = Phase.Disabled;
@@ -179,6 +182,15 @@ public sealed class TemporalRelayListener : IHostedService, IAsyncDisposable
         IChannel? channel = null;
         try
         {
+            if (_bus is not null)
+            {
+                await _bus.DeclareExchangeAsync(_rabbitConfig.Exchange, ExchangeKind.Direct, true, ct);
+                _subscription = await _bus.SubscribeAsync(
+                    new(_rabbitConfig.Exchange, ExchangeKind.Direct, QueueName, RoutingKey),
+                    delivery => HandleRelayAsync(delivery.Body), ct);
+                _phase = Phase.Consuming;
+                return true;
+            }
             connection = await ConnectAsync(ct);
             connection.ConnectionShutdownAsync += (_, args) =>
             {
@@ -264,16 +276,23 @@ public sealed class TemporalRelayListener : IHostedService, IAsyncDisposable
 
     private async Task OnMessageReceivedAsync(object sender, BasicDeliverEventArgs ea)
     {
+        var result = await HandleRelayAsync(ea.Body);
         try
         {
-            var json = Encoding.UTF8.GetString(ea.Body.Span);
-            var message = RelayWire.Deserialize(json);
-
-            if (message is null)
-            {
+            if (result == DeliveryDisposition.Ack)
                 await _channel!.BasicAckAsync(ea.DeliveryTag, multiple: false);
-                return;
-            }
+            else
+                await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: result == DeliveryDisposition.NackRequeue);
+        }
+        catch (Exception ex) { _logger.LogWarning(ex, "Relay channel closed during acknowledgement"); }
+    }
+
+    private async Task<DeliveryDisposition> HandleRelayAsync(ReadOnlyMemory<byte> body)
+    {
+        try
+        {
+            var message = RelayWire.Deserialize(Encoding.UTF8.GetString(body.Span));
+            if (message is null) return DeliveryDisposition.Ack;
 
             _logger.LogInformation(
                 "Relay received from {Sender} (type={Type}, taskId={TaskId}, workflowId={WorkflowId})",
@@ -281,60 +300,32 @@ public sealed class TemporalRelayListener : IHostedService, IAsyncDisposable
 
             if (message.Type == RelayMessageType.WorkflowSignal)
             {
-                switch (await HandleWorkflowSignalAsync(message, _stopping.Token))
+                return await HandleWorkflowSignalAsync(message, _stopping.Token) switch
                 {
-                    case RelaySignalOutcome.Interrupted:
-                        // Back to the queue: the next start delivers it. The bridge is stopping,
-                        // so this cannot turn into a redelivery loop.
-                        await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true);
-                        break;
-                    case RelaySignalOutcome.GaveUp:
-                        await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false);
-                        break;
-                    default:
-                        await _channel!.BasicAckAsync(ea.DeliveryTag, multiple: false);
-                        break;
-                }
-                return;
+                    RelaySignalOutcome.Interrupted => DeliveryDisposition.NackRequeue,
+                    RelaySignalOutcome.GaveUp => DeliveryDisposition.NackDrop,
+                    _ => DeliveryDisposition.Ack
+                };
             }
 
-            // Only process responses that carry a TaskId
-            if (message.TaskId is null || (message.Type != RelayMessageType.Response && message.Type != RelayMessageType.PartialResponse))
-            {
-                await _channel!.BasicAckAsync(ea.DeliveryTag, multiple: false);
-                return;
-            }
+            if (message.TaskId is null || message.Type is not (RelayMessageType.Response or RelayMessageType.PartialResponse))
+                return DeliveryDisposition.Ack;
+            if (await TryRouteReplyAsync(message, _stopping.Token)) return DeliveryDisposition.Ack;
 
-            var matched = await TryRouteReplyAsync(message, _stopping.Token);
-
-            if (matched)
-            {
-                // TCS fulfilled — safe to ack
-                await _channel!.BasicAckAsync(ea.DeliveryTag, multiple: false);
-            }
-            else
-            {
-                // Orphan response: no pending TCS (already completed or expired) — nack without requeue
-                _logger.LogWarning(
-                    "Orphan response for TaskId={TaskId} from {Sender} (type={Type}) — no delegation is waiting for it, nacking without requeue",
-                    message.TaskId, message.Sender, message.Type);
-                await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false);
-            }
+            // Orphan response: no pending TCS (already completed or expired) — nack without requeue
+            _logger.LogWarning(
+                "Orphan response for TaskId={TaskId} from {Sender} (type={Type}) — no delegation is waiting for it, nacking without requeue",
+                message.TaskId, message.Sender, message.Type);
+            return DeliveryDisposition.NackDrop;
         }
         catch (OperationCanceledException) when (_stopping.IsCancellationRequested && _durable is { Enabled: true })
         {
-            // The bridge is stopping in the middle of a reply to a durable delegation. Back to the
-            // queue: the next start handles it, and a record that was already updated answers the
-            // redelivery with "nothing changed". With durable delegation off this never applies
-            // and the catch below handles everything, as before.
-            try { await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true); }
-            catch { /* channel may be closing; an unacked message is requeued by the broker anyway */ }
+            return DeliveryDisposition.NackRequeue;
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error processing relay message — nacking without requeue");
-            try { await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false); }
-            catch { /* channel may be closing */ }
+            return DeliveryDisposition.NackDrop;
         }
     }
 
@@ -469,6 +460,7 @@ public sealed class TemporalRelayListener : IHostedService, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        if (_subscription is not null) await _subscription.DisposeAsync();
         var channel = _channel;
         var connection = _connection;
         _channel = null;

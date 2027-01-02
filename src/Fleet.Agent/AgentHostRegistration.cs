@@ -78,6 +78,7 @@ public static class AgentHostRegistration
         // Bind configuration sections
         services.Configure<AgentOptions>(configuration.GetSection(AgentOptions.Section));
         services.Configure<TelegramOptions>(configuration.GetSection(TelegramOptions.Section));
+        services.AddLocalBus(configuration["Broker:Backend"], configuration["Broker:LocalPath"]);
         services.Configure<RabbitMqOptions>(configuration.GetSection(RabbitMqOptions.Section));
         services.Configure<WhisperOptions>(configuration.GetSection(WhisperOptions.Section));
         services.Configure<TtsOptions>(configuration.GetSection(TtsOptions.Section));
@@ -438,11 +439,14 @@ public static class AgentHostRegistration
 
         // #394. With the journal off an agent declares nothing on the broker; it only removes a
         // receipt queue an earlier journal-on life left behind.
-        if (!JournalConfigured(configuration))
+        if (!JournalConfigured(configuration) && !LocalBroker(configuration))
             services.AddHostedService<ToolSendReceiptQueueCleanup>();
 
         return services;
     }
+
+    private static bool LocalBroker(IConfiguration configuration) =>
+        FleetBusRegistration.IsLocal(configuration["Broker:Backend"], configuration["Broker:LocalPath"]);
 
     private static bool JournalConfigured(IConfiguration configuration) =>
         !string.IsNullOrWhiteSpace(configuration.GetSection(JournalOptions.Section)[nameof(JournalOptions.IngestToken)]);
@@ -507,7 +511,9 @@ public static class AgentHostRegistration
                 () => botId ??= sp.GetServices<IHostedService>().OfType<AgentTransport>().FirstOrDefault()?.BotId,
                 sp.GetRequiredService<ILogger<ToolSendReceiptConsumer>>());
         });
-        services.AddHostedService(sp => sp.GetRequiredService<ToolSendReceiptConsumer>());
+        // Telegram tool receipts are Rabbit-only. A local relay never opens an AMQP channel.
+        if (!LocalBroker(configuration))
+            services.AddHostedService(sp => sp.GetRequiredService<ToolSendReceiptConsumer>());
 
         services.AddHttpClient(JournalHttpClientName)
             // A recreated Comms container comes back on a new address; recycle pooled connections so
@@ -596,7 +602,8 @@ public static class AgentHostRegistration
         ValidateConversationsOptions(
             options,
             agentName: configuration[$"{AgentOptions.Section}:{nameof(AgentOptions.Name)}"],
-            brokerHost: configuration[$"{RabbitMqOptions.Section}:{nameof(RabbitMqOptions.Host)}"]);
+            brokerHost: configuration[$"{RabbitMqOptions.Section}:{nameof(RabbitMqOptions.Host)}"],
+            local: LocalBroker(configuration));
 
         // The agent's ONE connection to this broker, exposed through the service that owns it. The
         // conversation consumer takes a channel on it rather than carrying a second connection
@@ -641,7 +648,7 @@ public static class AgentHostRegistration
     /// borrowed value — and a check is not a second field.
     /// </remarks>
     internal static void ValidateConversationsOptions(
-        ConversationsOptions options, string? agentName = null, string? brokerHost = null)
+        ConversationsOptions options, string? agentName = null, string? brokerHost = null, bool local = false)
     {
         Required(options.SouthBearerToken, nameof(ConversationsOptions.SouthBearerToken));
 
@@ -675,7 +682,7 @@ public static class AgentHostRegistration
         // The inbound queue is consumed on the agent's existing connection, so the broker it already
         // talks to has to be configured. Absent, the feature would sit retrying an attach forever
         // against a host that was never set.
-        if (string.IsNullOrWhiteSpace(brokerHost))
+        if (!local && string.IsNullOrWhiteSpace(brokerHost))
         {
             throw new InvalidOperationException(
                 $"{RabbitMqOptions.Section}:{nameof(RabbitMqOptions.Host)} is required when "

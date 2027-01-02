@@ -48,6 +48,8 @@ Get /api/credential-files/{id:int}/download
 Get /api/credentials/connections
 Get /api/instructions
 Get /api/instructions/{name}
+Get /api/mac-display
+Get /api/mac-display/frame
 Get /api/memory
 Get /api/memory/ids
 Get /api/memory/search

@@ -124,6 +124,38 @@ type Client struct {
 	HostDF func(path string) (string, error)
 }
 
+// Prerequisite is one pre-install dependency check.
+type Prerequisite struct {
+	Label string
+	Err   error
+	Fix   string
+}
+
+// CheckPrerequisites checks the host prerequisites needed before phleet init
+// can write state files or start containers. It does not touch the filesystem.
+func (c *Client) CheckPrerequisites() []Prerequisite {
+	checks := make([]Prerequisite, 0, 2)
+	if _, err := c.Runner.Output("", "info", "--format", "{{.ServerVersion}}"); err != nil {
+		checks = append(checks, Prerequisite{
+			Label: "Docker CLI & daemon",
+			Err:   err,
+			Fix:   "install Docker and start the Docker daemon, then run `phleet doctor --pre-install` again",
+		})
+	} else {
+		checks = append(checks, Prerequisite{Label: "Docker CLI & daemon"})
+	}
+	if _, err := c.Runner.Output("", "compose", "version"); err != nil {
+		checks = append(checks, Prerequisite{
+			Label: "Docker Compose v2",
+			Err:   err,
+			Fix:   "install Docker Compose v2 (the `docker compose` plugin), then run `phleet doctor --pre-install` again",
+		})
+	} else {
+		checks = append(checks, Prerequisite{Label: "Docker Compose v2"})
+	}
+	return checks
+}
+
 // CheckAvailable verifies Docker daemon and Docker Compose v2 are reachable.
 func (c *Client) CheckAvailable() error {
 	if _, err := c.Runner.Output("", "info", "--format", "{{.ServerVersion}}"); err != nil {
